@@ -525,7 +525,8 @@
     "languageModelChatProviders": [
       {
         "vendor": "relay",
-        "displayName": "Relay"
+        "displayName": "Relay",
+        "when": "false"
       }
     ]
   },
