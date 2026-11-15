@@ -32,11 +32,12 @@ suite('Sessions panel', function () {
     await sleep(15000);
     await shot('x01-sessions');
 
-    // Continue the session started in another project
-    await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse('relay:/ext-cli-parser'));
+    // Continue the session started in another project, as a click in the panel does:
+    // the chat opens beside the code and the right sidebar shows the team
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, 'hello.py')));
+    await vscode.commands.executeCommand('relay.openSession', 'ext-cli-parser');
     await sleep(5000);
     await shot('x02-opened');
-    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
     await vscode.commands.executeCommand('type', { text: 'where are you?' });
     await vscode.commands.executeCommand('workbench.action.chat.submit');
     await sleep(5000);

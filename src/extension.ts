@@ -292,7 +292,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       scheme: RELAY_SESSION_TYPE,
     });
     context.subscriptions.push(sessionsPanel,
-      vscode.window.registerWebviewViewProvider(SESSIONS_VIEW_ID, sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+      vscode.window.registerWebviewViewProvider(SESSIONS_VIEW_ID, sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
+      vscode.commands.registerCommand('relay.openSession', (id: string) => sessionsPanel.openSession(id)));
   }
 
   const statusBarManager = new StatusBarManager(sessionManager);

@@ -50,12 +50,30 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
       view.webview.onDidReceiveMessage(async (m: { type: string; id?: string }) => {
         if (m.type === 'ready') { this.post(); void this.refresh(); }
         if (m.type === 'refresh') { await this.refresh(); }
-        if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('vscode.open', vscode.Uri.from({ scheme: this.source.scheme, path: `/${m.id}` })); }
+        if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('relay.openSession', m.id); }
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.openChat'); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
     );
+  }
+
+  /**
+   * Open a chat as a tab: in the editor group that already holds chat tabs, else beside
+   * the code; then the right sidebar shows the team panel and the chat input has focus.
+   * (VS Code offers extensions no way to open a given chat inside its Chat view.)
+   */
+  async openSession(id: string): Promise<void> {
+    const uri = vscode.Uri.from({ scheme: this.source.scheme, path: `/${id}` });
+    const isChat = (tab: vscode.Tab) => {
+      const input = tab.input as { uri?: vscode.Uri; resource?: vscode.Uri } | undefined;
+      return (input?.uri ?? input?.resource)?.scheme === this.source.scheme;
+    };
+    const chatGroup = vscode.window.tabGroups.all.find(g => g.tabs.some(isChat));
+    const column = chatGroup?.viewColumn ?? (vscode.window.tabGroups.activeTabGroup.tabs.length ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
+    await vscode.commands.executeCommand('vscode.open', uri, { viewColumn: column, preview: false });
+    await vscode.commands.executeCommand('relay-team.focus');
+    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
   }
 
   /** Re-list sessions, starting runners that are not running to list theirs. */
