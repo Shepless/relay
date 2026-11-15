@@ -4,8 +4,6 @@ import { RELAY_SESSION_TYPE } from './RelayChatSessions';
 import type { DirectoryEntry, ModelDirectory } from '../team/ModelDirectory';
 
 export const RELAY_MODEL_VENDOR = 'relay';
-/** Key of the effort setting in a model's configuration (the picker's `›` submenu). */
-export const EFFORT_KEY = 'effort';
 
 /**
  * Picker name, led by the model's brand so VS Code's alphabetical list groups
@@ -31,21 +29,10 @@ export function modelInfo(e: DirectoryEntry): vscode.LanguageModelChatInformatio
     // are left out of the picker instead; they can be switched on in Manage Models
     isUserSelectable: e.latest,
     capabilities: { toolCalling: false, imageInput: true },
-    // Proposed (chatProvider): only in Relay chats
+    // Proposed (chatProvider): only in Relay chats. No effort here: VS Code keeps a model's
+    // effort itself and Relay cannot set it, so it would drift from the agent's; effort is
+    // Relay's own toolbar picker instead
     targetChatSessionType: RELAY_SESSION_TYPE,
-    ...(e.efforts.length ? {
-      configurationSchema: {
-        properties: {
-          [EFFORT_KEY]: {
-            type: 'string',
-            title: 'Effort',
-            enum: e.efforts,
-            enumItemLabels: e.efforts.map(v => (v === 'xhigh' ? 'Extra High' : v.charAt(0).toUpperCase() + v.slice(1))),
-            group: 'navigation',
-          },
-        },
-      },
-    } : {}),
   } as vscode.LanguageModelChatInformation;
 }
 

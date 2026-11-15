@@ -13,7 +13,7 @@ import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
 import { getAgentConfig, getAgentNames, variantName } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
-import { EFFORT_KEY, RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
+import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 
@@ -181,6 +181,8 @@ export function registerRelayChatSessions(
   const importAgentSessions = async () => {
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const found: Array<{ agentName: string; sessionId: string; title?: string; at: number }> = [];
+    /** Agents whose saved sessions were listed this time (only their imports can be pruned). */
+    const listedAgents = new Set<string>();
     for (const agentName of getAgentNames()) {
       for (const e of sessionManager.getHistoryStore()?.list(agentName, cwd) ?? []) {
         if (!e.title && !e.firstPrompt) { continue; } // never used, e.g. opened just to list models
@@ -189,6 +191,7 @@ export function registerRelayChatSessions(
       if (sessionManager.isAgentConnected(agentName) && sessionManager.getCachedCapabilities(agentName)?.list) {
         try {
           const { sessions } = await sessionManager.listSessions(agentName, { cwd });
+          listedAgents.add(agentName);
           for (const s of sessions) {
             found.push({ agentName, sessionId: s.sessionId, title: s.title ?? undefined, at: Date.parse(s.updatedAt ?? '') });
           }
@@ -196,6 +199,14 @@ export function registerRelayChatSessions(
           logError(`agent session: listing ${agentName} sessions failed`, e);
         }
       }
+    }
+    // Chats imported from an agent's saved sessions that it no longer lists for this folder
+    // (e.g. another project's, listed before Relay filtered by folder) go; a chat with a turn
+    // added in Relay stays
+    const listed = new Set(found.map(f => f.sessionId));
+    for (const c of store.list()) {
+      const fromAgent = c.id.startsWith('agent-') && c.agentSessionId && c.agentName && listedAgents.has(c.agentName);
+      if (fromAgent && !listed.has(c.agentSessionId!) && c.turns.length <= (c.replayedTurns ?? 0)) { await store.delete(c.id); }
     }
     const owned = new Set(store.list().map(c => c.agentSessionId));
     for (const f of found) {
@@ -255,6 +266,7 @@ export function registerRelayChatSessions(
         },
       );
       chat.turns = turns;
+      chat.replayedTurns = turns.length;
       chat.imported = false;
       await store.save(chat);
     } catch (e) {
@@ -310,11 +322,11 @@ export function registerRelayChatSessions(
     }];
 
     // Model / effort / mode are only known once the selected agent is connected.
-    // An agent's model and effort are picked in VS Code's own model picker (Relay's models,
-    // with effort in its submenu), so only plain providers get those pickers here.
+    // An agent's model is picked in VS Code's own model picker (Relay's models); its effort
+    // here, where Relay can show the agent's actual value (VS Code's picker keeps its own)
     const session = agent ? sessionManager.getAgentSession(agent.id) : undefined;
     const def = agent ? getAgentConfig(agent.id)?.definition : undefined;
-    const choices = agentChoices(session).filter(c => !def || (c.id !== GROUP.model && c.id !== GROUP.effort));
+    const choices = agentChoices(session).filter(c => !def || c.id !== GROUP.model);
     for (const choice of choices) {
       if (!choice.items.length) { continue; }
       groups.push({
@@ -445,9 +457,6 @@ export function registerRelayChatSessions(
     state.onDidChange(() => onUserChange(state, selectionsOf(state.groups)));
   };
 
-  /** Per chat: the picker's effort at its previous request (to tell a change in this chat from a leftover). */
-  const pickerEffortSeen = new Map<string, string>();
-
   /** Point VS Code's model picker at an agent file's model. */
   const showAgentModel = async (agentName: string | undefined) => {
     const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
@@ -489,8 +498,19 @@ export function registerRelayChatSessions(
   /** Input state shown for each open chat; its picks are what the toolbar displays. */
   const liveByChat = new Map<string, vscode.ChatSessionInputState>();
 
-  // New, edited or removed agent files (and provider settings) show in open pickers at once
-  const refreshAll = () => { for (const state of liveStates) { refresh(state); } };
+  // New, edited or removed agent files (and provider settings) show in open pickers at once;
+  // a changed `model:` also moves VS Code's model picker in the chats with that agent
+  const fileModels = () => new Map([...getAgentNames()].map(n => [n, getAgentConfig(n)?.definition?.model]));
+  let knownModels = fileModels();
+  const refreshAll = () => {
+    const next = fileModels();
+    for (const state of liveStates) {
+      refresh(state);
+      const agent = selectionsOf(state.groups)[GROUP.agent];
+      if (agent && next.get(agent) !== knownModels.get(agent)) { void showAgentModel(agent); }
+    }
+    knownModels = next;
+  };
   const agentDirs = agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath));
   for (const dir of agentDirs) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
@@ -651,18 +671,7 @@ export function registerRelayChatSessions(
     try {
       session = await sessionForChat(chat, runAs);
       await applySelections(session, selected);
-      if (picked) {
-        await setOption(session, 'model', picked.value);
-        // Effort: the agent file's, unless the picker's was changed during this chat (VS Code
-        // keeps the picker's effort per model across chats, so a value left from earlier
-        // would otherwise override the file)
-        const raw = (request as { modelConfiguration?: Record<string, unknown> }).modelConfiguration?.[EFFORT_KEY];
-        const effort = typeof raw === 'string' ? raw : undefined;
-        const seen = pickerEffortSeen.get(chat.id);
-        pickerEffortSeen.set(chat.id, effort ?? '');
-        const changedHere = seen !== undefined && (effort ?? '') !== seen;
-        await setOption(session, 'thought_level', changedHere ? effort : def?.effort);
-      }
+      if (picked) { await setOption(session, 'model', picked.value); }
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
       showCommandsOf(agentName);
       if (state) { refresh(state); }
@@ -734,7 +743,12 @@ export function registerRelayChatSessions(
   );
 
   // Keep pickers in sync when the agent's options change (e.g. a model change adjusts effort levels)
-  const onOptionsChanged = () => liveStates.forEach(state => refresh(state));
+  // (the session's current effort / model win over the toolbar's earlier picks: an agent file
+  // edit or a hand-off may have changed them)
+  const onOptionsChanged = () => liveStates.forEach(state => {
+    const { [GROUP.effort]: _e, [GROUP.model]: _m, ...rest } = selectionsOf(state.groups);
+    refresh(state, rest);
+  });
   const events = ['active-session-changed', 'config-options-changed', 'model-changed', 'mode-changed', 'available-commands-changed'];
   for (const event of events) { sessionManager.on(event, onOptionsChanged); }
   skills.on('changed', onOptionsChanged);

@@ -926,7 +926,9 @@ export class SessionManager extends EventEmitter {
       }
     }
 
-    const sessions: ProtocolSessionInfo[] = response?.sessions ?? [];
+    // Filter by folder here too: some agents (Antigravity) ignore session/list's cwd and
+    // return every session, other projects' included
+    const sessions: ProtocolSessionInfo[] = (response?.sessions ?? []).filter((s: ProtocolSessionInfo) => !opts.cwd || !s.cwd || samePath(s.cwd, opts.cwd));
     // Reconcile the history store — drop any locally-cached entries that
     // the agent no longer knows about. Only a complete list (one page) can tell.
     if (this.historyStore && !opts.cursor && !response?.nextCursor) {
@@ -1211,4 +1213,10 @@ export class SessionManager extends EventEmitter {
 function optionValues(opt: SessionConfigOption): string[] {
   const options = ((opt as any).options ?? []) as any[];
   return options.flatMap(o => Array.isArray(o.options) ? o.options : [o]).map(o => String(o.value));
+}
+
+/** Whether two folder paths are the same (ignoring a trailing separator). */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => p.replace(/[\\/]+$/, '');
+  return norm(a) === norm(b);
 }

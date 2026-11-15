@@ -21,6 +21,8 @@ export interface StoredChat {
   agentSessionId?: string;
   /** An agent session found outside agent protocol chats (session/list or earlier use); history is loaded when opened. */
   imported?: boolean;
+  /** Turns replayed from the agent's saved session when it was opened (not added in Relay). */
+  replayedTurns?: number;
   /** Picker selections (agent, model, effort, ...) by option group id. */
   selections: Record<string, string>;
   createdAt: number;
