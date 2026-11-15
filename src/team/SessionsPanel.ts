@@ -12,6 +12,9 @@ export interface SessionsSource {
   list(): StoredChat[];
   refreshChats(connect?: boolean): Promise<StoredChat[]>;
   onDidChangeChats: vscode.Event<void>;
+  renameChat(id: string, label: string): Promise<void>;
+  setArchived(id: string, archived: boolean): Promise<void>;
+  deleteChat(id: string): Promise<void>;
   /** URI scheme of Relay chats (`<scheme>:/<id>` opens one). */
   scheme: string;
 }
@@ -53,6 +56,10 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
         if (m.type === 'refresh') { await this.refresh(); }
         if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('relay.openSession', m.id); }
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.newChat'); }
+        if (m.type === 'rename' && m.id) { await this.rename(m.id); }
+        if (m.type === 'archive' && m.id) { await this.source.setArchived(m.id, true); }
+        if (m.type === 'restore' && m.id) { await this.source.setArchived(m.id, false); }
+        if (m.type === 'delete' && m.id) { await this.remove(m.id); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
@@ -70,6 +77,20 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
     await vscode.commands.executeCommand('vscode.open', uri, { viewColumn: vscode.ViewColumn.Active, preview: false });
     await vscode.commands.executeCommand('relay-team.focus');
     await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+  }
+
+  private async rename(id: string): Promise<void> {
+    const chat = this.source.list().find(c => c.id === id);
+    const label = await vscode.window.showInputBox({ title: 'Rename chat', value: chat?.label, valueSelection: [0, chat?.label.length ?? 0] });
+    if (label?.trim()) { await this.source.renameChat(id, label); }
+  }
+
+  private async remove(id: string): Promise<void> {
+    const chat = this.source.list().find(c => c.id === id);
+    const ok = await vscode.window.showWarningMessage(`Delete "${chat?.label ?? 'this chat'}" from Relay?`, {
+      modal: true, detail: 'Its transcript in Relay goes. The agent\'s own saved session (in its CLI) is not touched.',
+    }, 'Delete');
+    if (ok === 'Delete') { await this.source.deleteChat(id); }
   }
 
   /** Re-list sessions, starting runners that are not running to list theirs. */
@@ -101,10 +122,12 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
       turns: c.turns.length,
     });
     const chats = this.source.list().sort((a, b) => b.updatedAt - a.updatedAt);
-    const relay = chats.filter(c => !c.external && (c.turns.length || c.imported)).slice(0, 100).map(row);
+    const live = chats.filter(c => !c.archived);
+    const relay = live.filter(c => !c.external && (c.turns.length || c.imported)).slice(0, 100).map(row);
     const external: Record<string, Row[]> = {};
-    for (const c of chats.filter(c => c.external)) { (external[c.agentName ?? 'Other'] ??= []).push(row(c)); }
-    void this.view.webview.postMessage({ type: 'state', relay, external, now: Date.now() });
+    for (const c of live.filter(c => c.external)) { (external[c.agentName ?? 'Other'] ??= []).push(row(c)); }
+    const archived = chats.filter(c => c.archived).map(row);
+    void this.view.webview.postMessage({ type: 'state', relay, external, archived, now: Date.now() });
   }
 
   private html(webview: vscode.Webview, media: vscode.Uri): string {

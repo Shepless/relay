@@ -30,6 +30,10 @@ export interface StoredChat {
   external?: boolean;
   /** Folder the session belongs to; it is reopened there, not in the current workspace. */
   sessionCwd?: string;
+  /** Renamed by the user: the agent's own session titles no longer replace the label. */
+  renamed?: boolean;
+  /** Archived: out of the lists until restored. */
+  archived?: boolean;
   /** Picker selections (agent, model, effort, ...) by option group id. */
   selections: Record<string, string>;
   createdAt: number;

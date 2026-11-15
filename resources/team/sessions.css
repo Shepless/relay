@@ -32,7 +32,14 @@
 .row:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .row > .codicon { grid-row: 1 / span 2; font-size: 14px; color: var(--muted); position: relative; top: 2px; }
 .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-side { display: inline-flex; align-items: center; justify-content: flex-end; min-width: 3.5em; }
 .row-time { font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Rename / archive (restore / delete) show on hover or keyboard focus, in place of the time */
+.row-actions { display: none; gap: 2px; }
+.row:hover .row-actions, .row:focus-within .row-actions { display: inline-flex; }
+.row:hover .row-time, .row:focus-within .row-time { display: none; }
+.section-toggle { display: inline-flex; align-items: center; gap: 4px; margin: 0; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.section-toggle:hover { text-decoration: none; color: var(--vscode-foreground); }
 .row-meta { grid-column: 2 / span 2; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .elsewhere { color: var(--vscode-charts-orange, var(--waiting)); }
 .spin { animation: spin 1s linear infinite; }

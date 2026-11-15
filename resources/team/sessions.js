@@ -41,15 +41,21 @@
   /** @param {any} r */
   const matches = r => !filter || `${r.title} ${r.agent ?? ''} ${r.folder ?? ''}`.toLowerCase().includes(filter);
 
-  /** @param {any} r @param {string} ic @param {boolean} showFolder */
-  function row(r, ic, showFolder) {
+  /** @param {string} action @param {string} id @param {string} ic @param {string} label */
+  const act = (action, id, ic, label) => `<button class="icon-btn" data-act="${action}" data-id="${esc(id)}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
+
+  /** @param {any} r @param {string} ic @param {boolean} showFolder @param {boolean} [archived] */
+  function row(r, ic, showFolder, archived = false) {
     const meta = [
       r.agent && !showFolder ? esc(r.agent) : '',
       showFolder && r.folderLabel ? `<span class="${r.elsewhere ? 'elsewhere' : ''}" title="${esc(r.folder)}">${icon('folder')} ${esc(r.folderLabel)}${r.elsewhere ? ' · other project' : ''}</span>` : '',
       r.turns ? `${r.turns} turn${r.turns === 1 ? '' : 's'}` : '',
     ].filter(Boolean).join(' · ');
-    return `<div class="row" tabindex="0" data-open="${esc(r.id)}" title="${esc(r.title)}">
-      ${icon(ic)}<span class="row-title">${esc(r.title)}</span><span class="row-time">${ago(r.updatedAt)}</span>
+    const actions = archived
+      ? act('restore', r.id, 'discard', 'Restore') + act('delete', r.id, 'trash', 'Delete')
+      : act('rename', r.id, 'edit', 'Rename') + act('archive', r.id, 'archive', 'Archive');
+    return `<div class="row" tabindex="0" ${archived ? '' : `data-open="${esc(r.id)}"`} title="${esc(r.title)}">
+      ${icon(ic)}<span class="row-title">${esc(r.title)}</span><span class="row-side"><span class="row-time">${ago(r.updatedAt)}</span><span class="row-actions">${actions}</span></span>
       ${meta ? `<span class="row-meta">${meta}</span>` : ''}
     </div>`;
   }
@@ -75,13 +81,17 @@
       ${runners.length ? runners.map(([runner, rows]) => `
         <div class="runner">${icon(runnerIcon(runner))}${esc(runner)} <span class="count">${rows.length}</span></div>
         ${section(`runner:${runner}`, rows, FIRST.runner, /** @param {any} r */ r => row(r, 'terminal', true))}`).join('')
-        : `<p class="empty">${busy ? 'Looking for sessions…' : 'None found.'}</p>`}`;
+        : `<p class="empty">${busy ? 'Looking for sessions…' : 'None found.'}</p>`}
+      ${state.archived.length ? `
+        <h2><button class="link section-toggle" data-${expanded.has('archived') ? 'less' : 'more'}="archived">${icon(expanded.has('archived') ? 'chevron-down' : 'chevron-right')}Archived <span class="count">${state.archived.filter(matches).length}</span></button></h2>
+        ${expanded.has('archived') ? `<div class="rows">${state.archived.filter(matches).map(/** @param {any} r */ r => row(r, 'archive', !!r.folder, true)).join('')}</div>` : ''}` : ''}`;
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-open],[data-action],[data-more],[data-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-act],[data-open],[data-action],[data-more],[data-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
+    if (d.act) { vscode.postMessage({ type: d.act, id: d.id }); e.stopPropagation(); return; }
     if (d.more || d.less) {
       if (d.more) { expanded.add(d.more); } else { expanded.delete(/** @type {string} */ (d.less)); }
       vscode.setState({ expanded: [...expanded] });

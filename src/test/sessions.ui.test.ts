@@ -47,6 +47,14 @@ suite('Sessions panel', function () {
     await sleep(3000);
     await shot('x04-moved-to-relay');
 
+    // Rename the continued chat; archive an external one (it goes to the Archived section)
+    await vscode.commands.executeCommand('relay.renameChat', 'ext-cli-parser', 'Parser work');
+    await vscode.commands.executeCommand('relay.archiveChat', 'ext-cli-login');
+    await vscode.commands.executeCommand('relay-history.focus');
+    await sleep(2500);
+    await shot('x04b-renamed-archived');
+    await vscode.commands.executeCommand('relay.restoreChat', 'ext-cli-login');
+
     // New Relay chat (Cmd+Shift+;): beside the code, then a second one joins the same group
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, 'hello.py')));

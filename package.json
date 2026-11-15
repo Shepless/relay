@@ -224,11 +224,6 @@
           "icon": "resources/icon.svg"
         },
         {
-          "id": "relay-subs-bar",
-          "title": "Relay Subscriptions",
-          "icon": "resources/icon.svg"
-        },
-        {
           "id": "relay-history-bar",
           "title": "Relay Sessions",
           "icon": "resources/icon.svg"
@@ -236,6 +231,11 @@
         {
           "id": "relay-changes-bar",
           "title": "Relay Changes",
+          "icon": "resources/icon.svg"
+        },
+        {
+          "id": "relay-subs-bar",
+          "title": "Relay Subscriptions",
           "icon": "resources/icon.svg"
         }
       ]
@@ -432,6 +432,26 @@
         "title": "New Relay Chat",
         "category": "Relay",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "relay.renameChat",
+        "title": "Rename Chat",
+        "category": "Relay"
+      },
+      {
+        "command": "relay.archiveChat",
+        "title": "Archive Chat",
+        "category": "Relay"
+      },
+      {
+        "command": "relay.restoreChat",
+        "title": "Restore Chat",
+        "category": "Relay"
+      },
+      {
+        "command": "relay.openSession",
+        "title": "Open Session",
+        "category": "Relay"
       }
     ],
     "menus": {
@@ -462,6 +482,22 @@
         },
         {
           "command": "relay.toggleTeam.waiting",
+          "when": "false"
+        },
+        {
+          "command": "relay.renameChat",
+          "when": "false"
+        },
+        {
+          "command": "relay.archiveChat",
+          "when": "false"
+        },
+        {
+          "command": "relay.restoreChat",
+          "when": "false"
+        },
+        {
+          "command": "relay.openSession",
           "when": "false"
         }
       ],

@@ -295,11 +295,17 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       list: () => chats.store.list(),
       refreshChats: connect => chats.refreshChats(connect),
       onDidChangeChats: chats.onDidChangeChats,
+      renameChat: (id, label) => chats.renameChat(id, label),
+      setArchived: (id, archived) => chats.setArchived(id, archived),
+      deleteChat: id => chats.deleteChat(id),
       scheme: RELAY_SESSION_TYPE,
     });
     context.subscriptions.push(sessionsPanel,
       vscode.window.registerWebviewViewProvider(SESSIONS_VIEW_ID, sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
-      vscode.commands.registerCommand('relay.openSession', (id: string) => sessionsPanel.openSession(id)));
+      vscode.commands.registerCommand('relay.openSession', (id: string) => sessionsPanel.openSession(id)),
+      vscode.commands.registerCommand('relay.renameChat', (id: string, label: string) => chats.renameChat(id, label)),
+      vscode.commands.registerCommand('relay.archiveChat', (id: string) => chats.setArchived(id, true)),
+      vscode.commands.registerCommand('relay.restoreChat', (id: string) => chats.setArchived(id, false)));
   }
 
   const statusBarManager = new StatusBarManager(sessionManager);

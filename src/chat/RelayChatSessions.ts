@@ -168,6 +168,12 @@ export function registerRelayChatSessions(
   refreshChats(connect?: boolean): Promise<StoredChat[]>;
   /** Fired when chats are added, continued or re-listed. */
   onDidChangeChats: vscode.Event<void>;
+  /** Rename a chat (the agent's titles then no longer replace it). */
+  renameChat(id: string, label: string): Promise<void>;
+  /** Archive (out of the lists) or restore a chat. */
+  setArchived(id: string, archived: boolean): Promise<void>;
+  /** Delete a chat from Relay (the agent's own saved session stays). */
+  deleteChat(id: string): Promise<void>;
 } {
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
   const store = new RelayChatStore(`${storageDir}/relay-chats`);
@@ -181,6 +187,31 @@ export function registerRelayChatSessions(
   /** Fired when chats are added, continued or re-listed (the sessions panel redraws). */
   const chatsChanged = new vscode.EventEmitter<void>();
   context.subscriptions.push(chatsChanged);
+
+  /** VS Code's own session list: Relay chats, not archived ones. */
+  const listItems = () => controller.items.replace(store.list().filter(c => !c.archived && (c.turns.length || c.imported)).map(toItem));
+
+  // Every session Relay ever created (chats, hand-offs), in any workspace: never external.
+  // (The history store is per workspace and capped.)
+  const CREATED_KEY = 'relay.createdSessionIds';
+  const createdByRelay = new Set(context.globalState.get<string[]>(CREATED_KEY) ?? []);
+  const onCreated = (_agent: string, sessionId: string) => {
+    createdByRelay.add(sessionId);
+    void context.globalState.update(CREATED_KEY, [...createdByRelay].slice(-5000));
+  };
+  sessionManager.on('session-created', onCreated);
+  context.subscriptions.push({ dispose: () => sessionManager.off('session-created', onCreated) });
+
+  // A chat takes its agent's own session title (short, e.g. "Code Review For Math.ts")
+  // instead of its first message, until the user renames it
+  const onSessionInfo = (sessionId: string, update: { title?: string | null }) => {
+    const chat = update.title ? store.list().find(c => c.agentSessionId === sessionId) : undefined;
+    if (!chat || chat.renamed || chat.label === update.title) { return; }
+    chat.label = update.title!;
+    void store.save(chat).then(() => { listItems(); chatsChanged.fire(); }, e => logError('Relay: saving a chat title failed', e));
+  };
+  sessionManager.on('session-info-changed', onSessionInfo);
+  context.subscriptions.push({ dispose: () => sessionManager.off('session-info-changed', onSessionInfo) });
 
   /**
    * Add sessions no Relay chat owns yet: Relay's own earlier sessions in this workspace,
@@ -200,7 +231,7 @@ export function registerRelayChatSessions(
       }
     }
     // Sessions Relay created (chats, hand-offs) are not external; nor are its usage reads
-    const relayIds = sessionManager.getHistoryStore()?.allSessionIds() ?? new Set<string>();
+    const relayIds = new Set([...(sessionManager.getHistoryStore()?.allSessionIds() ?? []), ...createdByRelay]);
     // (Relay's usage reads run in `<global storage>/shepless.relay/usage-probe`, in any VS Code instance)
     const isProbe = (dir?: string) => !!dir && /[\\/]shepless\.relay[\\/]usage-probe([\\/]|$)/.test(dir);
     const configs = getAgentConfigs();
@@ -313,7 +344,7 @@ export function registerRelayChatSessions(
   const controller = vscode.chat.createChatSessionItemController(RELAY_SESSION_TYPE, async () => {
     await store.load();
     await importAgentSessions();
-    controller.items.replace(store.list().filter(c => c.turns.length || c.imported).map(toItem));
+    listItems();
   });
 
   /** Agent preselected for the next blank chat (from the Agents view). */
@@ -731,6 +762,7 @@ export function registerRelayChatSessions(
         agentName: runAs,
         agentSessionId: session.sessionId,
         external: false, // continued in Relay: now one of Relay's sessions
+        archived: false,
         selections: Object.fromEntries(Object.entries(selectionsOf(state?.groups)).filter(([, v]) => v)) as Record<string, string>,
       });
       chat.turns.push(recording.turn);
@@ -853,9 +885,30 @@ export function registerRelayChatSessions(
     refreshChats: async (connect = false) => {
       await store.load();
       await importAgentSessions(connect);
-      controller.items.replace(store.list().filter(c => c.turns.length || c.imported).map(toItem));
+      listItems();
       chatsChanged.fire();
       return store.list();
+    },
+    renameChat: async (id: string, label: string) => {
+      const chat = store.get(id);
+      if (!chat || !label.trim()) { return; }
+      Object.assign(chat, { label: label.trim(), renamed: true });
+      await store.save(chat);
+      listItems();
+      chatsChanged.fire();
+    },
+    setArchived: async (id: string, archived: boolean) => {
+      const chat = store.get(id);
+      if (!chat) { return; }
+      chat.archived = archived;
+      await store.save(chat);
+      listItems();
+      chatsChanged.fire();
+    },
+    deleteChat: async (id: string) => {
+      await store.delete(id);
+      listItems();
+      chatsChanged.fire();
     },
     onDidChangeChats: chatsChanged.event,
     preferAgent: (agentName: string) => { preferredAgent = agentName; },

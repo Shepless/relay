@@ -526,6 +526,8 @@ export class SessionManager extends EventEmitter {
     this.historyStore?.upsertNew(agentName, cwd, sessionInfo.sessionId);
 
     tools.bind(sessionInfo.sessionId);
+    // Every session Relay creates (chats, hand-offs): never listed as an external session
+    this.emit('session-created', agentName, sessionInfo.sessionId);
     // The models and efforts this agent offers (read by the model directory)
     this.emit('session-options', agentName, sessionInfo.configOptions ?? []);
     await this.applyDefinition(sessionInfo);
