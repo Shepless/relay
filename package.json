@@ -77,6 +77,7 @@
         "inputPlaceholder": "Ask your agent or team, type `#` for adding context",
         "order": 3,
         "canDelegate": true,
+        "supportsAutoModel": true,
         "description": "Run an agent or agent team (choose agent, model, effort and permissions below the input)",
         "capabilities": {
           "supportsFileAttachments": true,
@@ -194,8 +195,7 @@
             "description": "Check the agent installation",
             "when": "relay.agentCommands =~ /,doctor,/"
           }
-        ],
-        "requiresCustomModels": true
+        ]
       }
     ],
     "chatParticipants": [
