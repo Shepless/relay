@@ -1,0 +1,166 @@
+/* Relay team panel. Colours come from the VS Code theme (light, dark, high contrast). */
+:root {
+  --gap: 8px;
+  --radius: 6px;
+  --muted: var(--vscode-descriptionForeground);
+  --line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
+  --card: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --card-hover: var(--vscode-list-hoverBackground);
+  --working: var(--vscode-charts-blue, #3794ff);
+  --waiting: var(--vscode-charts-yellow, #cca700);
+  --handing: var(--vscode-charts-purple, #b180d7);
+  --idle: var(--vscode-descriptionForeground);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 10px 12px 16px;
+  color: var(--vscode-foreground);
+  background: transparent;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  line-height: 1.4;
+}
+
+h2 {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+h2:first-child { margin-top: 2px; }
+
+/* ── Flow ─────────────────────────────────────────────── */
+.flow { display: flex; flex-direction: column; gap: 6px; }
+.flow-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flow-targets { display: flex; flex-direction: column; gap: 4px; }
+.arrow { color: var(--muted); font-size: 14px; }
+.arrow.active { color: var(--handing); }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chip .codicon { font-size: 13px; }
+.chip.working { border-color: var(--working); }
+.chip.waiting { border-color: var(--waiting); }
+.chip.handing-off { border-color: var(--handing); }
+
+/* ── Lanes ────────────────────────────────────────────── */
+.lanes { display: flex; flex-direction: column; gap: var(--gap); }
+
+.lane {
+  position: relative;
+  padding: 8px 10px 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  cursor: pointer;
+  overflow: hidden;
+}
+.lane:hover { background: var(--card-hover); }
+.lane:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+/* Status stripe on the left edge */
+.lane::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--status, transparent);
+}
+.lane.working { --status: var(--working); }
+.lane.waiting { --status: var(--waiting); }
+.lane.handing-off { --status: var(--handing); }
+
+.lane-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.lane-head .codicon { font-size: 15px; flex: none; }
+.lane-name { font-weight: 600; flex: none; }
+.lane-spacer { flex: 1; }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--status-text, var(--muted));
+  background: color-mix(in srgb, var(--status-text, var(--muted)) 14%, transparent);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pill.working { --status-text: var(--working); }
+.pill.waiting { --status-text: var(--waiting); }
+.pill.handing-off { --status-text: var(--handing); }
+.pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill.working .dot, .pill.handing-off .dot { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .pill .dot { animation: none !important; } }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--vscode-toolbar-hoverBackground); }
+.icon-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.icon-btn.stop { color: var(--vscode-errorForeground); }
+
+.lane-meta { margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-activity { margin-top: 5px; font-size: 12px; display: flex; gap: 5px; align-items: baseline; min-width: 0; }
+.lane-activity .codicon { font-size: 12px; color: var(--muted); flex: none; position: relative; top: 2px; }
+.lane-activity span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-message {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.handed { font-size: 11px; color: var(--handing); }
+
+/* ── Subscriptions ────────────────────────────────────── */
+.quota { margin-bottom: 10px; }
+.quota-name { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.quota-none { font-size: 12px; color: var(--muted); }
+.limit { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: 11px; margin-bottom: 5px; }
+.limit-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.limit-value { font-variant-numeric: tabular-nums; }
+.bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--muted) 22%, transparent); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--vscode-charts-green, #89d185); }
+.bar.high > i { background: var(--waiting); }
+.bar.full > i { background: var(--vscode-errorForeground); }
+
+.empty { color: var(--muted); font-size: 12px; }
+.link {
+  margin-top: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.link:hover { text-decoration: underline; }

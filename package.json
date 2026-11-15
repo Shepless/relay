@@ -221,6 +221,12 @@
     "views": {
       "relay-client": [
         {
+          "id": "relay-team",
+          "name": "Team",
+          "type": "webview",
+          "icon": "resources/icon.svg"
+        },
+        {
           "id": "relay-sessions",
           "name": "Agents",
           "type": "tree"
@@ -561,6 +567,7 @@
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
+    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-cli": "^0.0.10",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.7.1",

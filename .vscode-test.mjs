@@ -40,6 +40,17 @@ export default defineConfig([
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
+		// The team panel through a fake agent's turn (no provider)
+		label: 'ui-team',
+		extensionDevelopmentPath: ['.'],
+		files: ['out/test/team.ui.test.js'],
+		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
+		workspaceFolder: './test-fixtures/ws',
+		launchArgs: ['--enable-proposed-api=shepless.relay'],
+		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		mocha: { ui: 'tdd', timeout: 240000 },
+	},
+	{
 		// Relay's models in VS Code's own model picker, real runners (model lists only, no prompts)
 		label: 'ui-models',
 		extensionDevelopmentPath: ['.'],

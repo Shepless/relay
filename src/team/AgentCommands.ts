@@ -63,8 +63,10 @@ async function newAgent(): Promise<void> {
   await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
-async function editAgent(): Promise<void> {
+async function editAgent(name?: unknown): Promise<void> {
   const defs = [...getAgentDefinitions().values()];
+  const named = typeof name === 'string' ? defs.find(d => d.name === name) : undefined;
+  if (named) { await vscode.window.showTextDocument(vscode.Uri.file(named.file)); return; }
   if (!defs.length) {
     void vscode.window.showInformationMessage('Relay: no agents yet. Create one with New Agent….');
     return;

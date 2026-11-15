@@ -1,0 +1,63 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+
+import * as assert from 'node:assert';
+import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sleep, waitFor } from './helpers';
+import { getAgentConfigs } from '../config/AgentConfig';
+
+// The team panel through a real turn of the fake agent (no provider is used):
+// idle, waiting for a permission, done. Run with UI_LABEL=ui-team
+// scripts/ui-screenshots.sh.
+
+async function shot(name: string): Promise<void> {
+  const dir = process.env.RELAY_UI_SIGNAL_DIR;
+  if (!dir) { return; }
+  fs.writeFileSync(path.join(dir, `${name}.req`), '');
+  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)), 15_000, `screenshot ${name}`).catch(() => undefined);
+}
+
+suite('Team panel', function () {
+  this.timeout(240_000);
+
+  const agentFile = path.join(path.dirname(fixtureTarget()), '.relay', 'agents', 'Tester.agent.md');
+  suiteTeardown(() => { resetFixture(); fs.rmSync(agentFile, { force: true }); });
+
+  test('lanes follow a turn: idle, needs you, done', async () => {
+    resetFixture();
+    // A fixed title, so the screenshot script finds this window whatever file is open
+    await vscode.workspace.getConfiguration('window').update('title', 'RELAY-UI-TEST', vscode.ConfigurationTarget.Global);
+    await addFakeAgent('Fake Agent');
+    fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+    fs.writeFileSync(agentFile, [
+      '---', 'name: Tester', 'description: Changes hello.py (the fake agent)', 'icon: beaker', 'agent: Fake Agent', '---',
+      'You are a test agent.', '',
+    ].join('\n'));
+    await vscode.extensions.getExtension(EXT_ID)!.activate();
+    // Each agent has a hidden copy on the other runners (used when a chat picks their model)
+    assert.ok(getAgentConfigs()['Tester@Claude Code']?.definition?.variantOf === 'Tester', 'Tester@Claude Code exists');
+
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(3000);
+    await shot('t01-idle');
+
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(fixtureTarget()));
+    await vscode.commands.executeCommand('relay.openChat', 'Tester');
+    await sleep(3000);
+    await vscode.commands.executeCommand('workbench.action.chat.open', { query: 'change the delay in hello.py to 10 seconds' });
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(4000);
+    await shot('t02-needs-you');
+
+    const edited = () => fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)');
+    for (let i = 0; i < 30 && !edited(); i++) {
+      await vscode.commands.executeCommand('workbench.action.chat.acceptTool');
+      await sleep(500);
+    }
+    await waitFor(edited, 20_000, 'the fake agent to write the file');
+    await sleep(3000);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(1000);
+    await shot('t03-done');
+  });
+});

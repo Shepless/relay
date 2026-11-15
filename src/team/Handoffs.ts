@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as crypto from 'node:crypto';
 import * as http from 'node:http';
+import { EventEmitter } from 'node:events';
 import * as nodePath from 'node:path';
 import type { McpServer } from '@agentclientprotocol/sdk';
 
@@ -28,6 +29,8 @@ const RATE_LIMIT = /rate.?limit|usage limit|quota|429|too many requests|overload
  * so later hand-offs continue the same conversation.
  */
 export class TeamHub implements vscode.Disposable {
+  /** `handoff-start` ({ id, from, to, task }) and `handoff-end` ({ id, from, to, status }). */
+  readonly events = new EventEmitter();
   private server: http.Server | undefined;
   private port = 0;
   private readonly token = crypto.randomBytes(24).toString('hex');
@@ -114,6 +117,19 @@ export class TeamHub implements vscode.Disposable {
     if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
 
     const def = configs[agent].definition;
+    const handoffId = crypto.randomUUID();
+    this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: agent, task });
+    try {
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn);
+    } finally {
+      this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: agent });
+    }
+  }
+
+  private async runHandoff(
+    from: { agentName: string; sessionId: string }, agent: string, task: string,
+    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>,
+  ): Promise<HandoffAnswer> {
     const sessionId = await this.subSession(from.sessionId, agent);
     log(`team: ${from.agentName} → ${agent} (session ${sessionId})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }

@@ -52,7 +52,9 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
   // Hidden copies of each agent on the other runners (`Reviewer@Claude Code`): a chat
   // that picks a model only another runner offers runs the agent through that runner
   const runners = Object.entries(agents).filter(([, c]) => !c.definition);
-  for (const def of [...getAgentDefinitions().values()].filter(d => agents[d.name]?.definition === d)) {
+  // (the agents just added: re-reading the files would give new objects)
+  const added = Object.values(agents).flatMap(c => (c.definition && !c.definition.variantOf ? [c.definition] : []));
+  for (const def of added) {
     for (const [runner, base] of runners) {
       if (runner === def.agent) { continue; }
       agents[variantName(def.name, runner)] = {

@@ -17,6 +17,8 @@ import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
+import { TeamTracker } from './team/TeamTracker';
+import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
 import { getAgentConfigs } from './config/AgentConfig';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
@@ -161,6 +163,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const runnerOf = (agentName: string) => getAgentConfigs()[agentName]?.definition?.agent ?? agentName;
   sessionManager.on('session-options', (agentName: string, options) => modelDirectory.record(runnerOf(agentName), options));
   try { registerRelayModels(context, modelDirectory); } catch (e) { logError('Relay model provider unavailable', e); }
+  // Team panel: a lane per agent, the hand-off flow and subscription quotas
+  const teamTracker = new TeamTracker(sessionManager, sessionUpdateHandler, turnRouter, team, agentStatus, modelDirectory);
+  const teamPanel = new TeamPanel(context.extensionUri, teamTracker);
+  context.subscriptions.push(teamTracker, teamPanel,
+    vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
   // Runners never seen before are asked once for their models (a throwaway session, no prompt)
   const runners = Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([n]) => n);
   modelDirectory.retain(runners);

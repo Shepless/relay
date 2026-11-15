@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { EventEmitter } from 'node:events';
 import { diffLines } from 'diff';
 import type { RequestPermissionRequest, WriteTextFileRequest } from '@agentclientprotocol/sdk';
 
@@ -38,6 +39,11 @@ export interface ActiveTurn {
  * handlers (fs, permission) can reach the response stream of the active turn.
  */
 export class TurnRouter {
+  /**
+   * `begin` / `end` (sessionId) for each turn, `permission` (sessionId, title) while
+   * a permission prompt waits and `permission-done` (sessionId) once answered.
+   */
+  readonly events = new EventEmitter();
   private turns = new Map<string, ActiveTurn>();
   private permCounter = 0;
   /** Sessions whose agent writes files through the client (fs/write_text_file). */
@@ -76,12 +82,14 @@ export class TurnRouter {
       delegatedPaths: new Set(),
     };
     this.turns.set(sessionId, turn);
+    this.events.emit('begin', sessionId);
     return turn;
   }
 
   end(sessionId: string): void {
     this.cancelPermissions(sessionId);
     this.turns.delete(sessionId);
+    this.events.emit('end', sessionId);
   }
 
   get(sessionId: string): ActiveTurn | undefined {
@@ -166,6 +174,18 @@ export class TurnRouter {
   async requestPermission(params: RequestPermissionRequest): Promise<string | undefined> {
     const turn = this.turns.get(params.sessionId);
     if (!turn) { return undefined; }
+    if (turn.autoApprove) {
+      return this.askPermission(turn, params);
+    }
+    this.events.emit('permission', params.sessionId, params.toolCall?.title ?? 'Permission request');
+    try {
+      return await this.askPermission(turn, params);
+    } finally {
+      this.events.emit('permission-done', params.sessionId);
+    }
+  }
+
+  private async askPermission(turn: ActiveTurn, params: RequestPermissionRequest): Promise<string> {
     if (turn.autoApprove) {
       log(`permission: auto-approved (${params.toolCall?.title ?? ''})`);
       return pickOption(params.options, 'allow')?.optionId ?? 'cancelled';

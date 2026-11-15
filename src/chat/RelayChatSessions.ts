@@ -448,7 +448,8 @@ export function registerRelayChatSessions(
   /** Point VS Code's model picker at an agent file's model. */
   const showAgentModel = async (agentName: string | undefined) => {
     const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
-    const entry = def ? directory.entryFor(def.agent, def.model) : undefined;
+    // Its own model, else its runner's newest listed one (never another runner's)
+    const entry = def ? directory.entryFor(def.agent, def.model) ?? directory.entries().find(e => e.runner === def.agent && e.latest) : undefined;
     if (!entry) { log(`model picker: no listed model for ${agentName} (${def?.agent} ${def?.model ?? '-'})`); return; }
     await selectModel(entry).then(
       () => log(`model picker: ${agentName} → ${entry.lmId}`),
@@ -635,7 +636,8 @@ export function registerRelayChatSessions(
     // The model picked in VS Code's model picker, and the runner that serves it: a model
     // the agent's own runner lacks runs the agent's hidden copy on the runner that has it
     const def = getAgentConfig(agentName)?.definition;
-    const picked = def && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
+    // (an agent whose runner lists no models keeps its runner and own model)
+    const picked = def && directory.has(def.agent) && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
     const runAs = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
     const ranAs = chat.agentName;
     if (chat.turns.length && ranAs && ranAs !== runAs && (ranAs === agentName || ranAs.startsWith(`${agentName}@`))) {
