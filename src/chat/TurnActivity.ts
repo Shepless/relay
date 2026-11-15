@@ -24,7 +24,7 @@ export type RenderTool = (tool: ToolState, isUpdate: boolean) => void;
  */
 export class TurnActivity {
   /** Every tool call of the turn; `start` is set while it runs. */
-  private readonly tools = new Map<string, { title: string; status: string; start?: number }>();
+  private readonly tools = new Map<string, { title: string; status: string; start?: number; presentation?: 'hidden' }>();
   private lastUpdate: number;
   private waiting: { id: string; since: number } | undefined;
   private waitN = 0;
@@ -46,16 +46,22 @@ export class TurnActivity {
     this.endWaiting();
   }
 
-  /** Render a tool call or its update. Updates that omit the title keep the earlier one. */
-  tool(toolCallId: string, title: string | null | undefined, status: string, isUpdate: boolean): void {
+  /**
+   * Render a tool call or its update. Updates that omit the title keep the
+   * earlier one. Agents may announce the same call twice (`tool_call` while the
+   * input streams, again with the full input): a known id is always an update.
+   * `hidden` keeps the call (it still counts as running) without showing it.
+   */
+  tool(toolCallId: string, title: string | null | undefined, status: string, isUpdate: boolean, hidden = false): void {
     const prev = this.tools.get(toolCallId);
     const done = status === 'completed' || status === 'failed';
     this.tools.set(toolCallId, {
       title: title ?? prev?.title ?? 'Tool call',
       status,
       start: done ? undefined : prev?.start ?? this.now(),
+      presentation: hidden || prev?.presentation ? 'hidden' : undefined,
     });
-    this.renderTool(toolCallId, isUpdate);
+    this.renderTool(toolCallId, isUpdate || prev !== undefined);
   }
 
   tick(): void {
@@ -76,9 +82,9 @@ export class TurnActivity {
   }
 
   private renderTool(id: string, isUpdate: boolean): void {
-    const { title, status, start } = this.tools.get(id)!;
+    const { title, status, start, presentation } = this.tools.get(id)!;
     const elapsed = start === undefined ? 0 : this.now() - start;
-    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${title} · ${formatElapsed(elapsed)}` : title, status }, isUpdate);
+    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${title} · ${formatElapsed(elapsed)}` : title, status, ...(presentation ? { presentation } : {}) }, isUpdate);
   }
 
   private renderWaiting(status: string, isUpdate: boolean): void {

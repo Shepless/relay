@@ -27,6 +27,20 @@ suite('Turn activity', () => {
 		assert.deepStrictEqual([last().title, last().status], ['`npm test`', 'completed']);
 	});
 
+	test('a tool call announced twice is drawn once', () => {
+		const { activity, rendered } = setup();
+		activity.tool('r1', 'Read file', 'pending', false);
+		activity.tool('r1', 'Read math.ts', 'pending', false);
+		assert.deepStrictEqual(rendered.map(r => r.isUpdate), [false, true]);
+	});
+
+	test('a hidden tool call stays hidden in later updates', () => {
+		const { activity, last } = setup();
+		activity.tool('h1', 'mcp__team__handoff', 'pending', false, true);
+		activity.tool('h1', undefined, 'completed', true);
+		assert.strictEqual(last().presentation, 'hidden');
+	});
+
 	test('updates without a title keep the earlier title', () => {
 		const { activity, last } = setup();
 		activity.tool('g1', 'Grep sleep', 'pending', false);

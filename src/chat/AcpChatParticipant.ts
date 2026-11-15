@@ -264,7 +264,8 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       const isUpdate = u.sessionUpdate === 'tool_call_update';
       const status = u.status ?? (isUpdate ? 'in_progress' : 'pending');
       if (!isUpdate) { st.lastText = ''; }
-      st.activity.tool(u.toolCallId, u.title, status, isUpdate);
+      // The hand-off's subagent block stands for the caller's `handoff` call
+      st.activity.tool(u.toolCallId, u.title, status, isUpdate, /(^|_)handoff$/.test(u.title ?? ''));
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
       if (u.content?.some(c => c.type === 'diff')) { st.diffs.set(u.toolCallId, u.content); }
