@@ -558,6 +558,20 @@
         "command": "relay.newChat",
         "key": "ctrl+shift+;",
         "mac": "cmd+shift+;"
+      },
+      {
+        "command": "workbench.action.chat.submit",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "inChatInput && chatSessionType == relay"
+      },
+      {
+        "command": "default:type",
+        "args": {
+          "text": "\n"
+        },
+        "key": "enter",
+        "when": "inChatInput && chatSessionType == relay && !suggestWidgetVisible"
       }
     ],
     "configuration": {
