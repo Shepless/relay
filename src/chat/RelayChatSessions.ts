@@ -445,6 +445,9 @@ export function registerRelayChatSessions(
     state.onDidChange(() => onUserChange(state, selectionsOf(state.groups)));
   };
 
+  /** Per chat: the picker's effort at its previous request (to tell a change in this chat from a leftover). */
+  const pickerEffortSeen = new Map<string, string>();
+
   /** Point VS Code's model picker at an agent file's model. */
   const showAgentModel = async (agentName: string | undefined) => {
     const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
@@ -650,8 +653,15 @@ export function registerRelayChatSessions(
       await applySelections(session, selected);
       if (picked) {
         await setOption(session, 'model', picked.value);
-        const effort = (request as { modelConfiguration?: Record<string, unknown> }).modelConfiguration?.[EFFORT_KEY];
-        await setOption(session, 'thought_level', typeof effort === 'string' ? effort : undefined);
+        // Effort: the agent file's, unless the picker's was changed during this chat (VS Code
+        // keeps the picker's effort per model across chats, so a value left from earlier
+        // would otherwise override the file)
+        const raw = (request as { modelConfiguration?: Record<string, unknown> }).modelConfiguration?.[EFFORT_KEY];
+        const effort = typeof raw === 'string' ? raw : undefined;
+        const seen = pickerEffortSeen.get(chat.id);
+        pickerEffortSeen.set(chat.id, effort ?? '');
+        const changedHere = seen !== undefined && (effort ?? '') !== seen;
+        await setOption(session, 'thought_level', changedHere ? effort : def?.effort);
       }
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
       showCommandsOf(agentName);

@@ -65,6 +65,12 @@ suite('Team panel', function () {
     await sleep(3000);
     await shot('t04-done');
 
+    // Editing the agent file applies at once: the session's effort and the panel follow the file
+    await vscode.commands.executeCommand('relay-team.focus');
+    fs.writeFileSync(agentFile, fs.readFileSync(agentFile, 'utf8').replace('agent: Fake Agent', 'agent: Fake Agent\neffort: high'));
+    await sleep(2500);
+    await shot('t06-effort-edited');
+
     // Subscriptions tab: Claude Code's usage is read with /usage (answered locally, no model call)
     await vscode.commands.executeCommand('relay-subscriptions.focus');
     await sleep(12000);

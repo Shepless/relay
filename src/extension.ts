@@ -21,7 +21,8 @@ import { TeamTracker } from './team/TeamTracker';
 import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
 import { SubscriptionsTracker } from './team/SubscriptionsTracker';
 import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
-import { getAgentConfigs } from './config/AgentConfig';
+import { getAgentConfigs, getAgentDefinitions } from './config/AgentConfig';
+import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
 import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
@@ -213,6 +214,32 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
   context.subscriptions.push(subsTracker, subsPanel,
     vscode.window.registerWebviewViewProvider(SUBSCRIPTIONS_VIEW_ID, subsPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+
+  // Saving an agent file applies what changed (model, effort) to that agent's live
+  // sessions at once, and redraws the panels: the file is the agent's source of truth
+  const agentSettings = () => new Map([...getAgentDefinitions().values()].map(d => [d.name, { model: d.model, effort: d.effort }]));
+  let knownSettings = agentSettings();
+  let agentFileTimer: ReturnType<typeof setTimeout> | undefined;
+  const onAgentFiles = () => {
+    clearTimeout(agentFileTimer);
+    agentFileTimer = setTimeout(() => {
+      const next = agentSettings();
+      for (const [name, s] of next) {
+        const before = knownSettings.get(name);
+        for (const sessionId of sessionManager.sessionIdsOf(name)) {
+          if (s.model && s.model !== before?.model) { void sessionManager.setOptionByCategory(sessionId, 'model', s.model).catch(e => logError(`${name}: model not applied`, e)); }
+          if (s.effort && s.effort !== before?.effort) { void sessionManager.setOptionByCategory(sessionId, 'thought_level', s.effort).catch(e => logError(`${name}: effort not applied`, e)); }
+        }
+      }
+      knownSettings = next;
+      teamTracker.refresh();
+      subsTracker.refresh();
+    }, 200);
+  };
+  for (const dir of agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath))) {
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
+    context.subscriptions.push(watcher, watcher.onDidCreate(onAgentFiles), watcher.onDidChange(onAgentFiles), watcher.onDidDelete(onAgentFiles));
+  }
 
   // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
   const toggleTeam = async () => {

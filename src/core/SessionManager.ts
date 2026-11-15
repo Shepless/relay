@@ -192,6 +192,22 @@ export class SessionManager extends EventEmitter {
     return options;
   }
 
+  /** Every live session of an agent (its chats' and hand-offs'), by agent name. */
+  sessionIdsOf(agentName: string): string[] {
+    return [...this.sessions.values()].filter(s => s.agentName === agentName).map(s => s.sessionId);
+  }
+
+  /** Set one session option (by category) to a value the agent offers; false when it offers none. */
+  async setOptionByCategory(sessionId: string, category: string, wanted: string): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    const opt = session?.configOptions?.find(o => o.category === category);
+    const value = opt ? optionValues(opt).find(v => v.toLowerCase() === wanted.toLowerCase()) : undefined;
+    if (!opt || !value) { return false; }
+    if ('currentValue' in opt && String(opt.currentValue) === value) { return true; }
+    await this.setConfigOption(sessionId, opt.id, value);
+    return true;
+  }
+
   /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
   async applyAgentDefaults(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);

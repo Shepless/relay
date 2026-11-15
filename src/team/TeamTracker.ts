@@ -154,6 +154,11 @@ export class TeamTracker implements vscode.Disposable {
     return { lanes, quotas, active: [...this.handoffs.values()] };
   }
 
+  /** Redraw after a change this tracker cannot observe (an agent file was edited). */
+  refresh(): void {
+    this.fire();
+  }
+
   /** Stop what an agent is doing: cancel its running turns (a hand-off's caller then hears it was stopped). */
   async stop(agent: string): Promise<void> {
     for (const sessionId of this.turns.get(agent) ?? []) {
