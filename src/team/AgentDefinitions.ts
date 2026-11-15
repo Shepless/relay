@@ -15,7 +15,8 @@ import * as nodePath from 'node:path';
  *   native-subagents: false       # optional: no subagents of its own (Claude's Agent tool)
  *   agent: Antigravity            # an `relay.agents` entry
  *   model: gemini-4-carbon        # optional, a model the agent offers
- *   effort: high                  # optional
+ *   effort: high
+ *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)                  # optional
  *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
  *   handoffs: [Coder]             # optional, agents this one may hand off to
  *   ---
@@ -42,6 +43,8 @@ export interface AgentDefinition {
   agent: string;
   model?: string;
   effort?: string;
+  /** The agent's mode (its own: Claude Code's auto / plan / ..., Antigravity's ...); default `auto` when offered. */
+  mode?: string;
   fallbacks: string[];
   handoffs: string[];
   instructions: string;
@@ -86,6 +89,7 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
     agent,
     model: meta.model ? unquote(meta.model) : undefined,
     effort: meta.effort ? unquote(meta.effort) : undefined,
+    mode: meta.mode ? unquote(meta.mode) : undefined,
     fallbacks: parseList(meta.fallbacks),
     handoffs: parseList(meta.handoffs),
     instructions: text.slice(match[0].length).trim(),

@@ -36,8 +36,8 @@ const GROUP = {
 
 // The picker shows an item's icon instead of its name, so only agents with a logo get one
 const PERMISSION_ITEMS: Item[] = [
-  { id: 'ask', name: 'Ask', description: 'Confirm each file edit or command', default: true },
-  { id: 'auto', name: 'Auto-approve', description: 'Approve every agent request without asking' },
+  { id: 'auto', name: 'Auto-approve', description: 'Approve every agent request without asking', default: true },
+  { id: 'ask', name: 'Ask', description: 'Confirm each file edit or command' },
 ];
 
 function chatResource(id: string): vscode.Uri {

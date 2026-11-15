@@ -64,7 +64,10 @@ suite('Team panel', function () {
     await shot('t02-team-open');
 
     // Type into the chat tab's input and send: the fake agent asks before editing
+    // The chat tab is in the second editor group: focus it, then its input
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
     await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+    await sleep(500);
     await vscode.commands.executeCommand('type', { text: 'change the delay in hello.py to 10 seconds' });
     await vscode.commands.executeCommand('workbench.action.chat.submit');
     await sleep(5000);

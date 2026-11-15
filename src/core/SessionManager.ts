@@ -219,14 +219,17 @@ export class SessionManager extends EventEmitter {
   private async applyDefinition(session: SessionInfo): Promise<void> {
     const def = getAgentConfigs()[session.agentName]?.definition;
     if (!def) { return; }
-    for (const [category, wanted] of [['model', def.model], ['thought_level', def.effort]] as const) {
+    // Mode: the file's, else the agent's auto mode when it has one (agents just get on with it)
+    const modes = optionValues(session.configOptions?.find(o => o.category === 'mode') ?? ({} as SessionConfigOption));
+    const mode = def.mode ?? modes.find(v => v.toLowerCase() === 'auto');
+    for (const [category, wanted] of [['model', def.model], ['thought_level', def.effort], ['mode', mode]] as const) {
       if (!wanted) { continue; }
       const opt = session.configOptions?.find(o => o.category === category);
       const values = opt ? optionValues(opt) : [];
       const value = values.find(v => v.toLowerCase() === wanted.toLowerCase());
       if (!opt || !value) {
         logError(`${def.file}: ${category} "${wanted}" is not offered by ${def.agent} (${values.join(', ') || 'no options'})`, new Error(wanted));
-        void vscode.window.showWarningMessage(`${def.name}: ${category === 'model' ? 'model' : 'effort'} "${wanted}" is not offered by ${def.agent}. Offered: ${values.join(', ') || 'none'}.`);
+        void vscode.window.showWarningMessage(`${def.name}: ${category === 'thought_level' ? 'effort' : category} "${wanted}" is not offered by ${def.agent}. Offered: ${values.join(', ') || 'none'}.`);
         continue;
       }
       try {
