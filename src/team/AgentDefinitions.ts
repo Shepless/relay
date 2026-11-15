@@ -10,6 +10,7 @@ import * as nodePath from 'node:path';
  *   ---
  *   name: Reviewer
  *   description: Reviews the coder's diff
+ *   icon: eye                     # optional codicon for the picker
  *   agent: Antigravity            # an `acp.agents` entry
  *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high                  # optional
@@ -21,6 +22,8 @@ import * as nodePath from 'node:path';
 export interface AgentDefinition {
   name: string;
   description?: string;
+  /** Codicon shown in the agent picker (e.g. `code`, `eye`, `compass`). */
+  icon?: string;
   /** The `acp.agents` entry that runs this agent. */
   agent: string;
   model?: string;
@@ -63,6 +66,7 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
   return {
     name,
     description: meta.description ? unquote(meta.description) : undefined,
+    icon: meta.icon ? unquote(meta.icon).replace(/^\$\((.*)\)$/, '$1') : undefined,
     agent,
     model: meta.model ? unquote(meta.model) : undefined,
     effort: meta.effort ? unquote(meta.effort) : undefined,

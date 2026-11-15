@@ -12,6 +12,7 @@ import { configuredSkillPaths } from './SkillCommands';
 import { AcpChatStore, StoredChat, StoredTurn } from './AcpChatStore';
 import { requestTurn, responseTurn } from './proposed';
 import { getAgentConfig, getAgentNames } from '../config/AgentConfig';
+import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { log, logError } from '../utils/Logger';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
@@ -289,20 +290,25 @@ export function registerAcpChatSessions(
   const shown = new WeakMap<vscode.ChatSessionInputState, Selections>();
 
   const buildGroups = (previous: Selections): Group[] => {
-    const agentItems: Item[] = getAgentNames().map(name => {
+    // Your agents (agent files) only; the providers they run on are listed when there are none yet
+    const names = getAgentNames();
+    const defined = names.filter(n => getAgentConfig(n)?.definition);
+    const agentItems: Item[] = (defined.length ? defined : names).map(name => {
       const def = getAgentConfig(name)?.definition;
-      const description = def ? [def.agent, def.model, def.description].filter(Boolean).join(' · ') : undefined;
-      return { id: name, name, icon: agentLogo(name), ...(description ? { description } : {}) };
+      const icon = def ? new vscode.ThemeIcon(def.icon ?? 'hubot') : agentLogo(name);
+      return { id: name, name, icon, ...(def?.description ? { description: def.description } : {}) };
     });
     const agent = pick(agentItems, previous[GROUP.agent], sessionManager.getActiveAgentName() ?? undefined);
     const groups: Group[] = [{
       id: GROUP.agent, name: 'Agent', icon: new vscode.ThemeIcon('hubot'), items: agentItems, selected: agent,
-      commands: [{ title: 'Add Agent…', command: 'acp.addAgent' }],
+      commands: [{ title: 'New Agent…', command: 'relay.newAgent' }, { title: 'Edit Agent…', command: 'relay.editAgent' }],
     }];
 
-    // Model / effort / mode are only known once the selected agent is connected
+    // Model / effort / mode are only known once the selected agent is connected.
+    // An agent file sets its own model and effort, so those pickers are left out for it.
     const session = agent ? sessionManager.getAgentSession(agent.id) : undefined;
-    const choices = agentChoices(session);
+    const fromFile = !!(agent && getAgentConfig(agent.id)?.definition);
+    const choices = agentChoices(session).filter(c => !fromFile || (c.id !== GROUP.model && c.id !== GROUP.effort));
     for (const choice of choices) {
       if (!choice.items.length) { continue; }
       groups.push({
@@ -434,6 +440,16 @@ export function registerAcpChatSessions(
 
   /** Input state shown for each open chat; its picks are what the toolbar displays. */
   const liveByChat = new Map<string, vscode.ChatSessionInputState>();
+
+  // New, edited or removed agent files (and provider settings) show in open pickers at once
+  const refreshAll = () => { for (const state of liveStates) { refresh(state); } };
+  const agentDirs = agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath));
+  for (const dir of agentDirs) {
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
+    watcher.onDidCreate(refreshAll); watcher.onDidChange(refreshAll); watcher.onDidDelete(refreshAll);
+    context.subscriptions.push(watcher);
+  }
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('acp.agents')) { refreshAll(); } }));
 
   // VS Code asks again when a request is sent (and VS Code then replaces the
   // chat's earlier state), so an open chat keeps what its toolbar shows; the

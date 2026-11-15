@@ -16,7 +16,7 @@
     "url": "https://github.com/Shepless/relay.git"
   },
   "engines": {
-    "vscode": "^1.144.0"
+    "vscode": "^1.146.0"
   },
   "categories": [
     "AI",
@@ -337,6 +337,18 @@
         "title": "Refresh Usage",
         "category": "Relay",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "relay.newAgent",
+        "title": "New Agent",
+        "category": "Relay",
+        "icon": "$(add)"
+      },
+      {
+        "command": "relay.editAgent",
+        "title": "Edit Agent",
+        "category": "Relay",
+        "icon": "$(edit)"
       }
     ],
     "menus": {
@@ -449,18 +461,10 @@
               ],
               "env": {}
             },
-            "Codex CLI": {
-              "command": "npx",
-              "args": [
-                "@agentclientprotocol/codex-acp@latest"
-              ],
-              "env": {}
-            },
             "Antigravity": {
-              "command": "npx",
+              "command": "agy",
               "args": [
-                "-y",
-                "google-antigravity-acp"
+                "acp"
               ],
               "env": {}
             }
