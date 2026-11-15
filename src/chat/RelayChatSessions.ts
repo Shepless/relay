@@ -13,6 +13,7 @@ import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
 import { getAgentConfig, getAgentConfigs, getAgentNames, variantName } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
+import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
@@ -267,10 +268,9 @@ export function registerRelayChatSessions(
     // Imports never used in Relay that their runner no longer lists (deleted in its CLI) go,
     // and so do chats from the earlier import, which filed a runner's sessions under an agent
     const listed = new Set(found.map(f => f.sessionId));
+    // (never a chat the user renamed or archived, nor one of Relay's own sessions)
     for (const c of store.list()) {
-      const unused = c.turns.length <= (c.replayedTurns ?? 0);
-      const stale = c.external && c.agentName && listedRunners.has(c.agentName) && c.agentSessionId && !listed.has(c.agentSessionId);
-      if (unused && (stale || c.id.startsWith('agent-'))) { await store.delete(c.id); }
+      if (shouldPrune(c, listed, listedRunners, relayIds)) { await store.delete(c.id); }
     }
     const owned = new Set(store.list().map(c => c.agentSessionId));
     for (const f of found) {
