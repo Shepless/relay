@@ -72,6 +72,20 @@ export interface AgentCapabilitySummary {
  */
 const SESSION_META = { claudeCode: { emitRawSDKMessages: [{ type: 'rate_limit_event' }] } };
 
+/** Claude Code's tools that start its own subagents. */
+const NATIVE_SUBAGENT_TOOLS = ['Agent', 'Task'];
+
+/**
+ * Session `_meta` for an agent: an agent file with `native-subagents: false` gets
+ * Claude Code's subagent tools disallowed (claude-agent-acp merges
+ * `_meta.claudeCode.options.disallowedTools` into its own list; other agents ignore it).
+ */
+function sessionMeta(agentName: string) {
+  const def = getAgentConfigs()[agentName]?.definition;
+  if (!def || def.nativeSubagents) { return SESSION_META; }
+  return { claudeCode: { ...SESSION_META.claudeCode, options: { disallowedTools: NATIVE_SUBAGENT_TOOLS } } };
+}
+
 export interface ConnectOptions {
   /** Disconnect other agents first (single-agent sidebar model). Defaults to true. */
   exclusive?: boolean;
@@ -172,7 +186,7 @@ export class SessionManager extends EventEmitter {
    */
   async probeSessionOptions(agentName: string): Promise<SessionConfigOption[]> {
     const conn = await this.ensureConnected(agentName);
-    const response = await conn.connection.newSession({ _meta: SESSION_META, cwd: this.getWorkspaceCwd(), mcpServers: [] });
+    const response = await conn.connection.newSession({ _meta: sessionMeta(agentName), cwd: this.getWorkspaceCwd(), mcpServers: [] });
     const options = ((response as any).configOptions ?? []) as SessionConfigOption[];
     this.emit('session-options', agentName, options);
     return options;
@@ -441,7 +455,7 @@ export class SessionManager extends EventEmitter {
     const tools = this.mcpServersFor(agentName);
     try {
       sessionResponse = await connInfo.connection.newSession({
-        _meta: SESSION_META,
+        _meta: sessionMeta(agentName),
         cwd,
         mcpServers: tools.servers,
       });
@@ -455,7 +469,7 @@ export class SessionManager extends EventEmitter {
       await this.runAuthFlow(agentName, agentId, connInfo);
       try {
         sessionResponse = await connInfo.connection.newSession({
-          _meta: SESSION_META,
+          _meta: sessionMeta(agentName),
           cwd,
           mcpServers: tools.servers,
         });
@@ -980,7 +994,7 @@ export class SessionManager extends EventEmitter {
       tools.bind(sessionId);
       this.instructed.add(sessionId);
       const response = await conn.connection.loadSession({
-        _meta: SESSION_META,
+        _meta: sessionMeta(agentName),
         sessionId,
         cwd,
         mcpServers: tools.servers,
@@ -1053,7 +1067,7 @@ export class SessionManager extends EventEmitter {
       tools.bind(sessionId);
       this.instructed.add(sessionId);
       response = await conn.connection.resumeSession({
-        _meta: SESSION_META,
+        _meta: sessionMeta(agentName),
         sessionId,
         cwd,
         mcpServers: tools.servers,

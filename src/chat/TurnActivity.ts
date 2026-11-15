@@ -24,7 +24,7 @@ export type RenderTool = (tool: ToolState, isUpdate: boolean) => void;
  */
 export class TurnActivity {
   /** Every tool call of the turn; `start` is set while it runs. */
-  private readonly tools = new Map<string, { title: string; status: string; start?: number; hidden: boolean; shown: boolean }>();
+  private readonly tools = new Map<string, { title: string; status: string; start?: number; hidden: boolean; shown: boolean; subagentId?: string }>();
   private lastUpdate: number;
   private waiting: { id: string; since: number } | undefined;
   private waitN = 0;
@@ -56,7 +56,7 @@ export class TurnActivity {
    * tick, with the title it has by then, or at once when it ends sooner.
    * `hidden` calls count as running but are never drawn.
    */
-  tool(toolCallId: string, title: string | null | undefined, status: string, _isUpdate: boolean, hidden = false): void {
+  tool(toolCallId: string, title: string | null | undefined, status: string, _isUpdate: boolean, hidden = false, subagentId?: string): void {
     const prev = this.tools.get(toolCallId);
     const done = status === 'completed' || status === 'failed';
     const entry = {
@@ -65,6 +65,7 @@ export class TurnActivity {
       start: done ? undefined : prev?.start ?? this.now(),
       hidden: hidden || !!prev?.hidden,
       shown: !!prev?.shown,
+      subagentId: subagentId ?? prev?.subagentId,
     };
     this.tools.set(toolCallId, entry);
     if (entry.hidden) { return; }
@@ -76,7 +77,8 @@ export class TurnActivity {
     const running = [...this.tools].filter(([, t]) => t.start !== undefined).map(([id]) => id);
     for (const id of running) {
       const t = this.tools.get(id)!;
-      if (!t.hidden && (!t.shown || this.liveElapsed)) { this.draw(id); }
+      // Rows inside a subagent block are drawn once: a changed title can add a row there
+      if (!t.hidden && (!t.shown || (this.liveElapsed && !t.subagentId))) { this.draw(id); }
     }
     const quiet = this.now() - this.lastUpdate;
     if (this.waiting) {
@@ -97,8 +99,9 @@ export class TurnActivity {
   /** Draw a call: its first draw adds the row, later ones update it. */
   private draw(id: string): void {
     const t = this.tools.get(id)!;
-    const elapsed = t.start === undefined || !this.liveElapsed ? 0 : this.now() - t.start;
-    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${t.title} · ${formatElapsed(elapsed)}` : t.title, status: t.status }, t.shown);
+    const elapsed = t.start === undefined || !this.liveElapsed || t.subagentId ? 0 : this.now() - t.start;
+    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${t.title} · ${formatElapsed(elapsed)}` : t.title, status: t.status,
+      ...(t.subagentId ? { subagentId: t.subagentId } : {}) }, t.shown);
     t.shown = true;
   }
 

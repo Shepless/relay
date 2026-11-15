@@ -36,6 +36,8 @@ class FakeAgent {
     this.cwds.set(sessionId, params.cwd || process.cwd());
     // Like claude-agent-acp: raw SDK messages only when the client asks for them
     if (params._meta?.claudeCode?.emitRawSDKMessages) { this.rawSdk.add(sessionId); }
+    // Like claude-agent-acp: tools the client disallows for the session (e.g. its own subagents)
+    (this.disallowed ??= new Map()).set(sessionId, params._meta?.claudeCode?.options?.disallowedTools ?? []);
     this.config = { model: 'fake-smart', effort: 'medium' };
     // Like codex-acp: account and plan as an agent extension notification
     await this.conn.extNotification('_auth/status_update', {
@@ -91,6 +93,31 @@ class FakeAgent {
       await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] });
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Command: ${text}` } });
       return { stopReason: 'end_turn', usage: { totalTokens: 1500, inputTokens: 1000, outputTokens: 500 } };
+    }
+    // Like claude-agent-acp with Claude Code's own subagent (Agent tool): its steps and
+    // messages arrive in this session, tagged with the Agent call's id (parentToolUseId)
+    if (text.includes('delegate')) {
+      if ((this.disallowed?.get(sessionId) ?? []).includes('Agent')) {
+        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'My own subagents are disallowed in this session.' } });
+        return { stopReason: 'end_turn' };
+      }
+      const n = ++this.calls, a1 = `agent-${n}`, c1 = `grep-${n}`, c2 = `read-${n}`;
+      const own = { claudeCode: { toolName: 'Agent' } };
+      const child = toolName => ({ claudeCode: { toolName, parentToolUseId: a1 } });
+      await send({ sessionUpdate: 'tool_call', toolCallId: a1, title: 'Agent', kind: 'think', status: 'pending', rawInput: {}, _meta: own });
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: a1, status: 'in_progress', _meta: own,
+        rawInput: { subagent_type: 'Explore', description: 'Find where the delay is set', prompt: 'Search the project for the sleep call and report where it is.' } });
+      await send({ sessionUpdate: 'tool_call', toolCallId: c1, title: 'Grep sleep', kind: 'search', status: 'pending', _meta: child('Grep') });
+      await delay(300);
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: c1, status: 'completed', _meta: child('Grep') });
+      await send({ sessionUpdate: 'tool_call', toolCallId: c2, title: 'Read hello.py', kind: 'read', status: 'in_progress', _meta: child('Read') });
+      await delay(6000);
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: c2, status: 'completed', _meta: child('Read') });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The delay is time.sleep(2) in hello.py, line 5.' }, _meta: child('Agent') });
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: a1, status: 'completed', _meta: own,
+        content: [{ type: 'content', content: { type: 'text', text: 'The delay is time.sleep(2) in hello.py, line 5.' } }] });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Explore found the delay in hello.py.' } });
+      return { stopReason: 'end_turn' };
     }
     if (!path || !fs.existsSync(path)) {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'No path given.' } });

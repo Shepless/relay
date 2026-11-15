@@ -65,6 +65,13 @@
       : '';
     const handed = lane.handedBy ? `<div class="handed">${icon('reply')} from ${esc(lane.handedBy)}</div>` : '';
     const message = busy && lane.message ? `<div class="lane-message">${esc(lane.message.trim())}</div>` : '';
+    // Subagents the agent's runner started itself (not team members)
+    const own = (lane.ownSubagents ?? []).map(/** @param {any} s */ s => `
+      <div class="own-sub" title="${esc(s.name)}: started by ${esc(lane.name)}'s ${esc(lane.runner)}, not one of your agents">
+        ${icon('type-hierarchy-sub')}<span class="own-name">${esc(s.name)}</span><span class="own-tag">${esc(lane.runner)}'s own</span>
+        ${s.description ? `<span class="own-desc">${esc(s.description)}</span>` : ''}
+        ${s.activity ? `<div class="own-activity">${icon('loading~spin')}<span>${esc(s.activity)}</span></div>` : ''}
+      </div>`).join('');
     const stop = busy ? `<button class="icon-btn stop" data-stop="${esc(lane.name)}" title="Stop ${esc(lane.name)}" aria-label="Stop ${esc(lane.name)}">${icon('debug-stop')}</button>` : '';
     return `
       <article class="lane ${lane.status}" tabindex="0" data-open="${esc(lane.name)}" title="${esc(lane.description || `Chat with ${lane.name}`)}">
@@ -76,7 +83,7 @@
           <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
         </div>
         <div class="lane-meta">${meta}</div>
-        ${handed}${activity}${message}
+        ${handed}${activity}${own}${message}
       </article>`;
   }
 

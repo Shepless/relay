@@ -12,6 +12,7 @@ import * as nodePath from 'node:path';
  *   description: Reviews the coder's diff
  *   icon: eye                     # optional codicon for the picker
  *   default: true                 # optional: new chats start with this agent
+ *   native-subagents: false       # optional: no subagents of its own (Claude's Agent tool)
  *   agent: Antigravity            # an `relay.agents` entry
  *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high                  # optional
@@ -27,6 +28,11 @@ export interface AgentDefinition {
   icon?: string;
   /** The agent new chats start with (`default: true`). */
   isDefault: boolean;
+  /**
+   * Whether the agent may start its runner's own subagents (Claude Code's Agent
+   * tool: Explore, Plan, ...). `native-subagents: false` keeps it to the team's hand-offs.
+   */
+  nativeSubagents: boolean;
   /**
    * Set on a hidden copy of an agent that runs on another runner, used when a
    * chat picks a model only that runner offers (e.g. Reviewer on Fable via Claude Code).
@@ -76,6 +82,7 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
     description: meta.description ? unquote(meta.description) : undefined,
     icon: meta.icon ? unquote(meta.icon).replace(/^\$\((.*)\)$/, '$1') : undefined,
     isDefault: /^(true|yes)$/i.test(unquote(meta.default ?? '')),
+    nativeSubagents: !/^(false|no|off)$/i.test(unquote(meta['native-subagents'] ?? '')),
     agent,
     model: meta.model ? unquote(meta.model) : undefined,
     effort: meta.effort ? unquote(meta.effort) : undefined,

@@ -26,6 +26,7 @@ model: gemini-4-carbon        # a model that agent offers
 effort: high
 fallbacks: [gemini-4-argon]   # tried in order when a hand-off hits a usage limit
 handoffs: []                  # agents this one may hand work to
+native-subagents: false       # optional: no subagents of its runner's own (Claude Code's Agent tool)
 ---
 You review diffs for bugs...
 ```
@@ -33,6 +34,10 @@ You review diffs for bugs...
 Agent files show in the chat's **Agent** picker. An agent with `handoffs:` gets a `handoff` tool: the target agent's
 work appears in the same chat as a collapsible block, and its final message, the files it changed and its status go
 back to the caller. A second hand-off to the same agent continues its earlier session.
+
+Runners can also start subagents of their own (Claude Code's Explore, Plan, …). Relay shows each as its own block in
+the chat ("Explore · … · Claude Code's own") and as a sub-row under its agent in the team panel. Set
+`native-subagents: false` to keep an agent to the team's hand-offs (Relay disallows Claude Code's Agent tool for it).
 
 The providers themselves are set in VS Code settings:
 

@@ -11,7 +11,8 @@ import { contentBeforeDiffs, countLineChanges } from '../changes/diffUtil';
 import { TurnFileChange, WorkspaceSnapshot, WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { PickedSkill, promptWithSkills, SkillInstructions, SkillSelection } from './SkillSelection';
 import { readSkillBody } from './SkillLibrary';
-import { hasNativeEdits, markEdited, pushDiffs, pushThinking, pushToolCall, trackExternalEdit } from './proposed';
+import { hasNativeEdits, hasSubagentParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushToolCall, trackExternalEdit } from './proposed';
+import { getAgentConfigs } from '../config/AgentConfig';
 import { TurnActivity } from './TurnActivity';
 import { ReplayedEditUndo } from './ReplayedEditUndo';
 import { fingerprint, log, logError } from '../utils/Logger';
@@ -70,6 +71,31 @@ interface TurnState {
   lastText: string;
   /** Set when the turn runs as a hand-off: tool calls nest in that subagent block, text is collected. */
   subagentId?: string;
+  /** The runner's own subagents started this turn (Claude Code's Agent tool), by their tool call id. */
+  nativeBlocks: Map<string, NativeBlock>;
+  /** The runner the agent runs on (Claude Code, ...), named on its own subagents' blocks. */
+  runner: string;
+}
+
+/** A subagent the runner started itself, shown as a block like a hand-off. */
+interface NativeBlock {
+  blockId: string;
+  name: string;
+  description: string;
+  prompt: string;
+  model?: string;
+  /** Its messages: the block's result. */
+  text: string;
+  /** Drawn yet. VS Code keeps a block's first title, so it waits for the name and task. */
+  shown: boolean;
+}
+
+/** Claude Code's tools that start its own subagents. */
+const NATIVE_SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
+
+/** claude-agent-acp's `_meta.claudeCode` on an update: the tool's name and, for a subagent's own updates, the call that started it. */
+function claudeMeta(u: { _meta?: unknown }): { toolName?: string; parentToolUseId?: string } | undefined {
+  return (u._meta as { claudeCode?: { toolName?: string; parentToolUseId?: string } } | undefined)?.claudeCode;
 }
 
 /** What a turn produced, in `ChatResult.metadata.outcome` (read by hand-offs). */
@@ -147,7 +173,9 @@ export function registerChatParticipant(
     const state: TurnState = {
       turn, sessionId,
       externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
-      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, options.subagentId), Date.now, true, !options.subagentId),
+      nativeBlocks: new Map(),
+      runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
+      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, tool.subagentId ?? options.subagentId), Date.now, true, !options.subagentId),
     };
 
     const listener = (n: SessionNotification) => {
@@ -251,6 +279,9 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
   switch (u.sessionUpdate) {
     case 'agent_message_chunk':
       if (u.content.type !== 'text') { break; }
+      // A runner's own subagent's text becomes its block's result
+      const ownBlock = claudeMeta(u)?.parentToolUseId ? st.nativeBlocks.get(claudeMeta(u)!.parentToolUseId!) : undefined;
+      if (ownBlock) { ownBlock.text += u.content.text; break; }
       // A hand-off's text becomes its block's result instead
       if (!st.subagentId) { stream.markdown(u.content.text); }
       st.text += u.content.text;
@@ -263,9 +294,22 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
     case 'tool_call_update': {
       const isUpdate = u.sessionUpdate === 'tool_call_update';
       const status = u.status ?? (isUpdate ? 'in_progress' : 'pending');
-      if (!isUpdate) { st.lastText = ''; }
+      const cc = claudeMeta(u);
+      // The runner's own subagent (Claude Code's Agent tool): its own block, like a hand-off.
+      // (Inside a hand-off it stays a row of the hand-off's block: blocks don't nest.)
+      if (!st.subagentId && hasSubagentParts() && !cc?.parentToolUseId
+        && (NATIVE_SUBAGENT_TOOLS.has(cc?.toolName ?? '') || st.nativeBlocks.has(u.toolCallId))) {
+        st.activity.tool(u.toolCallId, u.title, status, isUpdate, true);
+        renderNativeBlock(u, status, st);
+        break;
+      }
+      if (!cc?.parentToolUseId && !isUpdate) { st.lastText = ''; }
+      const parentBlock = cc?.parentToolUseId ? st.nativeBlocks.get(cc.parentToolUseId) : undefined;
+      // A step needs its block drawn first, to nest in it
+      if (parentBlock && !parentBlock.shown) { drawNativeBlock(parentBlock, 'in_progress', st, ''); }
+      const inBlock = parentBlock?.blockId;
       // The hand-off's subagent block stands for the caller's `handoff` call
-      st.activity.tool(u.toolCallId, u.title, status, isUpdate, /(^|_)handoff$/.test(u.title ?? ''));
+      st.activity.tool(u.toolCallId, u.title, status, isUpdate, /(^|_)handoff$/.test(u.title ?? ''), inBlock);
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
       if (u.content?.some(c => c.type === 'diff')) { st.diffs.set(u.toolCallId, u.content); }
@@ -293,6 +337,39 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       break;
     }
   }
+}
+
+/** Draw / update the block of a subagent the runner started itself. */
+function renderNativeBlock(u: { toolCallId: string; rawInput?: unknown; content?: ToolCallContent[] | null }, status: string, st: TurnState): void {
+  const raw = (u.rawInput ?? {}) as { subagent_type?: string; description?: string; prompt?: string; model?: string };
+  let b = st.nativeBlocks.get(u.toolCallId);
+  if (!b) {
+    b = { blockId: `native-${u.toolCallId}`, name: 'Subagent', description: '', prompt: '', text: '', shown: false };
+    st.nativeBlocks.set(u.toolCallId, b);
+  }
+  if (raw.subagent_type) { b.name = raw.subagent_type; }
+  if (raw.description) { b.description = raw.description; }
+  if (raw.prompt) { b.prompt = raw.prompt; }
+  if (raw.model) { b.model = raw.model; }
+  const done = status === 'completed' || status === 'failed';
+  // Its name and task come in a later update than the call: draw once they are known
+  if (!b.shown && !raw.subagent_type && !done) { return; }
+  const reported = (u.content ?? []).flatMap(c => (c.type === 'content' && c.content.type === 'text' ? [c.content.text] : [])).join('\n').trim();
+  drawNativeBlock(b, status, st, reported);
+}
+
+function drawNativeBlock(b: NativeBlock, status: string, st: TurnState, reported: string): void {
+  const done = status === 'completed' || status === 'failed';
+  pushSubagent(st.turn.stream, b.blockId, {
+    agentName: b.name,
+    description: b.description || b.name,
+    prompt: b.prompt,
+    modelName: [`${st.runner}'s own`, b.model].filter(Boolean).join(' · '),
+    result: done ? (b.text.trim() || reported || (status === 'failed' ? 'Failed' : 'Done')) : undefined,
+    done,
+    isError: status === 'failed',
+  }, b.shown);
+  b.shown = true;
 }
 
 function editPathsOf(tool: ToolCallInfo): string[] {

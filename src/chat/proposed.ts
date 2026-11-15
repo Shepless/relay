@@ -126,6 +126,8 @@ export interface ToolState {
   title: string;
   status: 'pending' | 'in_progress' | 'completed' | 'failed' | string;
   presentation?: 'hidden' | 'hiddenAfterComplete';
+  /** Draw the row inside this subagent block (a runner's own subagent, see pushSubagent). */
+  subagentId?: string;
 }
 
 /**

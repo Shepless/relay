@@ -34,7 +34,20 @@ export interface Lane {
   waitingOn?: string;
   handoffs: string[];
   isDefault: boolean;
+  /** Subagents its runner started itself (Claude Code's Agent tool), while they work. */
+  ownSubagents?: OwnSubagent[];
 }
+
+/** A subagent an agent's runner started itself (not one of the team). */
+export interface OwnSubagent {
+  id: string;
+  name: string;
+  description?: string;
+  /** Its current step. */
+  activity?: string;
+}
+
+const NATIVE_SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 
 export interface RunnerQuota {
   runner: string;
@@ -162,7 +175,7 @@ export class TeamTracker implements vscode.Disposable {
     if (started) {
       this.patch(agent, { status: 'working', activity: 'Starting…', since: Date.now(), message: undefined });
     } else if (!set.size) {
-      this.patch(agent, { status: 'idle', activity: undefined, since: Date.now(), waitingOn: undefined });
+      this.patch(agent, { status: 'idle', activity: undefined, since: Date.now(), waitingOn: undefined, ownSubagents: undefined });
     }
   }
 
@@ -171,6 +184,7 @@ export class TeamTracker implements vscode.Disposable {
     if (!agent || !this.turns.get(agent)?.size) { return; }
     const u = n.update;
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+      if (this.onOwnSubagent(agent, u)) { return; }
       const title = u.title ?? undefined;
       if (!/(^|_)handoff$/.test(title ?? '') && title && u.status !== 'completed' && u.status !== 'failed') {
         this.patch(agent, { activity: title });
@@ -179,6 +193,36 @@ export class TeamTracker implements vscode.Disposable {
       const prev = this.live.get(agent)?.message ?? '';
       this.patch(agent, { message: (prev + u.content.text).slice(-400), activity: this.live.get(agent)?.status === 'handing-off' ? this.live.get(agent)?.activity : 'Writing…' });
     }
+  }
+
+  /**
+   * The runner's own subagents: its Agent / Task call starts or ends one, and the
+   * updates claude-agent-acp tags with that call's id are that subagent's steps.
+   * Returns true when the update belonged to one.
+   */
+  private onOwnSubagent(agent: string, u: { toolCallId: string; title?: string | null; status?: string | null; rawInput?: unknown; _meta?: unknown }): boolean {
+    const cc = (u._meta as { claudeCode?: { toolName?: string; parentToolUseId?: string } } | undefined)?.claudeCode;
+    const subs = [...(this.live.get(agent)?.ownSubagents ?? [])];
+    const done = u.status === 'completed' || u.status === 'failed';
+    if (cc?.parentToolUseId) {
+      const sub = subs.find(s => s.id === cc.parentToolUseId);
+      if (!sub) { return false; }
+      if (u.title && !done) { sub.activity = u.title; this.patch(agent, { ownSubagents: subs }); }
+      return true;
+    }
+    const known = subs.findIndex(s => s.id === u.toolCallId);
+    if (!NATIVE_SUBAGENT_TOOLS.has(cc?.toolName ?? '') && known < 0) { return false; }
+    if (done) {
+      this.patch(agent, { ownSubagents: subs.filter(s => s.id !== u.toolCallId) });
+      return true;
+    }
+    const raw = (u.rawInput ?? {}) as { subagent_type?: string; description?: string };
+    const sub = known >= 0 ? subs[known] : { id: u.toolCallId, name: 'Subagent' };
+    if (raw.subagent_type) { sub.name = raw.subagent_type; }
+    if (raw.description) { sub.description = raw.description; }
+    if (known < 0) { subs.push(sub); }
+    this.patch(agent, { ownSubagents: subs, activity: `Using its own ${sub.name}` });
+    return true;
   }
 
   private set(sessionId: string, patch: Partial<Lane>): void {
