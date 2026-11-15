@@ -8,6 +8,7 @@ import type { SessionManager } from '../core/SessionManager';
 import type { TurnRouter } from '../chat/TurnRouter';
 import type { ChatTurnRunner, TurnOutcome } from '../chat/AcpChatParticipant';
 import { getAgentConfigs } from '../config/AgentConfig';
+import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
 
@@ -118,8 +119,20 @@ export class TeamHub implements vscode.Disposable {
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
     const { stream } = turn;
-    stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${this.label(agent, def, sessionId)}\n\n`
-      + `${quote(task)}\n\n`);
+    // VS Code's subagent block when available (collapsible, tool calls nested), headings otherwise
+    const blockId = hasSubagentParts() ? `handoff-${crypto.randomUUID()}` : undefined;
+    const block: SubagentState = {
+      agentName: agent,
+      description: firstLine(task),
+      prompt: task,
+      modelName: this.modelLabel(def, sessionId),
+      done: false,
+    };
+    if (blockId) {
+      pushSubagent(stream, blockId, block, false);
+    } else {
+      stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${[`**${agent}**`, def?.agent, block.modelName].filter(Boolean).join(' · ')}\n\n${quote(task)}\n\n`);
+    }
 
     const models = def?.fallbacks.length ? [def.model, ...def.fallbacks] : [def?.model];
     let outcome: TurnOutcome = { text: '', changedFiles: [] };
@@ -127,16 +140,23 @@ export class TeamHub implements vscode.Disposable {
       if (i > 0) {
         stream.markdown(`\n\n_${agent} hit a usage limit; retrying on **${models[i]}**._\n\n`);
         await this.sessionManager.setModel(sessionId, models[i]!).catch(e => logError(`team: model ${models[i]} not set`, e));
+        if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId) }, true); }
       }
       const request = { prompt: task, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
-      const result = await this.runTurn(sessionId, request, stream, turn.token);
+      const result = await this.runTurn(sessionId, request, stream, turn.token, { subagentId: blockId });
       outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
       if (!outcome.error || !RATE_LIMIT.test(outcome.error) || turn.token.isCancellationRequested) { break; }
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
 
     const status = turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
-    stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
+    const failed = status !== 'done';
+    if (blockId) {
+      const result = failed ? `${status}${outcome.text ? `\n\n${outcome.text}` : ''}` : outcome.text || '(no message)';
+      pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId), result, done: true, isError: failed }, true);
+    } else {
+      stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
+    }
     const files = outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
     return {
       ok: !outcome.error && !turn.token.isCancellationRequested,
@@ -161,8 +181,8 @@ export class TeamHub implements vscode.Disposable {
     return session.sessionId;
   }
 
-  /** "**Reviewer** · Antigravity · gemini-4-carbon (high)" */
-  private label(agent: string, def: AgentDefinition | undefined, sessionId: string): string {
+  /** "Antigravity · gemini-4-carbon (high)": the session's current model and effort. */
+  private modelLabel(def: AgentDefinition | undefined, sessionId: string): string | undefined {
     const session = this.sessionManager.getSession(sessionId);
     const opt = (category: string) => {
       const o = session?.configOptions?.find(c => c.category === category);
@@ -170,12 +190,18 @@ export class TeamHub implements vscode.Disposable {
     };
     const model = opt('model') ?? def?.model;
     const effort = opt('thought_level') ?? def?.effort;
-    return [`**${agent}**`, def?.agent, model && (effort ? `${model} (${effort})` : model)].filter(Boolean).join(' · ');
+    const label = [def?.agent, model && (effort ? `${model} (${effort})` : model)].filter(Boolean).join(' · ');
+    return label || undefined;
   }
 
   dispose(): void {
     this.server?.close();
   }
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0];
+  return line.length > 100 ? `${line.slice(0, 100)}…` : line;
 }
 
 function quote(text: string): string {

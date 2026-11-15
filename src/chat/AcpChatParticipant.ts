@@ -64,18 +64,27 @@ interface TurnState {
   thoughtN: number;
   /** Elapsed time on running tool calls and agent silences. */
   activity: TurnActivity;
-  /** The agent's messages this turn (a hand-off reports them back). */
+  /** The agent's messages this turn. */
   text: string;
+  /** Its messages since the last tool call: the final message (a hand-off's report). */
+  lastText: string;
+  /** Set when the turn runs as a hand-off: tool calls nest in that subagent block, text is collected. */
+  subagentId?: string;
 }
 
 /** What a turn produced, in `ChatResult.metadata.outcome` (read by hand-offs). */
 export interface TurnOutcome {
-  /** The agent's last message of the turn. */
+  /** The agent's final message (after its last tool call; all its text when it made none). */
   text: string;
   /** Set when the prompt failed. */
   error?: string;
   /** Files the turn changed, as shown in the chat. */
   changedFiles: string[];
+}
+
+export interface TurnOptions {
+  /** Run as a hand-off inside this subagent block (see pushSubagent). */
+  subagentId?: string;
 }
 
 /** Run a chat request against a given ACP session. */
@@ -84,6 +93,7 @@ export type ChatTurnRunner = (
   request: vscode.ChatRequest,
   stream: vscode.ChatResponseStream,
   token: vscode.CancellationToken,
+  options?: TurnOptions,
 ) => Promise<vscode.ChatResult>;
 
 export interface ChatParticipantHandle {
@@ -121,7 +131,7 @@ export function registerChatParticipant(
   const handler: vscode.ChatRequestHandler = (request, _ctx, stream, token) =>
     runTurn(sessionManager.getActiveSessionId(), request, stream, token);
 
-  const runTurn: ChatTurnRunner = async (sessionId, request, stream, token) => {
+  const runTurn: ChatTurnRunner = async (sessionId, request, stream, token, options = {}) => {
     if (!sessionId) {
       stream.markdown('No ACP agent is connected.\n\n');
       stream.button({ title: 'Connect to Agent', command: 'acp.connectAgent' });
@@ -136,8 +146,8 @@ export function registerChatParticipant(
     const session = sessionManager.getSession(sessionId);
     const state: TurnState = {
       turn, sessionId,
-      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '',
-      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate)),
+      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
+      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, options.subagentId)),
     };
 
     const listener = (n: SessionNotification) => {
@@ -207,7 +217,7 @@ export function registerChatParticipant(
       router.end(sessionId);
       requestsDone++;
     }
-    const outcome: TurnOutcome = { text: state.text, error, changedFiles: [...state.reportedPaths] };
+    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...state.reportedPaths] };
     return { metadata: { outcome } };
   };
 
@@ -240,15 +250,20 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
   const { stream } = st.turn;
   switch (u.sessionUpdate) {
     case 'agent_message_chunk':
-      if (u.content.type === 'text') { stream.markdown(u.content.text); st.text += u.content.text; }
+      if (u.content.type !== 'text') { break; }
+      // A hand-off's text becomes its block's result instead
+      if (!st.subagentId) { stream.markdown(u.content.text); }
+      st.text += u.content.text;
+      st.lastText += u.content.text;
       break;
     case 'agent_thought_chunk':
-      if (u.content.type === 'text') { pushThinking(stream, `thought-${++st.thoughtN}`, u.content.text); }
+      if (u.content.type === 'text' && !st.subagentId) { pushThinking(stream, `thought-${++st.thoughtN}`, u.content.text); }
       break;
     case 'tool_call':
     case 'tool_call_update': {
       const isUpdate = u.sessionUpdate === 'tool_call_update';
       const status = u.status ?? (isUpdate ? 'in_progress' : 'pending');
+      if (!isUpdate) { st.lastText = ''; }
       st.activity.tool(u.toolCallId, u.title, status, isUpdate);
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
@@ -271,6 +286,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       break;
     }
     case 'plan': {
+      if (st.subagentId) { break; }
       const lines = u.entries.map(e => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`);
       if (lines.length) { stream.markdown(`\n\n${lines.join('\n')}\n\n`); }
       break;

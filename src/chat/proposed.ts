@@ -128,15 +128,19 @@ export interface ToolState {
   presentation?: 'hidden' | 'hiddenAfterComplete';
 }
 
-/** Render/update an ACP tool call as a native tool-invocation part. */
-export function pushToolCall(stream: vscode.ChatResponseStream, tool: ToolState, isUpdate: boolean): void {
+/**
+ * Render/update an ACP tool call as a native tool-invocation part. With
+ * `subagentId` the call is grouped inside that subagent's block (see pushSubagent).
+ */
+export function pushToolCall(stream: vscode.ChatResponseStream, tool: ToolState, isUpdate: boolean, subagentId?: string): void {
   const Part = (vscode as any).ChatToolInvocationPart;
   if (!Part) {
     if (!isUpdate) { stream.progress(tool.title); }
     return;
   }
   const done = tool.status === 'completed' || tool.status === 'failed';
-  const part = new Part(tool.title, tool.toolCallId);
+  // Ids are per agent session: keep a subagent's apart from the caller's
+  const part = new Part(tool.title, subagentId ? `${subagentId}:${tool.toolCallId}` : tool.toolCallId);
   part.invocationMessage = tool.title;
   part.pastTenseMessage = tool.title;
   part.isConfirmed = true;
@@ -144,5 +148,44 @@ export function pushToolCall(stream: vscode.ChatResponseStream, tool: ToolState,
   part.isError = tool.status === 'failed';
   part.enablePartialUpdate = isUpdate;
   if (tool.presentation) { part.presentation = tool.presentation; }
+  if (subagentId) { part.subAgentInvocationId = subagentId; }
+  stream.push(part);
+}
+
+export interface SubagentState {
+  agentName: string;
+  /** Short line shown on the block. */
+  description: string;
+  prompt: string;
+  modelName?: string;
+  /** The agent's report, once it finished. */
+  result?: string;
+  done: boolean;
+  isError?: boolean;
+}
+
+/** Whether this VS Code can show subagent blocks (tool calls grouped under one collapsible entry). */
+export function hasSubagentParts(): boolean {
+  return !!(vscode as any).ChatToolInvocationPart && !!(vscode as any).ChatSubagentToolInvocationData;
+}
+
+/**
+ * Render/update a hand-off as VS Code's native subagent block: the agent's
+ * name, model, task and (when done) result, with its tool calls nested inside.
+ */
+export function pushSubagent(stream: vscode.ChatResponseStream, id: string, s: SubagentState, isUpdate: boolean): void {
+  const Part = (vscode as any).ChatToolInvocationPart;
+  const Data = (vscode as any).ChatSubagentToolInvocationData;
+  const part = new Part('runSubagent', id);
+  const message = `${s.agentName}: ${s.description}`;
+  part.invocationMessage = message;
+  part.pastTenseMessage = message;
+  part.isConfirmed = true;
+  part.isComplete = s.done;
+  part.isError = !!s.isError;
+  part.enablePartialUpdate = isUpdate;
+  const data = new Data(s.description, s.agentName, s.prompt, s.result);
+  if (s.modelName) { data.modelName = s.modelName; }
+  part.toolSpecificData = data;
   stream.push(part);
 }
