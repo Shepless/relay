@@ -36,6 +36,11 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     );
   }
 
+  /** Whether the panel is on screen. */
+  isVisible(): boolean {
+    return !!this.view?.visible;
+  }
+
   private post(): void {
     if (!this.view?.visible) { return; }
     void this.view.webview.postMessage({ type: 'state', state: this.tracker.snapshot(), now: Date.now() });

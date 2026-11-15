@@ -168,6 +168,26 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker);
   context.subscriptions.push(teamTracker, teamPanel,
     vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+  // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
+  const toggleTeam = async () => {
+    if (teamPanel.isVisible()) {
+      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+    } else {
+      await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`);
+    }
+  };
+  const syncTeamState = () => {
+    const lanes = teamTracker.snapshot().lanes;
+    const state = lanes.some(l => l.status === 'waiting') ? 'waiting' : lanes.some(l => l.status !== 'idle') ? 'working' : 'idle';
+    void vscode.commands.executeCommand('setContext', 'relay.teamState', state);
+  };
+  syncTeamState();
+  context.subscriptions.push(
+    teamTracker.onDidChange(syncTeamState),
+    vscode.commands.registerCommand('relay.toggleTeam', toggleTeam),
+    vscode.commands.registerCommand('relay.toggleTeam.working', toggleTeam),
+    vscode.commands.registerCommand('relay.toggleTeam.waiting', toggleTeam),
+  );
   // Runners never seen before are asked once for their models (a throwaway session, no prompt)
   const runners = Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([n]) => n);
   modelDirectory.retain(runners);
@@ -256,7 +276,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       return;
     }
     if (agentName) { relaySessions.preferAgent(agentName); }
-    await vscode.commands.executeCommand('workbench.action.chat.openNewChatSessionInPlace.relay', 'sidebar');
+    // Relay chats open as an editor tab, so the team panel (right sidebar) sits beside them
+    await vscode.commands.executeCommand('workbench.action.chat.openNewChatSessionInPlace.relay', 'editor');
   });
 
   // Restart Agent

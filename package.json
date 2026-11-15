@@ -216,16 +216,17 @@
           "title": "Relay",
           "icon": "resources/icon.svg"
         }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "relay-team-bar",
+          "title": "Relay Team",
+          "icon": "resources/icon.svg"
+        }
       ]
     },
     "views": {
       "relay-client": [
-        {
-          "id": "relay-team",
-          "name": "Team",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        },
         {
           "id": "relay-sessions",
           "name": "Agents",
@@ -235,6 +236,14 @@
           "id": "relay-changes",
           "name": "Pending Changes",
           "type": "tree"
+        }
+      ],
+      "relay-team-bar": [
+        {
+          "id": "relay-team",
+          "name": "Team",
+          "type": "webview",
+          "icon": "resources/icon.svg"
         }
       ]
     },
@@ -364,6 +373,33 @@
         "title": "Choose Model",
         "category": "Relay",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "relay.toggleTeam",
+        "title": "Show or Hide Team",
+        "category": "Relay",
+        "icon": {
+          "light": "resources/team-light.svg",
+          "dark": "resources/team-dark.svg"
+        }
+      },
+      {
+        "command": "relay.toggleTeam.working",
+        "title": "Show or Hide Team (agents working)",
+        "category": "Relay",
+        "icon": {
+          "light": "resources/team-working-light.svg",
+          "dark": "resources/team-working-dark.svg"
+        }
+      },
+      {
+        "command": "relay.toggleTeam.waiting",
+        "title": "Show or Hide Team (an agent needs you)",
+        "category": "Relay",
+        "icon": {
+          "light": "resources/team-waiting-light.svg",
+          "dark": "resources/team-waiting-dark.svg"
+        }
       }
     ],
     "menus": {
@@ -387,6 +423,14 @@
         {
           "command": "relay.changes.undoAll",
           "when": "relay.hasPendingChanges"
+        },
+        {
+          "command": "relay.toggleTeam.working",
+          "when": "false"
+        },
+        {
+          "command": "relay.toggleTeam.waiting",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -452,6 +496,23 @@
         {
           "command": "relay.refreshUsage",
           "when": "view == relay-sessions && viewItem == agent-connected"
+        }
+      ],
+      "chat/input/status": [
+        {
+          "command": "relay.toggleTeam",
+          "when": "chatSessionType == relay && relay.teamState != working && relay.teamState != waiting",
+          "group": "navigation"
+        },
+        {
+          "command": "relay.toggleTeam.working",
+          "when": "chatSessionType == relay && relay.teamState == working",
+          "group": "navigation"
+        },
+        {
+          "command": "relay.toggleTeam.waiting",
+          "when": "chatSessionType == relay && relay.teamState == waiting",
+          "group": "navigation"
         }
       ]
     },

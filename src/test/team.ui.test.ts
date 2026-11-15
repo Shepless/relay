@@ -37,17 +37,24 @@ suite('Team panel', function () {
     // Each agent has a hidden copy on the other runners (used when a chat picks their model)
     assert.ok(getAgentConfigs()['Tester@Claude Code']?.definition?.variantOf === 'Tester', 'Tester@Claude Code exists');
 
-    await vscode.commands.executeCommand('relay-team.focus');
-    await sleep(3000);
-    await shot('t01-idle');
-
+    // A Relay chat opens as an editor tab; its input has the team button (plain while idle)
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(fixtureTarget()));
+    await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
     await vscode.commands.executeCommand('relay.openChat', 'Tester');
-    await sleep(3000);
-    await vscode.commands.executeCommand('workbench.action.chat.open', { query: 'change the delay in hello.py to 10 seconds' });
-    await vscode.commands.executeCommand('relay-team.focus');
     await sleep(4000);
-    await shot('t02-needs-you');
+    await shot('t01-chat-tab');
+
+    // The button shows the team panel in the right sidebar
+    await vscode.commands.executeCommand('relay.toggleTeam');
+    await sleep(2500);
+    await shot('t02-team-open');
+
+    // Type into the chat tab's input and send: the fake agent asks before editing
+    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+    await vscode.commands.executeCommand('type', { text: 'change the delay in hello.py to 10 seconds' });
+    await vscode.commands.executeCommand('workbench.action.chat.submit');
+    await sleep(5000);
+    await shot('t03-needs-you');
 
     const edited = () => fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)');
     for (let i = 0; i < 30 && !edited(); i++) {
@@ -56,8 +63,6 @@ suite('Team panel', function () {
     }
     await waitFor(edited, 20_000, 'the fake agent to write the file');
     await sleep(3000);
-    await vscode.commands.executeCommand('relay-team.focus');
-    await sleep(1000);
-    await shot('t03-done');
+    await shot('t04-done');
   });
 });
