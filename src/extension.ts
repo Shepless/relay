@@ -111,6 +111,13 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     sessionManager, sessionUpdateHandler, vscode.Uri.joinPath(context.globalStorageUri, 'usage-probe').fsPath, context.globalState);
   const refreshLimits = (name: string, sessionId?: string, force = false) => {
     if (!sessionManager.isAgentConnected(name)) { return; }
+    // An agent file's agent: read its runner's usage in the runner's own process, never
+    // in the agent's, where it would run beside the agent's turns
+    const runner = getAgentConfigs()[name]?.definition?.agent;
+    if (runner) {
+      if (isClaude(name)) { void claudeUsage.read(runner, force).then(limits => { if (limits) { agentStatus.noteLimits(runner, limits); } }); }
+      return;
+    }
     if (isCodex(name)) {
       void readCodexRateLimits(sessionId).then(limits => { if (limits) { agentStatus.noteLimits(name, limits); } });
     } else if (isClaude(name)) {

@@ -75,7 +75,8 @@ suite('Turn activity', () => {
 		assert.strictEqual(rendered.length, 0);
 		advance(15_000 - (QUIET_MS - 1));
 		activity.tick();
-		assert.deepStrictEqual([last().title, last().isUpdate, last().presentation], ['Waiting for Claude Code · 15s', false, 'hiddenAfterComplete']);
+		assert.deepStrictEqual([last().isUpdate, last().presentation], [false, 'hiddenAfterComplete']);
+		assert.match(last().title, /^Waiting for Claude Code \(quiet since \d{2}:\d{2}\)$/);
 		const id = last().toolCallId;
 		activity.touch();
 		assert.deepStrictEqual([last().toolCallId, last().status], [id, 'completed']);

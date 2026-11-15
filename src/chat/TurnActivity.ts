@@ -104,7 +104,10 @@ export class TurnActivity {
 
   private renderWaiting(status: string, isUpdate: boolean): void {
     const w = this.waiting!;
-    const title = `Waiting for ${this.agentName} · ${formatElapsed(this.now() - w.since)}`;
+    // A clock time, not a running count: VS Code 1.146 keeps a row's first title, so a
+    // counter would freeze at its first value (the team panel shows a live timer)
+    const since = new Date(w.since).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    const title = `Waiting for ${this.agentName} (quiet since ${since})`;
     this.render({ toolCallId: w.id, title, status, presentation: 'hiddenAfterComplete' }, isUpdate);
   }
 
