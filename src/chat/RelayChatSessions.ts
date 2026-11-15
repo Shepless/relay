@@ -315,7 +315,9 @@ export function registerRelayChatSessions(
       const icon = def ? new vscode.ThemeIcon(def.icon ?? 'hubot') : agentLogo(name);
       return { id: name, name, icon, ...(def?.description ? { description: def.description } : {}) };
     });
-    const agent = pick(agentItems, previous[GROUP.agent], sessionManager.getActiveAgentName() ?? undefined);
+    // A chat keeps its agent; a new one starts with the default agent (`default: true`), else the first
+    const fallback = defined.find(n => getAgentConfig(n)?.definition?.isDefault) ?? (defined.length ? undefined : sessionManager.getActiveAgentName() ?? undefined);
+    const agent = pick(agentItems, previous[GROUP.agent], fallback);
     const groups: Group[] = [{
       id: GROUP.agent, name: 'Agent', icon: new vscode.ThemeIcon('hubot'), items: agentItems, selected: agent,
       commands: [{ title: 'New Agent…', command: 'relay.newAgent' }, { title: 'Edit Agent…', command: 'relay.editAgent' }],

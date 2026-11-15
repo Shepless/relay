@@ -11,6 +11,7 @@ import * as nodePath from 'node:path';
  *   name: Reviewer
  *   description: Reviews the coder's diff
  *   icon: eye                     # optional codicon for the picker
+ *   default: true                 # optional: new chats start with this agent
  *   agent: Antigravity            # an `relay.agents` entry
  *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high                  # optional
@@ -24,6 +25,8 @@ export interface AgentDefinition {
   description?: string;
   /** Codicon shown in the agent picker (e.g. `code`, `eye`, `compass`). */
   icon?: string;
+  /** The agent new chats start with (`default: true`). */
+  isDefault: boolean;
   /** The `relay.agents` entry that runs this agent. */
   agent: string;
   model?: string;
@@ -67,6 +70,7 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
     name,
     description: meta.description ? unquote(meta.description) : undefined,
     icon: meta.icon ? unquote(meta.icon).replace(/^\$\((.*)\)$/, '$1') : undefined,
+    isDefault: /^(true|yes)$/i.test(unquote(meta.default ?? '')),
     agent,
     model: meta.model ? unquote(meta.model) : undefined,
     effort: meta.effort ? unquote(meta.effort) : undefined,
