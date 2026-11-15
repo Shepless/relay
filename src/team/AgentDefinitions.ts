@@ -1,0 +1,102 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+
+/**
+ * An agent defined in a `*.agent.md` file: a named role that runs on one of the
+ * configured ACP agents (`acp.agents`) with its own model, effort, instructions
+ * and the agents it may hand work to.
+ *
+ *   ---
+ *   name: Reviewer
+ *   description: Reviews the coder's diff
+ *   agent: Antigravity            # an `acp.agents` entry
+ *   model: gemini-4-carbon        # optional, a model the agent offers
+ *   effort: high                  # optional
+ *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
+ *   handoffs: [Coder]             # optional, agents this one may hand off to
+ *   ---
+ *   You review diffs for bugs...
+ */
+export interface AgentDefinition {
+  name: string;
+  description?: string;
+  /** The `acp.agents` entry that runs this agent. */
+  agent: string;
+  model?: string;
+  effort?: string;
+  fallbacks: string[];
+  handoffs: string[];
+  instructions: string;
+  file: string;
+}
+
+/** `~/.acp/agents` for every project, `.acp/agents` in each workspace folder (wins on equal names). */
+export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedir()): string[] {
+  return [nodePath.join(home, '.acp', 'agents'), ...workspaceFolders.map(ws => nodePath.join(ws, '.acp', 'agents'))];
+}
+
+const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function unquote(s: string): string {
+  return s.trim().replace(/^(['"])(.*)\1$/, '$2');
+}
+
+/** `[a, "b c"]` or `a, b` → list. */
+function parseList(value: string | undefined): string[] {
+  if (!value) { return []; }
+  return value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
+}
+
+/** Parse one agent file; returns an error message instead when it is not usable. */
+export function parseAgentDefinition(text: string, file: string): AgentDefinition | string {
+  const match = FRONT_MATTER.exec(text);
+  if (!match) { return `${file}: no front matter (--- ... ---)`; }
+  const meta: Record<string, string> = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
+    if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim(); }
+  }
+  const name = unquote(meta.name ?? '') || nodePath.basename(file).replace(/\.agent\.md$/i, '');
+  const agent = unquote(meta.agent ?? '');
+  if (!agent) { return `${file}: "agent:" is missing (an acp.agents entry, e.g. Claude Code)`; }
+  return {
+    name,
+    description: meta.description ? unquote(meta.description) : undefined,
+    agent,
+    model: meta.model ? unquote(meta.model) : undefined,
+    effort: meta.effort ? unquote(meta.effort) : undefined,
+    fallbacks: parseList(meta.fallbacks),
+    handoffs: parseList(meta.handoffs),
+    instructions: text.slice(match[0].length).trim(),
+    file,
+  };
+}
+
+/**
+ * Every agent file in the given folders, later folders winning on equal names.
+ * Read synchronously: the agent list is read in synchronous code paths, and
+ * these are a handful of small files.
+ */
+export function loadAgentDefinitions(dirs: string[]): { definitions: Map<string, AgentDefinition>; errors: string[] } {
+  const definitions = new Map<string, AgentDefinition>();
+  const errors: string[] = [];
+  for (const dir of dirs) {
+    let files: string[];
+    try {
+      files = fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.agent.md')).sort();
+    } catch {
+      continue; // folder does not exist
+    }
+    for (const f of files) {
+      const file = nodePath.join(dir, f);
+      try {
+        const parsed = parseAgentDefinition(fs.readFileSync(file, 'utf8'), file);
+        if (typeof parsed === 'string') { errors.push(parsed); } else { definitions.set(parsed.name, parsed); }
+      } catch (e: any) {
+        errors.push(`${file}: ${e?.message ?? e}`);
+      }
+    }
+  }
+  return { definitions, errors };
+}

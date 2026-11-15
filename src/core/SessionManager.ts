@@ -21,6 +21,12 @@ import { ConnectionManager, ConnectionInfo } from './ConnectionManager';
 import { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { SessionHistoryStore } from './SessionHistoryStore';
 import { getAgentConfigs, AgentConfigEntry } from '../config/AgentConfig';
+import type { McpServer } from '@agentclientprotocol/sdk';
+
+/** Extra MCP servers per session (agent hand-offs, see team/Handoffs). */
+export interface SessionTools {
+  mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void };
+}
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
 
@@ -121,6 +127,11 @@ export class SessionManager extends EventEmitter {
   /** Client-side session history (optional — only used for tier-2 tree). */
   private historyStore: SessionHistoryStore | null = null;
 
+  /** Hand-off tools for agents defined in agent files. */
+  private tools: SessionTools | null = null;
+  /** Sessions that already received their agent file's instructions. */
+  private instructed: Set<string> = new Set();
+
   constructor(
     private readonly agentManager: AgentManager,
     private readonly connectionManager: ConnectionManager,
@@ -132,6 +143,49 @@ export class SessionManager extends EventEmitter {
   /** Wire in the persistent session-history store (called once at startup). */
   setHistoryStore(store: SessionHistoryStore): void {
     this.historyStore = store;
+  }
+
+  setSessionTools(tools: SessionTools): void {
+    this.tools = tools;
+  }
+
+  private mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void } {
+    return this.tools?.mcpServersFor(agentName) ?? { servers: [], bind: () => {} };
+  }
+
+  /**
+   * A new session with an agent that does not become the active one (a
+   * hand-off target), connecting first when needed.
+   */
+  async createDetachedSession(agentName: string): Promise<SessionInfo> {
+    const conn = await this.ensureConnected(agentName);
+    const agentId = this.findAgentIdForConnection(conn);
+    if (!agentId) {
+      throw new Error(`Unable to locate agent process for "${agentName}".`);
+    }
+    return this.createAcpSession(agentName, agentId, conn, this.getWorkspaceCwd());
+  }
+
+  /** Set the model and effort an agent file asks for on a new session. */
+  private async applyDefinition(session: SessionInfo): Promise<void> {
+    const def = getAgentConfigs()[session.agentName]?.definition;
+    if (!def) { return; }
+    for (const [category, wanted] of [['model', def.model], ['thought_level', def.effort]] as const) {
+      if (!wanted) { continue; }
+      const opt = session.configOptions?.find(o => o.category === category);
+      const values = opt ? optionValues(opt) : [];
+      const value = values.find(v => v.toLowerCase() === wanted.toLowerCase());
+      if (!opt || !value) {
+        logError(`${def.file}: ${category} "${wanted}" is not offered by ${def.agent} (${values.join(', ') || 'no options'})`, new Error(wanted));
+        void vscode.window.showWarningMessage(`${def.name}: ${category === 'model' ? 'model' : 'effort'} "${wanted}" is not offered by ${def.agent}. Offered: ${values.join(', ') || 'none'}.`);
+        continue;
+      }
+      try {
+        await this.setConfigOption(session.sessionId, opt.id, value);
+      } catch (e) {
+        logError(`${def.name}: setting ${category} to ${value} failed`, e);
+      }
+    }
   }
 
   /** Public accessor for downstream UI. */
@@ -367,11 +421,12 @@ export class SessionManager extends EventEmitter {
     cwd: string,
   ): Promise<SessionInfo> {
     let sessionResponse: NewSessionResponse;
+    const tools = this.mcpServersFor(agentName);
     try {
       sessionResponse = await connInfo.connection.newSession({
         _meta: SESSION_META,
         cwd,
-        mcpServers: [],
+        mcpServers: tools.servers,
       });
     } catch (e: any) {
       if (!this.isAuthRequiredError(e)) {
@@ -385,7 +440,7 @@ export class SessionManager extends EventEmitter {
         sessionResponse = await connInfo.connection.newSession({
           _meta: SESSION_META,
           cwd,
-          mcpServers: [],
+          mcpServers: tools.servers,
         });
       } catch (retryErr) {
         logError('Failed to create session after authentication', retryErr);
@@ -421,6 +476,8 @@ export class SessionManager extends EventEmitter {
     // Capture in the local history store so it appears in the tree.
     this.historyStore?.upsertNew(agentName, cwd, sessionInfo.sessionId);
 
+    tools.bind(sessionInfo.sessionId);
+    await this.applyDefinition(sessionInfo);
     return sessionInfo;
   }
 
@@ -530,6 +587,13 @@ export class SessionManager extends EventEmitter {
     }
 
     log(`sendPrompt: session=${sessionId}, text="${text.substring(0, 50)}..."`);
+
+    // An agent file's instructions go with the session's first prompt
+    const def = getAgentConfigs()[session.agentName]?.definition;
+    if (def?.instructions && !this.instructed.has(sessionId)) {
+      text = `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>\n\n${text}`;
+    }
+    this.instructed.add(sessionId);
 
     const prompt: ContentBlock[] = [
       { type: 'text', text },
@@ -893,11 +957,14 @@ export class SessionManager extends EventEmitter {
     this.emit('session-load-start', sessionId, agentName);
 
     try {
+      const tools = this.mcpServersFor(agentName);
+      tools.bind(sessionId);
+      this.instructed.add(sessionId);
       const response = await conn.connection.loadSession({
         _meta: SESSION_META,
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers: tools.servers,
       });
       // The response carries the latest mode/model/configOptions snapshot.
       placeholder.modes = (response as any).modes ?? null;
@@ -963,11 +1030,14 @@ export class SessionManager extends EventEmitter {
 
     let response: any;
     try {
+      const tools = this.mcpServersFor(agentName);
+      tools.bind(sessionId);
+      this.instructed.add(sessionId);
       response = await conn.connection.resumeSession({
         _meta: SESSION_META,
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers: tools.servers,
       });
     } catch (e: any) {
       const msg = String(e?.message || '');
@@ -1086,4 +1156,10 @@ export class SessionManager extends EventEmitter {
     this.sessions.clear();
     this.agentSessions.clear();
   }
+}
+
+/** The values of a select config option (options may be grouped). */
+function optionValues(opt: SessionConfigOption): string[] {
+  const options = ((opt as any).options ?? []) as any[];
+  return options.flatMap(o => Array.isArray(o.options) ? o.options : [o]).map(o => String(o.value));
 }

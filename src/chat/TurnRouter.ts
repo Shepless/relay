@@ -27,6 +27,10 @@ export interface ActiveTurn {
   /** Last content written per path via textEdit, served to readTextFile until the turn ends. */
   written: Map<string, string>;
   pendingPermissions: Map<string, (optionId: string) => void>;
+  /** The chat session this turn belongs to (hand-offs run their turns in it too). */
+  sessionResource?: vscode.Uri;
+  /** Files changed by agents this turn handed off to; already shown in their part of the turn. */
+  delegatedPaths: Set<string>;
 }
 
 /**
@@ -68,6 +72,8 @@ export class TurnRouter {
       editStarts: new Map(),
       written: new Map(),
       pendingPermissions: new Map(),
+      sessionResource,
+      delegatedPaths: new Set(),
     };
     this.turns.set(sessionId, turn);
     return turn;

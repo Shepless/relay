@@ -64,6 +64,18 @@ interface TurnState {
   thoughtN: number;
   /** Elapsed time on running tool calls and agent silences. */
   activity: TurnActivity;
+  /** The agent's messages this turn (a hand-off reports them back). */
+  text: string;
+}
+
+/** What a turn produced, in `ChatResult.metadata.outcome` (read by hand-offs). */
+export interface TurnOutcome {
+  /** The agent's last message of the turn. */
+  text: string;
+  /** Set when the prompt failed. */
+  error?: string;
+  /** Files the turn changed, as shown in the chat. */
+  changedFiles: string[];
 }
 
 /** Run a chat request against a given ACP session. */
@@ -124,7 +136,7 @@ export function registerChatParticipant(
     const session = sessionManager.getSession(sessionId);
     const state: TurnState = {
       turn, sessionId,
-      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0,
+      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '',
       activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate)),
     };
 
@@ -158,6 +170,7 @@ export function registerChatParticipant(
       state.savedByUser.add(d.uri.fsPath);
     });
 
+    let error: string | undefined;
     try {
       // Slash commands picked in the chat input go to the agent as typed (`/compact ...`),
       // together with the skills picked in the toolbar for this prompt
@@ -174,7 +187,8 @@ export function registerChatParticipant(
       if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
     } catch (e: any) {
       logError('chat participant: prompt failed', e);
-      stream.markdown(`\n\n**Error:** ${e?.message ?? e}`);
+      error = String(e?.message ?? e);
+      stream.markdown(`\n\n**Error:** ${error}`);
     } finally {
       state.activity.dispose();
       for (const external of state.externals.values()) { external.end(); }
@@ -193,7 +207,8 @@ export function registerChatParticipant(
       router.end(sessionId);
       requestsDone++;
     }
-    return {};
+    const outcome: TurnOutcome = { text: state.text, error, changedFiles: [...state.reportedPaths] };
+    return { metadata: { outcome } };
   };
 
   const participant = vscode.chat.createChatParticipant(PARTICIPANT_ID, handler);
@@ -225,7 +240,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
   const { stream } = st.turn;
   switch (u.sessionUpdate) {
     case 'agent_message_chunk':
-      if (u.content.type === 'text') { stream.markdown(u.content.text); }
+      if (u.content.type === 'text') { stream.markdown(u.content.text); st.text += u.content.text; }
       break;
     case 'agent_thought_chunk':
       if (u.content.type === 'text') { pushThinking(stream, `thought-${++st.thoughtN}`, u.content.text); }
@@ -391,7 +406,7 @@ async function reportUntrackedEdits(
 ): Promise<void> {
   const { turn } = st;
   // Files wrapped in externalEdit are judged by reportedPaths: a late snapshot shows nothing
-  const skip = (p: string) => st.reportedPaths.has(p) || turn.written.has(p) || st.savedByUser.has(p);
+  const skip = (p: string) => st.reportedPaths.has(p) || turn.written.has(p) || st.savedByUser.has(p) || turn.delegatedPaths.has(p);
   const snapshotChanges = await snapshot?.changes().catch(e => { logError('workspace diff failed', e); return []; });
   const fromSnapshot = (snapshotChanges ?? []).map(c => ({ ...c, path: vscode.Uri.file(c.path).fsPath }));
   // The workspace snapshot has the real pre-turn content; edit tool diffs cover
@@ -414,6 +429,7 @@ async function reportUntrackedEdits(
   // Native "files changed" (per-hunk Keep/Undo) where the chat session supports it
   const native = turn.native && hasNativeEdits(turn.stream) ? await replayAsExternalEdit(changes, turn, replayedUndo) : new Set<string>();
   if (native.size) { log(`[edits] shown natively at the end of the turn: ${[...native].join(', ')}`); }
+  native.forEach(p => st.reportedPaths.add(p));
   // VS Code's own "files changed" owns their Keep/Undo now: drop snapshots taken
   // earlier (e.g. at a permission request), or they would outlive the turn
   await Promise.all([...native].map(p => tracker.keep(p)));
@@ -421,7 +437,7 @@ async function reportUntrackedEdits(
   if (!rest.length) { return; }
   log(`[edits] diff cards for: ${rest.map(c => `${c.path} (existing card baseline=${fingerprint(tracker.get(c.path)?.baseline ?? undefined)})`).join(', ')}`);
   await Promise.all(rest.map(c => tracker.noteTurnChange(c.path, c.before)));
-  await reportEdits(rest.map(c => c.path), turn.stream, tracker);
+  (await reportEdits(rest.map(c => c.path), turn.stream, tracker)).forEach(p => st.reportedPaths.add(p));
 }
 
 /**

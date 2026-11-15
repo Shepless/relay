@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// MCP server (stdio) that gives an agent the `handoff` tool. Each call is
+// forwarded to the ACP Chat extension, which runs the target agent in the
+// caller's chat and answers with that agent's report.
+//
+// Started by the agent itself (ACP session/new `mcpServers`), configured through env:
+//   ACP_TEAM_URL     http://127.0.0.1:<port>/handoff
+//   ACP_TEAM_TOKEN   shared secret for the extension's local server
+//   ACP_TEAM_CALLER  id of the calling session's registration
+//   ACP_TEAM_AGENTS  JSON [{ name, description }] the caller may hand off to
+'use strict';
+const http = require('node:http');
+const readline = require('node:readline');
+
+const url = new URL(process.env.ACP_TEAM_URL || 'http://127.0.0.1:0/handoff');
+const token = process.env.ACP_TEAM_TOKEN || '';
+const caller = process.env.ACP_TEAM_CALLER || '';
+let agents = [];
+try { agents = JSON.parse(process.env.ACP_TEAM_AGENTS || '[]'); } catch { agents = []; }
+
+const roster = agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
+const TOOL = {
+  name: 'handoff',
+  description: 'Hand a task to another agent on your team and wait for its report. '
+    + 'The agent works in the same workspace and its work is shown to the user. '
+    + 'Calling the same agent again continues its earlier conversation, so follow-ups can be short. '
+    + 'Give a complete, self-contained task: the agent has not seen your conversation.\n\nAgents:\n' + roster,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      agent: { type: 'string', enum: agents.map(a => a.name), description: 'Agent to hand the task to' },
+      task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
+    },
+    required: ['agent', 'task'],
+  },
+};
+
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+
+function forward(args) {
+  return new Promise(resolve => {
+    const body = JSON.stringify({ caller, agent: args.agent, task: args.task });
+    const req = http.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${token}` },
+    }, res => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { data += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); } catch { resolve({ ok: false, report: `Bad answer from the extension (HTTP ${res.statusCode}): ${data.slice(0, 500)}` }); }
+      });
+    });
+    req.on('error', e => resolve({ ok: false, report: `The ACP Chat extension could not be reached: ${e.message}` }));
+    req.end(body);
+  });
+}
+
+async function handle(msg) {
+  const { id, method, params } = msg;
+  if (id === undefined || id === null) { return; } // notifications
+  switch (method) {
+    case 'initialize':
+      return send({ jsonrpc: '2.0', id, result: {
+        protocolVersion: params?.protocolVersion || '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'acp-team', version: '0.1.0' },
+      } });
+    case 'ping':
+      return send({ jsonrpc: '2.0', id, result: {} });
+    case 'tools/list':
+      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL] : [] } });
+    case 'tools/call': {
+      if (params?.name !== 'handoff') {
+        return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
+      }
+      const result = await forward(params.arguments || {});
+      return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
+    }
+    default:
+      return send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+  }
+}
+
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  handle(msg).catch(e => send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(e?.message || e) } }));
+});

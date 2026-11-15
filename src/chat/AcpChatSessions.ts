@@ -11,7 +11,7 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { AcpChatStore, StoredChat, StoredTurn } from './AcpChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { getAgentNames } from '../config/AgentConfig';
+import { getAgentConfig, getAgentNames } from '../config/AgentConfig';
 import { log, logError } from '../utils/Logger';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
@@ -56,7 +56,8 @@ function selectionsOf(groups: readonly Group[] | undefined): Selections {
 
 /** Codicon logo for a configured agent, matched by name; undefined when there is none. */
 function agentLogo(agentName: string): vscode.ThemeIcon | undefined {
-  const name = agentName.toLowerCase();
+  // Agents from agent files show the logo of the agent they run on
+  const name = (getAgentConfig(agentName)?.definition?.agent ?? agentName).toLowerCase();
   if (name.includes('claude')) { return new vscode.ThemeIcon('claude'); }
   if (name.includes('codex') || name.includes('openai')) { return new vscode.ThemeIcon('openai'); }
   if (name.includes('gemini') || name.includes('antigravity')) { return new vscode.ThemeIcon('google-gemini'); }
@@ -288,7 +289,11 @@ export function registerAcpChatSessions(
   const shown = new WeakMap<vscode.ChatSessionInputState, Selections>();
 
   const buildGroups = (previous: Selections): Group[] => {
-    const agentItems: Item[] = getAgentNames().map(name => ({ id: name, name, icon: agentLogo(name) }));
+    const agentItems: Item[] = getAgentNames().map(name => {
+      const def = getAgentConfig(name)?.definition;
+      const description = def ? [def.agent, def.model, def.description].filter(Boolean).join(' · ') : undefined;
+      return { id: name, name, icon: agentLogo(name), ...(description ? { description } : {}) };
+    });
     const agent = pick(agentItems, previous[GROUP.agent], sessionManager.getActiveAgentName() ?? undefined);
     const groups: Group[] = [{
       id: GROUP.agent, name: 'Agent', icon: new vscode.ThemeIcon('hubot'), items: agentItems, selected: agent,

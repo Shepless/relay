@@ -1,0 +1,184 @@
+import * as vscode from 'vscode';
+import * as crypto from 'node:crypto';
+import * as http from 'node:http';
+import * as nodePath from 'node:path';
+import type { McpServer } from '@agentclientprotocol/sdk';
+
+import type { SessionManager } from '../core/SessionManager';
+import type { TurnRouter } from '../chat/TurnRouter';
+import type { ChatTurnRunner, TurnOutcome } from '../chat/AcpChatParticipant';
+import { getAgentConfigs } from '../config/AgentConfig';
+import type { AgentDefinition } from './AgentDefinitions';
+import { log, logError } from '../utils/Logger';
+
+interface HandoffRequest { caller: string; agent: string; task: string }
+interface HandoffAnswer { ok: boolean; report: string }
+
+const RATE_LIMIT = /rate.?limit|usage limit|quota|429|too many requests|overloaded|resource.?exhausted/i;
+
+/**
+ * Agent-to-agent hand-offs.
+ *
+ * Agents defined with `handoffs:` get an MCP server (resources/handoff-mcp.js)
+ * offering a `handoff` tool. A call runs the target agent's turn inside the
+ * caller's chat turn (its text, tool calls, edits and permission prompts show
+ * there) and answers with the target's final message, the files it changed
+ * and whether it succeeded. Each caller keeps one session per target agent,
+ * so later hand-offs continue the same conversation.
+ */
+export class TeamHub implements vscode.Disposable {
+  private server: http.Server | undefined;
+  private port = 0;
+  private readonly token = crypto.randomBytes(24).toString('hex');
+  /** Registration id (given to the caller's MCP server) → caller session. */
+  private readonly callers = new Map<string, { agentName: string; sessionId?: string }>();
+  /** `${callerSessionId}\n${agent}` → the target's session for that caller. */
+  private readonly subSessions = new Map<string, string>();
+
+  constructor(
+    private readonly extensionPath: string,
+    private readonly sessionManager: SessionManager,
+    private readonly router: TurnRouter,
+    private readonly runTurn: ChatTurnRunner,
+  ) {}
+
+  async start(): Promise<void> {
+    this.server = http.createServer((req, res) => void this.serve(req, res));
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(0, '127.0.0.1', () => resolve());
+    });
+    this.port = (this.server.address() as { port: number }).port;
+    log(`team: hand-off server on 127.0.0.1:${this.port}`);
+  }
+
+  /**
+   * MCP servers for a new session of `agentName`, and a callback binding them
+   * to the session id once the agent has created it.
+   */
+  mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void } {
+    const def = getAgentConfigs()[agentName]?.definition;
+    const configs = getAgentConfigs();
+    const targets = (def?.handoffs ?? []).filter(n => n !== agentName && configs[n]);
+    if (!def || !targets.length || !this.port) { return { servers: [], bind: () => {} }; }
+    const id = crypto.randomUUID();
+    this.callers.set(id, { agentName });
+    const roster = targets.map(n => ({ name: n, description: configs[n].definition?.description }));
+    const server: McpServer = {
+      name: 'team',
+      // The extension host's runtime runs plain Node scripts with ELECTRON_RUN_AS_NODE
+      command: process.execPath,
+      args: [nodePath.join(this.extensionPath, 'resources', 'handoff-mcp.js')],
+      env: [
+        { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+        { name: 'ACP_TEAM_URL', value: `http://127.0.0.1:${this.port}/handoff` },
+        { name: 'ACP_TEAM_TOKEN', value: this.token },
+        { name: 'ACP_TEAM_CALLER', value: id },
+        { name: 'ACP_TEAM_AGENTS', value: JSON.stringify(roster) },
+      ],
+    };
+    return { servers: [server], bind: sessionId => { this.callers.get(id)!.sessionId = sessionId; } };
+  }
+
+  private async serve(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const reply = (status: number, body: HandoffAnswer) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method !== 'POST' || req.url !== '/handoff' || req.headers.authorization !== `Bearer ${this.token}`) {
+      return reply(403, { ok: false, report: 'Forbidden' });
+    }
+    let raw = '';
+    for await (const chunk of req) { raw += chunk; }
+    let body: HandoffRequest;
+    try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
+    try {
+      reply(200, await this.handoff(body));
+    } catch (e: any) {
+      logError('team: hand-off failed', e);
+      reply(200, { ok: false, report: `Hand-off failed: ${e?.message ?? e}` });
+    }
+  }
+
+  private async handoff({ caller, agent, task }: HandoffRequest): Promise<HandoffAnswer> {
+    const from = this.callers.get(caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    const configs = getAgentConfigs();
+    const fromDef = configs[from.agentName]?.definition;
+    if (!fromDef?.handoffs.includes(agent) || !configs[agent]) {
+      return { ok: false, report: `${from.agentName} may not hand off to "${agent}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.` };
+    }
+    const turn = this.router.get(from.sessionId);
+    if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
+    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+
+    const def = configs[agent].definition;
+    const sessionId = await this.subSession(from.sessionId, agent);
+    log(`team: ${from.agentName} → ${agent} (session ${sessionId})`);
+    if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
+
+    const { stream } = turn;
+    stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${this.label(agent, def, sessionId)}\n\n`
+      + `${quote(task)}\n\n`);
+
+    const models = def?.fallbacks.length ? [def.model, ...def.fallbacks] : [def?.model];
+    let outcome: TurnOutcome = { text: '', changedFiles: [] };
+    for (let i = 0; i < models.length; i++) {
+      if (i > 0) {
+        stream.markdown(`\n\n_${agent} hit a usage limit; retrying on **${models[i]}**._\n\n`);
+        await this.sessionManager.setModel(sessionId, models[i]!).catch(e => logError(`team: model ${models[i]} not set`, e));
+      }
+      const request = { prompt: task, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
+      const result = await this.runTurn(sessionId, request, stream, turn.token);
+      outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
+      if (!outcome.error || !RATE_LIMIT.test(outcome.error) || turn.token.isCancellationRequested) { break; }
+    }
+    outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
+
+    const status = turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
+    stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
+    const files = outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
+    return {
+      ok: !outcome.error && !turn.token.isCancellationRequested,
+      report: [
+        `Agent: ${agent}`,
+        `Status: ${status}`,
+        `Files changed (measured by the editor): ${files.length ? files.join(', ') : 'none'}`,
+        '',
+        'Report:',
+        outcome.text.trim() || '(no message)',
+      ].join('\n'),
+    };
+  }
+
+  /** The caller's session with `agent`, created on the first hand-off. */
+  private async subSession(callerSessionId: string, agent: string): Promise<string> {
+    const key = `${callerSessionId}\n${agent}`;
+    const existing = this.subSessions.get(key);
+    if (existing && this.sessionManager.getSession(existing)) { return existing; }
+    const session = await this.sessionManager.createDetachedSession(agent);
+    this.subSessions.set(key, session.sessionId);
+    return session.sessionId;
+  }
+
+  /** "**Reviewer** · Antigravity · gemini-4-carbon (high)" */
+  private label(agent: string, def: AgentDefinition | undefined, sessionId: string): string {
+    const session = this.sessionManager.getSession(sessionId);
+    const opt = (category: string) => {
+      const o = session?.configOptions?.find(c => c.category === category);
+      return o && 'currentValue' in o ? String(o.currentValue) : undefined;
+    };
+    const model = opt('model') ?? def?.model;
+    const effort = opt('thought_level') ?? def?.effort;
+    return [`**${agent}**`, def?.agent, model && (effort ? `${model} (${effort})` : model)].filter(Boolean).join(' · ');
+  }
+
+  dispose(): void {
+    this.server?.close();
+  }
+}
+
+function quote(text: string): string {
+  const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;
+  return short.split('\n').map(l => `> ${l}`).join('\n');
+}
