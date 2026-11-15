@@ -163,6 +163,12 @@ class FakeAgent {
       return { stopReason: 'end_turn' };
     }
 
+    const plan = s => send({ sessionUpdate: 'plan', entries: [
+      { content: 'Find the delay', status: s[0], priority: 'medium' },
+      { content: 'Change sleep(2) to sleep(10) in hello.py', status: s[1], priority: 'medium' },
+      { content: 'Check nothing else calls sleep', status: s[2], priority: 'low' },
+    ] });
+    await plan(['completed', 'in_progress', 'pending']);
     await send({ sessionUpdate: 'tool_call', toolCallId: e1, title: 'Preparing file…', kind: 'edit', status: 'pending', content: [], locations: [] });
     await send({ sessionUpdate: 'tool_call', toolCallId: g1, title: 'Grep sleep', kind: 'search', status: 'pending' });
     await send({ sessionUpdate: 'tool_call_update', toolCallId: e1, title: 'Edit hello.py', locations: [{ path }],
@@ -182,6 +188,7 @@ class FakeAgent {
     if (allowed) { fs.writeFileSync(path, newText); }
     await delay(20);
     await send({ sessionUpdate: 'tool_call_update', toolCallId: e1, status: allowed ? 'completed' : 'failed' });
+    if (allowed) { await plan(['completed', 'completed', 'in_progress']); }
     await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? 'Edited the file.' : 'Edit rejected.' } });
     return { stopReason: 'end_turn' };
   }

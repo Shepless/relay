@@ -5,6 +5,8 @@
   const vscode = acquireVsCodeApi();
   const root = /** @type {HTMLElement} */ (document.getElementById('root'));
   /** @type {any} */ let state;
+  /** Lanes whose whole plan is shown (else the items around the current one). */
+  const openPlans = new Set();
   let skew = 0; // host clock − page clock
 
   const STATUS = {
@@ -56,6 +58,31 @@
     return `<h2>Flow</h2><div class="flow">${rows}</div>`;
   }
 
+  /**
+   * The agent's plan (todo list): "Plan 3 of 7", a bar, and the items around the current one.
+   * @param {any} lane
+   */
+  function plan(lane) {
+    const items = lane.plan ?? [];
+    if (!items.length) { return ''; }
+    const done = items.filter(/** @param {any} i */ i => i.status === 'completed').length;
+    const current = items.findIndex(/** @param {any} i */ i => i.status !== 'completed');
+    const all = openPlans.has(lane.name) || items.length <= 6;
+    const from = all ? 0 : Math.max(0, Math.min(current < 0 ? items.length - 5 : current - 1, items.length - 5));
+    const shown = all ? items : items.slice(from, from + 5);
+    const row = /** @param {any} i */ i => {
+      const ic = i.status === 'completed' ? 'pass-filled' : i.status === 'in_progress' ? 'arrow-right' : 'circle-large-outline';
+      return `<li class="todo ${esc(i.status)}">${icon(ic)}<span>${esc(i.content)}</span></li>`;
+    };
+    const more = all ? (items.length > 6 ? `<button class="link" data-plan-less="${esc(lane.name)}">Show less</button>` : '')
+      : `<button class="link" data-plan-more="${esc(lane.name)}">Show all ${items.length}</button>`;
+    return `<div class="plan">
+      <div class="plan-head"><span>Plan</span><span class="plan-count">${done} of ${items.length}</span></div>
+      <div class="bar"><i data-pct="${Math.round((done / items.length) * 100)}"></i></div>
+      <ul class="todos">${shown.map(row).join('')}</ul>${more}
+    </div>`;
+  }
+
   /** @param {any} lane */
   function laneCard(lane) {
     const meta = [lane.model, lane.effort, lane.runner].filter(Boolean).map(esc).join(' · ');
@@ -83,7 +110,7 @@
           <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
         </div>
         <div class="lane-meta">${meta}</div>
-        ${handed}${activity}${own}${message}
+        ${handed}${activity}${own}${plan(lane)}${message}
       </article>`;
   }
 
@@ -100,12 +127,20 @@
       <h2>Agents</h2>
       <div class="lanes">${state.lanes.map(laneCard).join('')}</div>
       <button class="link" data-new>${icon('add')} New Agent…</button>`;
+    // Bar widths through the CSSOM: the page's CSP blocks inline style attributes
+    root.querySelectorAll('[data-pct]').forEach(el => { /** @type {HTMLElement} */ (el).style.width = `${/** @type {HTMLElement} */ (el).dataset.pct}%`; });
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-edit],[data-new],[data-open],[data-chat]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
+    if (d.planMore || d.planLess) {
+      if (d.planMore) { openPlans.add(d.planMore); } else { openPlans.delete(d.planLess); }
+      render();
+      e.stopPropagation();
+      return;
+    }
     if (d.stop) { vscode.postMessage({ type: 'stop', agent: d.stop }); }
     else if (d.edit) { vscode.postMessage({ type: 'edit', agent: d.edit }); }
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }

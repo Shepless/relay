@@ -11,7 +11,7 @@ import { contentBeforeDiffs, countLineChanges } from '../changes/diffUtil';
 import { TurnFileChange, WorkspaceSnapshot, WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { PickedSkill, promptWithSkills, SkillInstructions, SkillSelection } from './SkillSelection';
 import { readSkillBody } from './SkillLibrary';
-import { hasNativeEdits, hasSubagentParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushToolCall, trackExternalEdit } from './proposed';
+import { hasNativeEdits, hasSubagentParts, hasTodoParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushTodoList, pushToolCall, trackExternalEdit } from './proposed';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { TurnActivity } from './TurnActivity';
 import { ReplayedEditUndo } from './ReplayedEditUndo';
@@ -75,7 +75,12 @@ interface TurnState {
   nativeBlocks: Map<string, NativeBlock>;
   /** The runner the agent runs on (Claude Code, ...), named on its own subagents' blocks. */
   runner: string;
+  /** This turn's plan checklist: its id and whether it was drawn yet. */
+  planId: number;
+  planShown: boolean;
 }
+
+let planCounter = 0;
 
 /** A subagent the runner started itself, shown as a block like a hand-off. */
 interface NativeBlock {
@@ -173,7 +178,7 @@ export function registerChatParticipant(
     const state: TurnState = {
       turn, sessionId,
       externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
-      nativeBlocks: new Map(),
+      nativeBlocks: new Map(), planId: ++planCounter, planShown: false,
       runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
       activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, tool.subagentId ?? options.subagentId), Date.now, true, !options.subagentId),
     };
@@ -331,9 +336,14 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       break;
     }
     case 'plan': {
-      if (st.subagentId) { break; }
-      const lines = u.entries.map(e => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`);
-      if (lines.length) { stream.markdown(`\n\n${lines.join('\n')}\n\n`); }
+      if (!u.entries.length) { break; }
+      // VS Code's own checklist, one per turn, updated in place (in a hand-off's block for a hand-off)
+      if (hasTodoParts()) {
+        pushTodoList(stream, `plan-${st.sessionId}-${st.planId}`, u.entries, st.planShown, st.subagentId);
+        st.planShown = true;
+      } else if (!st.subagentId) {
+        stream.markdown(`\n\n${u.entries.map(e => `- [${e.status === 'completed' ? 'x' : ' '}] ${e.content}`).join('\n')}\n\n`);
+      }
       break;
     }
   }

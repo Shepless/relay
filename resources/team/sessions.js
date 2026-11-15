@@ -11,6 +11,9 @@
   /** Sections shown in full (the rest show their first few rows); kept across reloads. */
   const expanded = new Set(/** @type {string[]} */ ((vscode.getState() ?? {}).expanded ?? []));
   const FIRST = { relay: 8, runner: 5 };
+  /** External runner groups folded away (click the runner's name); kept across reloads. */
+  const collapsed = new Set(/** @type {string[]} */ ((vscode.getState() ?? {}).collapsed ?? []));
+  const saveState = () => vscode.setState({ expanded: [...expanded], collapsed: [...collapsed] });
 
   /** @param {string} key @param {any[]} rows @param {number} first @param {(r: any) => string} draw */
   function section(key, rows, first, draw) {
@@ -79,8 +82,8 @@
       <h2>External <span class="count">${externalCount}</span></h2>
       <p class="hint">Started outside Relay, in a runner's CLI. Open one to continue it here, in its own folder; it then moves to Relay.</p>
       ${runners.length ? runners.map(([runner, rows]) => `
-        <div class="runner">${icon(runnerIcon(runner))}${esc(runner)} <span class="count">${rows.length}</span></div>
-        ${section(`runner:${runner}`, rows, FIRST.runner, /** @param {any} r */ r => row(r, 'terminal', true))}`).join('')
+        <button class="runner" data-collapse="${esc(runner)}" aria-expanded="${!collapsed.has(runner)}">${icon(collapsed.has(runner) ? 'chevron-right' : 'chevron-down')}${icon(runnerIcon(runner))}${esc(runner)} <span class="count">${rows.length}</span></button>
+        ${collapsed.has(runner) ? '' : section(`runner:${runner}`, rows, FIRST.runner, /** @param {any} r */ r => row(r, 'terminal', true))}`).join('')
         : `<p class="empty">${busy ? 'Looking for sessions…' : 'None found.'}</p>`}
       ${state.archived.length ? `
         <h2><button class="link section-toggle" data-${expanded.has('archived') ? 'less' : 'more'}="archived">${icon(expanded.has('archived') ? 'chevron-down' : 'chevron-right')}Archived <span class="count">${state.archived.filter(matches).length}</span></button></h2>
@@ -88,13 +91,19 @@
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-act],[data-open],[data-action],[data-more],[data-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-act],[data-open],[data-action],[data-more],[data-less],[data-collapse]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.act) { vscode.postMessage({ type: d.act, id: d.id }); e.stopPropagation(); return; }
+    if (d.collapse) {
+      if (collapsed.has(d.collapse)) { collapsed.delete(d.collapse); } else { collapsed.add(d.collapse); }
+      saveState();
+      render();
+      return;
+    }
     if (d.more || d.less) {
       if (d.more) { expanded.add(d.more); } else { expanded.delete(/** @type {string} */ (d.less)); }
-      vscode.setState({ expanded: [...expanded] });
+      saveState();
       render();
       return;
     }

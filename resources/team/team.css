@@ -194,3 +194,17 @@ h2:first-child { margin-top: 2px; }
 .top-actions .btn:hover { background: var(--vscode-button-hoverBackground); }
 .top-actions .btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .top-actions .btn .codicon { font-size: 13px; }
+
+/* An agent's plan (todo list) */
+.plan { margin-top: 8px; }
+.plan-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.plan-count { font-variant-numeric: tabular-nums; }
+.plan .bar { height: 3px; margin-bottom: 5px; }
+.todos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.todo { display: flex; gap: 6px; align-items: baseline; font-size: 12px; min-width: 0; }
+.todo > .codicon { font-size: 12px; flex: none; position: relative; top: 2px; color: var(--muted); }
+.todo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo.completed span { color: var(--muted); text-decoration: line-through; }
+.todo.completed > .codicon { color: var(--vscode-charts-green, #89d185); }
+.todo.in_progress span { font-weight: 600; }
+.todo.in_progress > .codicon { color: var(--working); }

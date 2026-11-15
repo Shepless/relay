@@ -36,6 +36,8 @@ export interface Lane {
   isDefault: boolean;
   /** Subagents its runner started itself (Claude Code's Agent tool), while they work. */
   ownSubagents?: OwnSubagent[];
+  /** Its latest plan (todo list), from agent protocol `plan` updates. */
+  plan?: Array<{ content: string; status: string }>;
 }
 
 /** A subagent an agent's runner started itself (not one of the team). */
@@ -187,8 +189,14 @@ export class TeamTracker implements vscode.Disposable {
 
   private onUpdate(n: SessionNotification): void {
     const agent = this.agentOf(n.sessionId);
-    if (!agent || !this.turns.get(agent)?.size) { return; }
+    if (!agent) { return; }
     const u = n.update;
+    // Its plan (todo list) is kept after the turn: it shows where the work got to
+    if (u.sessionUpdate === 'plan') {
+      this.patch(agent, { plan: u.entries.map(e => ({ content: e.content, status: e.status })) });
+      return;
+    }
+    if (!this.turns.get(agent)?.size) { return; }
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       if (this.onOwnSubagent(agent, u)) { return; }
       const title = u.title ?? undefined;

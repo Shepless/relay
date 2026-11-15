@@ -191,3 +191,38 @@ export function pushSubagent(stream: vscode.ChatResponseStream, id: string, s: S
   part.toolSpecificData = data;
   stream.push(part);
 }
+
+export interface TodoEntry {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed' | string;
+}
+
+/** Whether this VS Code draws todo lists (its own checklist widget, as Copilot's). */
+export function hasTodoParts(): boolean {
+  return !!(vscode as any).ChatToolInvocationPart && !!(vscode as any).ChatTodoStatus;
+}
+
+/**
+ * Show an agent's plan (agent protocol `plan` update, e.g. Claude Code's todo list) as
+ * VS Code's own checklist, updated in place under the same id as items are ticked off.
+ */
+export function pushTodoList(stream: vscode.ChatResponseStream, id: string, entries: TodoEntry[], isUpdate: boolean, subagentId?: string): void {
+  const Part = (vscode as any).ChatToolInvocationPart;
+  const Status = (vscode as any).ChatTodoStatus;
+  const part = new Part('manage_todo_list', id);
+  const done = entries.filter(e => e.status === 'completed').length;
+  part.invocationMessage = `Plan: ${done} of ${entries.length} done`;
+  part.pastTenseMessage = part.invocationMessage;
+  part.isConfirmed = true;
+  part.isComplete = true;
+  part.enablePartialUpdate = isUpdate;
+  part.toolSpecificData = {
+    todoList: entries.map((e, i) => ({
+      id: i + 1,
+      title: e.content,
+      status: e.status === 'completed' ? Status.Completed : e.status === 'in_progress' ? Status.InProgress : Status.NotStarted,
+    })),
+  };
+  if (subagentId) { part.subAgentInvocationId = subagentId; }
+  stream.push(part);
+}
