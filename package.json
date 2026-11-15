@@ -232,20 +232,20 @@
           "id": "relay-history-bar",
           "title": "Relay Sessions",
           "icon": "resources/icon.svg"
+        },
+        {
+          "id": "relay-changes-bar",
+          "title": "Relay Changes",
+          "icon": "resources/icon.svg"
         }
       ]
     },
     "views": {
       "relay-client": [
         {
-          "id": "relay-sessions",
-          "name": "Agents",
-          "type": "tree"
-        },
-        {
-          "id": "relay-changes",
-          "name": "Pending Changes",
-          "type": "tree"
+          "id": "relay-launcher",
+          "name": "Relay",
+          "type": "webview"
         }
       ],
       "relay-team-bar": [
@@ -271,20 +271,20 @@
           "type": "webview",
           "icon": "resources/icon.svg"
         }
+      ],
+      "relay-changes-bar": [
+        {
+          "id": "relay-changes",
+          "name": "Pending Changes",
+          "type": "tree",
+          "icon": "resources/icon.svg"
+        }
       ]
     },
     "viewsWelcome": [
       {
-        "view": "relay-sessions",
-        "contents": "No agents configured.\n[Add Agent](command:relay.addAgent)\nConfigure agents in settings or browse the [Agent Registry](command:relay.browseRegistry)."
-      },
-      {
         "view": "relay-changes",
         "contents": "No pending agent changes."
-      },
-      {
-        "view": "relay-chat",
-        "contents": "Start chatting with an AI coding agent.\n[Connect to Agent](command:relay.connectAgent)\nSelect an agent from the list above to begin."
       }
     ],
     "commands": [
@@ -475,20 +475,6 @@
           "command": "relay.changes.undoAll",
           "when": "view == relay-changes",
           "group": "navigation@2"
-        },
-        {
-          "command": "relay.addAgent",
-          "when": "view == relay-sessions",
-          "group": "navigation@1"
-        },
-        {
-          "command": "relay.refreshAgents",
-          "when": "view == relay-sessions",
-          "group": "navigation@2"
-        },
-        {
-          "command": "relay.browseRegistry",
-          "when": "view == relay-sessions"
         }
       ],
       "view/item/context": [
@@ -506,28 +492,6 @@
           "command": "relay.changes.undo",
           "when": "view == relay-changes && viewItem == relayChange",
           "group": "inline@3"
-        },
-        {
-          "command": "relay.connectAgent",
-          "when": "view == relay-sessions && viewItem == agent-disconnected",
-          "group": "inline"
-        },
-        {
-          "command": "relay.disconnectAgent",
-          "when": "view == relay-sessions && viewItem == agent-connected",
-          "group": "inline"
-        },
-        {
-          "command": "relay.removeAgent",
-          "when": "view == relay-sessions && viewItem =~ /^agent/"
-        },
-        {
-          "command": "relay.restartAgent",
-          "when": "view == relay-sessions && viewItem == agent-connected"
-        },
-        {
-          "command": "relay.refreshUsage",
-          "when": "view == relay-sessions && viewItem == agent-connected"
         }
       ],
       "chat/input/status": [

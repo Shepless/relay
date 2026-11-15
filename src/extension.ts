@@ -23,6 +23,7 @@ import { SubscriptionsTracker } from './team/SubscriptionsTracker';
 import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
 import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
 import { focusChatGroup } from './team/ChatPlacement';
+import { Launcher, LAUNCHER_VIEW_ID } from './team/Launcher';
 import { getAgentConfigs, getAgentDefinitions } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
@@ -159,8 +160,9 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
 
   // --- UI ---
+  // (the left Agents tree is gone: the team and subscriptions panels show its contents;
+  // the provider stays as the existing refresh calls expect it)
   const agentTreeProvider = new AgentTreeProvider(sessionManager, agentStatus);
-  const treeView = vscode.window.createTreeView('relay-sessions', { treeDataProvider: agentTreeProvider });
 
   const skillSelection = new SkillSelection();
   registerSkillCommands(context);
@@ -242,6 +244,9 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
     context.subscriptions.push(watcher, watcher.onDidCreate(onAgentFiles), watcher.onDidChange(onAgentFiles), watcher.onDidDelete(onAgentFiles));
   }
+
+  // The Relay icon in the activity bar opens (toggles) the panels on the right
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(LAUNCHER_VIEW_ID, new Launcher(() => teamPanel.isVisible())));
 
   // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
   const toggleTeam = async () => {
@@ -521,7 +526,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
 
   // --- Register disposables ---
   context.subscriptions.push(
-    treeView,
     statusBarManager,
     connectAgentCmd,
     disconnectAgentCmd,

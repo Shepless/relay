@@ -37,6 +37,20 @@ suite('Team panel', function () {
     // Each agent has a hidden copy on the other runners (used when a chat picks their model)
     assert.ok(getAgentConfigs()['Tester@Claude Code']?.definition?.variantOf === 'Tester', 'Tester@Claude Code exists');
 
+    // The Relay icon in the activity bar opens the right-hand panels and closes the left sidebar;
+    // clicking it again hides them
+    await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+    await sleep(5500);
+    await vscode.commands.executeCommand('workbench.view.extension.relay-client');
+    await sleep(2500);
+    await shot('t00a-icon-opens');
+    await vscode.commands.executeCommand('workbench.view.extension.relay-client');
+    await sleep(2500);
+    await shot('t00b-icon-toggles');
+    await vscode.commands.executeCommand('relay-changes.focus');
+    await sleep(2000);
+    await shot('t00c-changes-tab');
+
     // A Relay chat opens as an editor tab; its input has the team button (plain while idle)
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(fixtureTarget()));
     await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');

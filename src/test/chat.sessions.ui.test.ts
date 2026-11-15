@@ -78,7 +78,7 @@ suite('agent protocol chat session type UI', function () {
       for (let i = 0; i < 12; i++) { await vscode.commands.executeCommand(cmd); }
     };
     await resizeEditor('workbench.action.decreaseViewWidth');
-    await vscode.commands.executeCommand('relay-sessions.focus');
+    await vscode.commands.executeCommand('relay-subscriptions.focus');
     await sleep(1500);
     await shot('s04-agents');
     await resizeEditor('workbench.action.increaseViewWidth');
