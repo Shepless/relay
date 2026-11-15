@@ -95,6 +95,7 @@
       return;
     }
     root.innerHTML = `
+      <div class="top-actions"><button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button></div>
       ${flow(state)}
       <h2>Agents</h2>
       <div class="lanes">${state.lanes.map(laneCard).join('')}</div>
@@ -102,12 +103,13 @@
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-edit],[data-new],[data-open]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-edit],[data-new],[data-open],[data-chat]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.stop) { vscode.postMessage({ type: 'stop', agent: d.stop }); }
     else if (d.edit) { vscode.postMessage({ type: 'edit', agent: d.edit }); }
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }
+    else if (d.chat !== undefined) { vscode.postMessage({ type: 'chat' }); }
     else if (d.open) { vscode.postMessage({ type: 'open', agent: d.open }); }
     e.stopPropagation();
   });

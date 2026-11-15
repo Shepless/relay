@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto';
 import * as os from 'node:os';
 
 import type { StoredChat } from '../chat/RelayChatStore';
+import { focusChatGroup } from './ChatPlacement';
 
 export const SESSIONS_VIEW_ID = 'relay-history';
 
@@ -51,7 +52,7 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
         if (m.type === 'ready') { this.post(); void this.refresh(); }
         if (m.type === 'refresh') { await this.refresh(); }
         if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('relay.openSession', m.id); }
-        if (m.type === 'new') { await vscode.commands.executeCommand('relay.openChat'); }
+        if (m.type === 'new') { await vscode.commands.executeCommand('relay.newChat'); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
@@ -65,13 +66,8 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
    */
   async openSession(id: string): Promise<void> {
     const uri = vscode.Uri.from({ scheme: this.source.scheme, path: `/${id}` });
-    const isChat = (tab: vscode.Tab) => {
-      const input = tab.input as { uri?: vscode.Uri; resource?: vscode.Uri } | undefined;
-      return (input?.uri ?? input?.resource)?.scheme === this.source.scheme;
-    };
-    const chatGroup = vscode.window.tabGroups.all.find(g => g.tabs.some(isChat));
-    const column = chatGroup?.viewColumn ?? (vscode.window.tabGroups.activeTabGroup.tabs.length ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active);
-    await vscode.commands.executeCommand('vscode.open', uri, { viewColumn: column, preview: false });
+    await focusChatGroup(this.source.scheme);
+    await vscode.commands.executeCommand('vscode.open', uri, { viewColumn: vscode.ViewColumn.Active, preview: false });
     await vscode.commands.executeCommand('relay-team.focus');
     await vscode.commands.executeCommand('workbench.action.chat.focusInput');
   }

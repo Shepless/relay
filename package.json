@@ -426,6 +426,12 @@
           "light": "resources/team-waiting-light.svg",
           "dark": "resources/team-waiting-dark.svg"
         }
+      },
+      {
+        "command": "relay.newChat",
+        "title": "New Relay Chat",
+        "category": "Relay",
+        "icon": "$(comment-discussion)"
       }
     ],
     "menus": {
@@ -547,6 +553,11 @@
         "command": "relay.openChat",
         "key": "ctrl+shift+a",
         "mac": "cmd+shift+a"
+      },
+      {
+        "command": "relay.newChat",
+        "key": "ctrl+shift+;",
+        "mac": "cmd+shift+;"
       }
     ],
     "configuration": {

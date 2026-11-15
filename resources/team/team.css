@@ -183,3 +183,14 @@ h2:first-child { margin-top: 2px; }
 .own-activity { flex-basis: 100%; display: flex; gap: 5px; align-items: baseline; color: var(--muted); min-width: 0; }
 .own-activity span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .own-activity .codicon { font-size: 11px; position: relative; top: 1px; }
+
+/* New chat button at the top of the team panel (button styles from subs.css's .btn, repeated here) */
+.top-actions { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+.top-actions .btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: none; border-radius: 4px;
+  font: inherit; font-size: 12px; cursor: pointer;
+  color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+}
+.top-actions .btn:hover { background: var(--vscode-button-hoverBackground); }
+.top-actions .btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.top-actions .btn .codicon { font-size: 13px; }

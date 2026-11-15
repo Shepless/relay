@@ -22,6 +22,7 @@ import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
 import { SubscriptionsTracker } from './team/SubscriptionsTracker';
 import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
 import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
+import { focusChatGroup } from './team/ChatPlacement';
 import { getAgentConfigs, getAgentDefinitions } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
@@ -364,9 +365,21 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       return;
     }
     if (agentName) { relaySessions.preferAgent(agentName); }
-    // Relay chats open as an editor tab, so the team panel (right sidebar) sits beside them
-    await vscode.commands.executeCommand('workbench.action.chat.openNewChatSessionInPlace.relay', 'editor');
+    // Relay chats open as an editor tab, beside the code (or with the other chats), with the
+    // team panel on the right and the cursor in the chat input
+    await focusChatGroup(RELAY_SESSION_TYPE);
+    // A new tab ("…InPlace" would replace the chat tab that is active, perhaps one in use)
+    await vscode.commands.executeCommand(`workbench.action.chat.openNewSessionEditor.${RELAY_SESSION_TYPE}`);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
   });
+  // New Relay chat (Cmd+Shift+;): a chat with the default agent (`default: true`), else the first
+  const newChatCmd = vscode.commands.registerCommand('relay.newChat', async () => {
+    const defs = [...getAgentDefinitions().values()];
+    const agent = defs.find(d => d.isDefault)?.name ?? defs[0]?.name;
+    await vscode.commands.executeCommand('relay.openChat', agent);
+  });
+  context.subscriptions.push(newChatCmd);
 
   // Restart Agent
   const restartAgentCmd = vscode.commands.registerCommand('relay.restartAgent', async (item?: { agentName?: string }) => {

@@ -46,5 +46,16 @@ suite('Sessions panel', function () {
     await vscode.commands.executeCommand('relay-history.focus');
     await sleep(3000);
     await shot('x04-moved-to-relay');
+
+    // New Relay chat (Cmd+Shift+;): beside the code, then a second one joins the same group
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, 'hello.py')));
+    await vscode.commands.executeCommand('relay.newChat');
+    await sleep(4000);
+    await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+    await vscode.commands.executeCommand('relay.newChat');
+    await sleep(4000);
+    console.log(`GROUPS ${vscode.window.tabGroups.all.map(g => g.tabs.map(tab => tab.label).join(' | ')).join(' || ')}`);
+    await shot('x05-new-chats');
   });
 });

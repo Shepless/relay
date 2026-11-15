@@ -58,7 +58,7 @@
     const toolbar = `<div class="toolbar">
         <input class="search" type="search" placeholder="Filter sessions" aria-label="Filter sessions" value="${esc(filter)}">
         <button class="icon-btn" data-action="refresh" title="Refresh" aria-label="Refresh">${icon(busy ? 'loading spin' : 'refresh')}</button>
-        <button class="icon-btn" data-action="new" title="New Relay chat" aria-label="New Relay chat">${icon('add')}</button>
+        <button class="icon-btn" data-action="new" title="New Relay chat (⌘⇧;)" aria-label="New Relay chat">${icon('add')}</button>
       </div>`;
     if (!state) { root.innerHTML = `${toolbar}<p class="empty">Loading…</p>`; return; }
     const relay = state.relay.filter(matches);

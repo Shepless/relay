@@ -30,6 +30,7 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         if (m.type === 'open' && m.agent) { await vscode.commands.executeCommand('relay.openChat', m.agent); }
         if (m.type === 'edit' && m.agent) { await vscode.commands.executeCommand('relay.editAgent', m.agent); }
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.newAgent'); }
+        if (m.type === 'chat') { await vscode.commands.executeCommand('relay.newChat'); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
