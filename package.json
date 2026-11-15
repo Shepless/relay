@@ -7,7 +7,8 @@
   "enabledApiProposals": [
     "chatParticipantAdditions",
     "chatParticipantPrivate",
-    "chatSessionsProvider"
+    "chatSessionsProvider",
+    "chatProvider"
   ],
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -512,7 +513,14 @@
           "description": "Log all ACP protocol traffic to the output channel."
         }
       }
-    }
+    },
+    "languageModelChatProviders": [
+      {
+        "vendor": "relay",
+        "displayName": "Relay",
+        "when": "false"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run package",

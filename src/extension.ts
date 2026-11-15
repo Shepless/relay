@@ -15,6 +15,7 @@ import { registerSkillCommands } from './chat/SkillCommands';
 import { registerAcpChatSessions } from './chat/AcpChatSessions';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
+import { registerRelayModel } from './chat/RelayModel';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/AcpChatStore';
 import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
@@ -152,6 +153,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
   context.subscriptions.push(team);
   registerAgentCommands(context);
+  try { registerRelayModel(context); } catch (e) { logError('Relay model provider unavailable', e); }
   sessionManager.setSessionTools(team); // offers nothing until the server is listening
   team.start().catch(e => logError('agent hand-offs unavailable: the local hand-off server did not start', e));
   // "ACP" chat session type: agent / model / effort / permission pickers in the Chat input.
