@@ -16,7 +16,7 @@ export function countLineChanges(oldText: string, newText: string): { added: num
   return { added, removed };
 }
 
-/** One ACP `diff` content block; `_meta.kind` is set by codex-acp. */
+/** One agent protocol `diff` content block; `_meta.kind` is set by codex-acp. */
 export interface FileDiff {
   oldText?: string | null;
   newText: string;

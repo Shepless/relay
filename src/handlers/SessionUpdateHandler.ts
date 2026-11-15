@@ -6,7 +6,7 @@ export type SessionUpdateListener = (update: SessionNotification) => void;
 
 /**
  * Routes session/update notifications to registered listeners.
- * The chat participant and the ACP chat sessions listen to render and record turns.
+ * The chat participant and the agent protocol chat sessions listen to render and record turns.
  */
 export class SessionUpdateHandler {
   private listeners: Set<SessionUpdateListener> = new Set();

@@ -21,13 +21,13 @@ suite('Extension Test Suite', () => {
 		assert.strictEqual(ext.isActive, true);
 	});
 
-	test('Should register ACP commands', async () => {
+	test('Should register agent protocol commands', async () => {
 		const commands = await vscode.commands.getCommands(true);
-		const acpCommands = commands.filter(c => c.startsWith('acp.'));
-		assert.ok(acpCommands.length > 0, 'ACP commands should be registered');
-		assert.ok(acpCommands.includes('acp.connectAgent'), 'connectAgent command should exist');
-		assert.ok(!acpCommands.includes('acp.newConversation'), 'the sidebar chat webview and its commands are gone');
-		assert.ok(acpCommands.includes('acp.openChat'), 'openChat command should exist');
+		const agentCommands = commands.filter(c => c.startsWith('relay.'));
+		assert.ok(agentCommands.length > 0, 'agent protocol commands should be registered');
+		assert.ok(agentCommands.includes('relay.connectAgent'), 'connectAgent command should exist');
+		assert.ok(!agentCommands.includes('relay.newConversation'), 'the sidebar chat webview and its commands are gone');
+		assert.ok(agentCommands.includes('relay.openChat'), 'openChat command should exist');
 	});
 
 	test('Tested VS Code release comes from engines.vscode', () => {
@@ -94,9 +94,9 @@ suite('Extension Test Suite', () => {
 	});
 
 	test('Debug report: log without file contents, traffic only on request, no env values', async () => {
-		const config = vscode.workspace.getConfiguration('acp');
+		const config = vscode.workspace.getConfiguration('relay');
 		const agents = config.inspect<Record<string, unknown>>('agents')?.globalValue;
-		await config.update('agents', { 'Report Agent': { command: 'npx', args: ['some-acp'], env: { SECRET_KEY: 'sk-do-not-leak' } } }, vscode.ConfigurationTarget.Global);
+		await config.update('agents', { 'Report Agent': { command: 'npx', args: ['some-relay'], env: { SECRET_KEY: 'sk-do-not-leak' } } }, vscode.ConfigurationTarget.Global);
 		try {
 			log(`[edits] report test ${fingerprint('file body')}`);
 			logTraffic('recv', { jsonrpc: '2.0', method: 'session/update', params: { marker: 'traffic-marker' } });
@@ -104,7 +104,7 @@ suite('Extension Test Suite', () => {
 			const report = buildDebugReport(sources, false);
 			assert.ok(report.includes(`[edits] report test ${fingerprint('file body')}`), 'recent log');
 			assert.ok(!report.includes('file body'), 'file content only as a fingerprint');
-			assert.ok(report.includes('Report Agent: npx some-acp (env: SECRET_KEY) — connected: report-agent 9.9.9'), report);
+			assert.ok(report.includes('Report Agent: npx some-relay (env: SECRET_KEY) — connected: report-agent 9.9.9'), report);
 			assert.ok(!report.includes('sk-do-not-leak'), 'env values stay out');
 			assert.ok(report.includes('/tmp/x.py'), 'pending diff cards');
 			assert.ok(!report.includes('traffic-marker'), 'no traffic unless asked');

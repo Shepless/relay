@@ -66,7 +66,7 @@ export interface AgentInstance {
 }
 
 /**
- * Manages spawning and killing ACP agent child processes.
+ * Manages spawning and killing agent child processes.
  */
 export class AgentManager extends EventEmitter {
   private agents: Map<string, AgentInstance> = new Map();

@@ -90,7 +90,7 @@ export class ClaudeUsageProbe {
   }
 
   private async sideSession(agentName: string, connection: Awaited<ReturnType<SessionManager['ensureConnected']>>['connection']): Promise<string> {
-    const key = `acp.usageProbeSession.${agentName}`;
+    const key = `relay.usageProbeSession.${agentName}`;
     const known = this.state.get<string>(key);
     if (known && this.sessionIds.has(known)) { return known; }
     await fs.mkdir(this.cwd, { recursive: true });

@@ -22,7 +22,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node },
+		env: { RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', timeout: 120000 },
 	},
 	{
@@ -36,7 +36,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node, ACP_UI_SIGNAL_DIR: process.env.ACP_UI_SIGNAL_DIR ?? '', ACP_UI_NATIVE: process.env.ACP_UI_NATIVE ?? '1' },
+		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '', RELAY_UI_NATIVE: process.env.RELAY_UI_NATIVE ?? '1' },
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
@@ -50,7 +50,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node },
+		env: { RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
@@ -64,7 +64,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node },
+		env: { RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
@@ -78,7 +78,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node, ACP_CLAUDE_ACP: process.env.ACP_CLAUDE_ACP ?? '', ACP_DEBUG_SESSION: process.env.ACP_DEBUG_SESSION ?? '' },
+		env: { RELAY_E2E_NODE: node, RELAY_CLAUDE_ADAPTER: process.env.RELAY_CLAUDE_ADAPTER ?? '', RELAY_DEBUG_SESSION: process.env.RELAY_DEBUG_SESSION ?? '' },
 		mocha: { ui: 'tdd', timeout: 900000 },
 	},
 	{
@@ -92,7 +92,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { ACP_E2E_NODE: node, ACP_CODEX_ACP: process.env.ACP_CODEX_ACP ?? '' },
+		env: { RELAY_E2E_NODE: node, RELAY_CODEX_ADAPTER: process.env.RELAY_CODEX_ADAPTER ?? '' },
 		mocha: { ui: 'tdd', timeout: 900000 },
 	},
 ]);

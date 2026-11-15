@@ -1,6 +1,6 @@
 {
-  "name": "acp-test-fake-lm",
-  "displayName": "ACP Test Fake LM",
+  "name": "relay-test-fake-lm",
+  "displayName": "agent protocol Test Fake LM",
   "description": "Test-only: registers a dummy language model so the Chat view accepts requests in a profile without Copilot sign-in.",
   "version": "0.0.1",
   "publisher": "aminballoon",
@@ -9,7 +9,7 @@
   "main": "./extension.js",
   "contributes": {
     "languageModelChatProviders": [
-      { "vendor": "acp-test", "displayName": "ACP Test" }
+      { "vendor": "relay-test", "displayName": "agent protocol Test" }
     ]
   }
 }

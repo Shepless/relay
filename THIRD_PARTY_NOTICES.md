@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-ACP Chat bundles the following open-source packages. Their licenses are reproduced below.
+Relay bundles the following open-source packages. Their licenses are reproduced below.
 
 ---
 

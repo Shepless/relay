@@ -82,7 +82,7 @@ export class TurnActivity {
     if (this.waiting) {
       this.renderWaiting('in_progress', true);
     } else if (!running.length && quiet >= QUIET_MS) {
-      this.waiting = { id: `acp-waiting-${++this.waitN}`, since: this.lastUpdate };
+      this.waiting = { id: `relay-waiting-${++this.waitN}`, since: this.lastUpdate };
       this.renderWaiting('in_progress', false);
     }
   }

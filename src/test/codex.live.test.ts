@@ -7,13 +7,13 @@ import { liveEditSuite } from './liveEdits';
 /**
  * Real Codex (@agentclientprotocol/codex-acp) through the real Chat view.
  * Uses the Codex account logged in on this machine and spends a little of
- * its quota. Opt-in: `npm run test:codex-live`. Set ACP_CODEX_ACP to test
+ * its quota. Opt-in: `npm run test:codex-live`. Set RELAY_CODEX_ADAPTER to test
  * another adapter build (e.g. `@agentclientprotocol/codex-acp@preview`).
  */
 liveEditSuite({
   title: 'Codex (live test)',
   command: 'npx',
-  args: ['-y', process.env.ACP_CODEX_ACP || '@agentclientprotocol/codex-acp@latest'],
+  args: ['-y', process.env.RELAY_CODEX_ADAPTER || '@agentclientprotocol/codex-acp@latest'],
   skipReason: () => {
     const home = process.env.CODEX_HOME || nodePath.join(os.homedir(), '.codex');
     return fs.existsSync(nodePath.join(home, 'auth.json')) || process.env.OPENAI_API_KEY ? undefined : 'Codex is not logged in (run `codex login`)';

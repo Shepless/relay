@@ -2,9 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 
-/** Shared setup for the e2e and UI suites (fake ACP agent + fixture workspace). */
+/** Shared setup for the e2e and UI suites (fake agent + fixture workspace). */
 
 export const EXT_ID = 'shepless.relay';
 /** Content of test-fixtures/ws/hello.py; the fake agent changes sleep(2) to sleep(10). */
@@ -42,27 +42,27 @@ export async function connectFakeAgent(
   settings: Record<string, unknown> = {},
   agentName = 'Fake Agent',
   script = 'fake-agent.mjs',
-): Promise<AcpExtensionApi> {
-  const api = await vscode.extensions.getExtension<AcpExtensionApi>(EXT_ID)!.activate();
+): Promise<RelayExtensionApi> {
+  const api = await vscode.extensions.getExtension<RelayExtensionApi>(EXT_ID)!.activate();
   await addFakeAgent(agentName, script);
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   for (const [key, value] of Object.entries(settings)) {
     await config.update(key, value, vscode.ConfigurationTarget.Global);
   }
-  await vscode.commands.executeCommand('acp.connectAgent', agentName);
+  await vscode.commands.executeCommand('relay.connectAgent', agentName);
   return api;
 }
 
 /** Configure a fake agent (a script in test-fixtures) under `agentName` without connecting to it. */
 export async function addFakeAgent(agentName: string, script = 'fake-agent.mjs'): Promise<void> {
   const repo = path.resolve(path.dirname(fixtureTarget()), '..', '..');
-  const config = vscode.workspace.getConfiguration('acp');
-  // Add to the fake agents configured so far (an open ACP session may still use them)
+  const config = vscode.workspace.getConfiguration('relay');
+  // Add to the fake agents configured so far (an open agent session may still use them)
   const existing = config.inspect<Record<string, unknown>>('agents')?.globalValue ?? {};
   await config.update('agents', {
     ...existing,
     [agentName]: {
-      command: process.env.ACP_E2E_NODE || 'node',
+      command: process.env.RELAY_E2E_NODE || 'node',
       args: [path.join(repo, 'test-fixtures', script)],
     },
   }, vscode.ConfigurationTarget.Global);

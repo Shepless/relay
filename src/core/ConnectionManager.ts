@@ -4,7 +4,7 @@ import type { Stream } from '@agentclientprotocol/sdk/dist/stream.js';
 import { ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 
-import { AcpClientImpl } from './AcpClientImpl';
+import { AgentClientImpl } from './AgentClientImpl';
 import { FileSystemHandler } from '../handlers/FileSystemHandler';
 import { TerminalHandler } from '../handlers/TerminalHandler';
 import { PermissionHandler, InlinePermissionPrompter } from '../handlers/PermissionHandler';
@@ -16,12 +16,12 @@ import { version as extensionVersion } from '../../package.json';
 
 export interface ConnectionInfo {
   connection: ClientSideConnection;
-  client: AcpClientImpl;
+  client: AgentClientImpl;
   initResponse: InitializeResponse;
 }
 
 /**
- * Manages ACP connections to agent processes.
+ * Manages agent protocol connections to agent processes.
  * Creates ClientSideConnection instances from spawned child processes.
  */
 export class ConnectionManager {
@@ -39,7 +39,7 @@ export class ConnectionManager {
   ) {}
 
   /**
-   * Create an ACP connection from a child process.
+   * Create an agent protocol connection from a child process.
    * Sets up streams, creates connection, and performs initialization handshake.
    */
   async connect(agentId: string, process: ChildProcess): Promise<ConnectionInfo> {
@@ -55,7 +55,7 @@ export class ConnectionManager {
 
     const stream = ndJsonStream(writable, readable);
 
-    // Wrap the stream to intercept and log all ACP traffic
+    // Wrap the stream to intercept and log all agent protocol traffic
     const tappedStream = this.tapStream(stream);
 
     // Create handlers
@@ -64,7 +64,7 @@ export class ConnectionManager {
     const permissionHandler = new PermissionHandler(this.chat.permissionPrompter, params => this.chat.turnRouter?.prepareAnswer(params));
 
     // Create client implementation
-    const client = new AcpClientImpl(
+    const client = new AgentClientImpl(
       fsHandler,
       terminalHandler,
       permissionHandler,
@@ -86,7 +86,7 @@ export class ConnectionManager {
     const initResponse = await connection.initialize({
       protocolVersion: PROTOCOL_VERSION,
       clientInfo: {
-        name: 'vscode-acp-client',
+        name: 'vscode-relay-client',
         version: extensionVersion,
       },
       clientCapabilities: {

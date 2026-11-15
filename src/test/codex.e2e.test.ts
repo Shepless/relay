@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { FakeEditSession, Part, assertAgentResultKept, assertEditsShown, readOrNull, recordingStream, resultFile } from './editSession';
 import { connectFakeAgent, fixtureTarget, waitFor } from './helpers';
 
@@ -25,7 +25,7 @@ const fixtures: { base: Record<string, string>; edits: Record<string, Edit>; sce
 suite('Codex edits (replayed codex-acp turns)', function () {
   this.timeout(60_000);
 
-  let api: AcpExtensionApi;
+  let api: RelayExtensionApi;
 
   suiteSetup(async () => {
     api = await connectFakeAgent({ autoApprovePermissions: 'ask' }, 'Fake Codex', 'fake-codex.mjs');
@@ -43,7 +43,7 @@ suite('Codex edits (replayed codex-acp turns)', function () {
       if (!snapshot && (scenario.outside || scenario.calls.some(c => c.shell))) { continue; }
       test(`${name} (${native ? 'native edits' : 'diff cards'}${snapshot ? '' : ', no workspace snapshot'})`, async () => {
         const dir = scenario.outside
-          ? fs.mkdtempSync(nodePath.join(fs.realpathSync(os.tmpdir()), 'acp-codex-'))
+          ? fs.mkdtempSync(nodePath.join(fs.realpathSync(os.tmpdir()), 'relay-codex-'))
           : nodePath.join(nodePath.dirname(fixtureTarget()), 'codex-scenario');
         fs.rmSync(dir, { recursive: true, force: true });
         fs.mkdirSync(dir, { recursive: true });
@@ -80,12 +80,12 @@ suite('Codex edits (replayed codex-acp turns)', function () {
 
 /** Click the permission buttons for `optionIds`, in order, as the prompts come in. */
 async function answerPermissions(parts: Part[], optionIds: string[]): Promise<void> {
-  const isPermButton = (p: Part) => p.kind === 'button' && p.value?.command === 'acp.permission.answer';
+  const isPermButton = (p: Part) => p.kind === 'button' && p.value?.command === 'relay.permission.answer';
   const answered = new Set<string>();
   for (const optionId of optionIds) {
     const button = await waitFor(() => parts.find(p => isPermButton(p) && p.value.arguments[1] === optionId && !answered.has(p.value.arguments[0])),
       20_000, `permission prompt (${optionId})`);
     answered.add(button.value.arguments[0]);
-    await vscode.commands.executeCommand('acp.permission.answer', ...button.value.arguments);
+    await vscode.commands.executeCommand('relay.permission.answer', ...button.value.arguments);
   }
 }

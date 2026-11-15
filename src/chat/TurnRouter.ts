@@ -16,7 +16,7 @@ export interface ActiveTurn {
   toolToken?: vscode.ChatParticipantToolToken;
   /** Whether this turn's chat session accepts native edits (textEdit/externalEdit). */
   native: boolean;
-  /** Approve permission requests without asking (ACP session "Auto-approve"). */
+  /** Approve permission requests without asking (agent session "Auto-approve"). */
   autoApprove: boolean;
   /** Paths covered by an open externalEdit(); writes there go straight to disk. */
   externalPaths: Set<string>;
@@ -34,7 +34,7 @@ export interface ActiveTurn {
 }
 
 /**
- * Maps ACP session ids to the chat turn currently streaming, so client-side
+ * Maps agent session ids to the chat turn currently streaming, so client-side
  * handlers (fs, permission) can reach the response stream of the active turn.
  */
 export class TurnRouter {
@@ -52,7 +52,7 @@ export class TurnRouter {
 
   /**
    * Start routing a session to a chat turn. Native edits are used when enabled
-   * (`acp.chat.nativeEdits`) and the chat session supports them: agent host
+   * (`relay.chat.nativeEdits`) and the chat session supports them: agent host
    * sessions (e.g. Copilot CLI in VS Code 1.140) reject extension edits.
    */
   begin(
@@ -62,7 +62,7 @@ export class TurnRouter {
     toolToken?: vscode.ChatParticipantToolToken,
     sessionResource?: vscode.Uri,
   ): ActiveTurn {
-    const native = vscode.workspace.getConfiguration('acp').get<boolean>('chat.nativeEdits', true)
+    const native = vscode.workspace.getConfiguration('relay').get<boolean>('chat.nativeEdits', true)
       && !sessionResource?.scheme.startsWith('agent-host');
     const turn: ActiveTurn = {
       stream, token, toolToken, native,
@@ -177,7 +177,7 @@ export class TurnRouter {
     const id = `perm-${++this.permCounter}`;
     turn.stream.markdown(`\n\n**${params.toolCall?.title || 'Permission request'}**\n\n`);
     for (const o of params.options) {
-      turn.stream.button({ title: o.name, command: 'acp.permission.answer', arguments: [id, o.optionId] });
+      turn.stream.button({ title: o.name, command: 'relay.permission.answer', arguments: [id, o.optionId] });
     }
     return new Promise<string>(resolve => {
       turn.pendingPermissions.set(id, optionId => {

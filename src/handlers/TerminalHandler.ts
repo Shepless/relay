@@ -44,7 +44,7 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
 }
 
 /**
- * Manages terminals that ACP agents request (terminal/create, terminal/output, etc.).
+ * Manages terminals that agents request (terminal/create, terminal/output, etc.).
  * Uses real child processes for capturing output, with VS Code terminals for display.
  */
 export class TerminalHandler {
@@ -252,7 +252,7 @@ export class TerminalHandler {
       }
     }
 
-    // Don't dispose VS Code terminal — keep output visible per ACP spec
+    // Don't dispose VS Code terminal — keep output visible per agent protocol spec
     this.terminals.delete(params.terminalId);
 
     return {};

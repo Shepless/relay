@@ -30,7 +30,7 @@ export interface UndoResult {
   userEdited: boolean;
 }
 
-const STORE_KEY = 'acp.pendingChanges';
+const STORE_KEY = 'relay.pendingChanges';
 
 /**
  * Tracks files modified by agents as "pending" until the user keeps them.

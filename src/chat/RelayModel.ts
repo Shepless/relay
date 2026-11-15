@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { ACP_SESSION_TYPE } from './AcpChatSessions';
+import { RELAY_SESSION_TYPE } from './RelayChatSessions';
 
 export const RELAY_MODEL_VENDOR = 'relay';
 
@@ -27,7 +27,7 @@ export function registerRelayModel(context: vscode.ExtensionContext): void {
     isUserSelectable: true,
     capabilities: { toolCalling: false, imageInput: true },
     // Proposed (chatProvider): only offered in Relay chats
-    targetChatSessionType: ACP_SESSION_TYPE,
+    targetChatSessionType: RELAY_SESSION_TYPE,
   } as vscode.LanguageModelChatInformation;
 
   const provider: vscode.LanguageModelChatProvider = {

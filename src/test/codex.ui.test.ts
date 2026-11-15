@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { askInChatView, assertAgentResultKept, assertVsCodeShows, readOrNull, resetChatView, resultFile } from './editSession';
 import { BETWEEN_TURNS, FOLLOW_UP_SETUPS, FollowUpChat, applySetup, betweenTurns, undoSetup } from './followUpChat';
 import { connectFakeAgent, fixtureTarget } from './helpers';
@@ -26,7 +26,7 @@ const fixtures: {
 suite('Codex edits in the real Chat view', function () {
   this.timeout(120_000);
 
-  let api: AcpExtensionApi;
+  let api: RelayExtensionApi;
 
   suiteSetup(async () => {
     api = await connectFakeAgent({ 'chat.nativeEdits': true, autoApprovePermissions: 'allowAll' }, 'Fake Codex', 'fake-codex.mjs');
@@ -39,7 +39,7 @@ suite('Codex edits in the real Chat view', function () {
     test(name, async () => {
       // A folder of its own: VS Code may still hold models of the files of earlier tests, and save them late
       const dir = scenario.outside
-        ? fs.mkdtempSync(nodePath.join(fs.realpathSync(os.tmpdir()), 'acp-codex-'))
+        ? fs.mkdtempSync(nodePath.join(fs.realpathSync(os.tmpdir()), 'relay-codex-'))
         : nodePath.join(nodePath.dirname(fixtureTarget()), `codex-scenario-${++scenarioN}`);
       fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
@@ -51,7 +51,7 @@ suite('Codex edits in the real Chat view', function () {
           return [p, readOrNull(p)] as const;
         }));
 
-        await askInChatView(api, `@acp codex-scenario ${name} ${dir} ${resultFile()}`);
+        await askInChatView(api, `@relay codex-scenario ${name} ${dir} ${resultFile()}`);
         assertAgentResultKept(resultFile());
         await assertVsCodeShows(before, api);
       } finally {
@@ -86,7 +86,7 @@ suite('Codex edits in the real Chat view', function () {
               const answer = turn.calls.find(c => c.approval)?.approval;
               if (setup.ask) { chat.answerPrompts(answer === 'skip' ? 'skip' : 'allow'); }
               const files = turn.calls.flatMap(c => c.edits.map(e => vscode.Uri.file(nodePath.join(dir, typeof e === 'string' ? fixtures.edits[e].file : e.file)).fsPath));
-              await chat.ask(`@acp codex-scenario ${name} #${i} ${dir} ${resultFile()}`,
+              await chat.ask(`@relay codex-scenario ${name} #${i} ${dir} ${resultFile()}`,
                 answer === 'skip' ? { unchanged: files } : { changed: files });
               assertAgentResultKept(resultFile());
               await chat.stopAnswering();

@@ -7,19 +7,19 @@ import { DEFAULT_SKILL_PATHS, resolveSkillPaths, WORKSPACE_SKILLS_DIR } from './
 
 const workspacePaths = () => (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
 
-/** Files and folders of `acp.skills.paths`, resolved for the open workspace. */
+/** Files and folders of `relay.skills.paths`, resolved for the open workspace. */
 export function configuredSkillPaths(): string[] {
-  const entries = vscode.workspace.getConfiguration('acp').get<string[]>('skills.paths', DEFAULT_SKILL_PATHS);
+  const entries = vscode.workspace.getConfiguration('relay').get<string[]>('skills.paths', DEFAULT_SKILL_PATHS);
   return resolveSkillPaths(entries, workspacePaths());
 }
 
 /**
- * Append entries to `acp.skills.paths` (keeping the defaults on first use).
+ * Append entries to `relay.skills.paths` (keeping the defaults on first use).
  * They go where the effective value comes from, so a workspace setting does
  * not hide them from the picker.
  */
 async function addSkillPaths(entries: string[]): Promise<void> {
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   const inspect = config.inspect<string[]>('skills.paths');
   const [target, current] = inspect?.workspaceValue
     ? [vscode.ConfigurationTarget.Workspace, inspect.workspaceValue]
@@ -41,18 +41,18 @@ Instructions the agent follows when this skill is picked for a prompt.
 
 export function registerSkillCommands(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
-    // A markdown skill in ~/.acp/skills (every project) or .acp/skills (this workspace)
-    vscode.commands.registerCommand('acp.skills.new', async () => {
+    // A markdown skill in ~/.relay/skills (every project) or .relay/skills (this workspace)
+    vscode.commands.registerCommand('relay.skills.new', async () => {
       const name = (await vscode.window.showInputBox({
-        title: 'New ACP Skill', prompt: 'Skill name, offered to every agent in the Skills picker', placeHolder: 'api-conventions',
+        title: 'New agent protocol Skill', prompt: 'Skill name, offered to every agent in the Skills picker', placeHolder: 'api-conventions',
         validateInput: v => !v.trim() ? 'Enter a name' : /[\\/:*?"<>|]/.test(v) ? 'Avoid \\ / : * ? " < > |' : undefined,
       }))?.trim();
       if (!name) { return; }
 
       // `entry` is the setting that offers the folder: the relative one resolves in every workspace folder
-      const folders = [{ label: 'Every project', description: DEFAULT_SKILL_PATHS[0], entry: DEFAULT_SKILL_PATHS[0], dir: nodePath.join(os.homedir(), '.acp', 'skills') }];
+      const folders = [{ label: 'Every project', description: DEFAULT_SKILL_PATHS[0], entry: DEFAULT_SKILL_PATHS[0], dir: nodePath.join(os.homedir(), '.relay', 'skills') }];
       const ws = vscode.workspace.workspaceFolders?.[0];
-      if (ws) { folders.push({ label: 'This workspace', description: `${ws.name}/.acp/skills`, entry: DEFAULT_SKILL_PATHS[1], dir: nodePath.join(ws.uri.fsPath, WORKSPACE_SKILLS_DIR) }); }
+      if (ws) { folders.push({ label: 'This workspace', description: `${ws.name}/.relay/skills`, entry: DEFAULT_SKILL_PATHS[1], dir: nodePath.join(ws.uri.fsPath, WORKSPACE_SKILLS_DIR) }); }
       const where = folders.length > 1 ? await vscode.window.showQuickPick(folders, { title: `Save skill "${name}" for` }) : folders[0];
       if (!where) { return; }
 
@@ -65,7 +65,7 @@ export function registerSkillCommands(context: vscode.ExtensionContext): void {
     }),
 
     // Existing markdown files or folders of them, e.g. ~/.claude/skills
-    vscode.commands.registerCommand('acp.skills.addPath', async () => {
+    vscode.commands.registerCommand('relay.skills.addPath', async () => {
       const uris = await vscode.window.showOpenDialog({
         title: 'Add Skills', openLabel: 'Add Skills', canSelectFiles: true, canSelectFolders: true, canSelectMany: true,
         filters: { Markdown: ['md'] },

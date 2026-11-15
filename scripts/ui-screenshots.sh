@@ -15,7 +15,7 @@ mkdir -p $OUT && rm -f $OUT/*(N)
 cd $ROOT
 npm run compile >/dev/null && npm run compile-tests >/dev/null
 : > $OUT/ui.log
-ACP_UI_SIGNAL_DIR=$OUT npx vscode-test --label ui > $OUT/ui.log 2>&1 &
+RELAY_UI_SIGNAL_DIR=$OUT npx vscode-test --label ui > $OUT/ui.log 2>&1 &
 pid=$!
 start=$SECONDS seen=0 beat=0 code=0
 timeout=${UI_TIMEOUT:-600}

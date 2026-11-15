@@ -11,7 +11,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 
 /**
- * Handles ACP file system requests using VS Code's workspace filesystem API.
+ * Handles agent protocol file system requests using VS Code's workspace filesystem API.
  * This gives us access to unsaved editor buffers automatically.
  */
 export class FileSystemHandler {

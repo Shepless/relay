@@ -16,7 +16,7 @@ export function pickOption(options: PermissionOption[], kind: 'allow' | 'reject'
 }
 
 /**
- * Handles ACP permission requests from agents: auto-approve when configured,
+ * Handles agent protocol permission requests from agents: auto-approve when configured,
  * otherwise the in-chat prompt, falling back to a QuickPick.
  */
 export class PermissionHandler {
@@ -28,7 +28,7 @@ export class PermissionHandler {
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     await this.prepare?.(params);
-    const autoApprove = vscode.workspace.getConfiguration('acp').get<string>('autoApprovePermissions', 'none');
+    const autoApprove = vscode.workspace.getConfiguration('relay').get<string>('autoApprovePermissions', 'none');
     const title = params.toolCall?.title || 'Permission Request';
     log(`requestPermission: ${title} (autoApprove=${autoApprove})`);
 
@@ -59,7 +59,7 @@ export class PermissionHandler {
     }));
     const selection = await vscode.window.showQuickPick(items, {
       placeHolder: title,
-      title: 'ACP Agent Permission Request',
+      title: 'agent protocol Agent Permission Request',
       ignoreFocusOut: true,
     });
     return selection?.optionId ?? 'cancelled';

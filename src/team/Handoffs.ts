@@ -6,7 +6,7 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 
 import type { SessionManager } from '../core/SessionManager';
 import type { TurnRouter } from '../chat/TurnRouter';
-import type { ChatTurnRunner, TurnOutcome } from '../chat/AcpChatParticipant';
+import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
@@ -72,10 +72,10 @@ export class TeamHub implements vscode.Disposable {
       args: [nodePath.join(this.extensionPath, 'resources', 'handoff-mcp.js')],
       env: [
         { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
-        { name: 'ACP_TEAM_URL', value: `http://127.0.0.1:${this.port}/handoff` },
-        { name: 'ACP_TEAM_TOKEN', value: this.token },
-        { name: 'ACP_TEAM_CALLER', value: id },
-        { name: 'ACP_TEAM_AGENTS', value: JSON.stringify(roster) },
+        { name: 'RELAY_TEAM_URL', value: `http://127.0.0.1:${this.port}/handoff` },
+        { name: 'RELAY_TEAM_TOKEN', value: this.token },
+        { name: 'RELAY_TEAM_CALLER', value: id },
+        { name: 'RELAY_TEAM_AGENTS', value: JSON.stringify(roster) },
       ],
     };
     return { servers: [server], bind: sessionId => { this.callers.get(id)!.sessionId = sessionId; } };

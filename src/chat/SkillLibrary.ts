@@ -4,7 +4,7 @@ import * as nodePath from 'node:path';
 
 /**
  * Markdown skills offered to every agent. Unlike an agent's own slash
- * commands, their instructions are sent along with the prompt, so any ACP
+ * commands, their instructions are sent along with the prompt, so any agent protocol
  * agent can follow them.
  */
 export interface FileSkill {
@@ -14,9 +14,9 @@ export interface FileSkill {
   path: string;
 }
 
-/** `~/.acp/skills` for every project, `.acp/skills` for one workspace. */
-export const DEFAULT_SKILL_PATHS = ['~/.acp/skills', '.acp/skills'];
-export const WORKSPACE_SKILLS_DIR = nodePath.join('.acp', 'skills');
+/** `~/.relay/skills` for every project, `.relay/skills` for one workspace. */
+export const DEFAULT_SKILL_PATHS = ['~/.relay/skills', '.relay/skills'];
+export const WORKSPACE_SKILLS_DIR = nodePath.join('.relay', 'skills');
 
 /**
  * Absolute paths for the configured entries: `~` is the home folder and

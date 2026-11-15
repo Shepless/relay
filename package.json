@@ -1,7 +1,7 @@
 {
   "name": "relay",
   "displayName": "Relay",
-  "description": "Your own agent team in VS Code Chat: Claude, Antigravity and other ACP agents that hand work to each other, on your own subscriptions.",
+  "description": "Your own agent team in VS Code Chat: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
   "version": "0.2.0",
   "publisher": "shepless",
   "enabledApiProposals": [
@@ -27,7 +27,7 @@
     "agents",
     "agent team",
     "handoff",
-    "acp",
+    "relay",
     "claude code",
     "antigravity",
     "gemini",
@@ -38,9 +38,9 @@
   "contributes": {
     "languageModelTools": [
       {
-        "name": "acp_permission",
-        "displayName": "ACP Agent Action",
-        "modelDescription": "Internal to the ACP Chat extension: shows a confirmation for an action requested by a connected ACP agent. Do not call this tool.",
+        "name": "relay_permission",
+        "displayName": "agent protocol Agent Action",
+        "modelDescription": "Internal to the Relay extension: shows a confirmation for an action requested by a connected agent. Do not call this tool.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -65,15 +65,15 @@
     ],
     "chatSessions": [
       {
-        "type": "acp",
-        "name": "acp",
+        "type": "relay",
+        "name": "relay",
         "displayName": "Relay",
         "icon": {
           "light": "resources/icon-light.svg",
           "dark": "resources/icon-dark.svg"
         },
         "welcomeTitle": "Relay",
-        "welcomeMessage": "Your agent team: Claude, Antigravity and other ACP agents that hand work to each other",
+        "welcomeMessage": "Your agent team: Claude, Antigravity and other agents that hand work to each other",
         "inputPlaceholder": "Ask your agent or team, type `#` for adding context",
         "order": 3,
         "canDelegate": true,
@@ -88,119 +88,119 @@
           {
             "name": "compact",
             "description": "Summarize the conversation to free up context",
-            "when": "acp.agentCommands =~ /,compact,/"
+            "when": "relay.agentCommands =~ /,compact,/"
           },
           {
             "name": "context",
             "description": "Show what is using the context window",
-            "when": "acp.agentCommands =~ /,context,/"
+            "when": "relay.agentCommands =~ /,context,/"
           },
           {
             "name": "init",
             "description": "Create an instructions file for this project",
-            "when": "acp.agentCommands =~ /,init,/"
+            "when": "relay.agentCommands =~ /,init,/"
           },
           {
             "name": "plan",
             "description": "Plan before making changes",
-            "when": "acp.agentCommands =~ /,plan,/"
+            "when": "relay.agentCommands =~ /,plan,/"
           },
           {
             "name": "goal",
             "description": "Set a goal for the agent to work towards",
-            "when": "acp.agentCommands =~ /,goal,/"
+            "when": "relay.agentCommands =~ /,goal,/"
           },
           {
             "name": "review",
             "description": "Review code changes",
-            "when": "acp.agentCommands =~ /,review,/"
+            "when": "relay.agentCommands =~ /,review,/"
           },
           {
             "name": "review-branch",
             "description": "Review the changes on this branch",
-            "when": "acp.agentCommands =~ /,review\\-branch,/"
+            "when": "relay.agentCommands =~ /,review\\-branch,/"
           },
           {
             "name": "review-commit",
             "description": "Review a commit",
-            "when": "acp.agentCommands =~ /,review\\-commit,/"
+            "when": "relay.agentCommands =~ /,review\\-commit,/"
           },
           {
             "name": "code-review",
             "description": "Review the current diff for bugs",
-            "when": "acp.agentCommands =~ /,code\\-review,/"
+            "when": "relay.agentCommands =~ /,code\\-review,/"
           },
           {
             "name": "security-review",
             "description": "Review pending changes for security issues",
-            "when": "acp.agentCommands =~ /,security\\-review,/"
+            "when": "relay.agentCommands =~ /,security\\-review,/"
           },
           {
             "name": "simplify",
             "description": "Simplify the changed code",
-            "when": "acp.agentCommands =~ /,simplify,/"
+            "when": "relay.agentCommands =~ /,simplify,/"
           },
           {
             "name": "verify",
             "description": "Verify that a change works",
-            "when": "acp.agentCommands =~ /,verify,/"
+            "when": "relay.agentCommands =~ /,verify,/"
           },
           {
             "name": "debug",
             "description": "Debug a problem",
-            "when": "acp.agentCommands =~ /,debug,/"
+            "when": "relay.agentCommands =~ /,debug,/"
           },
           {
             "name": "loop",
             "description": "Run a prompt repeatedly",
-            "when": "acp.agentCommands =~ /,loop,/"
+            "when": "relay.agentCommands =~ /,loop,/"
           },
           {
             "name": "recap",
             "description": "Summarize what was done",
-            "when": "acp.agentCommands =~ /,recap,/"
+            "when": "relay.agentCommands =~ /,recap,/"
           },
           {
             "name": "rename",
             "description": "Rename this session",
-            "when": "acp.agentCommands =~ /,rename,/"
+            "when": "relay.agentCommands =~ /,rename,/"
           },
           {
             "name": "status",
             "description": "Show agent status",
-            "when": "acp.agentCommands =~ /,status,/"
+            "when": "relay.agentCommands =~ /,status,/"
           },
           {
             "name": "usage",
             "description": "Show usage and limits",
-            "when": "acp.agentCommands =~ /,usage,/"
+            "when": "relay.agentCommands =~ /,usage,/"
           },
           {
             "name": "mcp",
             "description": "Manage MCP servers",
-            "when": "acp.agentCommands =~ /,mcp,/"
+            "when": "relay.agentCommands =~ /,mcp,/"
           },
           {
             "name": "skills",
             "description": "List available skills",
-            "when": "acp.agentCommands =~ /,skills,/"
+            "when": "relay.agentCommands =~ /,skills,/"
           },
           {
             "name": "agents",
             "description": "Manage subagents",
-            "when": "acp.agentCommands =~ /,agents,/"
+            "when": "relay.agentCommands =~ /,agents,/"
           },
           {
             "name": "doctor",
             "description": "Check the agent installation",
-            "when": "acp.agentCommands =~ /,doctor,/"
+            "when": "relay.agentCommands =~ /,doctor,/"
           }
         ]
       }
     ],
     "chatParticipants": [
       {
-        "id": "acp.agent",
+        "id": "relay.agent",
         "name": "relay",
         "fullName": "Relay",
         "description": "Chat with your agent or agent team",
@@ -210,21 +210,21 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "acp-client",
+          "id": "relay-client",
           "title": "Relay",
           "icon": "resources/icon.svg"
         }
       ]
     },
     "views": {
-      "acp-client": [
+      "relay-client": [
         {
-          "id": "acp-sessions",
+          "id": "relay-sessions",
           "name": "Agents",
           "type": "tree"
         },
         {
-          "id": "acp-changes",
+          "id": "relay-changes",
           "name": "Pending Changes",
           "type": "tree"
         }
@@ -232,109 +232,109 @@
     },
     "viewsWelcome": [
       {
-        "view": "acp-sessions",
-        "contents": "No agents configured.\n[Add Agent](command:acp.addAgent)\nConfigure agents in settings or browse the [Agent Registry](command:acp.browseRegistry)."
+        "view": "relay-sessions",
+        "contents": "No agents configured.\n[Add Agent](command:relay.addAgent)\nConfigure agents in settings or browse the [Agent Registry](command:relay.browseRegistry)."
       },
       {
-        "view": "acp-changes",
+        "view": "relay-changes",
         "contents": "No pending agent changes."
       },
       {
-        "view": "acp-chat",
-        "contents": "Start chatting with an AI coding agent.\n[Connect to Agent](command:acp.connectAgent)\nSelect an agent from the list above to begin."
+        "view": "relay-chat",
+        "contents": "Start chatting with an AI coding agent.\n[Connect to Agent](command:relay.connectAgent)\nSelect an agent from the list above to begin."
       }
     ],
     "commands": [
       {
-        "command": "acp.skills.choose",
-        "title": "ACP: Choose Skills for Next Prompt",
+        "command": "relay.skills.choose",
+        "title": "agent protocol: Choose Skills for Next Prompt",
         "icon": "$(extensions)"
       },
       {
-        "command": "acp.skills.new",
-        "title": "ACP: New Skill",
+        "command": "relay.skills.new",
+        "title": "agent protocol: New Skill",
         "icon": "$(new-file)"
       },
       {
-        "command": "acp.skills.addPath",
-        "title": "ACP: Add Skill Files or Folder"
+        "command": "relay.skills.addPath",
+        "title": "agent protocol: Add Skill Files or Folder"
       },
       {
-        "command": "acp.changes.openDiff",
-        "title": "ACP: Open Diff",
+        "command": "relay.changes.openDiff",
+        "title": "agent protocol: Open Diff",
         "icon": "$(diff)"
       },
       {
-        "command": "acp.changes.keep",
-        "title": "ACP: Keep Change",
+        "command": "relay.changes.keep",
+        "title": "agent protocol: Keep Change",
         "icon": "$(check)"
       },
       {
-        "command": "acp.changes.undo",
-        "title": "ACP: Undo Change",
+        "command": "relay.changes.undo",
+        "title": "agent protocol: Undo Change",
         "icon": "$(discard)"
       },
       {
-        "command": "acp.changes.keepAll",
-        "title": "ACP: Keep All Changes",
+        "command": "relay.changes.keepAll",
+        "title": "agent protocol: Keep All Changes",
         "icon": "$(check-all)"
       },
       {
-        "command": "acp.changes.undoAll",
-        "title": "ACP: Undo All Changes",
+        "command": "relay.changes.undoAll",
+        "title": "agent protocol: Undo All Changes",
         "icon": "$(discard)"
       },
       {
-        "command": "acp.connectAgent",
-        "title": "ACP: Connect to Agent",
+        "command": "relay.connectAgent",
+        "title": "agent protocol: Connect to Agent",
         "icon": "$(plug)"
       },
       {
-        "command": "acp.disconnectAgent",
-        "title": "ACP: Disconnect Agent",
+        "command": "relay.disconnectAgent",
+        "title": "agent protocol: Disconnect Agent",
         "icon": "$(debug-disconnect)"
       },
       {
-        "command": "acp.openChat",
+        "command": "relay.openChat",
         "title": "Open Relay chat"
       },
       {
-        "command": "acp.addAgent",
-        "title": "ACP: Add Agent Configuration",
+        "command": "relay.addAgent",
+        "title": "agent protocol: Add Agent Configuration",
         "icon": "$(add)"
       },
       {
-        "command": "acp.removeAgent",
-        "title": "ACP: Remove Agent"
+        "command": "relay.removeAgent",
+        "title": "agent protocol: Remove Agent"
       },
       {
-        "command": "acp.showLog",
-        "title": "ACP: Show Log"
+        "command": "relay.showLog",
+        "title": "agent protocol: Show Log"
       },
       {
-        "command": "acp.showTraffic",
-        "title": "ACP: Show Protocol Traffic"
+        "command": "relay.showTraffic",
+        "title": "agent protocol: Show Protocol Traffic"
       },
       {
-        "command": "acp.exportDebugReport",
-        "title": "ACP: Export Debug Report"
+        "command": "relay.exportDebugReport",
+        "title": "agent protocol: Export Debug Report"
       },
       {
-        "command": "acp.browseRegistry",
-        "title": "ACP: Browse Agent Registry"
+        "command": "relay.browseRegistry",
+        "title": "agent protocol: Browse Agent Registry"
       },
       {
-        "command": "acp.refreshAgents",
+        "command": "relay.refreshAgents",
         "title": "Refresh",
         "icon": "$(refresh)"
       },
       {
-        "command": "acp.restartAgent",
-        "title": "ACP: Restart Agent",
+        "command": "relay.restartAgent",
+        "title": "agent protocol: Restart Agent",
         "icon": "$(debug-restart)"
       },
       {
-        "command": "acp.refreshUsage",
+        "command": "relay.refreshUsage",
         "title": "Refresh Usage",
         "category": "Relay",
         "icon": "$(refresh)"
@@ -361,95 +361,95 @@
     "menus": {
       "commandPalette": [
         {
-          "command": "acp.changes.openDiff",
+          "command": "relay.changes.openDiff",
           "when": "false"
         },
         {
-          "command": "acp.changes.keep",
+          "command": "relay.changes.keep",
           "when": "false"
         },
         {
-          "command": "acp.changes.undo",
+          "command": "relay.changes.undo",
           "when": "false"
         },
         {
-          "command": "acp.changes.keepAll",
-          "when": "acp.hasPendingChanges"
+          "command": "relay.changes.keepAll",
+          "when": "relay.hasPendingChanges"
         },
         {
-          "command": "acp.changes.undoAll",
-          "when": "acp.hasPendingChanges"
+          "command": "relay.changes.undoAll",
+          "when": "relay.hasPendingChanges"
         }
       ],
       "view/title": [
         {
-          "command": "acp.changes.keepAll",
-          "when": "view == acp-changes",
+          "command": "relay.changes.keepAll",
+          "when": "view == relay-changes",
           "group": "navigation@1"
         },
         {
-          "command": "acp.changes.undoAll",
-          "when": "view == acp-changes",
+          "command": "relay.changes.undoAll",
+          "when": "view == relay-changes",
           "group": "navigation@2"
         },
         {
-          "command": "acp.addAgent",
-          "when": "view == acp-sessions",
+          "command": "relay.addAgent",
+          "when": "view == relay-sessions",
           "group": "navigation@1"
         },
         {
-          "command": "acp.refreshAgents",
-          "when": "view == acp-sessions",
+          "command": "relay.refreshAgents",
+          "when": "view == relay-sessions",
           "group": "navigation@2"
         },
         {
-          "command": "acp.browseRegistry",
-          "when": "view == acp-sessions"
+          "command": "relay.browseRegistry",
+          "when": "view == relay-sessions"
         }
       ],
       "view/item/context": [
         {
-          "command": "acp.changes.openDiff",
-          "when": "view == acp-changes && viewItem == acpChange",
+          "command": "relay.changes.openDiff",
+          "when": "view == relay-changes && viewItem == relayChange",
           "group": "inline@1"
         },
         {
-          "command": "acp.changes.keep",
-          "when": "view == acp-changes && viewItem == acpChange",
+          "command": "relay.changes.keep",
+          "when": "view == relay-changes && viewItem == relayChange",
           "group": "inline@2"
         },
         {
-          "command": "acp.changes.undo",
-          "when": "view == acp-changes && viewItem == acpChange",
+          "command": "relay.changes.undo",
+          "when": "view == relay-changes && viewItem == relayChange",
           "group": "inline@3"
         },
         {
-          "command": "acp.connectAgent",
-          "when": "view == acp-sessions && viewItem == agent-disconnected",
+          "command": "relay.connectAgent",
+          "when": "view == relay-sessions && viewItem == agent-disconnected",
           "group": "inline"
         },
         {
-          "command": "acp.disconnectAgent",
-          "when": "view == acp-sessions && viewItem == agent-connected",
+          "command": "relay.disconnectAgent",
+          "when": "view == relay-sessions && viewItem == agent-connected",
           "group": "inline"
         },
         {
-          "command": "acp.removeAgent",
-          "when": "view == acp-sessions && viewItem =~ /^agent/"
+          "command": "relay.removeAgent",
+          "when": "view == relay-sessions && viewItem =~ /^agent/"
         },
         {
-          "command": "acp.restartAgent",
-          "when": "view == acp-sessions && viewItem == agent-connected"
+          "command": "relay.restartAgent",
+          "when": "view == relay-sessions && viewItem == agent-connected"
         },
         {
-          "command": "acp.refreshUsage",
-          "when": "view == acp-sessions && viewItem == agent-connected"
+          "command": "relay.refreshUsage",
+          "when": "view == relay-sessions && viewItem == agent-connected"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "acp.openChat",
+        "command": "relay.openChat",
         "key": "ctrl+shift+a",
         "mac": "cmd+shift+a"
       }
@@ -457,7 +457,7 @@
     "configuration": {
       "title": "Relay",
       "properties": {
-        "acp.agents": {
+        "relay.agents": {
           "type": "object",
           "description": "Agent configurations. Each key is the agent name, value has command, args, and env.",
           "default": {
@@ -471,35 +471,35 @@
             "Antigravity": {
               "command": "agy",
               "args": [
-                "acp"
+                "relay"
               ],
               "env": {}
             }
           }
         },
-        "acp.chat.nativeEdits": {
+        "relay.chat.nativeEdits": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Send agent file edits to VS Code's native chat edit UI (`textEdit` / `externalEdit`, proposed API). Agent host sessions (e.g. Copilot CLI) reject these calls; there the extension falls back to snapshotting files and showing a diff with Keep/Undo in the response."
         },
-        "acp.skills.paths": {
+        "relay.skills.paths": {
           "type": "array",
           "items": {
             "type": "string"
           },
           "default": [
-            "~/.acp/skills",
-            ".acp/skills"
+            "~/.relay/skills",
+            ".relay/skills"
           ],
           "markdownDescription": "Markdown skills offered to every agent in the Skills picker; their instructions are sent with the prompt. Each entry is a `.md` file or a folder of them (subfolders with a `SKILL.md`, like `~/.claude/skills`, count too). `~` is your home folder; relative paths resolve in each workspace folder. Front matter `name` and `description` are optional."
         },
-        "acp.chat.idleDisconnectMinutes": {
+        "relay.chat.idleDisconnectMinutes": {
           "type": "number",
           "default": 15,
           "minimum": 0,
-          "markdownDescription": "Disconnect an agent used by ACP chats after this many idle minutes to free memory (`0` = never). Only agents that can restore sessions (`session/resume` or `session/load`) are disconnected; the next message reconnects and the chat keeps its context."
+          "markdownDescription": "Disconnect an agent used by agent protocol chats after this many idle minutes to free memory (`0` = never). Only agents that can restore sessions (`session/resume` or `session/load`) are disconnected; the next message reconnects and the chat keeps its context."
         },
-        "acp.autoApprovePermissions": {
+        "relay.autoApprovePermissions": {
           "type": "string",
           "enum": [
             "ask",
@@ -508,15 +508,15 @@
           "default": "ask",
           "description": "Automatically approve agent permission requests. 'ask' always prompts, 'allowAll' approves everything."
         },
-        "acp.defaultWorkingDirectory": {
+        "relay.defaultWorkingDirectory": {
           "type": "string",
           "default": "",
           "description": "Default working directory for agent sessions. Leave empty to use the current workspace folder."
         },
-        "acp.logTraffic": {
+        "relay.logTraffic": {
           "type": "boolean",
           "default": true,
-          "description": "Log all ACP protocol traffic to the output channel."
+          "description": "Log all agent protocol protocol traffic to the output channel."
         }
       }
     },

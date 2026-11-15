@@ -20,7 +20,7 @@ import type {
   SessionNotification, SessionUpdate, ToolCallContent, ToolCallLocation, ToolKind,
 } from '@agentclientprotocol/sdk';
 
-export const PARTICIPANT_ID = 'acp.agent';
+export const PARTICIPANT_ID = 'relay.agent';
 
 const EDIT_KINDS = new Set<ToolKind>(['edit', 'delete', 'move']);
 
@@ -87,7 +87,7 @@ export interface TurnOptions {
   subagentId?: string;
 }
 
-/** Run a chat request against a given ACP session. */
+/** Run a chat request against a given agent session. */
 export type ChatTurnRunner = (
   sessionId: string | null,
   request: vscode.ChatRequest,
@@ -97,7 +97,7 @@ export type ChatTurnRunner = (
 ) => Promise<vscode.ChatResult>;
 
 export interface ChatParticipantHandle {
-  /** Run a request against a specific session (ACP chat sessions bind one per chat). */
+  /** Run a request against a specific session (agent protocol chat sessions bind one per chat). */
   runTurn: ChatTurnRunner;
   handler: vscode.ChatRequestHandler;
   /** Number of chat requests handled; read by UI tests. */
@@ -107,7 +107,7 @@ export interface ChatParticipantHandle {
 }
 
 /**
- * Chat participant that drives the active ACP session from VS Code's native
+ * Chat participant that drives the active agent session from VS Code's native
  * Chat view.
  *
  * File edits: where the chat session supports native edits, they are tracked
@@ -133,8 +133,8 @@ export function registerChatParticipant(
 
   const runTurn: ChatTurnRunner = async (sessionId, request, stream, token, options = {}) => {
     if (!sessionId) {
-      stream.markdown('No ACP agent is connected.\n\n');
-      stream.button({ title: 'Connect to Agent', command: 'acp.connectAgent' });
+      stream.markdown('No agent is connected.\n\n');
+      stream.button({ title: 'Connect to Agent', command: 'relay.connectAgent' });
       return {};
     }
 
@@ -226,7 +226,7 @@ export function registerChatParticipant(
 
   context.subscriptions.push(
     participant,
-    vscode.commands.registerCommand('acp.permission.answer', (permId: string, optionId: string) => {
+    vscode.commands.registerCommand('relay.permission.answer', (permId: string, optionId: string) => {
       router.answerPermission(permId, optionId);
     }),
   );
@@ -559,9 +559,9 @@ async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, t
   pushDiffs(stream, 'Agent changes', entries);
   for (const p of changed) {
     const name = nodePath.basename(p);
-    stream.button({ title: `Keep ${name}`, command: 'acp.changes.keep', arguments: [{ path: p }] });
-    stream.button({ title: `Undo ${name}`, command: 'acp.changes.undo', arguments: [{ path: p }] });
-    stream.button({ title: 'Open diff', command: 'acp.changes.openDiff', arguments: [{ path: p }] });
+    stream.button({ title: `Keep ${name}`, command: 'relay.changes.keep', arguments: [{ path: p }] });
+    stream.button({ title: `Undo ${name}`, command: 'relay.changes.undo', arguments: [{ path: p }] });
+    stream.button({ title: 'Open diff', command: 'relay.changes.openDiff', arguments: [{ path: p }] });
   }
   return changed;
 }

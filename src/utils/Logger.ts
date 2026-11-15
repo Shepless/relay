@@ -46,12 +46,12 @@ function appendLog(line: string): void {
   getOutputChannel().appendLine(line);
 }
 
-/** What the ACP Client channel showed recently. */
+/** What the Relay channel showed recently. */
 export function recentLogText(): string {
   return recentLog.text();
 }
 
-/** What the ACP Traffic channel showed recently. */
+/** What the Relay Traffic channel showed recently. */
 export function recentTrafficText(): string {
   return recentTraffic.text();
 }
@@ -84,7 +84,7 @@ export function logError(message: string, error?: unknown): void {
 }
 
 export function logTraffic(direction: 'send' | 'recv', data: unknown): void {
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   if (!config.get<boolean>('logTraffic', true)) {
     return;
   }

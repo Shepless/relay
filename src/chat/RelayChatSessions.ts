@@ -4,12 +4,12 @@ import * as os from 'node:os';
 
 import type { SessionInfo, SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
-import type { ChatTurnRunner } from './AcpChatParticipant';
+import type { ChatTurnRunner } from './RelayChatParticipant';
 import type { TurnRouter } from './TurnRouter';
 import { PickedSkill, SkillSelection, skillsLabel } from './SkillSelection';
 import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
-import { AcpChatStore, StoredChat, StoredTurn } from './AcpChatStore';
+import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
 import { getAgentConfig, getAgentNames } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
@@ -19,7 +19,7 @@ import { log, logError } from '../utils/Logger';
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
 
 /** Chat session type contributed in package.json (`chatSessions`). */
-export const ACP_SESSION_TYPE = 'acp';
+export const RELAY_SESSION_TYPE = 'relay';
 
 type Item = vscode.ChatSessionProviderOptionItem;
 type Group = vscode.ChatSessionProviderOptionGroup;
@@ -40,7 +40,7 @@ const PERMISSION_ITEMS: Item[] = [
 ];
 
 function chatResource(id: string): vscode.Uri {
-  return vscode.Uri.from({ scheme: ACP_SESSION_TYPE, path: `/${id}` });
+  return vscode.Uri.from({ scheme: RELAY_SESSION_TYPE, path: `/${id}` });
 }
 
 function chatId(resource: vscode.Uri): string {
@@ -120,7 +120,7 @@ function shortModelList(items: Item[], current: string | undefined, own: string 
 
 /**
  * Model / effort / mode choices the connected agent offers, with what it
- * currently uses. Prefers ACP Session Config Options over legacy modes/models.
+ * currently uses. Prefers agent protocol Session Config Options over legacy modes/models.
  */
 function agentChoices(session: SessionInfo | undefined) {
   const result: Array<{ id: string; name: string; icon: string; items: Item[]; current?: string; configId?: string }> = [];
@@ -158,11 +158,11 @@ function agentChoices(session: SessionInfo | undefined) {
 }
 
 /**
- * Registers the "ACP" chat session type: a native chat session whose input
+ * Registers the "agent protocol" chat session type: a native chat session whose input
  * toolbar has pickers for the agent, its model, reasoning effort, mode and
- * permission policy. Requests are served by the regular ACP chat handler.
+ * permission policy. Requests are served by the regular agent protocol chat handler.
  */
-export function registerAcpChatSessions(
+export function registerRelayChatSessions(
   context: vscode.ExtensionContext,
   sessionManager: SessionManager,
   sessionUpdateHandler: SessionUpdateHandler,
@@ -171,7 +171,7 @@ export function registerAcpChatSessions(
   skills: SkillSelection,
 ): {
   handler: vscode.ChatRequestHandler;
-  store: AcpChatStore;
+  store: RelayChatStore;
   disconnectIdleAgents(maxIdleMs: number): Promise<string[]>;
   preferAgent(agentName: string): void;
   /** Saved chats plus agent sessions not owned by a chat (what the sessions list shows). */
@@ -180,7 +180,7 @@ export function registerAcpChatSessions(
   openChat(id: string): Promise<StoredChat | undefined>;
 } {
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
-  const store = new AcpChatStore(`${storageDir}/acp-chats`);
+  const store = new RelayChatStore(`${storageDir}/relay-chats`);
 
   const toItem = (chat: StoredChat): vscode.ChatSessionItem => {
     const item = controller.createChatSessionItem(chatResource(chat.id), chat.label);
@@ -189,7 +189,7 @@ export function registerAcpChatSessions(
     return item;
   };
   /**
-   * Add agent sessions that no ACP chat owns yet: sessions the agent lists
+   * Add agent sessions that no agent protocol chat owns yet: sessions the agent lists
    * (session/list, connected agents only) and ones created in this workspace.
    */
   const importAgentSessions = async () => {
@@ -207,17 +207,17 @@ export function registerAcpChatSessions(
             found.push({ agentName, sessionId: s.sessionId, title: s.title ?? undefined, at: Date.parse(s.updatedAt ?? '') });
           }
         } catch (e) {
-          logError(`ACP session: listing ${agentName} sessions failed`, e);
+          logError(`agent session: listing ${agentName} sessions failed`, e);
         }
       }
     }
-    const owned = new Set(store.list().map(c => c.acpSessionId));
+    const owned = new Set(store.list().map(c => c.agentSessionId));
     for (const f of found) {
       if (owned.has(f.sessionId)) { continue; }
       owned.add(f.sessionId);
       const chat = store.ensure(`agent-${f.sessionId.replace(/[^\w-]/g, '_')}`, f.title || `${f.agentName} session`);
       Object.assign(chat, {
-        agentName: f.agentName, acpSessionId: f.sessionId, imported: true,
+        agentName: f.agentName, agentSessionId: f.sessionId, imported: true,
         selections: { [GROUP.agent]: f.agentName },
         updatedAt: Number.isNaN(f.at) ? chat.updatedAt : f.at,
       });
@@ -226,13 +226,13 @@ export function registerAcpChatSessions(
 
   /** Replay an imported session (session/load) into the chat's transcript. */
   const importHistory = async (chat: StoredChat) => {
-    const { agentName, acpSessionId } = chat;
-    if (!agentName || !acpSessionId) { return; }
+    const { agentName, agentSessionId } = chat;
+    if (!agentName || !agentSessionId) { return; }
     const turns: StoredTurn[] = [];
     let tools = new Map<string, string>();
     let lastUser = false;
     const listener = (n: SessionNotification) => {
-      if (n.sessionId !== acpSessionId) { return; }
+      if (n.sessionId !== agentSessionId) { return; }
       const u = n.update;
       if (u.sessionUpdate === 'user_message_chunk' && u.content.type === 'text') {
         if (!lastUser) {
@@ -259,12 +259,12 @@ export function registerAcpChatSessions(
         { location: vscode.ProgressLocation.Window, title: `Loading ${agentName} session…` },
         async () => {
           await sessionManager.ensureConnected(agentName);
-          if (sessionManager.getConnectionForSession(acpSessionId)) { return; } // already open
+          if (sessionManager.getConnectionForSession(agentSessionId)) { return; } // already open
           const caps = sessionManager.getCachedCapabilities(agentName);
           if (caps?.load) {
-            await sessionManager.loadSession(agentName, acpSessionId, { exclusive: false });
+            await sessionManager.loadSession(agentName, agentSessionId, { exclusive: false });
           } else if (caps?.resume) {
-            await sessionManager.resumeSession(agentName, acpSessionId, { exclusive: false }); // no history to show
+            await sessionManager.resumeSession(agentName, agentSessionId, { exclusive: false }); // no history to show
           }
         },
       );
@@ -272,13 +272,13 @@ export function registerAcpChatSessions(
       chat.imported = false;
       await store.save(chat);
     } catch (e) {
-      logError(`ACP session: loading ${acpSessionId} failed`, e);
+      logError(`agent session: loading ${agentSessionId} failed`, e);
     } finally {
       sessionUpdateHandler.removeListener(listener);
     }
   };
 
-  const controller = vscode.chat.createChatSessionItemController(ACP_SESSION_TYPE, async () => {
+  const controller = vscode.chat.createChatSessionItemController(RELAY_SESSION_TYPE, async () => {
     await store.load();
     await importAgentSessions();
     controller.items.replace(store.list().filter(c => c.turns.length || c.imported).map(toItem));
@@ -292,7 +292,7 @@ export function registerAcpChatSessions(
   const showCommandsOf = (agentName: string | undefined) => {
     commandsAgent = agentName;
     const names = (agentName ? sessionManager.getAgentSession(agentName)?.availableCommands ?? [] : []).map(c => c.name);
-    void vscode.commands.executeCommand('setContext', 'acp.agentCommands', `,${names.join(',')},`);
+    void vscode.commands.executeCommand('setContext', 'relay.agentCommands', `,${names.join(',')},`);
   };
   sessionManager.on('available-commands-changed', (sessionId: string) => {
     if (sessionManager.getSession(sessionId)?.agentName === commandsAgent) { showCommandsOf(commandsAgent); }
@@ -347,9 +347,9 @@ export function registerAcpChatSessions(
       groups.push({
         id: GROUP.skills, name: 'Skills', icon: new vscode.ThemeIcon('extensions'), items, selected: items[items.length - 1],
         commands: [
-          { title: 'Choose Skills…', command: 'acp.skills.choose', arguments: [agent.id] },
-          { title: 'New Skill…', command: 'acp.skills.new' },
-          { title: 'Add Skill Files…', command: 'acp.skills.addPath' },
+          { title: 'Choose Skills…', command: 'relay.skills.choose', arguments: [agent.id] },
+          { title: 'New Skill…', command: 'relay.skills.new' },
+          { title: 'Add Skill Files…', command: 'relay.skills.addPath' },
         ],
       });
     }
@@ -390,7 +390,7 @@ export function registerAcpChatSessions(
     for (const choice of agentChoices(session)) {
       const value = selected[choice.id];
       if (!value || value === choice.current || !choice.items.some(i => i.id === value)) { continue; }
-      log(`ACP session: set ${choice.id}=${value}`);
+      log(`agent session: set ${choice.id}=${value}`);
       if (choice.configId) {
         await sessionManager.setConfigOption(session.sessionId, choice.configId, value);
       } else if (choice.id === GROUP.model) {
@@ -404,7 +404,7 @@ export function registerAcpChatSessions(
   /** The agent session a chat's picker changes apply to: the chat's own one, else the agent's current one. */
   const sessionForPicks = (state: vscode.ChatSessionInputState, agentName: string): SessionInfo | undefined => {
     const chat = state.sessionResource ? store.get(chatId(state.sessionResource)) : undefined;
-    const own = chat?.agentName === agentName && chat.acpSessionId ? sessionManager.getSession(chat.acpSessionId) : undefined;
+    const own = chat?.agentName === agentName && chat.agentSessionId ? sessionManager.getSession(chat.agentSessionId) : undefined;
     return own ?? sessionManager.getAgentSession(agentName);
   };
 
@@ -435,7 +435,7 @@ export function registerAcpChatSessions(
         await applySelections(session, Object.fromEntries(changed.map(k => [k, selected[k]])));
       }
     } catch (e: any) {
-      logError('ACP session: applying picker change failed', e);
+      logError('agent session: applying picker change failed', e);
       vscode.window.showErrorMessage(`Relay: ${e?.message ?? e}`);
     }
   };
@@ -473,7 +473,7 @@ export function registerAcpChatSessions(
     watcher.onDidCreate(refreshAll); watcher.onDidChange(refreshAll); watcher.onDidDelete(refreshAll);
     context.subscriptions.push(watcher);
   }
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('acp.agents')) { refreshAll(); } }));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { refreshAll(); } }));
 
   // VS Code asks again when a request is sent (and VS Code then replaces the
   // chat's earlier state), so an open chat keeps what its toolbar shows; the
@@ -500,7 +500,7 @@ export function registerAcpChatSessions(
   };
 
   controller.newChatSessionItemHandler = async ({ request, inputState }) => {
-    const chat = store.ensure(randomUUID(), request.prompt || request.command || 'ACP chat');
+    const chat = store.ensure(randomUUID(), request.prompt || request.command || 'agent protocol chat');
     // Keep the blank editor's picks when the chat gets its own resource
     chat.selections = selectionsOf(inputState?.groups) as Record<string, string>;
     const item = toItem(chat);
@@ -508,8 +508,8 @@ export function registerAcpChatSessions(
     return item;
   };
 
-  /** ACP sessions already bound to a chat; a fresh chat must not reuse them. */
-  const isClaimed = (sessionId: string) => store.list().some(c => c.acpSessionId === sessionId);
+  /** agent sessions already bound to a chat; a fresh chat must not reuse them. */
+  const isClaimed = (sessionId: string) => store.list().some(c => c.agentSessionId === sessionId);
 
   /**
    * Reattach a chat to its agent session after the agent was disconnected
@@ -526,7 +526,7 @@ export function registerAcpChatSessions(
       if (caps?.resume) { return await sessionManager.resumeSession(agentName, sessionId, { exclusive: false }); }
       if (caps?.load) { return await sessionManager.loadSession(agentName, sessionId, { exclusive: false }); }
     } catch (e) {
-      logError(`ACP session: could not restore ${sessionId}, starting a new one`, e);
+      logError(`agent session: could not restore ${sessionId}, starting a new one`, e);
     }
     return undefined;
   };
@@ -536,7 +536,7 @@ export function registerAcpChatSessions(
    * a disconnect or restart, the agent's still unused session, or a new one.
    */
   const sessionForChat = async (chat: StoredChat, agentName: string): Promise<SessionInfo> => {
-    const own = chat.agentName === agentName ? chat.acpSessionId : undefined;
+    const own = chat.agentName === agentName ? chat.agentSessionId : undefined;
     if (own && sessionManager.getConnectionForSession(own)) {
       return sessionManager.activateSession(own)!;
     }
@@ -560,15 +560,15 @@ export function registerAcpChatSessions(
       return used.has(name) && (caps?.resume || caps?.load);
     });
     for (const name of idle) {
-      log(`ACP session: disconnecting idle agent ${name}`);
+      log(`agent session: disconnecting idle agent ${name}`);
       await sessionManager.disconnectAgent(name);
     }
     return idle;
   };
   const idleTimer = setInterval(() => {
-    const minutes = vscode.workspace.getConfiguration('acp').get<number>('chat.idleDisconnectMinutes', 15);
+    const minutes = vscode.workspace.getConfiguration('relay').get<number>('chat.idleDisconnectMinutes', 15);
     if (minutes > 0) {
-      disconnectIdleAgents(minutes * 60_000).catch(e => logError('ACP session: idle disconnect failed', e));
+      disconnectIdleAgents(minutes * 60_000).catch(e => logError('agent session: idle disconnect failed', e));
     }
   }, 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(idleTimer) });
@@ -598,17 +598,17 @@ export function registerAcpChatSessions(
   };
 
   // Bind the chat to its agent session, apply the toolbar selections, then
-  // hand over to the regular ACP handler and save the turn
+  // hand over to the regular agent protocol handler and save the turn
   const sessionHandler: vscode.ChatRequestHandler = async (request, ctx, stream, token) => {
     await store.load();
     const state = ctx.chatSessionContext?.inputState;
     const resource = ctx.chatSessionContext?.chatSessionItem?.resource;
-    const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'ACP chat');
+    const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'agent protocol chat');
     // Normalize against the current config (e.g. the selected agent was removed meanwhile)
     const selected = selectionsOf(buildGroups(selectionsOf(state?.groups)));
     const agentName = selected[GROUP.agent];
     if (!agentName) {
-      stream.markdown('No ACP agent is configured. Add one with **ACP: Add Agent Configuration**.');
+      stream.markdown('No agent is configured. Add one with **agent protocol: Add Agent Configuration**.');
       return {};
     }
 
@@ -620,7 +620,7 @@ export function registerAcpChatSessions(
       showCommandsOf(agentName);
       if (state) { refresh(state); }
     } catch (e: any) {
-      logError('ACP session: setup failed', e);
+      logError('agent session: setup failed', e);
       stream.markdown(`**Could not start ${agentName}:** ${e?.message ?? e}`);
       return {};
     }
@@ -633,11 +633,11 @@ export function registerAcpChatSessions(
       recording.stop();
       Object.assign(chat, {
         agentName,
-        acpSessionId: session.sessionId,
+        agentSessionId: session.sessionId,
         selections: Object.fromEntries(Object.entries(selectionsOf(state?.groups)).filter(([, v]) => v)) as Record<string, string>,
       });
       chat.turns.push(recording.turn);
-      await store.save(chat).catch(e => logError('ACP session: saving chat failed', e));
+      await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
       controller.items.add(toItem(chat));
     }
   };
@@ -646,24 +646,24 @@ export function registerAcpChatSessions(
   const historyOf = (chat: StoredChat | undefined): Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> => {
     const turns: Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> = [];
     for (const t of chat?.turns ?? []) {
-      turns.push(requestTurn(t.prompt, ACP_SESSION_TYPE));
+      turns.push(requestTurn(t.prompt, RELAY_SESSION_TYPE));
       const parts: vscode.ChatResponseMarkdownPart[] = [];
       if (t.tools.length) {
         parts.push(new vscode.ChatResponseMarkdownPart(`_${t.tools.map(x => x.replace(/[_*`]/g, '')).join(' · ')}_\n\n`));
       }
       parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
-      turns.push(responseTurn(parts, ACP_SESSION_TYPE));
+      turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
     }
     return turns;
   };
 
-  const participant = vscode.chat.createChatParticipant(ACP_SESSION_TYPE, sessionHandler);
+  const participant = vscode.chat.createChatParticipant(RELAY_SESSION_TYPE, sessionHandler);
   participant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
 
   context.subscriptions.push(
     controller,
     participant,
-    vscode.chat.registerChatSessionContentProvider(ACP_SESSION_TYPE, {
+    vscode.chat.registerChatSessionContentProvider(RELAY_SESSION_TYPE, {
       provideChatSessionContent: async (resource, _token, { inputState }) => {
         await store.load();
         const chat = store.get(chatId(resource));
@@ -673,10 +673,10 @@ export function registerAcpChatSessions(
         return { title: chat?.label, history: historyOf(chat), options, requestHandler: sessionHandler };
       },
       // Tells us which chat a toolbar change came from; without it VS Code
-      // applies the change to the input state of every open ACP chat
+      // applies the change to the input state of every open agent protocol chat
       provideHandleOptionsChange: (resource, updates) => {
         const state = stateForResource(resource);
-        if (!state) { log(`ACP session: no input state for ${resource.toString()}`); return; }
+        if (!state) { log(`agent session: no input state for ${resource.toString()}`); return; }
         const selected = { ...selectionsOf(state.groups) };
         for (const u of updates) {
           if (u.value === undefined) { delete selected[u.optionId]; } else { selected[u.optionId] = u.value; }
@@ -733,7 +733,7 @@ export function registerAcpChatSessions(
     }
   }));
 
-  context.subscriptions.push(vscode.commands.registerCommand('acp.skills.choose', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
+  context.subscriptions.push(vscode.commands.registerCommand('relay.skills.choose', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
     const fromPicker = typeof arg === 'object' ? selectionsOf(arg.inputState?.groups)[GROUP.agent] : arg;
     const agentName = fromPicker ?? commandsAgent ?? sessionManager.getActiveAgentName() ?? undefined;
     if (!agentName) {
@@ -761,7 +761,7 @@ export function registerAcpChatSessions(
       const action = await vscode.window.showInformationMessage(
         `Relay: no skills yet. Create one, or add markdown files you already have.`, 'New Skill…', 'Add Skill Files…',
       );
-      if (action) { await vscode.commands.executeCommand(action === 'New Skill…' ? 'acp.skills.new' : 'acp.skills.addPath'); }
+      if (action) { await vscode.commands.executeCommand(action === 'New Skill…' ? 'relay.skills.new' : 'relay.skills.addPath'); }
       return;
     }
     const picks = await vscode.window.showQuickPick(items, {

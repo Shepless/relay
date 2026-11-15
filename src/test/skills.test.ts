@@ -54,20 +54,20 @@ suite('Skill library', () => {
 
 	test('paths resolve ~ and workspace-relative entries', () => {
 		assert.deepStrictEqual(
-			resolveSkillPaths(['~/.acp/skills', '.acp/skills', '/abs/a.md', ' '], ['/ws1', '/ws2'], '/home/me'),
-			['/home/me/.acp/skills', '/ws1/.acp/skills', '/ws2/.acp/skills', '/abs/a.md'],
+			resolveSkillPaths(['~/.relay/skills', '.relay/skills', '/abs/a.md', ' '], ['/ws1', '/ws2'], '/home/me'),
+			['/home/me/.relay/skills', '/ws1/.relay/skills', '/ws2/.relay/skills', '/abs/a.md'],
 		);
 	});
 
 	test('loads .md files, SKILL.md folders and single files; skips missing paths', async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-skills-'));
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-skills-'));
 		try {
 			fs.writeFileSync(path.join(root, 'api.md'), '---\ndescription: REST rules\n---\nUse plural nouns.');
 			fs.writeFileSync(path.join(root, 'notes.txt'), 'not a skill');
 			fs.mkdirSync(path.join(root, 'review'));
 			fs.writeFileSync(path.join(root, 'review', 'SKILL.md'), '---\nname: careful-review\n---\nCheck everything.');
 			fs.writeFileSync(path.join(root, 'review', 'reference.md'), 'only SKILL.md counts in subfolders');
-			const single = path.join(os.tmpdir(), `acp-single-${process.pid}.md`);
+			const single = path.join(os.tmpdir(), `relay-single-${process.pid}.md`);
 			fs.writeFileSync(single, 'Be brief.');
 			try {
 				const skills = await loadSkills([root, single, path.join(root, 'missing'), root]);

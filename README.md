@@ -2,9 +2,9 @@
 
 # Relay
 
-Your own agent team in VS Code's Chat view. Agents from different providers (Claude Code, Antigravity, or any
-[ACP](https://agentclientprotocol.com/) agent) hand work to each other like runners passing a baton, each on your own
-subscription: no API keys.
+Your own agent team in VS Code's Chat view. Agents from different providers (Claude Code, Antigravity, or any agent
+that speaks the [Agent Client Protocol](https://agentclientprotocol.com/)) hand work to each other like runners
+passing a baton, each on your own subscription: no API keys.
 
 ```
 You ──► Lead (Claude · Fable)
@@ -21,7 +21,7 @@ on equal names):
 ---
 name: Reviewer
 description: Reviews a change for bugs and rule breaks
-agent: Antigravity            # an entry of the acp.agents setting
+agent: Antigravity            # an entry of the relay.agents setting
 model: gemini-4-carbon        # a model that agent offers
 effort: high
 fallbacks: [gemini-4-argon]   # tried in order when a hand-off hits a usage limit
@@ -37,7 +37,7 @@ back to the caller. A second hand-off to the same agent continues its earlier se
 The providers themselves are set in VS Code settings:
 
 ```jsonc
-"acp.agents": {
+"relay.agents": {
   "Claude Code": { "command": "npx", "args": ["@agentclientprotocol/claude-agent-acp@latest"] },
   "Antigravity": { "command": "agy", "args": ["acp"] }
 }
@@ -64,6 +64,7 @@ change the proposed APIs, and `src/chat/proposed.ts` is the one file to fix when
 
 ## Credits
 
-Relay grew from [ACP Chat](https://github.com/aminballoon/vscode-acp) by Pannapat Chirathanyanon, itself a fork of
-[ACP Client](https://github.com/formulahendry/vscode-acp) by Jun Han, both MIT; their licence is kept in `LICENSE`.
+Relay grew from [Pannapat Chirathanyanon's chat extension](https://github.com/aminballoon/vscode-acp), itself a fork
+of [Jun Han's client extension](https://github.com/formulahendry/vscode-acp), both MIT; their licence is kept in
+`LICENSE`.
 Relay sends no telemetry.

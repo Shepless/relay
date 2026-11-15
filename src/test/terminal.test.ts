@@ -34,7 +34,7 @@ suite('Agent terminals (TerminalHandler)', () => {
 
   test('arguments reach a .cmd script as given on Windows', async function () {
     if (process.platform !== 'win32') { this.skip(); }
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-term-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-term-'));
     const script = path.join(dir, 'print args.cmd');
     await fs.writeFile(script, `@"${process.execPath}" -e "process.stdout.write(process.argv.slice(1).join('|'))" %*\r\n`);
     try {
@@ -52,7 +52,7 @@ suite('Agent terminals (TerminalHandler)', () => {
   });
 
   test('a command that cannot start reports an exit and why', async () => {
-    const { terminalId } = await terminals.createTerminal({ sessionId: 's', command: 'acp-no-such-command-xyz', args: ['x'] });
+    const { terminalId } = await terminals.createTerminal({ sessionId: 's', command: 'relay-no-such-command-xyz', args: ['x'] });
     await terminals.waitForTerminalExit({ sessionId: 's', terminalId });
     const result = await terminals.terminalOutput({ sessionId: 's', terminalId });
     assert.ok(result.exitStatus, 'exit status is reported');

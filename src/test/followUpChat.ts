@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { askInChatView, assertVsCodeShows, readOrNull, vsCodeEditingSession } from './editSession';
 import { sleep } from './helpers';
 
@@ -23,7 +23,7 @@ export class FollowUpChat {
   private answering?: Promise<void>;
   private answer?: Answer;
 
-  constructor(private readonly api: AcpExtensionApi, readonly paths: string[], private readonly timeoutMs = 30_000) {
+  constructor(private readonly api: RelayExtensionApi, readonly paths: string[], private readonly timeoutMs = 30_000) {
     this.rebase();
   }
 
@@ -69,7 +69,7 @@ export class FollowUpChat {
   /** Keep everything: VS Code's "Keep" and the diff cards' "Keep All"; nothing may stay pending. */
   async keep(): Promise<void> {
     await vscode.commands.executeCommand('chatEditing.acceptAllFiles');
-    await vscode.commands.executeCommand('acp.changes.keepAll');
+    await vscode.commands.executeCommand('relay.changes.keepAll');
     this.rebase();
     // After Keep, VS Code's diff of each file starts from its current content
     let pending: string[] = [];
@@ -137,7 +137,7 @@ export const FOLLOW_UP_SETUPS: FollowUpSetup[] = [
 ];
 
 export async function applySetup(setup: FollowUpSetup, paths: string[]): Promise<void> {
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   if (setup.ask) { await config.update('autoApprovePermissions', 'ask', vscode.ConfigurationTarget.Global); }
   if (setup.cards) { await config.update('chat.nativeEdits', false, vscode.ConfigurationTarget.Global); }
   if (setup.open) {
@@ -146,7 +146,7 @@ export async function applySetup(setup: FollowUpSetup, paths: string[]): Promise
 }
 
 export async function undoSetup(setup: FollowUpSetup): Promise<void> {
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   if (setup.ask) { await config.update('autoApprovePermissions', 'allowAll', vscode.ConfigurationTarget.Global); }
   if (setup.cards) { await config.update('chat.nativeEdits', true, vscode.ConfigurationTarget.Global); }
 }

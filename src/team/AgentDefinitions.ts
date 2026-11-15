@@ -4,14 +4,14 @@ import * as nodePath from 'node:path';
 
 /**
  * An agent defined in a `*.agent.md` file: a named role that runs on one of the
- * configured ACP agents (`acp.agents`) with its own model, effort, instructions
+ * configured agents (`relay.agents`) with its own model, effort, instructions
  * and the agents it may hand work to.
  *
  *   ---
  *   name: Reviewer
  *   description: Reviews the coder's diff
  *   icon: eye                     # optional codicon for the picker
- *   agent: Antigravity            # an `acp.agents` entry
+ *   agent: Antigravity            # an `relay.agents` entry
  *   model: gemini-4-carbon        # optional, a model the agent offers
  *   effort: high                  # optional
  *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
@@ -24,7 +24,7 @@ export interface AgentDefinition {
   description?: string;
   /** Codicon shown in the agent picker (e.g. `code`, `eye`, `compass`). */
   icon?: string;
-  /** The `acp.agents` entry that runs this agent. */
+  /** The `relay.agents` entry that runs this agent. */
   agent: string;
   model?: string;
   effort?: string;
@@ -62,7 +62,7 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
   }
   const name = unquote(meta.name ?? '') || nodePath.basename(file).replace(/\.agent\.md$/i, '');
   const agent = unquote(meta.agent ?? '');
-  if (!agent) { return `${file}: "agent:" is missing (an acp.agents entry, e.g. Claude Code)`; }
+  if (!agent) { return `${file}: "agent:" is missing (an relay.agents entry, e.g. Claude Code)`; }
   return {
     name,
     description: meta.description ? unquote(meta.description) : undefined,

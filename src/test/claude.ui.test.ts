@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { resetChatView } from './editSession';
 import { BETWEEN_TURNS, FOLLOW_UP_SETUPS, FollowUpChat, applySetup, betweenTurns, undoSetup } from './followUpChat';
 import { ORIGINAL, connectFakeAgent, fixtureTarget } from './helpers';
@@ -28,7 +28,7 @@ const SEQUENCES: Record<string, Turn[]> = {
 suite('Claude-style edits in the real Chat view, turn after turn', function () {
   this.timeout(120_000);
 
-  let api: AcpExtensionApi;
+  let api: RelayExtensionApi;
   let testN = 0;
 
   suiteSetup(async () => {
@@ -54,7 +54,7 @@ suite('Claude-style edits in the real Chat view, turn after turn', function () {
             for (const [i, turn] of turns.entries()) {
               if (i > 0) { await betweenTurns(chat, between, file); }
               if (setup.ask) { chat.answerPrompts(turn.answer ?? 'allow'); }
-              await chat.ask(`@acp ${turn.kind} ${file}`, turn.answer === 'skip' ? { unchanged: [file] } : { changed: [file] });
+              await chat.ask(`@relay ${turn.kind} ${file}`, turn.answer === 'skip' ? { unchanged: [file] } : { changed: [file] });
               await chat.stopAnswering();
             }
           } finally {

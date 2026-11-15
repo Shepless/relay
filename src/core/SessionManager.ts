@@ -41,7 +41,7 @@ export interface SessionInfo {
   modes: SessionModeState | null;
   models: SessionModelState | null;
   /**
-   * Generic session config options (ACP "Session Config Options" — supersedes
+   * Generic session config options (agent protocol "Session Config Options" — supersedes
    * `modes` / `models`). `null` means the agent did not provide this field.
    * Per spec, when both `configOptions` and `modes` are present, clients
    * should use `configOptions` exclusively.
@@ -82,10 +82,10 @@ export type AgentConnectionError =
   | { kind: 'connect-failed'; message: string };
 
 /**
- * Manages the lifecycle of ACP agent connections.
+ * Manages the lifecycle of agent connections.
  *
  * The "session" concept is hidden from the user — they just see agents.
- * Internally we still use ACP sessions for protocol compliance, but the
+ * Internally we still use agent sessions for protocol compliance, but the
  * user-facing model is: pick an agent → chat.
  */
 export class SessionManager extends EventEmitter {
@@ -97,7 +97,7 @@ export class SessionManager extends EventEmitter {
 
   /**
    * Buffers session/update payloads that arrive before the corresponding
-   * session is registered in `this.sessions`. Drained by createAcpSession
+   * session is registered in `this.sessions`. Drained by createAgentSession
    * once the session is set up. This closes a microtask race between the
    * resolution of `newSession` and the SDK's async notification dispatch.
    */
@@ -163,7 +163,7 @@ export class SessionManager extends EventEmitter {
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
-    return this.createAcpSession(agentName, agentId, conn, this.getWorkspaceCwd());
+    return this.createAgentSession(agentName, agentId, conn, this.getWorkspaceCwd());
   }
 
   /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
@@ -224,8 +224,8 @@ export class SessionManager extends EventEmitter {
   /**
    * Connect to an agent and start chatting.
    * With `exclusive` (the default) any other connected agent is disconnected
-   * first; pass `exclusive: false` to keep them connected (one per ACP chat).
-   * Internally creates a session via ACP protocol.
+   * first; pass `exclusive: false` to keep them connected (one per agent protocol chat).
+   * Internally creates a session via agent protocol protocol.
    */
   async connectToAgent(agentName: string, options: ConnectOptions = {}): Promise<SessionInfo> {
     // Concurrent callers (e.g. several chat pickers) share one connect instead of spawning several processes
@@ -275,10 +275,10 @@ export class SessionManager extends EventEmitter {
         throw new Error(`Unable to locate agent process for "${agentName}".`);
       }
 
-      // Create ACP session (with auth handling). The session is already
-      // registered in `this.sessions` by createAcpSession so that any
+      // Create agent session (with auth handling). The session is already
+      // registered in `this.sessions` by createAgentSession so that any
       // notifications arriving during/after newSession can be persisted.
-      const sessionInfo = await this.createAcpSession(agentName, agentId, connInfo, workspaceCwd);
+      const sessionInfo = await this.createAgentSession(agentName, agentId, connInfo, workspaceCwd);
 
       this.agentSessions.set(agentName, sessionInfo.sessionId);
       this.activeSessionId = sessionInfo.sessionId;
@@ -295,7 +295,7 @@ export class SessionManager extends EventEmitter {
     }
   }
 
-  /** Spawn an agent process, watch its lifetime and initialize the ACP connection. */
+  /** Spawn an agent process, watch its lifetime and initialize the agent protocol connection. */
   private async spawnConnection(
     agentName: string,
     config: AgentConfigEntry,
@@ -352,7 +352,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Start an additional ACP session with an agent on its existing connection
+   * Start an additional agent session with an agent on its existing connection
    * (connecting first when needed) and make it the active session. Earlier
    * sessions on the same connection stay usable, so several chats can each
    * keep their own agent conversation.
@@ -366,7 +366,7 @@ export class SessionManager extends EventEmitter {
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
-    const sessionInfo = await this.createAcpSession(agentName, agentId, conn, this.getWorkspaceCwd());
+    const sessionInfo = await this.createAgentSession(agentName, agentId, conn, this.getWorkspaceCwd());
     this.activateSession(sessionInfo.sessionId);
     log(`Started new session ${sessionInfo.sessionId} with ${agentName}`);
     return sessionInfo;
@@ -417,9 +417,9 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Internal: create the ACP session with auth handling.
+   * Internal: create the agent session with auth handling.
    */
-  private async createAcpSession(
+  private async createAgentSession(
     agentName: string,
     agentId: string,
     connInfo: ConnectionInfo,
@@ -486,7 +486,7 @@ export class SessionManager extends EventEmitter {
     return sessionInfo;
   }
 
-  /** Returns true if a thrown error denotes ACP "auth required" (-32000). */
+  /** Returns true if a thrown error denotes agent protocol "auth required" (-32000). */
   private isAuthRequiredError(e: any): boolean {
     return (e instanceof RequestError && e.code === -32000)
       || (e?.code === -32000)
@@ -702,7 +702,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Set a generic session config option (ACP "Session Config Options").
+   * Set a generic session config option (agent protocol "Session Config Options").
    * The agent's response contains the full configOptions array — we
    * replace our local copy so that cascading changes (e.g. changing the
    * model adjusts thought-level options) are reflected.
@@ -734,7 +734,7 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session) {
       // Buffer until the session is registered (handles the race where a
-      // notification is dispatched before createAcpSession finishes).
+      // notification is dispatched before createAgentSession finishes).
       this.pendingConfigOptions.set(sessionId, options ?? []);
       return;
     }
@@ -850,7 +850,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * List sessions known to an agent (ACP `session/list`).
+   * List sessions known to an agent (agent protocol `session/list`).
    * Throws if the agent doesn't advertise the capability.
    */
   async listSessions(agentName: string, opts: { cwd?: string; cursor?: string } = {}): Promise<{ sessions: ProtocolSessionInfo[]; nextCursor?: string }> {

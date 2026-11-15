@@ -45,7 +45,7 @@ const CLAUDE_LIMIT_LABELS: Record<string, string> = {
 };
 
 /**
- * Collects per-agent status from what ACP agents send: agent info from
+ * Collects per-agent status from what agents send: agent info from
  * `initialize`, usage_update notifications, the usage of prompt responses and
  * agent extensions: `_auth/status_update` (account / plan, codex-acp and
  * claude-agent-acp) and `_claude/sdkMessage` rate limit events. Codex rate

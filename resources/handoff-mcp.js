@@ -1,22 +1,22 @@
 #!/usr/bin/env node
 // MCP server (stdio) that gives an agent the `handoff` tool. Each call is
-// forwarded to the ACP Chat extension, which runs the target agent in the
+// forwarded to the Relay extension, which runs the target agent in the
 // caller's chat and answers with that agent's report.
 //
-// Started by the agent itself (ACP session/new `mcpServers`), configured through env:
-//   ACP_TEAM_URL     http://127.0.0.1:<port>/handoff
-//   ACP_TEAM_TOKEN   shared secret for the extension's local server
-//   ACP_TEAM_CALLER  id of the calling session's registration
-//   ACP_TEAM_AGENTS  JSON [{ name, description }] the caller may hand off to
+// Started by the agent itself (agent session/new `mcpServers`), configured through env:
+//   RELAY_TEAM_URL     http://127.0.0.1:<port>/handoff
+//   RELAY_TEAM_TOKEN   shared secret for the extension's local server
+//   RELAY_TEAM_CALLER  id of the calling session's registration
+//   RELAY_TEAM_AGENTS  JSON [{ name, description }] the caller may hand off to
 'use strict';
 const http = require('node:http');
 const readline = require('node:readline');
 
-const url = new URL(process.env.ACP_TEAM_URL || 'http://127.0.0.1:0/handoff');
-const token = process.env.ACP_TEAM_TOKEN || '';
-const caller = process.env.ACP_TEAM_CALLER || '';
+const url = new URL(process.env.RELAY_TEAM_URL || 'http://127.0.0.1:0/handoff');
+const token = process.env.RELAY_TEAM_TOKEN || '';
+const caller = process.env.RELAY_TEAM_CALLER || '';
 let agents = [];
-try { agents = JSON.parse(process.env.ACP_TEAM_AGENTS || '[]'); } catch { agents = []; }
+try { agents = JSON.parse(process.env.RELAY_TEAM_AGENTS || '[]'); } catch { agents = []; }
 
 const roster = agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
 const TOOL = {
@@ -51,7 +51,7 @@ function forward(args) {
         try { resolve(JSON.parse(data)); } catch { resolve({ ok: false, report: `Bad answer from the extension (HTTP ${res.statusCode}): ${data.slice(0, 500)}` }); }
       });
     });
-    req.on('error', e => resolve({ ok: false, report: `The ACP Chat extension could not be reached: ${e.message}` }));
+    req.on('error', e => resolve({ ok: false, report: `The Relay extension could not be reached: ${e.message}` }));
     req.end(body);
   });
 }
@@ -64,7 +64,7 @@ async function handle(msg) {
       return send({ jsonrpc: '2.0', id, result: {
         protocolVersion: params?.protocolVersion || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'acp-team', version: '0.1.0' },
+        serverInfo: { name: 'relay-team', version: '0.1.0' },
       } });
     case 'ping':
       return send({ jsonrpc: '2.0', id, result: {} });

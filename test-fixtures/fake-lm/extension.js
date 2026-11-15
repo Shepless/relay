@@ -1,11 +1,11 @@
-// Test-only dummy language model; never used to answer @acp requests.
+// Test-only dummy language model; never used to answer @relay requests.
 const vscode = require('vscode');
 
 exports.activate = function (context) {
-  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('acp-test', {
+  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('relay-test', {
     provideLanguageModelChatInformation() {
       return [{
-        id: 'acp-test-model', name: 'ACP Test Model', family: 'acp-test', version: '1',
+        id: 'relay-test-model', name: 'agent protocol Test Model', family: 'relay-test', version: '1',
         maxInputTokens: 100000, maxOutputTokens: 4096,
         capabilities: { toolCalling: true, imageInput: false },
         isUserSelectable: true, isDefault: true,

@@ -2,9 +2,9 @@ import * as vscode from 'vscode';
 
 import { log } from '../utils/Logger';
 
-export const PERMISSION_TOOL = 'acp_permission';
+export const PERMISSION_TOOL = 'relay_permission';
 /** What `invoke` returns. VS Code only invokes the tool after "Allow"; "Skip" resolves with its own text instead. */
-export const PERMISSION_APPROVED = 'acp-permission-approved';
+export const PERMISSION_APPROVED = 'relay-permission-approved';
 
 /** Whether a result of invoking the permission tool means the user allowed the action. */
 export function isApproval(result: vscode.LanguageModelToolResult): boolean {
@@ -20,7 +20,7 @@ export interface PermissionInput {
 
 /**
  * A tool whose only purpose is to show VS Code's native tool-confirmation UI
- * (Allow / Skip, with "allow in session / always" options) for ACP permission
+ * (Allow / Skip, with "allow in session / always" options) for agent protocol permission
  * requests. TurnRouter invokes it with the chat request's toolInvocationToken.
  * Only inputs registered by the extension are accepted, so a language model
  * calling it directly gets an error.
@@ -48,7 +48,7 @@ export class PermissionTool implements vscode.LanguageModelTool<PermissionInput>
     return {
       invocationMessage: title,
       confirmationMessages: { title, message: new vscode.MarkdownString(details) },
-      // Hide the confirmation once handled; the ACP tool call itself stays visible
+      // Hide the confirmation once handled; the agent protocol tool call itself stays visible
       presentation: 'hiddenAfterComplete',
     };
   }

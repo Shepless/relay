@@ -286,7 +286,7 @@ suite('Answering permission requests after VS Code snapshotted the files', () =>
   });
 
   test('auto-approved requests wait for the preparation too', async () => {
-    const config = vscode.workspace.getConfiguration('acp');
+    const config = vscode.workspace.getConfiguration('relay');
     const before = config.inspect('autoApprovePermissions')?.globalValue;
     await config.update('autoApprovePermissions', 'allowAll', vscode.ConfigurationTarget.Global);
     try {

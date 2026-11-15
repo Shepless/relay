@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { sleep, waitFor } from './helpers';
 
 /** Checks that agent edits end up in the chat response with the right diffs. */
@@ -73,7 +73,7 @@ export class FakeEditSession {
  */
 export function assertEditsShown(
   before: Map<string, string | null>,
-  api: AcpExtensionApi,
+  api: RelayExtensionApi,
   parts: Part[],
   session?: FakeEditSession,
 ): void {
@@ -125,7 +125,7 @@ export async function vsCodeEditingSession(): Promise<Map<string, string | null>
   if (!tab) { return result; }
   for (const d of (tab.input as MultiDiff).textDiffs) {
     const original = d.original ? (await vscode.workspace.openTextDocument(d.original)).getText() : null;
-    if (process.env.ACP_DEBUG_SESSION) {
+    if (process.env.RELAY_DEBUG_SESSION) {
       console.log(`[session] ${nodePath.basename(d.modified.fsPath)} original=${d.original?.toString()} ${JSON.stringify(original)} disk=${JSON.stringify(readOrNull(d.modified.fsPath))}`);
     }
     result.set(d.modified.fsPath, original);
@@ -139,7 +139,7 @@ export async function vsCodeEditingSession(): Promise<Map<string, string | null>
  * the chat editing session with a diff from its `before` content, or (e.g.
  * deletions) have a diff card with Keep/Undo from that content.
  */
-export async function assertVsCodeShows(before: Map<string, string | null>, api: AcpExtensionApi): Promise<void> {
+export async function assertVsCodeShows(before: Map<string, string | null>, api: RelayExtensionApi): Promise<void> {
   const session = await vsCodeEditingSession();
   const problems: string[] = [];
   for (const [p, was] of before) {
@@ -161,10 +161,10 @@ export async function assertVsCodeShows(before: Map<string, string | null>, api:
 }
 
 /** Send `query` in the real Chat view (from a new chat unless `followUp`) and wait until the turn has finished. */
-export async function askInChatView(api: AcpExtensionApi, query: string, timeoutMs = 30_000, followUp = false): Promise<void> {
+export async function askInChatView(api: RelayExtensionApi, query: string, timeoutMs = 30_000, followUp = false): Promise<void> {
   // The Chat view refuses requests without a model; the fake-lm fixture provides one
   const [model] = await waitFor(async () => {
-    const m = await vscode.lm.selectChatModels({ vendor: 'acp-test' });
+    const m = await vscode.lm.selectChatModels({ vendor: 'relay-test' });
     return m.length ? m : undefined;
   }, 20_000, 'fake language model');
   if (!followUp) { await vscode.commands.executeCommand('workbench.action.chat.newChat'); }

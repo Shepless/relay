@@ -2,12 +2,12 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { resetChatView } from './editSession';
 import { FollowUpChat } from './followUpChat';
 import { EXT_ID, fixtureTarget } from './helpers';
 
-/** A real ACP agent, as the live suites drive it. */
+/** A real agent, as the live suites drive it. */
 export interface LiveAgent {
   /** Suite title and agent name in the settings. */
   title: string;
@@ -35,7 +35,7 @@ export function liveEditSuite(agent: LiveAgent): void {
   suite(`Edits, live ${agent.title}`, function () {
     this.timeout(900_000);
 
-    let api: AcpExtensionApi;
+    let api: RelayExtensionApi;
     const dir = () => nodePath.join(nodePath.dirname(fixtureTarget()), 'live-edits');
     const file = (name: string) => vscode.Uri.file(nodePath.join(dir(), name)).fsPath;
     const files = () => ['a.py', 'b.py', 'gone.py', 'new.py'].map(file);
@@ -47,15 +47,15 @@ export function liveEditSuite(agent: LiveAgent): void {
         console.log(`[live] ${agent.title} skipped: ${reason}`);
         this.skip();
       }
-      api = await vscode.extensions.getExtension<AcpExtensionApi>(EXT_ID)!.activate();
-      const config = vscode.workspace.getConfiguration('acp');
+      api = await vscode.extensions.getExtension<RelayExtensionApi>(EXT_ID)!.activate();
+      const config = vscode.workspace.getConfiguration('relay');
       await config.update('agents', {
         ...config.inspect<Record<string, unknown>>('agents')?.globalValue ?? {},
         [agent.title]: { command: agent.command, args: agent.args },
       }, vscode.ConfigurationTarget.Global);
       await config.update('chat.nativeEdits', true, vscode.ConfigurationTarget.Global);
       await config.update('autoApprovePermissions', 'allowAll', vscode.ConfigurationTarget.Global);
-      await vscode.commands.executeCommand('acp.connectAgent', agent.title);
+      await vscode.commands.executeCommand('relay.connectAgent', agent.title);
     });
 
     setup(async () => {
@@ -71,7 +71,7 @@ export function liveEditSuite(agent: LiveAgent): void {
 
     teardown(async () => {
       await chat.stopAnswering();
-      const config = vscode.workspace.getConfiguration('acp');
+      const config = vscode.workspace.getConfiguration('relay');
       await config.update('autoApprovePermissions', 'allowAll', vscode.ConfigurationTarget.Global);
       await config.update('chat.nativeEdits', true, vscode.ConfigurationTarget.Global);
       await api.setActiveMode(agent.defaultMode).catch(() => undefined);
@@ -82,7 +82,7 @@ export function liveEditSuite(agent: LiveAgent): void {
 
     /** One turn of the chat; `changed` / `unchanged` are file names. */
     const ask = (instructions: string, expect: { changed?: string[]; unchanged?: string[] }, rules = agent.rules) =>
-      chat.ask(`@acp In the directory ${dir()}: ${instructions} ${rules}`, {
+      chat.ask(`@relay In the directory ${dir()}: ${instructions} ${rules}`, {
         changed: expect.changed?.map(file), unchanged: expect.unchanged?.map(file),
       });
     const append = (line: string, ...names: string[]) =>
@@ -90,7 +90,7 @@ export function liveEditSuite(agent: LiveAgent): void {
 
     /** Switch to the mode that asks before edits, prompts answered in the Chat view. */
     const askingInChatView = async () => {
-      await vscode.workspace.getConfiguration('acp').update('autoApprovePermissions', 'ask', vscode.ConfigurationTarget.Global);
+      await vscode.workspace.getConfiguration('relay').update('autoApprovePermissions', 'ask', vscode.ConfigurationTarget.Global);
       await api.setActiveMode(agent.askingMode);
       for (const p of [file('a.py'), file('b.py')]) { await vscode.window.showTextDocument(vscode.Uri.file(p), { preview: false }); }
     };
@@ -149,7 +149,7 @@ export function liveEditSuite(agent: LiveAgent): void {
     });
 
     test('diff cards instead of native edits, kept between turns', async () => {
-      await vscode.workspace.getConfiguration('acp').update('chat.nativeEdits', false, vscode.ConfigurationTarget.Global);
+      await vscode.workspace.getConfiguration('relay').update('chat.nativeEdits', false, vscode.ConfigurationTarget.Global);
       await ask(append('# turn 1', 'a.py'), { changed: ['a.py'] });
       await chat.keep();
       await ask(append('# turn 2', 'a.py'), { changed: ['a.py'] });

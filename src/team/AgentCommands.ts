@@ -32,7 +32,7 @@ async function newAgent(): Promise<void> {
   ], { title: `New Agent: ${name}`, placeHolder: 'Where should the agent live?' });
   if (!where) { return; }
 
-  // The providers an agent can run on: acp.agents entries, not other agent files
+  // The providers an agent can run on: relay.agents entries, not other agent files
   const providers = Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([n]) => n);
   const provider = await vscode.window.showQuickPick(providers, { title: `New Agent: ${name}`, placeHolder: 'Which agent does it run on?' });
   if (!provider) { return; }

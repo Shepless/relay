@@ -4,7 +4,7 @@ import { AgentDefinition, agentDefinitionDirs, loadAgentDefinitions } from '../t
 import { logError } from '../utils/Logger';
 
 /**
- * Configuration for a single ACP agent.
+ * Configuration for a single agent.
  */
 export interface AgentConfigEntry {
   /** NPX package to run (e.g., "@anthropic-ai/claude-code@latest") */
@@ -39,12 +39,12 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
  * Returns a map of agent name → config.
  */
 export function getAgentConfigs(): Record<string, AgentConfigEntry> {
-  const config = vscode.workspace.getConfiguration('acp');
+  const config = vscode.workspace.getConfiguration('relay');
   const agents = { ...config.get<Record<string, AgentConfigEntry>>('agents', {}) };
   for (const def of getAgentDefinitions().values()) {
     const base = agents[def.agent];
     if (!base || base.definition) {
-      reportOnce(`${def.file}: agent "${def.agent}" is not in acp.agents (${Object.keys(agents).join(', ')})`);
+      reportOnce(`${def.file}: agent "${def.agent}" is not in relay.agents (${Object.keys(agents).join(', ')})`);
       continue;
     }
     agents[def.name] = { ...base, displayName: def.name, definition: def };

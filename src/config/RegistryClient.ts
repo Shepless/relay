@@ -19,7 +19,7 @@ let cacheTime = 0;
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 /**
- * Fetches the ACP agent registry from the CDN.
+ * Fetches the agent registry from the CDN.
  * Results are cached for 5 minutes.
  */
 export async function fetchRegistry(): Promise<RegistryAgent[]> {
@@ -29,7 +29,7 @@ export async function fetchRegistry(): Promise<RegistryAgent[]> {
   }
 
   try {
-    log('Fetching ACP agent registry...');
+    log('Fetching agent registry...');
     const response = await fetch(REGISTRY_URL);
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);

@@ -60,7 +60,7 @@ async function tail(path: string): Promise<string> {
 
 /**
  * Codex records the account's rate limits in each session's rollout file
- * (`token_count` events). codex-acp does not forward them over ACP, so read
+ * (`token_count` events). codex-acp does not forward them over agent protocol, so read
  * the latest ones from the session's rollout under $CODEX_HOME/sessions.
  */
 export async function readCodexRateLimits(sessionId?: string): Promise<UsageLimit[] | undefined> {

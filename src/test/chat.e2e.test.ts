@@ -2,18 +2,18 @@ import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 
-import type { AcpExtensionApi } from '../extension';
+import type { RelayExtensionApi } from '../extension';
 import { Part, recordingStream } from './editSession';
 import { ORIGINAL, addFakeAgent, connectFakeAgent, fixtureTarget, resetFixture, waitFor } from './helpers';
 
-/** Send a prompt in an ACP chat session with the given agent picked (auto-approve). */
-function askChat(api: AcpExtensionApi, chat: string, prompt: string, agent: string, command?: string) {
-  return api.acpSessionHandler(
+/** Send a prompt in an agent protocol chat session with the given agent picked (auto-approve). */
+function askChat(api: RelayExtensionApi, chat: string, prompt: string, agent: string, command?: string) {
+  return api.relaySessionHandler(
     { prompt, command } as unknown as vscode.ChatRequest,
     {
       history: [],
       chatSessionContext: {
-        chatSessionItem: { resource: vscode.Uri.parse(`acp:/${chat}`), label: chat },
+        chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chat}`), label: chat },
         inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: agent, name: agent } },
           { id: 'permissions', name: 'Permissions', items: [], selected: { id: 'auto', name: 'Auto' } }] },
       },
@@ -22,8 +22,8 @@ function askChat(api: AcpExtensionApi, chat: string, prompt: string, agent: stri
   );
 }
 
-/** Run one @acp turn against the fake agent, answering its permission prompt with `optionId`. */
-async function runTurn(api: AcpExtensionApi, target: string, optionId: string): Promise<Part[]> {
+/** Run one @relay turn against the fake agent, answering its permission prompt with `optionId`. */
+async function runTurn(api: RelayExtensionApi, target: string, optionId: string): Promise<Part[]> {
   const parts: Part[] = [];
   const stream = recordingStream(parts);
 
@@ -34,10 +34,10 @@ async function runTurn(api: AcpExtensionApi, target: string, optionId: string): 
     stream, cts.token,
   ));
 
-  const isPermButton = (p: Part) => p.kind === 'button' && p.value?.command === 'acp.permission.answer';
+  const isPermButton = (p: Part) => p.kind === 'button' && p.value?.command === 'relay.permission.answer';
   await waitFor(() => parts.some(isPermButton), 30_000, 'permission buttons');
   const button = parts.find(p => isPermButton(p) && p.value.arguments[1] === optionId)!;
-  await vscode.commands.executeCommand('acp.permission.answer', ...button.value.arguments);
+  await vscode.commands.executeCommand('relay.permission.answer', ...button.value.arguments);
   await turn;
   console.log(`[e2e] ${optionId}:`, parts.map(p => p.kind + (p.kind === 'button' ? `(${p.value.title})` : '')).join(' | '));
   return parts;
@@ -46,7 +46,7 @@ async function runTurn(api: AcpExtensionApi, target: string, optionId: string): 
 suite('Chat participant e2e (fake agent)', function () {
   this.timeout(120_000);
 
-  let api: AcpExtensionApi;
+  let api: RelayExtensionApi;
   let target: string;
 
   suiteSetup(async () => {
@@ -68,15 +68,15 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent wrote the file');
 
     assert.ok(parts.some(p => p.kind === 'multiDiff'), 'diff card pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'acp.changes.keep'), 'Keep button pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'acp.changes.undo'), 'Undo button pushed');
+    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.keep'), 'Keep button pushed');
+    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.undo'), 'Undo button pushed');
 
     const entry = api.changeTracker.get(target);
     assert.ok(entry, 'pending change entry exists');
     assert.ok(entry.baseline?.includes('sleep(2)'), 'baseline is the pre-edit content');
     assert.ok(entry.agentText.includes('sleep(10)'), 'agentText is the agent result');
 
-    await vscode.commands.executeCommand('acp.changes.undo', { path: target });
+    await vscode.commands.executeCommand('relay.changes.undo', { path: target });
     await waitFor(() => fs.readFileSync(target, 'utf8') === ORIGINAL, 10_000, 'undo to restore file');
     assert.strictEqual(api.changeTracker.size, 0);
   });
@@ -90,10 +90,10 @@ suite('Chat participant e2e (fake agent)', function () {
     );
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent changed the file');
     assert.ok(parts.some(p => p.kind === 'multiDiff'), 'diff card pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'acp.changes.undo'), 'Undo button pushed');
+    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.undo'), 'Undo button pushed');
     assert.ok(api.changeTracker.get(target)?.baseline?.includes('sleep(2)'), 'baseline is the pre-turn content');
 
-    await vscode.commands.executeCommand('acp.changes.undo', { path: target });
+    await vscode.commands.executeCommand('relay.changes.undo', { path: target });
     await waitFor(() => fs.readFileSync(target, 'utf8') === ORIGINAL, 10_000, 'undo to restore file');
   });
 
@@ -153,7 +153,7 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(api.changeTracker.size, 0);
   });
 
-  test('ACP session pickers: model, effort and auto-approve are applied', async () => {
+  test('agent session pickers: model, effort and auto-approve are applied', async () => {
     const parts: Part[] = [];
     const selected = (id: string, value: string) => ({ id, name: id, items: [], selected: { id: value, name: value } });
     const ctx = {
@@ -167,7 +167,7 @@ suite('Chat participant e2e (fake agent)', function () {
         },
       },
     } as unknown as vscode.ChatContext;
-    await api.acpSessionHandler(
+    await api.relaySessionHandler(
       { prompt: `edit ${target}` } as unknown as vscode.ChatRequest, ctx,
       recordingStream(parts), new vscode.CancellationTokenSource().token,
     );
@@ -176,10 +176,10 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(config.find(o => o.id === 'model')?.currentValue, 'fake-fast');
     assert.strictEqual(config.find(o => o.id === 'effort')?.currentValue, 'high');
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'edit applied without a prompt');
-    assert.ok(!parts.some(p => p.kind === 'button' && p.value?.command === 'acp.permission.answer'), 'no permission prompt');
+    assert.ok(!parts.some(p => p.kind === 'button' && p.value?.command === 'relay.permission.answer'), 'no permission prompt');
   });
 
-  test('ACP chats: own agent session per chat, saved transcript', async () => {
+  test('agent protocol chats: own agent session per chat, saved transcript', async () => {
     const ask = (chat: string, prompt: string) => askChat(api, chat, prompt, 'Fake Agent');
     // Chats persist across runs, so use fresh ids
     const [idA, idB] = [`chat-a-${Date.now()}`, `chat-b-${Date.now()}`];
@@ -187,22 +187,22 @@ suite('Chat participant e2e (fake agent)', function () {
     await ask(idB, 'hello from b');
     await ask(idA, `edit ${target}`);
 
-    const a = api.acpChats().find(c => c.id === idA)!;
-    const b = api.acpChats().find(c => c.id === idB)!;
-    assert.ok(a.acpSessionId && b.acpSessionId, 'both chats are bound to agent sessions');
-    assert.notStrictEqual(a.acpSessionId, b.acpSessionId, 'each chat has its own agent session');
+    const a = api.relayChats().find(c => c.id === idA)!;
+    const b = api.relayChats().find(c => c.id === idB)!;
+    assert.ok(a.agentSessionId && b.agentSessionId, 'both chats are bound to agent sessions');
+    assert.notStrictEqual(a.agentSessionId, b.agentSessionId, 'each chat has its own agent session');
     assert.deepStrictEqual(a.turns.map(t => t.prompt), ['hello from a', `edit ${target}`]);
     assert.ok(a.turns[1].response.includes('Edited the file'), 'agent reply recorded');
     assert.ok(a.turns[1].tools.some(t => t.includes('hello.py')), 'tool calls recorded');
     await api.changeTracker.keepAll();
   });
 
-  test('ACP chats: switching agents keeps each chat\'s agent connected', async () => {
+  test('agent protocol chats: switching agents keeps each chat\'s agent connected', async () => {
     await addFakeAgent('Fake Agent 2');
     const [idA, idB] = [`chat-agent1-${Date.now()}`, `chat-agent2-${Date.now()}`];
     await askChat(api, idA, 'hello from agent 1', 'Fake Agent');
     await askChat(api, idB, 'hello from agent 2', 'Fake Agent 2');
-    const sessionOf = (id: string) => api.acpChats().find(c => c.id === id)!.acpSessionId;
+    const sessionOf = (id: string) => api.relayChats().find(c => c.id === id)!.agentSessionId;
     const [sessionA, sessionB] = [sessionOf(idA), sessionOf(idB)];
     assert.deepStrictEqual([...api.connectedAgents()].sort(), ['Fake Agent', 'Fake Agent 2'], 'both agents stay connected');
 
@@ -210,51 +210,51 @@ suite('Chat participant e2e (fake agent)', function () {
     await Promise.all([askChat(api, idA, 'again 1', 'Fake Agent'), askChat(api, idB, 'again 2', 'Fake Agent 2')]);
     assert.strictEqual(sessionOf(idA), sessionA, 'chat A kept its session');
     assert.strictEqual(sessionOf(idB), sessionB, 'chat B kept its session');
-    const a = api.acpChats().find(c => c.id === idA)!;
-    const b = api.acpChats().find(c => c.id === idB)!;
+    const a = api.relayChats().find(c => c.id === idA)!;
+    const b = api.relayChats().find(c => c.id === idB)!;
     assert.deepStrictEqual([a.agentName, b.agentName], ['Fake Agent', 'Fake Agent 2']);
     assert.ok(a.turns.every(t => t.response) && b.turns.every(t => t.response), 'every turn got its agent\'s reply');
   });
 
-  test('ACP chats: idle agents disconnect and the chat resumes its session', async () => {
+  test('agent protocol chats: idle agents disconnect and the chat resumes its session', async () => {
     const id = `chat-idle-${Date.now()}`;
     await askChat(api, id, 'hello before idle', 'Fake Agent');
-    const before = api.acpChats().find(c => c.id === id)!.acpSessionId;
+    const before = api.relayChats().find(c => c.id === id)!.agentSessionId;
 
     const disconnected = await api.disconnectIdleAgents(0);
     assert.ok(disconnected.includes('Fake Agent'), 'idle agent (supports resume) is disconnected');
     assert.ok(!api.connectedAgents().includes('Fake Agent'));
 
     await askChat(api, id, 'hello after idle', 'Fake Agent');
-    const chat = api.acpChats().find(c => c.id === id)!;
+    const chat = api.relayChats().find(c => c.id === id)!;
     assert.ok(api.connectedAgents().includes('Fake Agent'), 'next message reconnects');
-    assert.strictEqual(chat.acpSessionId, before, 'the chat resumed its own agent session');
+    assert.strictEqual(chat.agentSessionId, before, 'the chat resumed its own agent session');
     assert.ok(chat.turns.at(-1)?.response, 'resumed session answered');
   });
 
-  test('ACP chats: slash commands reach the agent as typed', async () => {
+  test('agent protocol chats: slash commands reach the agent as typed', async () => {
     const id = `chat-command-${Date.now()}`;
     await askChat(api, id, 'now please', 'Fake Agent', 'compact');
-    const chat = api.acpChats().find(c => c.id === id)!;
+    const chat = api.relayChats().find(c => c.id === id)!;
     assert.strictEqual(chat.turns[0].response, 'Command: /compact now please');
   });
 
-  test('ACP chats: agent sessions outside ACP chats are listed and their history loads', async () => {
-    // An @acp turn on a freshly connected agent: a session that no ACP chat owns
+  test('agent protocol chats: agent sessions outside agent protocol chats are listed and their history loads', async () => {
+    // An @relay turn on a freshly connected agent: a session that no agent protocol chat owns
     await addFakeAgent('Fake Agent 3');
-    await vscode.commands.executeCommand('acp.connectAgent', 'Fake Agent 3');
+    await vscode.commands.executeCommand('relay.connectAgent', 'Fake Agent 3');
     const parts: Part[] = [];
     await api.chatHandler(
-      { prompt: 'hello from @acp' } as unknown as vscode.ChatRequest,
+      { prompt: 'hello from @relay' } as unknown as vscode.ChatRequest,
       { history: [] } as unknown as vscode.ChatContext,
       recordingStream(parts), new vscode.CancellationTokenSource().token,
     );
-    const listed = (await api.listAcpChats()).find(c => c.imported && c.label === 'hello from @acp');
+    const listed = (await api.listRelayChats()).find(c => c.imported && c.label === 'hello from @relay');
     assert.ok(listed, 'the session is listed');
     assert.strictEqual(listed.agentName, 'Fake Agent 3');
 
     await api.disconnectIdleAgents(0); // as after a restart: the session must be loaded again
-    const opened = await api.openAcpChat(listed.id);
+    const opened = await api.openRelayChat(listed.id);
     assert.deepStrictEqual(opened?.turns.map(t => [t.prompt, t.response]), [['earlier question', 'earlier answer']]);
     assert.strictEqual(opened?.imported, false, 'now a regular saved chat');
   });
@@ -275,7 +275,7 @@ suite('Chat participant e2e (fake agent)', function () {
 
   test('agent status: Claude plan limits from /usage in a hidden side session', async () => {
     await addFakeAgent('Claude Fake');
-    await vscode.commands.executeCommand('acp.connectAgent', 'Claude Fake');
+    await vscode.commands.executeCommand('relay.connectAgent', 'Claude Fake');
     const limits = await waitFor(() => {
       const l = api.agentStatus('Claude Fake')?.limits;
       return l?.['5-hour limit'] && l['Weekly limit'] ? l : undefined;
@@ -284,15 +284,15 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(limits['Weekly limit'].usedPercent, 2);
     assert.ok(limits['5-hour limit'].resetsAt, 'reset time parsed');
     // The side session is not a chat or a listed session, and its turn is not counted
-    assert.ok(!(await api.listAcpChats()).some(c => c.agentName === 'Claude Fake'));
+    assert.ok(!(await api.listRelayChats()).some(c => c.agentName === 'Claude Fake'));
     assert.strictEqual(api.agentStatus('Claude Fake')?.turns, 0);
   });
 
   test('Pending Changes only covers files in the open workspace', async () => {
-    const outside = '/tmp/acp-outside-workspace.txt';
+    const outside = '/tmp/relay-outside-workspace.txt';
     await api.changeTracker.noteTurnChange(outside, 'before');
     await api.changeTracker.noteTurnChange(target, ORIGINAL);
-    await vscode.commands.executeCommand('acp.changes.keepAll');
+    await vscode.commands.executeCommand('relay.changes.keepAll');
     assert.ok(!api.changeTracker.get(target), 'workspace file kept');
     assert.ok(api.changeTracker.get(outside), 'file outside the workspace untouched');
     await api.changeTracker.keep(outside);
@@ -300,7 +300,7 @@ suite('Chat participant e2e (fake agent)', function () {
 
   test('keep clears the pending entry and leaves the agent result', async () => {
     await runTurn(api, target, 'allow-once');
-    await vscode.commands.executeCommand('acp.changes.keep', { path: target });
+    await vscode.commands.executeCommand('relay.changes.keep', { path: target });
     assert.strictEqual(api.changeTracker.size, 0);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'));
   });

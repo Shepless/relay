@@ -3,7 +3,7 @@ import * as nodePath from 'node:path';
 import type { ChangeTracker } from './ChangeTracker';
 import { countLineChanges } from './diffUtil';
 
-export const BASELINE_SCHEME = 'acp-baseline';
+export const BASELINE_SCHEME = 'relay-baseline';
 
 /**
  * Serves baseline content for the left side of the diff editor. The entry
@@ -28,8 +28,8 @@ class ChangeItem extends vscode.TreeItem {
     this.resourceUri = vscode.Uri.file(path);
     const rel = vscode.workspace.asRelativePath(path);
     this.description = `${rel === path ? nodePath.dirname(path) : nodePath.dirname(rel)}  +${added} -${removed}${isNew ? ' (new)' : ''}`;
-    this.contextValue = 'acpChange';
-    this.command = { command: 'acp.changes.openDiff', title: 'Open Diff', arguments: [this] };
+    this.contextValue = 'relayChange';
+    this.command = { command: 'relay.changes.openDiff', title: 'Open Diff', arguments: [this] };
   }
 }
 
@@ -69,13 +69,13 @@ export function registerChangesView(
 ): void {
   const provider = new BaselineContentProvider(tracker);
   const tree = new ChangesTreeProvider(tracker, io);
-  const treeView = vscode.window.createTreeView('acp-changes', { treeDataProvider: tree });
+  const treeView = vscode.window.createTreeView('relay-changes', { treeDataProvider: tree });
 
   const pending = () => tracker.list().filter(([path]) => inWorkspace(path)).length;
   const syncBadge = () => {
     const count = pending();
     treeView.badge = count ? { value: count, tooltip: `${count} pending file(s)` } : undefined;
-    void vscode.commands.executeCommand('setContext', 'acp.hasPendingChanges', count > 0);
+    void vscode.commands.executeCommand('setContext', 'relay.hasPendingChanges', count > 0);
   };
   syncBadge();
 
@@ -90,7 +90,7 @@ export function registerChangesView(
     vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, provider),
     tracker.onDidChange(syncBadge),
     vscode.workspace.onDidChangeWorkspaceFolders(syncBadge),
-    reg('acp.changes.openDiff', async (arg?: any) => {
+    reg('relay.changes.openDiff', async (arg?: any) => {
       const path = pathOf(arg);
       const entry = path && tracker.get(path);
       if (!path || !entry) { return; }
@@ -101,11 +101,11 @@ export function registerChangesView(
         `${nodePath.basename(path)} (Agent changes)`,
       );
     }),
-    reg('acp.changes.keep', async (arg?: any) => {
+    reg('relay.changes.keep', async (arg?: any) => {
       const path = pathOf(arg);
       if (path) { await tracker.keep(path); }
     }),
-    reg('acp.changes.undo', async (arg?: any) => {
+    reg('relay.changes.undo', async (arg?: any) => {
       const path = pathOf(arg);
       if (!path) { return; }
       const r = await tracker.undo(path);
@@ -118,8 +118,8 @@ export function registerChangesView(
         await tracker.undo(path, true);
       }
     }),
-    reg('acp.changes.keepAll', async () => { await tracker.keepAll(inWorkspace); }),
-    reg('acp.changes.undoAll', async () => {
+    reg('relay.changes.keepAll', async () => { await tracker.keepAll(inWorkspace); }),
+    reg('relay.changes.undoAll', async () => {
       const count = pending();
       if (!count) { return; }
       const ok = await vscode.window.showWarningMessage(

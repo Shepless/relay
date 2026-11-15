@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake ACP agent for e2e tests. Mimics claude-agent-acp's edit flow:
+// Fake agent for e2e tests. Mimics claude-agent-acp's edit flow:
 // tool_call with empty locations -> unrelated tool completes -> update with
 // locations/diff -> request_permission -> agent writes the file itself ->
 // completed. The prompt names the file to edit (absolute, or relative to the
@@ -7,14 +7,14 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Readable, Writable } from 'node:stream';
-import * as acp from '../node_modules/@agentclientprotocol/sdk/dist/acp.js';
+import * as protocol from '../node_modules/@agentclientprotocol/sdk/dist/acp.js';
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 class FakeAgent {
   constructor(conn) { this.conn = conn; this.cwds = new Map(); this.rawSdk = new Set(); this.calls = 0; }
   async initialize() {
-    return { protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
+    return { protocolVersion: protocol.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
   }
   // Any session id loads, replaying a fixed exchange (a real agent reads its saved history)
   async loadSession(params) {
@@ -144,5 +144,5 @@ class FakeAgent {
   }
 }
 
-const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-new acp.AgentSideConnection(conn => new FakeAgent(conn), stream);
+const stream = protocol.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
+new protocol.AgentSideConnection(conn => new FakeAgent(conn), stream);

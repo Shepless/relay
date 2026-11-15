@@ -9,15 +9,15 @@ import { VsCodeFileIO } from './changes/VsCodeFileIO';
 import { registerChangesView } from './changes/ChangesView';
 import { TurnRouter } from './chat/TurnRouter';
 import { PermissionTool, PERMISSION_TOOL } from './chat/PermissionTool';
-import { registerChatParticipant } from './chat/AcpChatParticipant';
+import { registerChatParticipant } from './chat/RelayChatParticipant';
 import { SkillSelection } from './chat/SkillSelection';
 import { registerSkillCommands } from './chat/SkillCommands';
-import { registerAcpChatSessions } from './chat/AcpChatSessions';
+import { registerRelayChatSessions } from './chat/RelayChatSessions';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { registerRelayModel } from './chat/RelayModel';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
-import type { StoredChat } from './chat/AcpChatStore';
+import type { StoredChat } from './chat/RelayChatStore';
 import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
 import { AgentTreeProvider } from './ui/AgentTreeProvider';
 import { AgentStatusInfo, AgentStatusStore } from './core/AgentStatus';
@@ -31,33 +31,33 @@ import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 import { exportDebugReport } from './utils/DebugReport';
 
 /** Exposed for integration tests. */
-export interface AcpExtensionApi {
+export interface RelayExtensionApi {
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
   /** Chat requests finished, edits reported included. */
   chatRequestsDone(): number;
-  /** Request handler of the "ACP" chat session type (applies picker selections first). */
-  acpSessionHandler: vscode.ChatRequestHandler;
-  /** Config options of the active ACP session. */
+  /** Request handler of the "agent protocol" chat session type (applies picker selections first). */
+  relaySessionHandler: vscode.ChatRequestHandler;
+  /** Config options of the active agent session. */
   activeConfigOptions(): unknown[] | null;
-  /** Switch the active ACP session's mode (e.g. Codex "read-only", which asks before every edit). */
+  /** Switch the active agent session's mode (e.g. Codex "read-only", which asks before every edit). */
   setActiveMode(modeId: string): Promise<void>;
-  /** Saved ACP chats. */
-  acpChats(): StoredChat[];
+  /** Saved agent protocol chats. */
+  relayChats(): StoredChat[];
   /** Names of the agents currently connected. */
   connectedAgents(): string[];
-  /** Disconnect ACP chat agents idle for `maxIdleMs` (what the idle timer does). */
+  /** Disconnect agent protocol chat agents idle for `maxIdleMs` (what the idle timer does). */
   disconnectIdleAgents(maxIdleMs: number): Promise<string[]>;
   /** Account and usage an agent reported. */
   agentStatus(agentName: string): AgentStatusInfo | undefined;
   /** What the chat sessions list shows, including agent sessions not owned by a chat. */
-  listAcpChats(): Promise<StoredChat[]>;
+  listRelayChats(): Promise<StoredChat[]>;
   /** Open a listed chat (loads an imported agent session's history). */
-  openAcpChat(id: string): Promise<StoredChat | undefined>;
+  openRelayChat(id: string): Promise<StoredChat | undefined>;
 }
 
-export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
+export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   log('Relay extension activating...');
 
   // --- Telemetry ---
@@ -96,7 +96,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     const name = agentManager.getAgent(agentId)?.name;
     if (name) { agentStatus.noteExtNotification(name, method, params); }
   };
-  // Codex keeps its rate limits in its own session files, not in ACP messages
+  // Codex keeps its rate limits in its own session files, not in agent protocol messages
   const isCodex = (name: string) => /codex/i.test(sessionManager.getAgentSession(name)?.initResponse.agentInfo?.name ?? name);
   // Claude Code answers `/usage` (plan limits) locally; asked in a hidden side session
   const isClaude = (name: string) => /claude/i.test(sessionManager.getAgentSession(name)?.initResponse.agentInfo?.name ?? name);
@@ -110,7 +110,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
       void claudeUsage.read(name, force).then(limits => { if (limits) { agentStatus.noteLimits(name, limits); } });
     }
   };
-  context.subscriptions.push(vscode.commands.registerCommand('acp.refreshUsage', (item?: { agentName?: string }) => {
+  context.subscriptions.push(vscode.commands.registerCommand('relay.refreshUsage', (item?: { agentName?: string }) => {
     for (const name of item?.agentName ? [item.agentName] : sessionManager.getConnectedAgentNames()) { refreshLimits(name, undefined, true); }
   }));
   sessionManager.on('agent-connected', (name: string) => {
@@ -143,7 +143,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
 
   // --- UI ---
   const agentTreeProvider = new AgentTreeProvider(sessionManager, agentStatus);
-  const treeView = vscode.window.createTreeView('acp-sessions', { treeDataProvider: agentTreeProvider });
+  const treeView = vscode.window.createTreeView('relay-sessions', { treeDataProvider: agentTreeProvider });
 
   const skillSelection = new SkillSelection();
   registerSkillCommands(context);
@@ -156,15 +156,15 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   try { registerRelayModel(context); } catch (e) { logError('Relay model provider unavailable', e); }
   sessionManager.setSessionTools(team); // offers nothing until the server is listening
   team.start().catch(e => logError('agent hand-offs unavailable: the local hand-off server did not start', e));
-  // "ACP" chat session type: agent / model / effort / permission pickers in the Chat input.
-  // Built on a proposed API: when this VS Code can't run it, only @acp is offered.
+  // "agent protocol" chat session type: agent / model / effort / permission pickers in the Chat input.
+  // Built on a proposed API: when this VS Code can't run it, only @relay is offered.
   // (Without --enable-proposed-api VS Code does not load the extension at all.)
-  let acpSessions: ReturnType<typeof registerAcpChatSessions> | undefined;
+  let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
   try {
     if (!hasChatSessions()) { throw new Error('the chatSessionsProvider API is missing'); }
-    acpSessions = registerAcpChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection);
+    relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection);
   } catch (e) {
-    logError('ACP chat session type unavailable', e);
+    logError('agent protocol chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
   }
 
@@ -176,7 +176,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   // --- Commands ---
 
   // Connect to Agent (primary action — inline icon in tree or pick from list)
-  const connectAgentCmd = vscode.commands.registerCommand('acp.connectAgent', async (agentNameOrItem?: string | any) => {
+  const connectAgentCmd = vscode.commands.registerCommand('relay.connectAgent', async (agentNameOrItem?: string | any) => {
     // Handle tree item object or string
     let agentName: string | undefined;
     if (typeof agentNameOrItem === 'string') {
@@ -189,7 +189,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
       const agentNames = getAgentNames();
       if (agentNames.length === 0) {
         vscode.window.showWarningMessage(
-          'No ACP agents configured. Add agents in Settings > ACP > Agents.',
+          'No agents configured. Add agents in Settings > agent protocol > Agents.',
         );
         return;
       }
@@ -218,7 +218,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   });
 
   // Disconnect Agent
-  const disconnectAgentCmd = vscode.commands.registerCommand('acp.disconnectAgent', async (item?: any) => {
+  const disconnectAgentCmd = vscode.commands.registerCommand('relay.disconnectAgent', async (item?: any) => {
     const agentName = item?.agentName || sessionManager.getActiveAgentName();
     if (!agentName) {
       vscode.window.showInformationMessage('No agent connected.');
@@ -228,19 +228,19 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     vscode.window.showInformationMessage(`Disconnected from ${agentName}.`);
   });
 
-  // Open a new ACP chat in the Chat view, optionally with an agent preselected
-  const openChatCmd = vscode.commands.registerCommand('acp.openChat', async (arg?: string | { agentName?: string }) => {
+  // Open a new agent protocol chat in the Chat view, optionally with an agent preselected
+  const openChatCmd = vscode.commands.registerCommand('relay.openChat', async (arg?: string | { agentName?: string }) => {
     const agentName = typeof arg === 'string' ? arg : arg?.agentName;
-    if (!acpSessions) {
-      await vscode.commands.executeCommand('workbench.action.chat.open', { query: '@acp ', isPartialQuery: true });
+    if (!relaySessions) {
+      await vscode.commands.executeCommand('workbench.action.chat.open', { query: '@relay ', isPartialQuery: true });
       return;
     }
-    if (agentName) { acpSessions.preferAgent(agentName); }
-    await vscode.commands.executeCommand('workbench.action.chat.openNewChatSessionInPlace.acp', 'sidebar');
+    if (agentName) { relaySessions.preferAgent(agentName); }
+    await vscode.commands.executeCommand('workbench.action.chat.openNewChatSessionInPlace.relay', 'sidebar');
   });
 
   // Restart Agent
-  const restartAgentCmd = vscode.commands.registerCommand('acp.restartAgent', async (item?: { agentName?: string }) => {
+  const restartAgentCmd = vscode.commands.registerCommand('relay.restartAgent', async (item?: { agentName?: string }) => {
     const activeSession = item?.agentName ? sessionManager.getAgentSession(item.agentName) : sessionManager.getActiveSession();
     if (!activeSession) { return; }
 
@@ -264,19 +264,19 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   });
 
   // Show Log
-  const showLogCmd = vscode.commands.registerCommand('acp.showLog', () => {
+  const showLogCmd = vscode.commands.registerCommand('relay.showLog', () => {
     sendEvent('command/showLog');
     getOutputChannel().show();
   });
 
   // Show Traffic
-  const showTrafficCmd = vscode.commands.registerCommand('acp.showTraffic', () => {
+  const showTrafficCmd = vscode.commands.registerCommand('relay.showTraffic', () => {
     sendEvent('command/showTraffic');
     getTrafficChannel().show();
   });
 
   // Export a debug report (for bug reports from other users)
-  const exportDebugReportCmd = vscode.commands.registerCommand('acp.exportDebugReport', () => {
+  const exportDebugReportCmd = vscode.commands.registerCommand('relay.exportDebugReport', () => {
     sendEvent('command/exportDebugReport');
     return exportDebugReport({
       agents: () => sessionManager.getConnectedAgentNames().map(name => ({ name, info: sessionManager.getAgentSession(name)?.initResponse.agentInfo })),
@@ -285,16 +285,16 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   });
 
   // Refresh Agents tree
-  const refreshAgentsCmd = vscode.commands.registerCommand('acp.refreshAgents', () => {
+  const refreshAgentsCmd = vscode.commands.registerCommand('relay.refreshAgents', () => {
     agentTreeProvider.refresh();
   });
 
   // Add Agent Configuration
-  const addAgentCmd = vscode.commands.registerCommand('acp.addAgent', async () => {
+  const addAgentCmd = vscode.commands.registerCommand('relay.addAgent', async () => {
     const name = await vscode.window.showInputBox({
       prompt: 'Agent name',
       placeHolder: 'my-agent',
-      title: 'Add ACP Agent',
+      title: 'Add agent protocol Agent',
     });
     if (!name) { return; }
 
@@ -312,7 +312,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     });
     const args = argsStr ? argsStr.split(/\s+/) : [];
 
-    const config = vscode.workspace.getConfiguration('acp');
+    const config = vscode.workspace.getConfiguration('relay');
     const agents: Record<string, any> = { ...(config.get<Record<string, any>>('agents') || {}) };
     agents[name] = { command, args };
     await config.update('agents', agents, vscode.ConfigurationTarget.Global);
@@ -322,8 +322,8 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   });
 
   // Remove Agent
-  const removeAgentCmd = vscode.commands.registerCommand('acp.removeAgent', async (item?: any) => {
-    const config = vscode.workspace.getConfiguration('acp');
+  const removeAgentCmd = vscode.commands.registerCommand('relay.removeAgent', async (item?: any) => {
+    const config = vscode.workspace.getConfiguration('relay');
     const agents: Record<string, any> = { ...(config.get<Record<string, any>>('agents') || {}) };
     const agentNames = Object.keys(agents);
     if (agentNames.length === 0) {
@@ -333,7 +333,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
 
     const name = item?.agentName ?? await vscode.window.showQuickPick(agentNames, {
       placeHolder: 'Select agent to remove',
-      title: 'Remove ACP Agent',
+      title: 'Remove agent protocol Agent',
     });
     if (!name) { return; }
 
@@ -355,7 +355,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
   });
 
   // Browse Registry
-  const browseRegistryCmd = vscode.commands.registerCommand('acp.browseRegistry', async () => {
+  const browseRegistryCmd = vscode.commands.registerCommand('relay.browseRegistry', async () => {
     sendEvent('registry/browse');
     try {
       const agents = await fetchRegistry();
@@ -369,8 +369,8 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
         return;
       }
       await vscode.window.showQuickPick(items, {
-        placeHolder: 'ACP Agent Registry',
-        title: 'Available ACP Agents',
+        placeHolder: 'agent protocol Agent Registry',
+        title: 'Available agent protocol Agents',
       });
     } catch (e: any) {
       vscode.window.showErrorMessage(`Failed to fetch registry: ${e.message}`);
@@ -409,13 +409,13 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,
     chatRequestsDone: chatParticipant.requestsDone,
-    acpSessionHandler: acpSessions?.handler ?? chatParticipant.handler,
-    acpChats: () => acpSessions?.store.list() ?? [],
+    relaySessionHandler: relaySessions?.handler ?? chatParticipant.handler,
+    relayChats: () => relaySessions?.store.list() ?? [],
     connectedAgents: () => sessionManager.getConnectedAgentNames(),
-    disconnectIdleAgents: async ms => acpSessions ? acpSessions.disconnectIdleAgents(ms) : [],
-    listAcpChats: async () => acpSessions ? acpSessions.listChats() : [],
+    disconnectIdleAgents: async ms => relaySessions ? relaySessions.disconnectIdleAgents(ms) : [],
+    listRelayChats: async () => relaySessions ? relaySessions.listChats() : [],
     agentStatus: name => agentStatus.get(name),
-    openAcpChat: async id => acpSessions?.openChat(id),
+    openRelayChat: async id => relaySessions?.openChat(id),
     activeConfigOptions: () => sessionManager.getActiveSession()?.configOptions ?? null,
     setActiveMode: async modeId => {
       const id = sessionManager.getActiveSessionId();
@@ -432,14 +432,14 @@ function warnIfUntestedVsCode(context: vscode.ExtensionContext): void {
   const tested = testedVsCodeMinor(context.extension.packageJSON?.engines?.vscode ?? '');
   if (!tested || isSameMinor(vscode.version, tested)) { return; }
   log(`VS Code ${vscode.version} is not the tested release ${tested}.x; proposed chat APIs may differ`);
-  const key = 'acp.untestedVsCodeWarned';
+  const key = 'relay.untestedVsCodeWarned';
   if (context.globalState.get<string>(key) === vscode.version) { return; }
   void context.globalState.update(key, vscode.version);
   const report = 'Export Debug Report';
   void vscode.window.showWarningMessage(
     `Relay was tested with VS Code ${tested}.x and this is ${vscode.version}. It uses proposed chat APIs that change between releases, so some features may not work until Relay is updated.`,
     report,
-  ).then(choice => { if (choice === report) { void vscode.commands.executeCommand('acp.exportDebugReport'); } });
+  ).then(choice => { if (choice === report) { void vscode.commands.executeCommand('relay.exportDebugReport'); } });
 }
 
 export function deactivate(): void {

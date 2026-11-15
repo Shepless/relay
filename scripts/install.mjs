@@ -7,8 +7,8 @@
 //   npm run setup -- --uninstall       remove the extension and the argv.json entry
 //
 // What it does:
-//   1. Builds acp-chat-<version>.vsix (unless --vsix is given)
-//   2. Uninstalls ACP Client / ACP Chat (the extensions Relay grew from) if present
+//   1. Builds relay-chat-<version>.vsix (unless --vsix is given)
+//   2. Uninstalls Relay / Relay (the extensions Relay grew from) if present
 //   3. Installs the .vsix with the `code` CLI
 //   4. Adds the extension to "enable-proposed-api" in ~/.vscode/argv.json
 //      (a backup is written next to it as argv.json.bak)
@@ -59,7 +59,7 @@ function findCodeCli() {
 }
 
 function argvPath() {
-  if (process.env.ACP_ARGV_PATH) { return process.env.ACP_ARGV_PATH; } // for testing
+  if (process.env.RELAY_ARGV_PATH) { return process.env.RELAY_ARGV_PATH; } // for testing
   return path.join(os.homedir(), insiders ? '.vscode-insiders' : '.vscode', 'argv.json');
 }
 
@@ -81,7 +81,7 @@ export function updateArgv(text, add) {
     if (next.length) { return text.replace(re, `"enable-proposed-api": ${value}`); }
     // Last id removed: drop the whole entry. Prefer the exact block this
     // script inserts (comment + entry), so the file returns to its original text.
-    const ours = /\r?\n[ \t]*\/\/ Allow proposed APIs for the (?:ACP Chat|Relay)[^\n]*\r?\n[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\],?\r?\n/;
+    const ours = /\r?\n[ \t]*\/\/ Allow proposed APIs for the (?:Relay|Relay)[^\n]*\r?\n[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\],?\r?\n/;
     if (ours.test(text)) { return text.replace(ours, ''); }
     return text.replace(/[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\]\s*,?[ \t]*\r?\n?/, '');
   }
@@ -178,8 +178,8 @@ function main() {
 Done! Next steps:
   1. Quit VS Code completely (${process.platform === 'darwin' ? 'Cmd+Q' : 'File > Exit'}) and open it again.
      argv.json is only read at startup.
-  2. Open the ACP view in the Activity Bar and connect an agent.
-  3. Open Chat, start a Local chat, and type @acp <your request>.
+  2. Open the agent protocol view in the Activity Bar and connect an agent.
+  3. Open Chat, start a Local chat, and type @relay <your request>.
 
 Tip: set "update.mode": "manual" in VS Code settings so updates can't
 break the proposed APIs unexpectedly.`);

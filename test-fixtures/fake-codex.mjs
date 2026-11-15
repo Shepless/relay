@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake ACP agent that replays edit turns in codex-acp's message shapes (see
+// Fake agent that replays edit turns in codex-acp's message shapes (see
 // codex-scenarios.json). Like codex-acp 2.x: one `tool_call` (in_progress,
 // "Editing files") carrying a diff block per hunk with `_meta.kind` and no
 // locations, then a `tool_call_update` carrying only the status. Codex writes
@@ -11,7 +11,7 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Readable, Writable } from 'node:stream';
-import * as acp from '../node_modules/@agentclientprotocol/sdk/dist/acp.js';
+import * as protocol from '../node_modules/@agentclientprotocol/sdk/dist/acp.js';
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const fixtures = JSON.parse(fs.readFileSync(new URL('./codex-scenarios.json', import.meta.url), 'utf8'));
@@ -57,7 +57,7 @@ class FakeCodex {
   constructor(conn) { this.conn = conn; this.calls = 0; }
   async initialize() {
     return {
-      protocolVersion: acp.PROTOCOL_VERSION,
+      protocolVersion: protocol.PROTOCOL_VERSION,
       agentInfo: { name: '@agentclientprotocol/codex-acp', title: 'Codex', version: 'fake' },
       agentCapabilities: { loadSession: true, promptCapabilities: { embeddedContext: true, image: true } },
     };
@@ -138,5 +138,5 @@ class FakeCodex {
   }
 }
 
-const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-new acp.AgentSideConnection(conn => new FakeCodex(conn), stream);
+const stream = protocol.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
+new protocol.AgentSideConnection(conn => new FakeCodex(conn), stream);
