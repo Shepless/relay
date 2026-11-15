@@ -49,14 +49,32 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
     }
     agents[def.name] = { ...base, displayName: def.name, definition: def };
   }
+  // Hidden copies of each agent on the other runners (`Reviewer@Claude Code`): a chat
+  // that picks a model only another runner offers runs the agent through that runner
+  const runners = Object.entries(agents).filter(([, c]) => !c.definition);
+  for (const def of [...getAgentDefinitions().values()].filter(d => agents[d.name]?.definition === d)) {
+    for (const [runner, base] of runners) {
+      if (runner === def.agent) { continue; }
+      agents[variantName(def.name, runner)] = {
+        ...base, displayName: def.name,
+        definition: { ...def, agent: runner, model: undefined, effort: undefined, fallbacks: [], isDefault: false, variantOf: def.name },
+      };
+    }
+  }
   return agents;
+}
+
+/** Name of an agent's hidden copy on another runner. */
+export function variantName(agent: string, runner: string): string {
+  return `${agent}@${runner}`;
 }
 
 /**
  * Get the list of agent names available.
  */
 export function getAgentNames(): string[] {
-  return Object.keys(getAgentConfigs());
+  // Hidden runner copies of agents (`Reviewer@Claude Code`) are not listed
+  return Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition?.variantOf).map(([n]) => n);
 }
 
 /**

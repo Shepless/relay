@@ -11,9 +11,10 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { getAgentConfig, getAgentNames } from '../config/AgentConfig';
+import { getAgentConfig, getAgentNames, variantName } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
-import { chooseModel } from './ModelChooser';
+import { EFFORT_KEY, RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
+import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
@@ -103,22 +104,6 @@ function pick(items: Item[], ...ids: Array<string | undefined>): Item | undefine
 }
 
 /**
- * The model picker of an agent defined in a file: its own model, its
- * fallbacks and the current one (all others are in "Choose model…").
- */
-function shortModelList(items: Item[], current: string | undefined, own: string | undefined, fallbacks: string[]): Item[] {
-  const find = (id: string | undefined) => (id ? items.find(i => i.id.toLowerCase() === id.toLowerCase()) : undefined);
-  const out: Item[] = [];
-  const add = (item: Item | undefined, note: string) => {
-    if (item && !out.some(o => o.id === item.id)) { out.push({ ...item, description: [item.description, note].filter(Boolean).join(' · ') }); }
-  };
-  add(find(own), "agent's model");
-  fallbacks.forEach(f => add(find(f), 'fallback'));
-  add(find(current), 'current');
-  return out.length ? out : items;
-}
-
-/**
  * Model / effort / mode choices the connected agent offers, with what it
  * currently uses. Prefers agent protocol Session Config Options over legacy modes/models.
  */
@@ -169,6 +154,7 @@ export function registerRelayChatSessions(
   router: TurnRouter,
   runTurn: ChatTurnRunner,
   skills: SkillSelection,
+  directory: ModelDirectory,
 ): {
   handler: vscode.ChatRequestHandler;
   store: RelayChatStore;
@@ -324,19 +310,16 @@ export function registerRelayChatSessions(
     }];
 
     // Model / effort / mode are only known once the selected agent is connected.
-    // An agent file sets its own effort (no picker); its model picker lists the agent's
-    // own model, fallbacks and current one, with the full Provider → Model → Version chooser below.
+    // An agent's model and effort are picked in VS Code's own model picker (Relay's models,
+    // with effort in its submenu), so only plain providers get those pickers here.
     const session = agent ? sessionManager.getAgentSession(agent.id) : undefined;
     const def = agent ? getAgentConfig(agent.id)?.definition : undefined;
-    const choices = agentChoices(session).filter(c => !def || c.id !== GROUP.effort);
+    const choices = agentChoices(session).filter(c => !def || (c.id !== GROUP.model && c.id !== GROUP.effort));
     for (const choice of choices) {
       if (!choice.items.length) { continue; }
-      const isModel = choice.id === GROUP.model;
-      const items = isModel && def ? shortModelList(choice.items, choice.current, def.model, def.fallbacks) : choice.items;
       groups.push({
-        id: choice.id, name: choice.name, icon: new vscode.ThemeIcon(choice.icon), items,
-        selected: pick(items, previous[choice.id], choice.current),
-        ...(isModel && agent ? { commands: [{ title: 'Choose model…', command: 'relay.chooseModel', arguments: [agent.id] }] } : {}),
+        id: choice.id, name: choice.name, icon: new vscode.ThemeIcon(choice.icon), items: choice.items,
+        selected: pick(choice.items, previous[choice.id], choice.current),
       });
     }
 
@@ -423,6 +406,7 @@ export function registerRelayChatSessions(
         const session = await ensureAgent(selected[GROUP.agent]);
         // Selecting an agent switches to its own model and effort (an agent file's)
         if (session) { await sessionManager.applyAgentDefaults(session.sessionId); }
+        await showAgentModel(selected[GROUP.agent]);
         const { [GROUP.model]: _model, [GROUP.effort]: _effort, ...rest } = selected;
         refresh(state, rest);
         showCommandsOf(selected[GROUP.agent]);
@@ -444,11 +428,29 @@ export function registerRelayChatSessions(
 
   const watch = (state: vscode.ChatSessionInputState) => {
     liveStates.add(state);
+    // A new chat starts on its agent's model in VS Code's model picker
+    void showAgentModel(selectionsOf(state.groups)[GROUP.agent]);
     shown.set(state, selectionsOf(state.groups));
     state.onDidDispose(() => liveStates.delete(state));
     // Only fires if VS Code broadcasts a change to every input state (when
     // provideHandleOptionsChange is not used); see the content provider
     state.onDidChange(() => onUserChange(state, selectionsOf(state.groups)));
+  };
+
+  /** Point VS Code's model picker at an agent file's model. */
+  const showAgentModel = async (agentName: string | undefined) => {
+    const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
+    const entry = def ? directory.entryFor(def.agent, def.model) : undefined;
+    if (entry) { await selectModel(entry).catch(e => logError(`Relay: showing ${entry.name} in the model picker failed`, e)); }
+  };
+
+  /** Set a session option (by category) to a value the agent offers, when it differs. */
+  const setOption = async (session: SessionInfo, category: string, wanted: string | undefined) => {
+    if (!wanted) { return; }
+    const opt = session.configOptions?.find(o => o.category === category && o.type === 'select');
+    if (!opt || opt.type !== 'select') { return; }
+    const value = opt.options.flatMap(o => ('group' in o ? o.options : [o])).find(o => o.value.toLowerCase() === wanted.toLowerCase())?.value;
+    if (value && value !== String(opt.currentValue)) { await sessionManager.setConfigOption(session.sessionId, opt.id, value); }
   };
 
   /** The input state of the chat (or blank chat editor) a toolbar change came from. */
@@ -605,19 +607,34 @@ export function registerRelayChatSessions(
     await store.load();
     const state = ctx.chatSessionContext?.inputState;
     const resource = ctx.chatSessionContext?.chatSessionItem?.resource;
-    const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'agent protocol chat');
+    const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'Relay chat');
     // Normalize against the current config (e.g. the selected agent was removed meanwhile)
     const selected = selectionsOf(buildGroups(selectionsOf(state?.groups)));
     const agentName = selected[GROUP.agent];
     if (!agentName) {
-      stream.markdown('No agent is configured. Add one with **agent protocol: Add Agent Configuration**.');
+      stream.markdown('No agent is configured. Create one with **Relay: New Agent**.');
       return {};
+    }
+
+    // The model picked in VS Code's model picker, and the runner that serves it: a model
+    // the agent's own runner lacks runs the agent's hidden copy on the runner that has it
+    const def = getAgentConfig(agentName)?.definition;
+    const picked = def && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
+    const runAs = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
+    const ranAs = chat.agentName;
+    if (chat.turns.length && ranAs && ranAs !== runAs && (ranAs === agentName || ranAs.startsWith(`${agentName}@`))) {
+      stream.markdown(`_${agentName} now runs through ${picked?.runner ?? def?.agent} for ${picked?.entry.name ?? 'its own model'}, in a fresh conversation._\n\n`);
     }
 
     let session: SessionInfo;
     try {
-      session = await sessionForChat(chat, agentName);
+      session = await sessionForChat(chat, runAs);
       await applySelections(session, selected);
+      if (picked) {
+        await setOption(session, 'model', picked.value);
+        const effort = (request as { modelConfiguration?: Record<string, unknown> }).modelConfiguration?.[EFFORT_KEY];
+        await setOption(session, 'thought_level', typeof effort === 'string' ? effort : undefined);
+      }
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
       showCommandsOf(agentName);
       if (state) { refresh(state); }
@@ -634,7 +651,7 @@ export function registerRelayChatSessions(
     } finally {
       recording.stop();
       Object.assign(chat, {
-        agentName,
+        agentName: runAs,
         agentSessionId: session.sessionId,
         selections: Object.fromEntries(Object.entries(selectionsOf(state?.groups)).filter(([, v]) => v)) as Record<string, string>,
       });
@@ -700,41 +717,6 @@ export function registerRelayChatSessions(
 
   // Multi-select for the agent's next prompt: markdown skills (any agent) and the agent's own commands
   // From the picker VS Code passes `{ inputState, sessionResource }` instead of our arguments
-  // Model picker's "Choose model…": provider → model → version over the agent's models
-  context.subscriptions.push(vscode.commands.registerCommand('relay.chooseModel', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
-    const state = typeof arg === 'object' ? arg.inputState : undefined;
-    const agentName = (state ? selectionsOf(state.groups)[GROUP.agent] : typeof arg === 'string' ? arg : undefined)
-      ?? sessionManager.getActiveAgentName() ?? undefined;
-    if (!agentName) {
-      vscode.window.showInformationMessage('Relay: pick an agent first.');
-      return;
-    }
-    const session = (state ? sessionForPicks(state, agentName) : undefined) ?? await ensureAgent(agentName);
-    const choice = agentChoices(session).find(c => c.id === GROUP.model);
-    if (!session || !choice) {
-      vscode.window.showInformationMessage(`Relay: ${agentName} offers no model choice.`);
-      return;
-    }
-    // The agent's own names ("Orchestrator (Argon)"), not the picker's shortened ones
-    const raw = session.configOptions?.find(c => c.category === 'model' && c.type === 'select');
-    const options = raw?.type === 'select'
-      ? raw.options.flatMap(o => ('group' in o ? o.options : [o])).map(o => ({ id: o.value, name: o.name, description: o.description ?? undefined }))
-      : choice.items.map(i => ({ id: i.id, name: i.name, description: i.description }));
-    const picked = await chooseModel(agentName, options, choice.current);
-    if (!picked || picked === choice.current) { return; }
-    try {
-      await applySelections(session, { [GROUP.model]: picked });
-    } catch (e: any) {
-      logError('Relay: setting the model failed', e);
-      vscode.window.showErrorMessage(`Relay: ${e?.message ?? e}`);
-      return;
-    }
-    for (const s of liveStates) {
-      const sel = selectionsOf(s.groups);
-      if (sel[GROUP.agent] === agentName) { refresh(s, { ...sel, [GROUP.model]: picked }); }
-    }
-  }));
-
   context.subscriptions.push(vscode.commands.registerCommand('relay.skills.choose', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
     const fromPicker = typeof arg === 'object' ? selectionsOf(arg.inputState?.groups)[GROUP.agent] : arg;
     const agentName = fromPicker ?? commandsAgent ?? sessionManager.getActiveAgentName() ?? undefined;

@@ -15,7 +15,9 @@ import { registerSkillCommands } from './chat/SkillCommands';
 import { registerRelayChatSessions } from './chat/RelayChatSessions';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
-import { registerRelayModel } from './chat/RelayModel';
+import { registerRelayModels } from './chat/RelayModel';
+import { ModelDirectory } from './team/ModelDirectory';
+import { getAgentConfigs } from './config/AgentConfig';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
 import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
@@ -153,7 +155,18 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
   context.subscriptions.push(team);
   registerAgentCommands(context);
-  try { registerRelayModel(context); } catch (e) { logError('Relay model provider unavailable', e); }
+  // Every model the runners offer, for VS Code's model picker in Relay chats
+  const modelDirectory = new ModelDirectory(context.globalState);
+  context.subscriptions.push(modelDirectory);
+  const runnerOf = (agentName: string) => getAgentConfigs()[agentName]?.definition?.agent ?? agentName;
+  sessionManager.on('session-options', (agentName: string, options) => modelDirectory.record(runnerOf(agentName), options));
+  try { registerRelayModels(context, modelDirectory); } catch (e) { logError('Relay model provider unavailable', e); }
+  // Runners never seen before are asked once for their models (a throwaway session, no prompt)
+  const runners = Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([n]) => n);
+  modelDirectory.retain(runners);
+  for (const runner of runners.filter(r => !modelDirectory.has(r))) {
+    sessionManager.probeSessionOptions(runner).catch(e => logError(`Relay: could not list ${runner}'s models`, e));
+  }
   sessionManager.setSessionTools(team); // offers nothing until the server is listening
   team.start().catch(e => logError('agent hand-offs unavailable: the local hand-off server did not start', e));
   // "agent protocol" chat session type: agent / model / effort / permission pickers in the Chat input.
@@ -162,7 +175,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
   try {
     if (!hasChatSessions()) { throw new Error('the chatSessionsProvider API is missing'); }
-    relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection);
+    relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection, modelDirectory);
   } catch (e) {
     logError('agent protocol chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);

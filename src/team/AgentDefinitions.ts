@@ -27,6 +27,11 @@ export interface AgentDefinition {
   icon?: string;
   /** The agent new chats start with (`default: true`). */
   isDefault: boolean;
+  /**
+   * Set on a hidden copy of an agent that runs on another runner, used when a
+   * chat picks a model only that runner offers (e.g. Reviewer on Fable via Claude Code).
+   */
+  variantOf?: string;
   /** The `relay.agents` entry that runs this agent. */
   agent: string;
   model?: string;

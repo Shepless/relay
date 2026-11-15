@@ -166,6 +166,18 @@ export class SessionManager extends EventEmitter {
     return this.createAgentSession(agentName, agentId, conn, this.getWorkspaceCwd());
   }
 
+  /**
+   * The session options (models, efforts, modes) an agent offers, read from a
+   * throwaway session that is not recorded in the chat history.
+   */
+  async probeSessionOptions(agentName: string): Promise<SessionConfigOption[]> {
+    const conn = await this.ensureConnected(agentName);
+    const response = await conn.connection.newSession({ _meta: SESSION_META, cwd: this.getWorkspaceCwd(), mcpServers: [] });
+    const options = ((response as any).configOptions ?? []) as SessionConfigOption[];
+    this.emit('session-options', agentName, options);
+    return options;
+  }
+
   /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
   async applyAgentDefaults(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
@@ -482,6 +494,8 @@ export class SessionManager extends EventEmitter {
     this.historyStore?.upsertNew(agentName, cwd, sessionInfo.sessionId);
 
     tools.bind(sessionInfo.sessionId);
+    // The models and efforts this agent offers (read by the model directory)
+    this.emit('session-options', agentName, sessionInfo.configOptions ?? []);
     await this.applyDefinition(sessionInfo);
     return sessionInfo;
   }
