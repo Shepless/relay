@@ -24,7 +24,7 @@ export type RenderTool = (tool: ToolState, isUpdate: boolean) => void;
  */
 export class TurnActivity {
   /** Every tool call of the turn; `start` is set while it runs. */
-  private readonly tools = new Map<string, { title: string; status: string; start?: number; presentation?: 'hidden' }>();
+  private readonly tools = new Map<string, { title: string; status: string; start?: number; hidden: boolean; shown: boolean }>();
   private lastUpdate: number;
   private waiting: { id: string; since: number } | undefined;
   private waitN = 0;
@@ -35,6 +35,8 @@ export class TurnActivity {
     private readonly render: RenderTool,
     private readonly now: () => number = Date.now,
     autoTick = true,
+    /** Redraw running calls with their elapsed time (off inside subagent blocks, where redraws can add rows). */
+    private readonly liveElapsed = true,
   ) {
     this.lastUpdate = now();
     this.timer = autoTick ? setInterval(() => this.tick(), TICK_MS) : undefined;
@@ -47,26 +49,35 @@ export class TurnActivity {
   }
 
   /**
-   * Render a tool call or its update. Updates that omit the title keep the
-   * earlier one. Agents may announce the same call twice (`tool_call` while the
-   * input streams, again with the full input): a known id is always an update.
-   * `hidden` keeps the call (it still counts as running) without showing it.
+   * Track a tool call or its update; updates that omit the title keep the
+   * earlier one. Agents announce a call with a generic title ("Terminal") and
+   * send the real one ("npm test") a moment later, and VS Code can show a
+   * changed title as a second row. So a new call is first drawn on the next
+   * tick, with the title it has by then, or at once when it ends sooner.
+   * `hidden` calls count as running but are never drawn.
    */
-  tool(toolCallId: string, title: string | null | undefined, status: string, isUpdate: boolean, hidden = false): void {
+  tool(toolCallId: string, title: string | null | undefined, status: string, _isUpdate: boolean, hidden = false): void {
     const prev = this.tools.get(toolCallId);
     const done = status === 'completed' || status === 'failed';
-    this.tools.set(toolCallId, {
+    const entry = {
       title: title ?? prev?.title ?? 'Tool call',
       status,
       start: done ? undefined : prev?.start ?? this.now(),
-      presentation: hidden || prev?.presentation ? 'hidden' : undefined,
-    });
-    this.renderTool(toolCallId, isUpdate || prev !== undefined);
+      hidden: hidden || !!prev?.hidden,
+      shown: !!prev?.shown,
+    };
+    this.tools.set(toolCallId, entry);
+    if (entry.hidden) { return; }
+    if (entry.shown || done) { this.draw(toolCallId); }
   }
 
   tick(): void {
+    // Hidden calls (a hand-off) count as running: no "Waiting for …" row meanwhile
     const running = [...this.tools].filter(([, t]) => t.start !== undefined).map(([id]) => id);
-    for (const id of running) { this.renderTool(id, true); }
+    for (const id of running) {
+      const t = this.tools.get(id)!;
+      if (!t.hidden && (!t.shown || this.liveElapsed)) { this.draw(id); }
+    }
     const quiet = this.now() - this.lastUpdate;
     if (this.waiting) {
       this.renderWaiting('in_progress', true);
@@ -79,12 +90,16 @@ export class TurnActivity {
   dispose(): void {
     if (this.timer) { clearInterval(this.timer); }
     this.endWaiting();
+    // Calls the turn ended before their first tick
+    for (const [id, t] of this.tools) { if (!t.shown && !t.hidden) { this.draw(id); } }
   }
 
-  private renderTool(id: string, isUpdate: boolean): void {
-    const { title, status, start, presentation } = this.tools.get(id)!;
-    const elapsed = start === undefined ? 0 : this.now() - start;
-    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${title} · ${formatElapsed(elapsed)}` : title, status, ...(presentation ? { presentation } : {}) }, isUpdate);
+  /** Draw a call: its first draw adds the row, later ones update it. */
+  private draw(id: string): void {
+    const t = this.tools.get(id)!;
+    const elapsed = t.start === undefined || !this.liveElapsed ? 0 : this.now() - t.start;
+    this.render({ toolCallId: id, title: elapsed >= 1000 ? `${t.title} · ${formatElapsed(elapsed)}` : t.title, status: t.status }, t.shown);
+    t.shown = true;
   }
 
   private renderWaiting(status: string, isUpdate: boolean): void {

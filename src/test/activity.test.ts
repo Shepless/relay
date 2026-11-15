@@ -19,7 +19,8 @@ suite('Turn activity', () => {
 	test('a running tool call shows its elapsed time on each tick', () => {
 		const { activity, advance, last } = setup();
 		activity.tool('t1', '`npm test`', 'in_progress', false);
-		assert.strictEqual(last().title, '`npm test`');
+		activity.tick();
+		assert.deepStrictEqual([last().title, last().isUpdate], ['`npm test`', false]);
 		advance(65_000);
 		activity.tick();
 		assert.deepStrictEqual([last().title, last().isUpdate], ['`npm test` · 1m 05s', true]);
@@ -27,18 +28,37 @@ suite('Turn activity', () => {
 		assert.deepStrictEqual([last().title, last().status], ['`npm test`', 'completed']);
 	});
 
-	test('a tool call announced twice is drawn once', () => {
+	test('a new tool call is first drawn on the next tick, with its settled title', () => {
 		const { activity, rendered } = setup();
-		activity.tool('r1', 'Read file', 'pending', false);
-		activity.tool('r1', 'Read math.ts', 'pending', false);
-		assert.deepStrictEqual(rendered.map(r => r.isUpdate), [false, true]);
+		activity.tool('r1', 'Terminal', 'pending', false);
+		activity.tool('r1', 'npm test', 'pending', true);
+		assert.strictEqual(rendered.length, 0);
+		activity.tick();
+		assert.deepStrictEqual(rendered.map(r => [r.title, r.isUpdate]), [['npm test', false]]);
 	});
 
-	test('a hidden tool call stays hidden in later updates', () => {
-		const { activity, last } = setup();
+	test('a tool call that ends before the first tick is drawn once, finished', () => {
+		const { activity, rendered } = setup();
+		activity.tool('r1', 'Read File', 'pending', false);
+		activity.tool('r1', 'Read math.ts', 'completed', true);
+		activity.tick();
+		assert.deepStrictEqual(rendered.map(r => [r.title, r.status, r.isUpdate]), [['Read math.ts', 'completed', false]]);
+	});
+
+	test('a hidden tool call is never drawn but still counts as running', () => {
+		const { activity, rendered, advance } = setup();
 		activity.tool('h1', 'mcp__team__handoff', 'pending', false, true);
+		advance(QUIET_MS * 3);
+		activity.tick();
 		activity.tool('h1', undefined, 'completed', true);
-		assert.strictEqual(last().presentation, 'hidden');
+		assert.strictEqual(rendered.length, 0);
+	});
+
+	test('calls still undrawn when the turn ends are drawn then', () => {
+		const { activity, rendered } = setup();
+		activity.tool('e1', 'Edit math.ts', 'in_progress', false);
+		activity.dispose();
+		assert.deepStrictEqual(rendered.map(r => r.title), ['Edit math.ts']);
 	});
 
 	test('updates without a title keep the earlier title', () => {
@@ -64,6 +84,7 @@ suite('Turn activity', () => {
 	test('a tick keeps a pending tool call pending', () => {
 		const { activity, advance, last } = setup();
 		activity.tool('p1', 'Edit file', 'pending', false);
+		activity.tick();
 		advance(5_000);
 		activity.tick();
 		assert.deepStrictEqual([last().title, last().status], ['Edit file · 5s', 'pending']);

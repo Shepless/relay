@@ -147,7 +147,7 @@ export function registerChatParticipant(
     const state: TurnState = {
       turn, sessionId,
       externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
-      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, options.subagentId)),
+      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, options.subagentId), Date.now, true, !options.subagentId),
     };
 
     const listener = (n: SessionNotification) => {
