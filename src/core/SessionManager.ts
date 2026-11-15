@@ -166,7 +166,12 @@ export class SessionManager extends EventEmitter {
     return this.createAcpSession(agentName, agentId, conn, this.getWorkspaceCwd());
   }
 
-  /** Set the model and effort an agent file asks for on a new session. */
+  /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
+  async applyAgentDefaults(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session) { await this.applyDefinition(session); }
+  }
+
   private async applyDefinition(session: SessionInfo): Promise<void> {
     const def = getAgentConfigs()[session.agentName]?.definition;
     if (!def) { return; }

@@ -13,6 +13,7 @@ import { AcpChatStore, StoredChat, StoredTurn } from './AcpChatStore';
 import { requestTurn, responseTurn } from './proposed';
 import { getAgentConfig, getAgentNames } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
+import { chooseModel } from './ModelChooser';
 import { log, logError } from '../utils/Logger';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
@@ -99,6 +100,22 @@ function pick(items: Item[], ...ids: Array<string | undefined>): Item | undefine
     if (found) { return found; }
   }
   return items[0];
+}
+
+/**
+ * The model picker of an agent defined in a file: its own model, its
+ * fallbacks and the current one (all others are in "Choose model…").
+ */
+function shortModelList(items: Item[], current: string | undefined, own: string | undefined, fallbacks: string[]): Item[] {
+  const find = (id: string | undefined) => (id ? items.find(i => i.id.toLowerCase() === id.toLowerCase()) : undefined);
+  const out: Item[] = [];
+  const add = (item: Item | undefined, note: string) => {
+    if (item && !out.some(o => o.id === item.id)) { out.push({ ...item, description: [item.description, note].filter(Boolean).join(' · ') }); }
+  };
+  add(find(own), "agent's model");
+  fallbacks.forEach(f => add(find(f), 'fallback'));
+  add(find(current), 'current');
+  return out.length ? out : items;
 }
 
 /**
@@ -305,15 +322,19 @@ export function registerAcpChatSessions(
     }];
 
     // Model / effort / mode are only known once the selected agent is connected.
-    // An agent file sets its own model and effort, so those pickers are left out for it.
+    // An agent file sets its own effort (no picker); its model picker lists the agent's
+    // own model, fallbacks and current one, with the full Provider → Model → Version chooser below.
     const session = agent ? sessionManager.getAgentSession(agent.id) : undefined;
-    const fromFile = !!(agent && getAgentConfig(agent.id)?.definition);
-    const choices = agentChoices(session).filter(c => !fromFile || (c.id !== GROUP.model && c.id !== GROUP.effort));
+    const def = agent ? getAgentConfig(agent.id)?.definition : undefined;
+    const choices = agentChoices(session).filter(c => !def || c.id !== GROUP.effort);
     for (const choice of choices) {
       if (!choice.items.length) { continue; }
+      const isModel = choice.id === GROUP.model;
+      const items = isModel && def ? shortModelList(choice.items, choice.current, def.model, def.fallbacks) : choice.items;
       groups.push({
-        id: choice.id, name: choice.name, icon: new vscode.ThemeIcon(choice.icon), items: choice.items,
-        selected: pick(choice.items, previous[choice.id], choice.current),
+        id: choice.id, name: choice.name, icon: new vscode.ThemeIcon(choice.icon), items,
+        selected: pick(items, previous[choice.id], choice.current),
+        ...(isModel && agent ? { commands: [{ title: 'Choose model…', command: 'relay.chooseModel', arguments: [agent.id] }] } : {}),
       });
     }
 
@@ -397,8 +418,11 @@ export function registerAcpChatSessions(
       // Only a user pick connects an agent; our own refreshes (e.g. fallback after
       // the agent was removed from settings) must not spawn one
       if (changed.includes(GROUP.agent)) {
-        await ensureAgent(selected[GROUP.agent]);
-        refresh(state);
+        const session = await ensureAgent(selected[GROUP.agent]);
+        // Selecting an agent switches to its own model and effort (an agent file's)
+        if (session) { await sessionManager.applyAgentDefaults(session.sessionId); }
+        const { [GROUP.model]: _model, [GROUP.effort]: _effort, ...rest } = selected;
+        refresh(state, rest);
         showCommandsOf(selected[GROUP.agent]);
         return;
       }
@@ -674,6 +698,41 @@ export function registerAcpChatSessions(
 
   // Multi-select for the agent's next prompt: markdown skills (any agent) and the agent's own commands
   // From the picker VS Code passes `{ inputState, sessionResource }` instead of our arguments
+  // Model picker's "Choose model…": provider → model → version over the agent's models
+  context.subscriptions.push(vscode.commands.registerCommand('relay.chooseModel', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
+    const state = typeof arg === 'object' ? arg.inputState : undefined;
+    const agentName = (state ? selectionsOf(state.groups)[GROUP.agent] : typeof arg === 'string' ? arg : undefined)
+      ?? sessionManager.getActiveAgentName() ?? undefined;
+    if (!agentName) {
+      vscode.window.showInformationMessage('Relay: pick an agent first.');
+      return;
+    }
+    const session = (state ? sessionForPicks(state, agentName) : undefined) ?? await ensureAgent(agentName);
+    const choice = agentChoices(session).find(c => c.id === GROUP.model);
+    if (!session || !choice) {
+      vscode.window.showInformationMessage(`Relay: ${agentName} offers no model choice.`);
+      return;
+    }
+    // The agent's own names ("Orchestrator (Argon)"), not the picker's shortened ones
+    const raw = session.configOptions?.find(c => c.category === 'model' && c.type === 'select');
+    const options = raw?.type === 'select'
+      ? raw.options.flatMap(o => ('group' in o ? o.options : [o])).map(o => ({ id: o.value, name: o.name, description: o.description ?? undefined }))
+      : choice.items.map(i => ({ id: i.id, name: i.name, description: i.description }));
+    const picked = await chooseModel(agentName, options, choice.current);
+    if (!picked || picked === choice.current) { return; }
+    try {
+      await applySelections(session, { [GROUP.model]: picked });
+    } catch (e: any) {
+      logError('Relay: setting the model failed', e);
+      vscode.window.showErrorMessage(`Relay: ${e?.message ?? e}`);
+      return;
+    }
+    for (const s of liveStates) {
+      const sel = selectionsOf(s.groups);
+      if (sel[GROUP.agent] === agentName) { refresh(s, { ...sel, [GROUP.model]: picked }); }
+    }
+  }));
+
   context.subscriptions.push(vscode.commands.registerCommand('acp.skills.choose', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
     const fromPicker = typeof arg === 'object' ? selectionsOf(arg.inputState?.groups)[GROUP.agent] : arg;
     const agentName = fromPicker ?? commandsAgent ?? sessionManager.getActiveAgentName() ?? undefined;

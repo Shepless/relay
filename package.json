@@ -350,6 +350,12 @@
         "title": "Edit Agent",
         "category": "Relay",
         "icon": "$(edit)"
+      },
+      {
+        "command": "relay.chooseModel",
+        "title": "Choose Model",
+        "category": "Relay",
+        "icon": "$(sparkle)"
       }
     ],
     "menus": {
