@@ -227,6 +227,11 @@
           "id": "relay-subs-bar",
           "title": "Relay Subscriptions",
           "icon": "resources/icon.svg"
+        },
+        {
+          "id": "relay-history-bar",
+          "title": "Relay Sessions",
+          "icon": "resources/icon.svg"
         }
       ]
     },
@@ -255,6 +260,14 @@
         {
           "id": "relay-subscriptions",
           "name": "Subscriptions",
+          "type": "webview",
+          "icon": "resources/icon.svg"
+        }
+      ],
+      "relay-history-bar": [
+        {
+          "id": "relay-history",
+          "name": "Sessions",
           "type": "webview",
           "icon": "resources/icon.svg"
         }

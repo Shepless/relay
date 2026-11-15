@@ -40,6 +40,17 @@ export default defineConfig([
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
+		// The sessions panel: Relay chats and external (CLI) sessions, continued in their own folder
+		label: 'ui-sessions',
+		extensionDevelopmentPath: ['.'],
+		files: ['out/test/sessions.ui.test.js'],
+		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
+		workspaceFolder: './test-fixtures/ws',
+		launchArgs: ['--enable-proposed-api=shepless.relay'],
+		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		mocha: { ui: 'tdd', timeout: 300000 },
+	},
+	{
 		// A runner's own subagents (fake agent): chat block, team sub-row, native-subagents: false
 		label: 'ui-subagents',
 		extensionDevelopmentPath: ['.'],

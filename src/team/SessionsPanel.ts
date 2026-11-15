@@ -1,0 +1,120 @@
+import * as vscode from 'vscode';
+import * as crypto from 'node:crypto';
+import * as os from 'node:os';
+
+import type { StoredChat } from '../chat/RelayChatStore';
+
+export const SESSIONS_VIEW_ID = 'relay-history';
+
+/** What the panel needs from the Relay chat type (RelayChatSessions). */
+export interface SessionsSource {
+  list(): StoredChat[];
+  refreshChats(connect?: boolean): Promise<StoredChat[]>;
+  onDidChangeChats: vscode.Event<void>;
+  /** URI scheme of Relay chats (`<scheme>:/<id>` opens one). */
+  scheme: string;
+}
+
+interface Row {
+  id: string;
+  title: string;
+  agent?: string;
+  folder?: string;
+  folderLabel?: string;
+  /** Session belongs to another folder than this workspace. */
+  elsewhere: boolean;
+  updatedAt: number;
+  turns: number;
+}
+
+/**
+ * The sessions panel: Relay's own chats, and sessions started outside Relay in a
+ * runner's CLI (by runner, with their folder). Opening an external one continues it
+ * in Relay, in its own folder, and it moves to the Relay section.
+ */
+export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposable {
+  private view: vscode.WebviewView | undefined;
+  private readonly subs: vscode.Disposable[] = [];
+  private refreshing = false;
+
+  constructor(private readonly extensionUri: vscode.Uri, private readonly source: SessionsSource) {
+    this.subs.push(source.onDidChangeChats(() => this.post()));
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.extensionUri, 'resources');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this.html(view.webview, media);
+    this.subs.push(
+      view.webview.onDidReceiveMessage(async (m: { type: string; id?: string }) => {
+        if (m.type === 'ready') { this.post(); void this.refresh(); }
+        if (m.type === 'refresh') { await this.refresh(); }
+        if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('vscode.open', vscode.Uri.from({ scheme: this.source.scheme, path: `/${m.id}` })); }
+        if (m.type === 'new') { await vscode.commands.executeCommand('relay.openChat'); }
+      }),
+      view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(); } }),
+      view.onDidDispose(() => { this.view = undefined; }),
+    );
+  }
+
+  /** Re-list sessions, starting runners that are not running to list theirs. */
+  private async refresh(): Promise<void> {
+    if (this.refreshing) { return; }
+    this.refreshing = true;
+    void this.view?.webview.postMessage({ type: 'busy', busy: true });
+    try {
+      await this.source.refreshChats(true);
+    } finally {
+      this.refreshing = false;
+      void this.view?.webview.postMessage({ type: 'busy', busy: false });
+      this.post();
+    }
+  }
+
+  private post(): void {
+    if (!this.view?.visible) { return; }
+    const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const home = os.homedir();
+    const row = (c: StoredChat): Row => ({
+      id: c.id,
+      title: c.label,
+      agent: c.agentName,
+      folder: c.sessionCwd,
+      folderLabel: c.sessionCwd ? (c.sessionCwd.startsWith(home) ? `~${c.sessionCwd.slice(home.length)}` : c.sessionCwd) : undefined,
+      elsewhere: !!c.sessionCwd && c.sessionCwd !== workspace,
+      updatedAt: c.updatedAt,
+      turns: c.turns.length,
+    });
+    const chats = this.source.list().sort((a, b) => b.updatedAt - a.updatedAt);
+    const relay = chats.filter(c => !c.external && (c.turns.length || c.imported)).slice(0, 100).map(row);
+    const external: Record<string, Row[]> = {};
+    for (const c of chats.filter(c => c.external)) { (external[c.agentName ?? 'Other'] ??= []).push(row(c)); }
+    void this.view.webview.postMessage({ type: 'state', relay, external, now: Date.now() });
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri): string {
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const uri = (...p: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...p));
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="${uri('codicons', 'codicon.css')}">
+<link rel="stylesheet" href="${uri('team', 'team.css')}">
+<link rel="stylesheet" href="${uri('team', 'sessions.css')}">
+<title>Sessions</title>
+</head>
+<body>
+<main id="root" aria-live="polite"></main>
+<script nonce="${nonce}" src="${uri('team', 'sessions.js')}"></script>
+</body>
+</html>`;
+  }
+
+  dispose(): void {
+    this.subs.forEach(s => s.dispose());
+  }
+}

@@ -89,6 +89,8 @@ function sessionMeta(agentName: string) {
 export interface ConnectOptions {
   /** Disconnect other agents first (single-agent sidebar model). Defaults to true. */
   exclusive?: boolean;
+  /** Folder to load / resume the session in (a session started elsewhere); defaults to the workspace. */
+  cwd?: string;
 }
 
 export type AgentConnectionError =
@@ -946,7 +948,7 @@ export class SessionManager extends EventEmitter {
    * `session/update` notifications. Heavyweight. Active session is switched
    * to the loaded session on success.
    */
-  async loadSession(agentName: string, sessionId: string, { exclusive = true }: ConnectOptions = {}): Promise<SessionInfo> {
+  async loadSession(agentName: string, sessionId: string, { exclusive = true, cwd: sessionCwd }: ConnectOptions = {}): Promise<SessionInfo> {
     // Honor the single-active-session model: if a different agent currently
     // owns the active session, disconnect it before opening this one.
     const currentAgent = this.getActiveAgentName();
@@ -973,7 +975,7 @@ export class SessionManager extends EventEmitter {
       this.activeSessionId = null;
     }
 
-    const cwd = this.getWorkspaceCwd();
+    const cwd = sessionCwd ?? this.getWorkspaceCwd();
     const agentId = this.findAgentIdForConnection(conn);
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
@@ -1049,7 +1051,7 @@ export class SessionManager extends EventEmitter {
   /**
    * Resume an existing session without replaying history (light path).
    */
-  async resumeSession(agentName: string, sessionId: string, { exclusive = true }: ConnectOptions = {}): Promise<SessionInfo> {
+  async resumeSession(agentName: string, sessionId: string, { exclusive = true, cwd: sessionCwd }: ConnectOptions = {}): Promise<SessionInfo> {
     const currentAgent = this.getActiveAgentName();
     if (exclusive && currentAgent && currentAgent !== agentName) {
       await this.disconnectAgent(currentAgent);
@@ -1073,7 +1075,7 @@ export class SessionManager extends EventEmitter {
       this.activeSessionId = null;
     }
 
-    const cwd = this.getWorkspaceCwd();
+    const cwd = sessionCwd ?? this.getWorkspaceCwd();
     const agentId = this.findAgentIdForConnection(conn);
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);

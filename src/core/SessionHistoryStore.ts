@@ -71,6 +71,11 @@ export class SessionHistoryStore {
       .sort((a, b) => (b.lastActiveAt || '').localeCompare(a.lastActiveAt || ''));
   }
 
+  /** Every session id Relay created here (chats, hand-offs), any agent. */
+  allSessionIds(): Set<string> {
+    return new Set(this.entries.map(e => e.sessionId));
+  }
+
   /** Look up a specific entry by agent + session id. */
   get(agentName: string, sessionId: string): PersistedSessionEntry | undefined {
     return this.entries.find(e => e.agentName === agentName && e.sessionId === sessionId);

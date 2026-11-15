@@ -11,7 +11,7 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { getAgentConfig, getAgentNames, variantName } from '../config/AgentConfig';
+import { getAgentConfig, getAgentConfigs, getAgentNames, variantName } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
@@ -164,6 +164,10 @@ export function registerRelayChatSessions(
   listChats(): Promise<StoredChat[]>;
   /** A chat as opened from the list (loads an imported session's history). */
   openChat(id: string): Promise<StoredChat | undefined>;
+  /** Re-list sessions; `connect` starts runners that are not running, to list theirs. */
+  refreshChats(connect?: boolean): Promise<StoredChat[]>;
+  /** Fired when chats are added, continued or re-listed. */
+  onDidChangeChats: vscode.Event<void>;
 } {
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
   const store = new RelayChatStore(`${storageDir}/relay-chats`);
@@ -174,47 +178,77 @@ export function registerRelayChatSessions(
     item.timing = { created: chat.createdAt, lastRequestEnded: chat.updatedAt };
     return item;
   };
+  /** Fired when chats are added, continued or re-listed (the sessions panel redraws). */
+  const chatsChanged = new vscode.EventEmitter<void>();
+  context.subscriptions.push(chatsChanged);
+
   /**
-   * Add agent sessions that no agent protocol chat owns yet: sessions the agent lists
-   * (session/list, connected agents only) and ones created in this workspace.
+   * Add sessions no Relay chat owns yet: Relay's own earlier sessions in this workspace,
+   * and each runner's saved sessions (session/list), which include ones started outside
+   * Relay in the runner's CLI, in any folder: those become *external* chats, run on the
+   * runner itself and reopened in their own folder. `connect` starts runners that are not
+   * running, to list theirs.
    */
-  const importAgentSessions = async () => {
+  const importAgentSessions = async (connect = false) => {
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const found: Array<{ agentName: string; sessionId: string; title?: string; at: number }> = [];
-    /** Agents whose saved sessions were listed this time (only their imports can be pruned). */
-    const listedAgents = new Set<string>();
+    type Found = { agentName: string; sessionId: string; title?: string; at: number; cwd?: string; external: boolean };
+    const found: Found[] = [];
     for (const agentName of getAgentNames()) {
       for (const e of sessionManager.getHistoryStore()?.list(agentName, cwd) ?? []) {
         if (!e.title && !e.firstPrompt) { continue; } // never used, e.g. opened just to list models
-        found.push({ agentName, sessionId: e.sessionId, title: e.title ?? e.firstPrompt, at: Date.parse(e.lastActiveAt) });
-      }
-      if (sessionManager.isAgentConnected(agentName) && sessionManager.getCachedCapabilities(agentName)?.list) {
-        try {
-          const { sessions } = await sessionManager.listSessions(agentName, { cwd });
-          listedAgents.add(agentName);
-          for (const s of sessions) {
-            found.push({ agentName, sessionId: s.sessionId, title: s.title ?? undefined, at: Date.parse(s.updatedAt ?? '') });
-          }
-        } catch (e) {
-          logError(`agent session: listing ${agentName} sessions failed`, e);
-        }
+        found.push({ agentName, sessionId: e.sessionId, title: e.title ?? e.firstPrompt, at: Date.parse(e.lastActiveAt), external: false });
       }
     }
-    // Chats imported from an agent's saved sessions that it no longer lists for this folder
-    // (e.g. another project's, listed before Relay filtered by folder) go; a chat with a turn
-    // added in Relay stays
+    // Sessions Relay created (chats, hand-offs) are not external; nor are its usage reads
+    const relayIds = sessionManager.getHistoryStore()?.allSessionIds() ?? new Set<string>();
+    // (Relay's usage reads run in `<global storage>/shepless.relay/usage-probe`, in any VS Code instance)
+    const isProbe = (dir?: string) => !!dir && /[\\/]shepless\.relay[\\/]usage-probe([\\/]|$)/.test(dir);
+    const configs = getAgentConfigs();
+    const listedRunners = new Set<string>();
+    for (const [runner, config] of Object.entries(configs)) {
+      if (config.definition) { continue; }
+      // Its saved sessions are the runner's: list them through any of its running processes
+      const names = [runner, ...Object.keys(configs).filter(n => configs[n].definition?.agent === runner)];
+      let via = names.find(n => sessionManager.isAgentConnected(n) && sessionManager.getCachedCapabilities(n)?.list);
+      if (!via && connect) {
+        try {
+          await sessionManager.ensureConnected(runner);
+          if (sessionManager.getCachedCapabilities(runner)?.list) { via = runner; }
+        } catch (e) {
+          logError(`agent session: could not start ${runner} to list its sessions`, e);
+        }
+      }
+      if (!via) { continue; }
+      try {
+        const { sessions } = await sessionManager.listSessions(via, {});
+        listedRunners.add(runner);
+        const recent = sessions
+          .filter(s => s.title && !relayIds.has(s.sessionId) && !isProbe(s.cwd ?? undefined))
+          .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+          .slice(0, 50);
+        for (const s of recent) {
+          found.push({ agentName: runner, sessionId: s.sessionId, title: s.title ?? undefined, at: Date.parse(s.updatedAt ?? ''), cwd: s.cwd ?? undefined, external: true });
+        }
+      } catch (e) {
+        logError(`agent session: listing ${runner}'s sessions failed`, e);
+      }
+    }
+    // Imports never used in Relay that their runner no longer lists (deleted in its CLI) go,
+    // and so do chats from the earlier import, which filed a runner's sessions under an agent
     const listed = new Set(found.map(f => f.sessionId));
     for (const c of store.list()) {
-      const fromAgent = c.id.startsWith('agent-') && c.agentSessionId && c.agentName && listedAgents.has(c.agentName);
-      if (fromAgent && !listed.has(c.agentSessionId!) && c.turns.length <= (c.replayedTurns ?? 0)) { await store.delete(c.id); }
+      const unused = c.turns.length <= (c.replayedTurns ?? 0);
+      const stale = c.external && c.agentName && listedRunners.has(c.agentName) && c.agentSessionId && !listed.has(c.agentSessionId);
+      if (unused && (stale || c.id.startsWith('agent-'))) { await store.delete(c.id); }
     }
     const owned = new Set(store.list().map(c => c.agentSessionId));
     for (const f of found) {
       if (owned.has(f.sessionId)) { continue; }
       owned.add(f.sessionId);
-      const chat = store.ensure(`agent-${f.sessionId.replace(/[^\w-]/g, '_')}`, f.title || `${f.agentName} session`);
+      const chat = store.ensure(`${f.external ? 'ext' : 'agent'}-${f.sessionId.replace(/[^\w-]/g, '_')}`, f.title || `${f.agentName} session`);
       Object.assign(chat, {
         agentName: f.agentName, agentSessionId: f.sessionId, imported: true,
+        ...(f.external ? { external: true, sessionCwd: f.cwd } : {}),
         selections: { [GROUP.agent]: f.agentName },
         updatedAt: Number.isNaN(f.at) ? chat.updatedAt : f.at,
       });
@@ -259,9 +293,9 @@ export function registerRelayChatSessions(
           if (sessionManager.getConnectionForSession(agentSessionId)) { return; } // already open
           const caps = sessionManager.getCachedCapabilities(agentName);
           if (caps?.load) {
-            await sessionManager.loadSession(agentName, agentSessionId, { exclusive: false });
+            await sessionManager.loadSession(agentName, agentSessionId, { exclusive: false, cwd: chat.sessionCwd });
           } else if (caps?.resume) {
-            await sessionManager.resumeSession(agentName, agentSessionId, { exclusive: false }); // no history to show
+            await sessionManager.resumeSession(agentName, agentSessionId, { exclusive: false, cwd: chat.sessionCwd }); // no history to show
           }
         },
       );
@@ -315,6 +349,11 @@ export function registerRelayChatSessions(
     });
     // A chat keeps its agent; a new one starts with the default agent (`default: true`), else the first
     const fallback = defined.find(n => getAgentConfig(n)?.definition?.isDefault) ?? (defined.length ? undefined : sessionManager.getActiveAgentName() ?? undefined);
+    // A chat continuing a session started outside Relay runs on that session's runner itself
+    const prevAgent = previous[GROUP.agent];
+    if (prevAgent && !agentItems.some(i => i.id === prevAgent) && getAgentConfig(prevAgent) && !getAgentConfig(prevAgent)?.definition) {
+      agentItems.push({ id: prevAgent, name: prevAgent, icon: agentLogo(prevAgent), description: 'Continues a session started outside Relay' });
+    }
     const agent = pick(agentItems, previous[GROUP.agent], fallback);
     const groups: Group[] = [{
       id: GROUP.agent, name: 'Agent', icon: new vscode.ThemeIcon('hubot'), items: agentItems, selected: agent,
@@ -560,15 +599,15 @@ export function registerRelayChatSessions(
    * (idle timeout, restart): session/resume when supported (no replay), else
    * session/load. Neither calls the model; the agent reads its own saved history.
    */
-  const restoreSession = async (agentName: string, sessionId: string): Promise<SessionInfo | undefined> => {
+  const restoreSession = async (agentName: string, sessionId: string, cwd?: string): Promise<SessionInfo | undefined> => {
     try {
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: `Reconnecting to ${agentName}…` },
         () => sessionManager.ensureConnected(agentName),
       );
       const caps = sessionManager.getCachedCapabilities(agentName);
-      if (caps?.resume) { return await sessionManager.resumeSession(agentName, sessionId, { exclusive: false }); }
-      if (caps?.load) { return await sessionManager.loadSession(agentName, sessionId, { exclusive: false }); }
+      if (caps?.resume) { return await sessionManager.resumeSession(agentName, sessionId, { exclusive: false, cwd }); }
+      if (caps?.load) { return await sessionManager.loadSession(agentName, sessionId, { exclusive: false, cwd }); }
     } catch (e) {
       logError(`agent session: could not restore ${sessionId}, starting a new one`, e);
     }
@@ -584,7 +623,8 @@ export function registerRelayChatSessions(
     if (own && sessionManager.getConnectionForSession(own)) {
       return sessionManager.activateSession(own)!;
     }
-    const restored = own && chat.turns.length ? await restoreSession(agentName, own) : undefined;
+    // An external session (started in a runner's CLI) is reopened in its own folder
+    const restored = own && (chat.turns.length || chat.external) ? await restoreSession(agentName, own, chat.sessionCwd) : undefined;
     if (restored) { return restored; }
     await ensureAgent(agentName);
     const current = sessionManager.getAgentSession(agentName);
@@ -690,11 +730,13 @@ export function registerRelayChatSessions(
       Object.assign(chat, {
         agentName: runAs,
         agentSessionId: session.sessionId,
+        external: false, // continued in Relay: now one of Relay's sessions
         selections: Object.fromEntries(Object.entries(selectionsOf(state?.groups)).filter(([, v]) => v)) as Record<string, string>,
       });
       chat.turns.push(recording.turn);
       await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
       controller.items.add(toItem(chat));
+      chatsChanged.fire();
     }
   };
 
@@ -807,6 +849,15 @@ export function registerRelayChatSessions(
       if (chat?.imported && !chat.turns.length) { await importHistory(chat); }
       return chat;
     },
+    /** Re-list sessions; `connect` starts runners that are not running, to list theirs. */
+    refreshChats: async (connect = false) => {
+      await store.load();
+      await importAgentSessions(connect);
+      controller.items.replace(store.list().filter(c => c.turns.length || c.imported).map(toItem));
+      chatsChanged.fire();
+      return store.list();
+    },
+    onDidChangeChats: chatsChanged.event,
     preferAgent: (agentName: string) => { preferredAgent = agentName; },
   };
 }

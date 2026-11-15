@@ -14,7 +14,15 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 class FakeAgent {
   constructor(conn) { this.conn = conn; this.cwds = new Map(); this.rawSdk = new Set(); this.calls = 0; }
   async initialize() {
-    return { protocolVersion: protocol.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } };
+    return { protocolVersion: protocol.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {} } } };
+  }
+  // Like a CLI's saved sessions, in any folder (Antigravity ignores the cwd filter, so this does too)
+  async listSessions() {
+    const hour = 3_600_000;
+    return { sessions: [
+      { sessionId: 'cli-login', cwd: nodePath.resolve(process.cwd()), title: 'Fix the login bug', updatedAt: new Date(Date.now() - 2 * hour).toISOString() },
+      { sessionId: 'cli-parser', cwd: '/tmp/relay-other-project', title: 'Refactor the parser', updatedAt: new Date(Date.now() - 26 * hour).toISOString() },
+    ] };
   }
   // Any session id loads, replaying a fixed exchange (a real agent reads its saved history)
   async loadSession(params) {
@@ -76,6 +84,11 @@ class FakeAgent {
     const path = name && nodePath.resolve(this.cwds.get(sessionId) || process.cwd(), name);
     const send = update => this.conn.sessionUpdate({ sessionId, update });
     // Like claude-agent-acp's structured /usage reply (answered locally, no model call)
+    // Says which folder its session runs in (an external session continues in its own)
+    if (/where are you/i.test(text)) {
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Working in ${this.cwds.get(sessionId)}` } });
+      return { stopReason: 'end_turn' };
+    }
     if (text === '/usage') {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text:
         '## Usage\n\n> Claude pro subscription usage\n\n### Limits\n\n**5-hour limit** — **62%** · Resets Oct 7, 2:29 PM GMT+7\n\n`████░░`\n\n' +

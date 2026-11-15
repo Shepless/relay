@@ -12,7 +12,7 @@ import { PermissionTool, PERMISSION_TOOL } from './chat/PermissionTool';
 import { registerChatParticipant } from './chat/RelayChatParticipant';
 import { SkillSelection } from './chat/SkillSelection';
 import { registerSkillCommands } from './chat/SkillCommands';
-import { registerRelayChatSessions } from './chat/RelayChatSessions';
+import { registerRelayChatSessions, RELAY_SESSION_TYPE } from './chat/RelayChatSessions';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { registerRelayModels } from './chat/RelayModel';
@@ -21,6 +21,7 @@ import { TeamTracker } from './team/TeamTracker';
 import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
 import { SubscriptionsTracker } from './team/SubscriptionsTracker';
 import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
+import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
 import { getAgentConfigs, getAgentDefinitions } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
@@ -279,6 +280,19 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   } catch (e) {
     logError('Relay chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
+  }
+
+  // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
+  if (relaySessions) {
+    const chats = relaySessions;
+    const sessionsPanel = new SessionsPanel(context.extensionUri, {
+      list: () => chats.store.list(),
+      refreshChats: connect => chats.refreshChats(connect),
+      onDidChangeChats: chats.onDidChangeChats,
+      scheme: RELAY_SESSION_TYPE,
+    });
+    context.subscriptions.push(sessionsPanel,
+      vscode.window.registerWebviewViewProvider(SESSIONS_VIEW_ID, sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }));
   }
 
   const statusBarManager = new StatusBarManager(sessionManager);

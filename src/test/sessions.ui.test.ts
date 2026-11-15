@@ -1,0 +1,44 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+
+import { addFakeAgent, EXT_ID, sleep, waitFor } from './helpers';
+
+// The sessions panel: Relay's chats and sessions started outside Relay (the fake
+// agent's "CLI" sessions, one in another folder). Continuing an external one runs
+// it in its own folder and moves it to Relay. Run with UI_LABEL=ui-sessions UI_WINDOW=RELAY-UI-TEST.
+
+async function shot(name: string): Promise<void> {
+  const dir = process.env.RELAY_UI_SIGNAL_DIR;
+  if (!dir) { return; }
+  fs.writeFileSync(path.join(dir, `${name}.req`), '');
+  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)), 15_000, `screenshot ${name}`).catch(() => undefined);
+}
+
+suite('Sessions panel', function () {
+  this.timeout(300_000);
+
+  test('external sessions are listed by runner and continue in their own folder', async () => {
+    await vscode.workspace.getConfiguration('window').update('title', 'RELAY-UI-TEST', vscode.ConfigurationTarget.Global);
+    await addFakeAgent('Fake Agent');
+    await vscode.extensions.getExtension(EXT_ID)!.activate();
+
+    await vscode.commands.executeCommand('relay-history.focus');
+    await sleep(15000);
+    await shot('x01-sessions');
+
+    // Continue the session started in another project
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.parse('relay:/ext-cli-parser'));
+    await sleep(5000);
+    await shot('x02-opened');
+    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+    await vscode.commands.executeCommand('type', { text: 'where are you?' });
+    await vscode.commands.executeCommand('workbench.action.chat.submit');
+    await sleep(5000);
+    await shot('x03-continued');
+
+    await vscode.commands.executeCommand('relay-history.focus');
+    await sleep(3000);
+    await shot('x04-moved-to-relay');
+  });
+});

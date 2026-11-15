@@ -23,6 +23,13 @@ export interface StoredChat {
   imported?: boolean;
   /** Turns replayed from the agent's saved session when it was opened (not added in Relay). */
   replayedTurns?: number;
+  /**
+   * A session started outside Relay (a runner's CLI), listed by its runner. It stops being
+   * external once continued in Relay. Its agent is the runner itself (Antigravity, ...).
+   */
+  external?: boolean;
+  /** Folder the session belongs to; it is reopened there, not in the current workspace. */
+  sessionCwd?: string;
   /** Picker selections (agent, model, effort, ...) by option group id. */
   selections: Record<string, string>;
   createdAt: number;
