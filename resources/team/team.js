@@ -1,4 +1,4 @@
-// Relay team panel: draws the state TeamPanel posts (lanes, hand-off flow, quotas).
+// Relay team panel: draws the state TeamPanel posts (hand-off flow and agent lanes).
 // @ts-check
 (function () {
   // @ts-ignore acquireVsCodeApi is provided by VS Code
@@ -80,19 +80,6 @@
       </article>`;
   }
 
-  /** @param {any} q */
-  function quota(q) {
-    const limits = q.limits.length
-      ? q.limits.map(/** @param {any} l */ l => {
-          const pct = Math.round(l.usedPercent);
-          const reset = l.resetsAt ? ` · resets ${new Date(l.resetsAt).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : '';
-          return `<div class="limit"><span class="limit-label">${esc(l.label)}${esc(reset)}</span><span class="limit-value">${pct}%</span>
-            <div class="bar ${pct >= 100 ? 'full' : pct >= 80 ? 'high' : ''}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(l.label)}"><i style="width:${Math.min(100, pct)}%"></i></div></div>`;
-        }).join('')
-      : '<div class="quota-none">No usage reported yet</div>';
-    return `<div class="quota"><div class="quota-name">${esc(q.runner)}</div>${limits}</div>`;
-  }
-
   function render() {
     if (!state) { root.innerHTML = '<p class="empty">Loading…</p>'; return; }
     if (!state.lanes.length) {
@@ -104,9 +91,7 @@
       ${flow(state)}
       <h2>Agents</h2>
       <div class="lanes">${state.lanes.map(laneCard).join('')}</div>
-      <button class="link" data-new>${icon('add')} New Agent…</button>
-      <h2>Subscriptions</h2>
-      ${state.quotas.map(quota).join('')}`;
+      <button class="link" data-new>${icon('add')} New Agent…</button>`;
   }
 
   root.addEventListener('click', e => {

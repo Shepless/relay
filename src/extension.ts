@@ -19,6 +19,8 @@ import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
 import { TeamTracker } from './team/TeamTracker';
 import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
+import { SubscriptionsTracker } from './team/SubscriptionsTracker';
+import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
 import { getAgentConfigs } from './config/AgentConfig';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
@@ -168,6 +170,38 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker);
   context.subscriptions.push(teamTracker, teamPanel,
     vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+  // Subscriptions panel: a card per runner (state, account, usage, models, agents, sign in / stop / edit)
+  const subsTracker = new SubscriptionsTracker(sessionManager, agentManager, agentStatus, modelDirectory);
+  const subsPanel = new SubscriptionsPanel(context.extensionUri, subsTracker, {
+    refreshUsage: async (name: string) => {
+      const config = getAgentConfigs()[name];
+      const command = [config?.command, ...(config?.args ?? [])].join(' ');
+      const limits = /claude/i.test(`${name} ${command}`) ? await claudeUsage.read(name, true)
+        : /codex/i.test(`${name} ${command}`) ? await readCodexRateLimits(undefined) : undefined;
+      if (limits) { agentStatus.noteLimits(name, limits); }
+      subsTracker.refresh();
+    },
+    signIn: (name: string) => {
+      // Sign in with the provider's own CLI (Claude Code: /login inside it)
+      const config = getAgentConfigs()[name];
+      const cli = config?.args?.some(a => /claude-agent-acp/.test(a)) ? 'claude' : config?.command ?? name;
+      const terminal = vscode.window.createTerminal({ name: `Sign in: ${name}` });
+      terminal.show();
+      terminal.sendText(cli);
+      if (cli === 'claude') { void vscode.window.showInformationMessage('Relay: type /login in the terminal if Claude Code asks you to sign in.'); }
+    },
+    stop: async (name: string) => {
+      const ok = await vscode.window.showWarningMessage(`Stop ${name} and every agent running on it? Work in progress is interrupted.`, { modal: true }, 'Stop');
+      if (ok !== 'Stop') { return; }
+      const onRunner = (agent: string) => agent === name || agent.endsWith(`@${name}`) || getAgentConfigs()[agent]?.definition?.agent === name;
+      for (const agent of sessionManager.getConnectedAgentNames().filter(onRunner)) { await sessionManager.disconnectAgent(agent); }
+      for (const instance of agentManager.getRunningAgents().filter(a => onRunner(a.name))) { agentManager.killAgent(instance.id); }
+      subsTracker.refresh();
+    },
+  });
+  context.subscriptions.push(subsTracker, subsPanel,
+    vscode.window.registerWebviewViewProvider(SUBSCRIPTIONS_VIEW_ID, subsPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+
   // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
   const toggleTeam = async () => {
     if (teamPanel.isVisible()) {

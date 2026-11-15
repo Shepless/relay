@@ -2,6 +2,9 @@ import * as fs from 'node:fs/promises';
 import type { SessionNotification } from '@agentclientprotocol/sdk';
 
 import type { UsageLimit } from './AgentStatus';
+import { parseUsageMarkdown } from './ClaudeUsageParse';
+
+export { parseUsageMarkdown } from './ClaudeUsageParse';
 import type { SessionManager } from './SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { log, logError } from '../utils/Logger';
@@ -9,30 +12,6 @@ import { log, logError } from '../utils/Logger';
 const PROBE_TIMEOUT_MS = 20_000;
 /** Don't ask more often than this per agent. */
 const MIN_INTERVAL_MS = 60_000;
-
-/** "Weekly · all models" → "Weekly limit"; other labels stay as Claude names them. */
-function limitLabel(label: string): string {
-  return label === 'Weekly · all models' ? 'Weekly limit' : label;
-}
-
-/** "Oct 7, 3:00 PM GMT+7" (no year) → epoch ms of the next such moment. */
-function parseReset(text: string): number | undefined {
-  const now = new Date();
-  const at = Date.parse(text.replace(/^(\w{3} \d{1,2}),/, `$1, ${now.getFullYear()},`));
-  if (Number.isNaN(at)) { return undefined; }
-  // A reset is in the future: a date that looks past belongs to next year
-  return at < now.getTime() - 86_400_000 ? Date.parse(text.replace(/^(\w{3} \d{1,2}),/, `$1, ${now.getFullYear() + 1},`)) : at;
-}
-
-/** Limits in claude-agent-acp's structured `/usage` reply: `**5-hour limit** — **42%** · Resets Oct 7, 3:00 PM GMT+7`. */
-export function parseUsageMarkdown(markdown: string): UsageLimit[] {
-  const limits: UsageLimit[] = [];
-  for (const m of markdown.matchAll(/^\*\*(.+?)\*\* — \*\*(\d+(?:\.\d+)?)%\*\*(?: · Resets (.+))?$/gm)) {
-    const label = limitLabel(m[1].replace(/\\(.)/g, '$1'));
-    limits.push({ label, usedPercent: Number(m[2]), resetsAt: m[3] ? parseReset(m[3].trim()) : undefined });
-  }
-  return limits;
-}
 
 /**
  * Reads Claude Code's plan usage limits (five-hour, weekly) by sending `/usage`,

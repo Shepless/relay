@@ -222,6 +222,11 @@
           "id": "relay-team-bar",
           "title": "Relay Team",
           "icon": "resources/icon.svg"
+        },
+        {
+          "id": "relay-subs-bar",
+          "title": "Relay Subscriptions",
+          "icon": "resources/icon.svg"
         }
       ]
     },
@@ -242,6 +247,14 @@
         {
           "id": "relay-team",
           "name": "Team",
+          "type": "webview",
+          "icon": "resources/icon.svg"
+        }
+      ],
+      "relay-subs-bar": [
+        {
+          "id": "relay-subscriptions",
+          "name": "Subscriptions",
           "type": "webview",
           "icon": "resources/icon.svg"
         }

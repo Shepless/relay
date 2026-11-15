@@ -64,5 +64,10 @@ suite('Team panel', function () {
     await waitFor(edited, 20_000, 'the fake agent to write the file');
     await sleep(3000);
     await shot('t04-done');
+
+    // Subscriptions tab: Claude Code's usage is read with /usage (answered locally, no model call)
+    await vscode.commands.executeCommand('relay-subscriptions.focus');
+    await sleep(12000);
+    await shot('t05-subscriptions');
   });
 });
