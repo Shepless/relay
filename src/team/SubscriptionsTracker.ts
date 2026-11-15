@@ -67,8 +67,10 @@ export class SubscriptionsTracker implements vscode.Disposable {
     };
     on(status, 'changed');
     for (const e of ['agent-connected', 'agent-disconnected', 'agent-closed', 'agent-error']) { on(sessionManager, e); }
-    this.disposers.push(directory.onDidChange(() => this.fire()).dispose);
-    this.disposers.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { this.fire(); } }).dispose);
+    const onModels = directory.onDidChange(() => this.fire());
+    this.disposers.push(() => onModels.dispose());
+    const onConfig = vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { this.fire(); } });
+    this.disposers.push(() => onConfig.dispose());
   }
 
   /** Re-read after something this tracker cannot observe (e.g. a usage refresh finished). */

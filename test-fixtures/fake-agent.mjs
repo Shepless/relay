@@ -30,7 +30,10 @@ class FakeAgent {
     this.config ??= { model: 'fake-smart', effort: 'medium' };
     const send = update => this.conn.sessionUpdate({ sessionId: params.sessionId, update });
     await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'earlier question' } });
-    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'earlier answer' } });
+    // A step whose title is a multi-line command, like an agent writing a file with a heredoc
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'replay-1', title: "cat > validate.ts <<'EOF'\n// checks\nexport function check(x: number) {\n  return x;\n}\nEOF", kind: 'execute', status: 'completed' });
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'replay-2', title: 'Read math.ts', kind: 'read', status: 'completed' });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'earlier answer with code:\n\n```ts\nexport const x = 1;\n```' } });
     return { configOptions: this.configOptions() };
   }
   // Any session id resumes (a real agent reads its saved history from disk)

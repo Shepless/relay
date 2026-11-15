@@ -773,14 +773,27 @@ export function registerRelayChatSessions(
   };
 
   /** Rebuild the chat history shown when a saved chat is opened. */
+  /**
+   * A turn's tool calls as one line: "_12 steps:_ `Read math.ts` · `npm test` · +10 more".
+   * Only each title's first line, shortened: a multi-line command (a heredoc full of code)
+   * would otherwise spill into the transcript and break its formatting.
+   */
+  const stepsLine = (tools: string[]): string => {
+    const short = (s: string) => {
+      const line = s.split('\n')[0].replace(/`/g, "'").trim();
+      return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+    };
+    const shown = tools.slice(0, 4).map(x => `\`${short(x)}\``).join(' · ');
+    const more = tools.length > 4 ? ` · +${tools.length - 4} more` : '';
+    return `_${tools.length} step${tools.length === 1 ? '' : 's'}:_ ${shown}${more}\n\n`;
+  };
+
   const historyOf = (chat: StoredChat | undefined): Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> => {
     const turns: Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> = [];
     for (const t of chat?.turns ?? []) {
       turns.push(requestTurn(t.prompt, RELAY_SESSION_TYPE));
       const parts: vscode.ChatResponseMarkdownPart[] = [];
-      if (t.tools.length) {
-        parts.push(new vscode.ChatResponseMarkdownPart(`_${t.tools.map(x => x.replace(/[_*`]/g, '')).join(' · ')}_\n\n`));
-      }
+      if (t.tools.length) { parts.push(new vscode.ChatResponseMarkdownPart(stepsLine(t.tools))); }
       parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
       turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
     }

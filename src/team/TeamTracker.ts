@@ -113,7 +113,8 @@ export class TeamTracker implements vscode.Disposable {
     });
     on(status, 'changed', () => this.fire());
     on(sessionManager, 'config-options-changed', () => this.fire());
-    this.disposers.push(directory.onDidChange(() => this.fire()).dispose);
+    const onModels = directory.onDidChange(() => this.fire());
+    this.disposers.push(() => onModels.dispose());
   }
 
   snapshot(): TeamSnapshot {
