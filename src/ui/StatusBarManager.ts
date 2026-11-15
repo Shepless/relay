@@ -28,12 +28,12 @@ export class StatusBarManager {
     const connectedAgents = this.sessionManager.getConnectedAgentNames();
 
     if (connectedAgents.length === 0) {
-      this.statusBarItem.text = '$(hubot) agent protocol: Disconnected';
+      this.statusBarItem.text = '$(hubot) Relay: Disconnected';
       this.statusBarItem.tooltip = 'Click to connect to an agent';
       this.statusBarItem.backgroundColor = undefined;
     } else {
       const agentName = activeSession?.agentDisplayName || connectedAgents[0];
-      this.statusBarItem.text = `$(hubot) agent protocol: ${agentName}`;
+      this.statusBarItem.text = `$(hubot) Relay: ${agentName}`;
       this.statusBarItem.tooltip = `Connected to ${agentName}\n${connectedAgents.length} agent(s) connected`;
       this.statusBarItem.backgroundColor = undefined;
     }
@@ -42,7 +42,7 @@ export class StatusBarManager {
   }
 
   private showError(): void {
-    this.statusBarItem.text = '$(error) agent protocol: Error';
+    this.statusBarItem.text = '$(error) Relay: Error';
     this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
   }
 

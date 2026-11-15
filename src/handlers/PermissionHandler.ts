@@ -59,7 +59,7 @@ export class PermissionHandler {
     }));
     const selection = await vscode.window.showQuickPick(items, {
       placeHolder: title,
-      title: 'agent protocol Agent Permission Request',
+      title: 'Agent Permission Request',
       ignoreFocusOut: true,
     });
     return selection?.optionId ?? 'cancelled';

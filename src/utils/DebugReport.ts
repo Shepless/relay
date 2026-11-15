@@ -24,7 +24,7 @@ const SETTINGS = [
 export function buildDebugReport(sources: DebugReportSources, withTraffic: boolean): string {
   const ext = vscode.extensions.getExtension('shepless.relay');
   const lines = [
-    '# agent protocol debug report',
+    '# Relay debug report',
     '',
     `Created: ${new Date().toISOString()}`,
     `Extension: ${ext?.packageJSON?.version ?? 'unknown'} (${ext?.extensionPath ?? '?'})`,
@@ -64,7 +64,7 @@ export async function exportDebugReport(sources: DebugReportSources): Promise<vo
   const pick = await vscode.window.showQuickPick([
     { label: 'Log only', description: 'Versions, settings and the Relay log (file names, no file contents)', traffic: false },
     { label: 'Log and protocol traffic', description: 'Also every message with the agent: prompts, replies and file contents', traffic: true },
-  ], { title: 'Export agent protocol debug report', placeHolder: 'What should the report include?' });
+  ], { title: 'Export Relay debug report', placeHolder: 'What should the report include?' });
   if (!pick) { return; }
 
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
@@ -72,7 +72,7 @@ export async function exportDebugReport(sources: DebugReportSources): Promise<vo
   const target = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.joinPath(folder, `relay-debug-${stamp}.log`),
     filters: { Log: ['log', 'txt'] },
-    title: 'Save agent protocol debug report',
+    title: 'Save Relay debug report',
   });
   if (!target) { return; }
 

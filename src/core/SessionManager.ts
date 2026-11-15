@@ -236,7 +236,7 @@ export class SessionManager extends EventEmitter {
   /**
    * Connect to an agent and start chatting.
    * With `exclusive` (the default) any other connected agent is disconnected
-   * first; pass `exclusive: false` to keep them connected (one per agent protocol chat).
+   * first; pass `exclusive: false` to keep them connected (one per Relay chat).
    * Internally creates a session via agent protocol protocol.
    */
   async connectToAgent(agentName: string, options: ConnectOptions = {}): Promise<SessionInfo> {

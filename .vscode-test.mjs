@@ -40,6 +40,17 @@ export default defineConfig([
 		mocha: { ui: 'tdd', timeout: 180000 },
 	},
 	{
+		// Relay's models in VS Code's own model picker, real runners (model lists only, no prompts)
+		label: 'ui-models',
+		extensionDevelopmentPath: ['.'],
+		files: ['out/test/models.ui.test.js'],
+		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
+		workspaceFolder: './test-fixtures/ws',
+		launchArgs: ['--enable-proposed-api=shepless.relay'],
+		env: { RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		mocha: { ui: 'tdd', timeout: 240000 },
+	},
+	{
 		// Codex edit turns through the real Chat view; checks VS Code's own editing session.
 		label: 'ui-codex',
 		extensionDevelopmentPath: ['.', './test-fixtures/fake-lm'],

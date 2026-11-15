@@ -52,7 +52,7 @@ export class RelayChatStore {
           const chat = JSON.parse(await fs.readFile(path.join(this.dir, name), 'utf8')) as StoredChat;
           if (chat?.id) { this.chats.set(chat.id, chat); }
         } catch (e) {
-          logError(`agent protocol chat store: unreadable ${name}`, e);
+          logError(`Relay chat store: unreadable ${name}`, e);
         }
       }));
     })();

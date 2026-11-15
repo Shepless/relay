@@ -7,22 +7,32 @@ export const RELAY_MODEL_VENDOR = 'relay';
 /** Key of the effort setting in a model's configuration (the picker's `›` submenu). */
 export const EFFORT_KEY = 'effort';
 
+/**
+ * Picker name, led by the model's brand so VS Code's alphabetical list groups
+ * by provider ("Claude Fable 5.2", "Gemini 4 Carbon", "GPT-OSS 120B").
+ */
+export function pickerName(e: DirectoryEntry): string {
+  const brand = e.provider === 'Anthropic' ? 'Claude' : e.provider === 'Google' ? 'Gemini' : '';
+  return brand && !e.name.toLowerCase().startsWith(brand.toLowerCase()) ? `${brand} ${e.name}` : e.name;
+}
+
 /** The language model picker entry for a directory model. */
 export function modelInfo(e: DirectoryEntry): vscode.LanguageModelChatInformation {
   return {
     id: e.lmId,
-    name: e.name,
+    name: pickerName(e),
     family: e.family.toLowerCase(),
     version: e.version,
     detail: `${e.provider} · via ${e.runner}`,
     tooltip: `${e.name} (${e.provider}), run through ${e.runner}`,
     maxInputTokens: 1_000_000,
     maxOutputTokens: 64_000,
-    isUserSelectable: true,
+    // VS Code folds "Other Models" only for Copilot's own models, so older versions
+    // are left out of the picker instead; they can be switched on in Manage Models
+    isUserSelectable: e.latest,
     capabilities: { toolCalling: false, imageInput: true },
-    // Proposed (chatProvider): only in Relay chats; older versions folded away
+    // Proposed (chatProvider): only in Relay chats
     targetChatSessionType: RELAY_SESSION_TYPE,
-    ...(e.latest ? {} : { category: { label: 'Other Models', order: 1 } }),
     ...(e.efforts.length ? {
       configurationSchema: {
         properties: {
@@ -75,6 +85,11 @@ export function registerRelayModels(context: vscode.ExtensionContext, directory:
     },
   };
   context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider(RELAY_MODEL_VENDOR, provider));
+  // VS Code learns a vendor's models only when something asks for them; until then
+  // it offers the Relay chat type as "No models available". Ask now, and on changes.
+  const resolve = () => { void vscode.lm.selectChatModels({ vendor: RELAY_MODEL_VENDOR }).then(undefined, () => undefined); };
+  resolve();
+  context.subscriptions.push(directory.onDidChange(resolve));
 }
 
 /** Point the chat's model picker at a model (VS Code's own command). */

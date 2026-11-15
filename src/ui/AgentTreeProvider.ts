@@ -36,7 +36,7 @@ export class AgentTreeItem extends vscode.TreeItem {
     } else {
       this.contextValue = 'agent-disconnected';
       this.iconPath = new vscode.ThemeIcon('circle-outline');
-      this.tooltip = `${agentName} — not connected\nClick to open an agent protocol chat`;
+      this.tooltip = `${agentName} — not connected\nClick to open a Relay chat`;
     }
     this.command = { command: 'relay.openChat', title: 'Open Relay chat', arguments: [agentName] };
   }
@@ -105,7 +105,7 @@ function agentTooltip(agentName: string, s: AgentStatusInfo | undefined): vscode
   const a = s?.account;
   if (a?.label || a?.email) { parts.push([a.label, a.email].filter(Boolean).join(' · ')); }
   for (const l of Object.values(s?.limits ?? {})) { parts.push(limitMarkdown(l)); }
-  parts.push('_Click to open an agent protocol chat_');
+  parts.push('_Click to open a Relay chat_');
   return markdown(parts.join('\n\n---\n\n'));
 }
 

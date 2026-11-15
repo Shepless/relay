@@ -33,13 +33,15 @@
     "gemini",
     "chat"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "*"
+  ],
   "main": "./dist/extension.js",
   "contributes": {
     "languageModelTools": [
       {
         "name": "relay_permission",
-        "displayName": "agent protocol Agent Action",
+        "displayName": "Relay Agent Action",
         "modelDescription": "Internal to the Relay extension: shows a confirmation for an action requested by a connected agent. Do not call this tool.",
         "inputSchema": {
           "type": "object",
@@ -77,7 +79,6 @@
         "inputPlaceholder": "Ask your agent or team, type `#` for adding context",
         "order": 3,
         "canDelegate": true,
-        "supportsAutoModel": true,
         "description": "Run an agent or agent team (choose agent, model, effort and permissions below the input)",
         "capabilities": {
           "supportsFileAttachments": true,
@@ -195,7 +196,8 @@
             "description": "Check the agent installation",
             "when": "relay.agentCommands =~ /,doctor,/"
           }
-        ]
+        ],
+        "requiresCustomModels": true
       }
     ],
     "chatParticipants": [
@@ -247,51 +249,51 @@
     "commands": [
       {
         "command": "relay.skills.choose",
-        "title": "agent protocol: Choose Skills for Next Prompt",
+        "title": "Relay: Choose Skills for Next Prompt",
         "icon": "$(extensions)"
       },
       {
         "command": "relay.skills.new",
-        "title": "agent protocol: New Skill",
+        "title": "Relay: New Skill",
         "icon": "$(new-file)"
       },
       {
         "command": "relay.skills.addPath",
-        "title": "agent protocol: Add Skill Files or Folder"
+        "title": "Relay: Add Skill Files or Folder"
       },
       {
         "command": "relay.changes.openDiff",
-        "title": "agent protocol: Open Diff",
+        "title": "Relay: Open Diff",
         "icon": "$(diff)"
       },
       {
         "command": "relay.changes.keep",
-        "title": "agent protocol: Keep Change",
+        "title": "Relay: Keep Change",
         "icon": "$(check)"
       },
       {
         "command": "relay.changes.undo",
-        "title": "agent protocol: Undo Change",
+        "title": "Relay: Undo Change",
         "icon": "$(discard)"
       },
       {
         "command": "relay.changes.keepAll",
-        "title": "agent protocol: Keep All Changes",
+        "title": "Relay: Keep All Changes",
         "icon": "$(check-all)"
       },
       {
         "command": "relay.changes.undoAll",
-        "title": "agent protocol: Undo All Changes",
+        "title": "Relay: Undo All Changes",
         "icon": "$(discard)"
       },
       {
         "command": "relay.connectAgent",
-        "title": "agent protocol: Connect to Agent",
+        "title": "Relay: Connect to Agent",
         "icon": "$(plug)"
       },
       {
         "command": "relay.disconnectAgent",
-        "title": "agent protocol: Disconnect Agent",
+        "title": "Relay: Disconnect Agent",
         "icon": "$(debug-disconnect)"
       },
       {
@@ -300,28 +302,28 @@
       },
       {
         "command": "relay.addAgent",
-        "title": "agent protocol: Add Agent Configuration",
+        "title": "Relay: Add Agent Configuration",
         "icon": "$(add)"
       },
       {
         "command": "relay.removeAgent",
-        "title": "agent protocol: Remove Agent"
+        "title": "Relay: Remove Agent"
       },
       {
         "command": "relay.showLog",
-        "title": "agent protocol: Show Log"
+        "title": "Relay: Show Log"
       },
       {
         "command": "relay.showTraffic",
-        "title": "agent protocol: Show Protocol Traffic"
+        "title": "Relay: Show Protocol Traffic"
       },
       {
         "command": "relay.exportDebugReport",
-        "title": "agent protocol: Export Debug Report"
+        "title": "Relay: Export Debug Report"
       },
       {
         "command": "relay.browseRegistry",
-        "title": "agent protocol: Browse Agent Registry"
+        "title": "Relay: Browse Agent Registry"
       },
       {
         "command": "relay.refreshAgents",
@@ -330,7 +332,7 @@
       },
       {
         "command": "relay.restartAgent",
-        "title": "agent protocol: Restart Agent",
+        "title": "Relay: Restart Agent",
         "icon": "$(debug-restart)"
       },
       {
@@ -471,7 +473,7 @@
             "Antigravity": {
               "command": "agy",
               "args": [
-                "relay"
+                "acp"
               ],
               "env": {}
             }
@@ -497,7 +499,7 @@
           "type": "number",
           "default": 15,
           "minimum": 0,
-          "markdownDescription": "Disconnect an agent used by agent protocol chats after this many idle minutes to free memory (`0` = never). Only agents that can restore sessions (`session/resume` or `session/load`) are disconnected; the next message reconnects and the chat keeps its context."
+          "markdownDescription": "Disconnect an agent used by Relay chats after this many idle minutes to free memory (`0` = never). Only agents that can restore sessions (`session/resume` or `session/load`) are disconnected; the next message reconnects and the chat keeps its context."
         },
         "relay.autoApprovePermissions": {
           "type": "string",
@@ -516,7 +518,7 @@
         "relay.logTraffic": {
           "type": "boolean",
           "default": true,
-          "description": "Log all agent protocol protocol traffic to the output channel."
+          "description": "Log all agent protocol traffic to the output channel."
         }
       }
     },

@@ -44,7 +44,7 @@ export function registerSkillCommands(context: vscode.ExtensionContext): void {
     // A markdown skill in ~/.relay/skills (every project) or .relay/skills (this workspace)
     vscode.commands.registerCommand('relay.skills.new', async () => {
       const name = (await vscode.window.showInputBox({
-        title: 'New agent protocol Skill', prompt: 'Skill name, offered to every agent in the Skills picker', placeHolder: 'api-conventions',
+        title: 'New Skill', prompt: 'Skill name, offered to every agent in the Skills picker', placeHolder: 'api-conventions',
         validateInput: v => !v.trim() ? 'Enter a name' : /[\\/:*?"<>|]/.test(v) ? 'Avoid \\ / : * ? " < > |' : undefined,
       }))?.trim();
       if (!name) { return; }

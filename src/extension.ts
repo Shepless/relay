@@ -39,7 +39,7 @@ export interface RelayExtensionApi {
   chatRequestCount(): number;
   /** Chat requests finished, edits reported included. */
   chatRequestsDone(): number;
-  /** Request handler of the "agent protocol" chat session type (applies picker selections first). */
+  /** Request handler of the "Relay" chat session type (applies picker selections first). */
   relaySessionHandler: vscode.ChatRequestHandler;
   /** Config options of the active agent session. */
   activeConfigOptions(): unknown[] | null;
@@ -169,7 +169,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   }
   sessionManager.setSessionTools(team); // offers nothing until the server is listening
   team.start().catch(e => logError('agent hand-offs unavailable: the local hand-off server did not start', e));
-  // "agent protocol" chat session type: agent / model / effort / permission pickers in the Chat input.
+  // "Relay" chat session type: agent / model / effort / permission pickers in the Chat input.
   // Built on a proposed API: when this VS Code can't run it, only @relay is offered.
   // (Without --enable-proposed-api VS Code does not load the extension at all.)
   let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
@@ -177,7 +177,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     if (!hasChatSessions()) { throw new Error('the chatSessionsProvider API is missing'); }
     relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection, modelDirectory);
   } catch (e) {
-    logError('agent protocol chat session type unavailable', e);
+    logError('Relay chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
   }
 
@@ -202,7 +202,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       const agentNames = getAgentNames();
       if (agentNames.length === 0) {
         vscode.window.showWarningMessage(
-          'No agents configured. Add agents in Settings > agent protocol > Agents.',
+          'No agents configured. Add agents in Settings > Relay > Agents.',
         );
         return;
       }
@@ -307,7 +307,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     const name = await vscode.window.showInputBox({
       prompt: 'Agent name',
       placeHolder: 'my-agent',
-      title: 'Add agent protocol Agent',
+      title: 'Add Agent Runner',
     });
     if (!name) { return; }
 
@@ -346,7 +346,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
 
     const name = item?.agentName ?? await vscode.window.showQuickPick(agentNames, {
       placeHolder: 'Select agent to remove',
-      title: 'Remove agent protocol Agent',
+      title: 'Remove Agent Runner',
     });
     if (!name) { return; }
 
@@ -382,8 +382,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
         return;
       }
       await vscode.window.showQuickPick(items, {
-        placeHolder: 'agent protocol Agent Registry',
-        title: 'Available agent protocol Agents',
+        placeHolder: 'Agent Registry',
+        title: 'Available Agents',
       });
     } catch (e: any) {
       vscode.window.showErrorMessage(`Failed to fetch registry: ${e.message}`);

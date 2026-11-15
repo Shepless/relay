@@ -143,7 +143,7 @@ function agentChoices(session: SessionInfo | undefined) {
 }
 
 /**
- * Registers the "agent protocol" chat session type: a native chat session whose input
+ * Registers the "Relay" chat session type: a native chat session whose input
  * toolbar has pickers for the agent, its model, reasoning effort, mode and
  * permission policy. Requests are served by the regular agent protocol chat handler.
  */
@@ -429,7 +429,15 @@ export function registerRelayChatSessions(
   const watch = (state: vscode.ChatSessionInputState) => {
     liveStates.add(state);
     // A new chat starts on its agent's model in VS Code's model picker
-    void showAgentModel(selectionsOf(state.groups)[GROUP.agent]);
+    // (again shortly after: VS Code creates the chat's input after its state, and a
+    // switch before then lands on the other chats only)
+    const agentAtOpen = selectionsOf(state.groups)[GROUP.agent];
+    void showAgentModel(agentAtOpen);
+    for (const ms of [750, 2000]) {
+      setTimeout(() => {
+        if (liveStates.has(state) && selectionsOf(state.groups)[GROUP.agent] === agentAtOpen) { void showAgentModel(agentAtOpen); }
+      }, ms);
+    }
     shown.set(state, selectionsOf(state.groups));
     state.onDidDispose(() => liveStates.delete(state));
     // Only fires if VS Code broadcasts a change to every input state (when
@@ -441,8 +449,16 @@ export function registerRelayChatSessions(
   const showAgentModel = async (agentName: string | undefined) => {
     const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
     const entry = def ? directory.entryFor(def.agent, def.model) : undefined;
-    if (entry) { await selectModel(entry).catch(e => logError(`Relay: showing ${entry.name} in the model picker failed`, e)); }
+    if (!entry) { log(`model picker: no listed model for ${agentName} (${def?.agent} ${def?.model ?? '-'})`); return; }
+    await selectModel(entry).then(
+      () => log(`model picker: ${agentName} → ${entry.lmId}`),
+      e => logError(`Relay: showing ${entry.name} in the model picker failed`, e));
   };
+
+  // Models that arrive after a chat opened (a runner's first report) can now be shown
+  context.subscriptions.push(directory.onDidChange(() => {
+    for (const s of liveStates) { void showAgentModel(selectionsOf(s.groups)[GROUP.agent]); }
+  }));
 
   /** Set a session option (by category) to a value the agent offers, when it differs. */
   const setOption = async (session: SessionInfo, category: string, wanted: string | undefined) => {
@@ -504,7 +520,7 @@ export function registerRelayChatSessions(
   };
 
   controller.newChatSessionItemHandler = async ({ request, inputState }) => {
-    const chat = store.ensure(randomUUID(), request.prompt || request.command || 'agent protocol chat');
+    const chat = store.ensure(randomUUID(), request.prompt || request.command || 'Relay chat');
     // Keep the blank editor's picks when the chat gets its own resource
     chat.selections = selectionsOf(inputState?.groups) as Record<string, string>;
     const item = toItem(chat);

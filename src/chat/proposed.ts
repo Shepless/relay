@@ -5,7 +5,7 @@ import { log } from '../utils/Logger';
  * Calls into VS Code's proposed chat API that the `@relay` participant uses
  * live in this file, so an API change in a future VS Code release only needs
  * fixing here. Each helper feature-detects and falls back to stable parts.
- * The "agent protocol" chat session type (RelayChatSessions.ts) is built on the
+ * The "Relay" chat session type (RelayChatSessions.ts) is built on the
  * chatSessionsProvider proposal as a whole and is turned off when
  * {@link hasChatSessions} says it cannot run.
  */
@@ -21,7 +21,7 @@ export function isSameMinor(version: string, minor: string): boolean {
 }
 
 /**
- * Whether this VS Code has the chatSessionsProvider API the "agent protocol" session
+ * Whether this VS Code has the chatSessionsProvider API the "Relay" session
  * type needs. It can still throw on first use when the proposal is not
  * enabled for the extension, so callers also catch registration errors.
  */

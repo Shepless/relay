@@ -1,5 +1,5 @@
 #!/bin/zsh
-# macOS only. Runs the `ui` test suite (real Chat view, fake agent) and
+# macOS only. Runs the `ui` test suite (or UI_LABEL=<label>) (real Chat view, fake agent) and
 # screenshots just the test window whenever the test requests a shot.
 # Output: .vscode-test/screenshots/*.png
 # Requires Screen Recording permission for your terminal app.
@@ -15,7 +15,7 @@ mkdir -p $OUT && rm -f $OUT/*(N)
 cd $ROOT
 npm run compile >/dev/null && npm run compile-tests >/dev/null
 : > $OUT/ui.log
-RELAY_UI_SIGNAL_DIR=$OUT npx vscode-test --label ui > $OUT/ui.log 2>&1 &
+RELAY_UI_SIGNAL_DIR=$OUT npx vscode-test --label ${UI_LABEL:-ui} > $OUT/ui.log 2>&1 &
 pid=$!
 start=$SECONDS seen=0 beat=0 code=0
 timeout=${UI_TIMEOUT:-600}
@@ -39,7 +39,7 @@ while kill -0 $pid 2>/dev/null; do
   fi
   for r in $OUT/*.req(N); do
     n=${r:t:r}
-    id=$($WINID "Extension Development Host" | head -1 | cut -f1)
+    id=$($WINID "${UI_WINDOW:-Extension Development Host] ws}" | head -1 | cut -f1)
     [ -n "$id" ] && screencapture -x -o -l$id $OUT/$n.tmp.png && mv $OUT/$n.tmp.png $OUT/$n.png
     rm -f $r
   done
