@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-step installer for ACP Chat (macOS, Linux, Windows).
+// One-step installer for Relay (macOS, Linux, Windows).
 //
 //   npm run setup                      build the .vsix, install it, enable proposed APIs
 //   npm run setup -- --vsix <file>     install a prebuilt .vsix (skips the build)
@@ -8,7 +8,7 @@
 //
 // What it does:
 //   1. Builds acp-chat-<version>.vsix (unless --vsix is given)
-//   2. Uninstalls the original ACP Client (formulahendry.acp-client) if present
+//   2. Uninstalls ACP Client / ACP Chat (the extensions Relay grew from) if present
 //   3. Installs the .vsix with the `code` CLI
 //   4. Adds the extension to "enable-proposed-api" in ~/.vscode/argv.json
 //      (a backup is written next to it as argv.json.bak)
@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const EXT_ID = `${pkg.publisher}.${pkg.name}`;
-const OLD_EXT_ID = 'formulahendry.acp-client';
+const OLD_EXT_IDS = ['formulahendry.acp-client', 'aminballoon.acp-chat'];
 // The VS Code minor the proposed API typings come from (engines.vscode "^1.143.0" → "1.143.")
 const SUPPORTED_VSCODE = pkg.engines.vscode.replace(/^\D*(\d+\.\d+).*$/, '$1.');
 
@@ -81,7 +81,7 @@ export function updateArgv(text, add) {
     if (next.length) { return text.replace(re, `"enable-proposed-api": ${value}`); }
     // Last id removed: drop the whole entry. Prefer the exact block this
     // script inserts (comment + entry), so the file returns to its original text.
-    const ours = /\r?\n[ \t]*\/\/ Allow proposed APIs for the ACP Chat[^\n]*\r?\n[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\],?\r?\n/;
+    const ours = /\r?\n[ \t]*\/\/ Allow proposed APIs for the (?:ACP Chat|Relay)[^\n]*\r?\n[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\],?\r?\n/;
     if (ours.test(text)) { return text.replace(ours, ''); }
     return text.replace(/[ \t]*"enable-proposed-api"\s*:\s*\[[^\]]*\]\s*,?[ \t]*\r?\n?/, '');
   }
@@ -90,7 +90,7 @@ export function updateArgv(text, add) {
   const nl = text.includes('\r\n') ? '\r\n' : '\n';
   const rest = text.slice(brace + 1);
   const hasOtherKeys = /"[^"]+"\s*:/.test(rest.replace(/\/\/[^\n]*/g, ''));
-  const entry = `${nl}\t// Allow proposed APIs for the ACP Chat extension (VS Code chat participant).${nl}`
+  const entry = `${nl}\t// Allow proposed APIs for the Relay extension (VS Code chat participant).${nl}`
     + `\t"enable-proposed-api": ${value}${hasOtherKeys ? ',' : ''}${nl}`;
   return text.slice(0, brace + 1) + entry + rest;
 }
@@ -133,7 +133,7 @@ function main() {
     return;
   }
   const uninstall = flag('--uninstall');
-  console.log(`ACP Chat installer — ${uninstall ? 'uninstall' : 'install'} ${EXT_ID}`);
+  console.log(`Relay installer — ${uninstall ? 'uninstall' : 'install'} ${EXT_ID}`);
 
   step('Checking VS Code');
   const code = findCodeCli();
@@ -163,9 +163,10 @@ function main() {
   if (!fs.existsSync(vsix)) { fail(`.vsix not found: ${vsix}`); }
 
   step('Installing the extension');
-  if (listExtensions(code).includes(OLD_EXT_ID)) {
-    run(code, ['--uninstall-extension', OLD_EXT_ID]);
-    ok(`Uninstalled the original ACP Client (${OLD_EXT_ID}); it registers the same commands`);
+  const installed = listExtensions(code);
+  for (const old of OLD_EXT_IDS.filter(id => installed.includes(id))) {
+    run(code, ['--uninstall-extension', old]);
+    ok(`Uninstalled ${old}; it registers the same commands as Relay`);
   }
   run(code, ['--install-extension', vsix, '--force']);
   ok(`Installed ${path.basename(vsix)}`);

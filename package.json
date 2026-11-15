@@ -1,9 +1,9 @@
 {
-  "name": "acp-chat",
-  "displayName": "ACP Chat",
-  "description": "Run ACP coding agents in VS Code Chat with streaming, session management, native permission prompts, and reviewable file edits with Keep/Undo.",
+  "name": "relay",
+  "displayName": "Relay",
+  "description": "Your own agent team in VS Code Chat: Claude, Antigravity and other ACP agents that hand work to each other, on your own subscriptions.",
   "version": "0.2.0",
-  "publisher": "aminballoon",
+  "publisher": "shepless",
   "enabledApiProposals": [
     "chatParticipantAdditions",
     "chatParticipantPrivate",
@@ -11,13 +11,9 @@
   ],
   "license": "MIT",
   "icon": "resources/icon.png",
-  "bugs": {
-    "url": "https://github.com/aminballoon/vscode-acp/issues"
-  },
-  "homepage": "https://github.com/aminballoon/vscode-acp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/aminballoon/vscode-acp.git"
+    "url": "https://github.com/Shepless/relay.git"
   },
   "engines": {
     "vscode": "^1.144.0"
@@ -27,18 +23,14 @@
     "Chat"
   ],
   "keywords": [
+    "agents",
+    "agent team",
+    "handoff",
     "acp",
-    "agent",
-    "ai",
-    "coding agent",
-    "copilot",
     "claude code",
-    "codex",
-    "gemini cli",
-    "qwen code",
-    "opencode",
-    "chat participant",
-    "code editing"
+    "antigravity",
+    "gemini",
+    "chat"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
@@ -51,11 +43,22 @@
         "inputSchema": {
           "type": "object",
           "properties": {
-            "action": { "type": "string" },
-            "files": { "type": "array", "items": { "type": "string" } },
-            "command": { "type": "string" }
+            "action": {
+              "type": "string"
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "command": {
+              "type": "string"
+            }
           },
-          "required": ["action"]
+          "required": [
+            "action"
+          ]
         }
       }
     ],
@@ -63,18 +66,18 @@
       {
         "type": "acp",
         "name": "acp",
-        "displayName": "ACP",
+        "displayName": "Relay",
         "icon": {
           "light": "resources/icon-light.svg",
           "dark": "resources/icon-dark.svg"
         },
-        "welcomeTitle": "ACP Chat",
-        "welcomeMessage": "Chat with Claude Code, Codex, Antigravity and other ACP agents",
-        "inputPlaceholder": "Ask the selected ACP agent, type `#` for adding context",
+        "welcomeTitle": "Relay",
+        "welcomeMessage": "Your agent team: Claude, Antigravity and other ACP agents that hand work to each other",
+        "inputPlaceholder": "Ask your agent or team, type `#` for adding context",
         "order": 3,
         "canDelegate": true,
         "supportsAutoModel": true,
-        "description": "Run an ACP coding agent (choose agent, model, effort and permissions below the input)",
+        "description": "Run an agent or agent team (choose agent, model, effort and permissions below the input)",
         "capabilities": {
           "supportsFileAttachments": true,
           "supportsProblemAttachments": true,
@@ -197,9 +200,9 @@
     "chatParticipants": [
       {
         "id": "acp.agent",
-        "name": "acp",
-        "fullName": "ACP Agent",
-        "description": "Chat with the connected ACP coding agent",
+        "name": "relay",
+        "fullName": "Relay",
+        "description": "Chat with your agent or agent team",
         "isSticky": true
       }
     ],
@@ -207,7 +210,7 @@
       "activitybar": [
         {
           "id": "acp-client",
-          "title": "ACP Client",
+          "title": "Relay",
           "icon": "resources/icon.svg"
         }
       ]
@@ -292,7 +295,7 @@
       },
       {
         "command": "acp.openChat",
-        "title": "Open ACP Chat"
+        "title": "Open Relay chat"
       },
       {
         "command": "acp.addAgent",
@@ -332,7 +335,7 @@
       {
         "command": "acp.refreshUsage",
         "title": "Refresh Usage",
-        "category": "ACP",
+        "category": "Relay",
         "icon": "$(refresh)"
       }
     ],
@@ -433,7 +436,7 @@
       }
     ],
     "configuration": {
-      "title": "ACP Client",
+      "title": "Relay",
       "properties": {
         "acp.agents": {
           "type": "object",
@@ -470,8 +473,13 @@
         },
         "acp.skills.paths": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["~/.acp/skills", ".acp/skills"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "~/.acp/skills",
+            ".acp/skills"
+          ],
           "markdownDescription": "Markdown skills offered to every agent in the Skills picker; their instructions are sent with the prompt. Each entry is a `.md` file or a folder of them (subfolders with a `SKILL.md`, like `~/.claude/skills`, count too). `~` is your home folder; relative paths resolve in each workspace folder. Front matter `name` and `description` are optional."
         },
         "acp.chat.idleDisconnectMinutes": {
@@ -522,7 +530,6 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
-    "@vscode/extension-telemetry": "^1.5.0",
     "cross-spawn": "^7.0.6",
     "diff": "^9.0.0",
     "marked": "^15.0.0"

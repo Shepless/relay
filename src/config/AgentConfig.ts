@@ -25,7 +25,7 @@ function reportOnce(e: string): void {
   if (!reportedErrors.has(e)) { reportedErrors.add(e); logError(`agent file skipped: ${e}`, new Error(e)); }
 }
 
-/** Agent files of `~/.acp/agents` and each workspace's `.acp/agents`. */
+/** Agent files of `~/.relay/agents` and each workspace's `.relay/agents`. */
 export function getAgentDefinitions(): Map<string, AgentDefinition> {
   const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
   const { definitions, errors } = loadAgentDefinitions(agentDefinitionDirs(folders));

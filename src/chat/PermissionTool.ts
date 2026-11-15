@@ -55,7 +55,7 @@ export class PermissionTool implements vscode.LanguageModelTool<PermissionInput>
 
   invoke(options: vscode.LanguageModelToolInvocationOptions<PermissionInput>): vscode.LanguageModelToolResult {
     if (!this.details.has(JSON.stringify(options.input))) {
-      throw new Error('This tool is internal to the ACP Chat extension.');
+      throw new Error('This tool is internal to the Relay extension.');
     }
     log(`[edits] permission prompt: invoked, i.e. allowed (${options.input?.action ?? ''})`);
     return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(PERMISSION_APPROVED)]);

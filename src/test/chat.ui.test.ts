@@ -32,12 +32,12 @@ suite('Chat view UI (fake agent, native edits)', function () {
       return m.length ? m : undefined;
     }, 20_000, 'fake language model');
     await vscode.commands.executeCommand('workbench.action.chat.open', {
-      query: '@acp change the delay in hello.py to 10 seconds',
+      query: '@relay change the delay in hello.py to 10 seconds',
       modelSelector: { vendor: model.vendor, id: model.id },
     });
     await sleep(2000);
     await shot('01-chat-open');
-    await waitFor(() => api.chatRequestCount() > 0, 20_000, '@acp request to reach the participant');
+    await waitFor(() => api.chatRequestCount() > 0, 20_000, '@relay request to reach the participant');
 
     await sleep(1500);
     await shot('02-permission');

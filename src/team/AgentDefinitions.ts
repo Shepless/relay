@@ -31,9 +31,9 @@ export interface AgentDefinition {
   file: string;
 }
 
-/** `~/.acp/agents` for every project, `.acp/agents` in each workspace folder (wins on equal names). */
+/** `~/.relay/agents` for every project, `.relay/agents` in each workspace folder (wins on equal names). */
 export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedir()): string[] {
-  return [nodePath.join(home, '.acp', 'agents'), ...workspaceFolders.map(ws => nodePath.join(ws, '.acp', 'agents'))];
+  return [nodePath.join(home, '.relay', 'agents'), ...workspaceFolders.map(ws => nodePath.join(ws, '.relay', 'agents'))];
 }
 
 const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;

@@ -1,9 +1,11 @@
 import * as vscode from 'vscode';
-import { TelemetryReporter } from '@vscode/extension-telemetry';
 
-const CONNECTION_STRING = 'InstrumentationKey=c4d676c8-3b21-4047-8f57-804f20ccb62d';
-
-let reporter: TelemetryReporter | undefined;
+/**
+ * Telemetry is off in Relay: nothing leaves the machine. The upstream
+ * extension reported events to its author's Application Insights; the call
+ * sites are kept so upstream changes still merge, and every send is a no-op.
+ */
+let reporter: { sendTelemetryEvent: (...a: unknown[]) => void; sendTelemetryErrorEvent: (...a: unknown[]) => void } | undefined;
 
 /** Common properties attached to every telemetry event. */
 function getCommonProperties(): Record<string, string> {
@@ -19,12 +21,8 @@ function getCommonProperties(): Record<string, string> {
  * `activate()`.  Returns the reporter so it can be pushed into
  * `context.subscriptions` for automatic disposal.
  */
-export function initTelemetry(): TelemetryReporter {
-  if (reporter) {
-    return reporter;
-  }
-  reporter = new TelemetryReporter(CONNECTION_STRING);
-  return reporter;
+export function initTelemetry(): vscode.Disposable {
+  return { dispose: () => { reporter = undefined; } };
 }
 
 /**

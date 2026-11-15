@@ -9,7 +9,7 @@ export default defineConfig([
 		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js'],
 		// The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
-		launchArgs: ['--disable-extension=aminballoon.acp-chat', '--disable-extension=formulahendry.acp-client'],
+		launchArgs: ['--disable-extension=shepless.relay', '--disable-extension=aminballoon.acp-chat', '--disable-extension=formulahendry.acp-client'],
 	},
 	{
 		// Runs against the locally installed VS Code so proposed APIs and the
@@ -19,7 +19,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node },
@@ -33,7 +33,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node, ACP_UI_SIGNAL_DIR: process.env.ACP_UI_SIGNAL_DIR ?? '', ACP_UI_NATIVE: process.env.ACP_UI_NATIVE ?? '1' },
@@ -47,7 +47,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node },
@@ -61,7 +61,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node },
@@ -75,7 +75,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node, ACP_CLAUDE_ACP: process.env.ACP_CLAUDE_ACP ?? '', ACP_DEBUG_SESSION: process.env.ACP_DEBUG_SESSION ?? '' },
@@ -89,7 +89,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: [
-			'--enable-proposed-api=aminballoon.acp-chat',
+			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { ACP_E2E_NODE: node, ACP_CODEX_ACP: process.env.ACP_CODEX_ACP ?? '' },

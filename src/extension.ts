@@ -56,7 +56,7 @@ export interface AcpExtensionApi {
 }
 
 export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
-  log('ACP Client extension activating...');
+  log('Relay extension activating...');
 
   // --- Telemetry ---
   const telemetryReporter = initTelemetry();
@@ -161,7 +161,7 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     acpSessions = registerAcpChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection);
   } catch (e) {
     logError('ACP chat session type unavailable', e);
-    void vscode.window.showWarningMessage(`ACP Chat: VS Code ${vscode.version} changed the chat sessions API, so the "ACP" chat session type is off. @acp in the Chat view still works; check for an ACP Chat update.`);
+    void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
   }
 
   const statusBarManager = new StatusBarManager(sessionManager);
@@ -398,8 +398,8 @@ export function activate(context: vscode.ExtensionContext): AcpExtensionApi {
     },
   );
 
-  sendEvent('extension/activated', { version: vscode.extensions.getExtension('aminballoon.acp-chat')?.packageJSON?.version ?? 'unknown' });
-  log('ACP Client extension activated.');
+  sendEvent('extension/activated', { version: vscode.extensions.getExtension('shepless.relay')?.packageJSON?.version ?? 'unknown' });
+  log('Relay extension activated.');
   return {
     changeTracker,
     chatHandler: chatParticipant.handler,
@@ -433,11 +433,11 @@ function warnIfUntestedVsCode(context: vscode.ExtensionContext): void {
   void context.globalState.update(key, vscode.version);
   const report = 'Export Debug Report';
   void vscode.window.showWarningMessage(
-    `ACP Chat was tested with VS Code ${tested}.x and this is ${vscode.version}. It uses proposed chat APIs that change between releases, so some features may not work until ACP Chat is updated.`,
+    `Relay was tested with VS Code ${tested}.x and this is ${vscode.version}. It uses proposed chat APIs that change between releases, so some features may not work until Relay is updated.`,
     report,
   ).then(choice => { if (choice === report) { void vscode.commands.executeCommand('acp.exportDebugReport'); } });
 }
 
 export function deactivate(): void {
-  log('ACP Client extension deactivated.');
+  log('Relay extension deactivated.');
 }

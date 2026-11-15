@@ -38,7 +38,7 @@ export class AgentTreeItem extends vscode.TreeItem {
       this.iconPath = new vscode.ThemeIcon('circle-outline');
       this.tooltip = `${agentName} — not connected\nClick to open an ACP chat`;
     }
-    this.command = { command: 'acp.openChat', title: 'Open ACP Chat', arguments: [agentName] };
+    this.command = { command: 'acp.openChat', title: 'Open Relay chat', arguments: [agentName] };
   }
 }
 

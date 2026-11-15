@@ -147,7 +147,7 @@ export class TerminalHandler {
       close() { /* no-op */ },
     };
     const vsTerminal = vscode.window.createTerminal({
-      name: `ACP: ${params.command}`,
+      name: `Relay: ${params.command}`,
       pty,
     });
 

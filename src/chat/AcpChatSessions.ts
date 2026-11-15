@@ -406,7 +406,7 @@ export function registerAcpChatSessions(
       }
     } catch (e: any) {
       logError('ACP session: applying picker change failed', e);
-      vscode.window.showErrorMessage(`ACP: ${e?.message ?? e}`);
+      vscode.window.showErrorMessage(`Relay: ${e?.message ?? e}`);
     }
   };
 
@@ -662,7 +662,7 @@ export function registerAcpChatSessions(
     const fromPicker = typeof arg === 'object' ? selectionsOf(arg.inputState?.groups)[GROUP.agent] : arg;
     const agentName = fromPicker ?? commandsAgent ?? sessionManager.getActiveAgentName() ?? undefined;
     if (!agentName) {
-      vscode.window.showInformationMessage('ACP: pick an agent first.');
+      vscode.window.showInformationMessage('Relay: pick an agent first.');
       return;
     }
     const fileSkills = await loadSkills(configuredSkillPaths());
@@ -684,7 +684,7 @@ export function registerAcpChatSessions(
     }
     if (!items.length) {
       const action = await vscode.window.showInformationMessage(
-        `ACP: no skills yet. Create one, or add markdown files you already have.`, 'New Skill…', 'Add Skill Files…',
+        `Relay: no skills yet. Create one, or add markdown files you already have.`, 'New Skill…', 'Add Skill Files…',
       );
       if (action) { await vscode.commands.executeCommand(action === 'New Skill…' ? 'acp.skills.new' : 'acp.skills.addPath'); }
       return;

@@ -22,7 +22,7 @@ const SETTINGS = [
  * file contents) is only included when `withTraffic`.
  */
 export function buildDebugReport(sources: DebugReportSources, withTraffic: boolean): string {
-  const ext = vscode.extensions.getExtension('aminballoon.acp-chat');
+  const ext = vscode.extensions.getExtension('shepless.relay');
   const lines = [
     '# ACP debug report',
     '',
@@ -77,7 +77,7 @@ export async function exportDebugReport(sources: DebugReportSources): Promise<vo
   if (!target) { return; }
 
   await vscode.workspace.fs.writeFile(target, Buffer.from(buildDebugReport(sources, pick.traffic), 'utf8'));
-  const open = await vscode.window.showInformationMessage(`ACP debug report saved to ${target.fsPath}`, 'Open', 'Show in Folder');
+  const open = await vscode.window.showInformationMessage(`Relay debug report saved to ${target.fsPath}`, 'Open', 'Show in Folder');
   if (open === 'Open') {
     await vscode.window.showTextDocument(target);
   } else if (open === 'Show in Folder') {

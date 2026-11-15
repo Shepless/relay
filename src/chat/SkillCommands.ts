@@ -72,7 +72,7 @@ export function registerSkillCommands(context: vscode.ExtensionContext): void {
       });
       if (!uris?.length) { return; }
       await addSkillPaths(uris.map(u => u.fsPath));
-      vscode.window.showInformationMessage(`ACP: added ${uris.length === 1 ? nodePath.basename(uris[0].fsPath) : `${uris.length} paths`} to the Skills picker.`);
+      vscode.window.showInformationMessage(`Relay: added ${uris.length === 1 ? nodePath.basename(uris[0].fsPath) : `${uris.length} paths`} to the Skills picker.`);
     }),
   );
 }
