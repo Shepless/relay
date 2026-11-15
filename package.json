@@ -621,7 +621,11 @@
         "displayName": "Relay",
         "when": "false"
       }
-    ]
+    ],
+    "configurationDefaults": {
+      "chat.viewSessions.enabled": false,
+      "chat.agentSessions.openInEditor": true
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run package",

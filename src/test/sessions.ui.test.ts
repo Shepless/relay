@@ -23,6 +23,11 @@ suite('Sessions panel', function () {
     await addFakeAgent('Fake Agent');
     await vscode.extensions.getExtension(EXT_ID)!.activate();
 
+    // VS Code's Chat view: no sessions list of its own (Relay's tab has them), just a chat
+    await vscode.commands.executeCommand('workbench.action.chat.open');
+    await sleep(2500);
+    await shot('x00-chat-tab');
+
     await vscode.commands.executeCommand('relay-history.focus');
     await sleep(15000);
     await shot('x01-sessions');
