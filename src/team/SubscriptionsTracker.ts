@@ -38,9 +38,9 @@ function iconFor(name: string, command: string): string {
   return 'plug';
 }
 
-/** Whether Relay reads this runner's usage limits (Claude's `/usage`, Codex's session files). */
+/** Whether Relay reads this runner's usage limits (Claude's and Antigravity's `/usage`, Codex's session files). */
 export function readsUsage(name: string, command: string): boolean {
-  return /claude|codex/i.test(`${name} ${command}`);
+  return /claude|codex|antigravity|\bagy\b/i.test(`${name} ${command}`);
 }
 
 /**

@@ -28,6 +28,7 @@ import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
 import { AgentTreeProvider } from './ui/AgentTreeProvider';
 import { AgentStatusInfo, AgentStatusStore } from './core/AgentStatus';
 import { readCodexRateLimits } from './core/CodexRateLimits';
+import { readAntigravityUsage } from './core/AntigravityUsage';
 import { ClaudeUsageProbe } from './core/ClaudeUsageProbe';
 import { StatusBarManager } from './ui/StatusBarManager';
 import { getAgentNames } from './config/AgentConfig';
@@ -176,8 +177,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     refreshUsage: async (name: string) => {
       const config = getAgentConfigs()[name];
       const command = [config?.command, ...(config?.args ?? [])].join(' ');
+      const scratch = vscode.Uri.joinPath(context.globalStorageUri, 'usage-probe').fsPath;
       const limits = /claude/i.test(`${name} ${command}`) ? await claudeUsage.read(name, true)
-        : /codex/i.test(`${name} ${command}`) ? await readCodexRateLimits(undefined) : undefined;
+        : /codex/i.test(`${name} ${command}`) ? await readCodexRateLimits(undefined)
+        // Antigravity: its print mode runs the built-in /usage (its agent protocol mode has none)
+        : /antigravity|\bagy\b/i.test(`${name} ${command}`) && config?.command ? await readAntigravityUsage(config.command, scratch, true)
+        : undefined;
       if (limits) { agentStatus.noteLimits(name, limits); }
       subsTracker.refresh();
     },
