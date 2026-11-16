@@ -13,6 +13,9 @@
 /* Cards shrink to ~165px so two or more share a row; details are cut with … (full text in the tooltip) */
 .fl-target { display: flex; flex: 1 1 165px; max-width: 260px; min-width: 0; }
 .fl-target .fl-card { width: 100%; }
+/* (a target's node and card shrink with it: their nowrap text would otherwise keep them wide and overlap the next card) */
+.fl-target > .fl-node, .fl-node > .fl-card { flex: 1 1 auto; min-width: 0; box-sizing: border-box; }
+.fl-card { min-width: 0; overflow: hidden; }
 .fl-loose { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .fl-summary { display: flex; align-items: center; gap: 5px; font-size: 12px; margin: 2px 0; flex-wrap: wrap; }
 .fl-summary b { font-weight: 600; }
