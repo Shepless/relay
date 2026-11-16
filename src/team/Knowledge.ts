@@ -210,3 +210,25 @@ export function knowledgeBrief(areas: KnowledgeArea[], budget = FULL_LOAD_TOKENS
     ...parts,
   ].join('\n');
 }
+
+/**
+ * The folder list every agent gets: each area not already given to it in full or as a
+ * contents page, one line each, with its owners (the specialists to hand its subject to)
+ * and where its contents page is. Short, so it scales to many areas.
+ */
+export function libraryIndex(areas: KnowledgeArea[], owners: Map<string, string[]>, exclude: Set<string>): string {
+  const rest = areas.filter(a => !exclude.has(a.name));
+  if (!rest.length) { return ''; }
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  return [
+    'Knowledge folders in this project (one line each). When your work touches a subject, open its README.md (a contents page) and then the files you need.',
+    'A folder\'s owner is the specialist for that subject: hand work in that subject to them.',
+    ...rest.map(a => `- ${a.name}${owners.get(a.name)?.length ? ` (owner: ${owners.get(a.name)!.join(', ')})` : ''}: ${a.title !== a.name ? `${a.title}. ` : ''}${a.description ?? ''} [${a.files.length} files, ~${k(a.tokens)} tokens] ${nodePath.join(a.dir, 'README.md')}`.replace(/:\s+\[/, ' [')),
+  ].join('\n');
+}
+
+/** Areas named with #name in a message (by folder name, or by title made into a name). */
+export function pinnedIn(text: string, areas: KnowledgeArea[]): KnowledgeArea[] {
+  const tags = new Set([...text.matchAll(/(?:^|\s)#([a-z0-9][\w.-]*)/gi)].map(m => m[1].toLowerCase().replace(/\.$/, '')));
+  return areas.filter(a => tags.has(a.name.toLowerCase()) || tags.has(areaSlug(a.title)));
+}

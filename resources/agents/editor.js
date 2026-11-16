@@ -157,7 +157,13 @@
     const how = total > state.fullLoadTokens
       ? `About ${k(total)} tokens chosen: more than ${k(state.fullLoadTokens)}, so the largest areas are given as a contents page it reads from.`
       : total ? `About ${k(total)} tokens chosen: given in full with its instructions.` : '';
+    // Lead picks who to hand work to by descriptions: a specialist's should name its subjects
+    const words = (/** @type {string} */ s) => new Set(String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3));
+    const desc = words(form.description || base()?.description);
+    const mine = state.areas.filter(/** @param {any} a */ a => form.knowledge.includes(a.name));
+    const unnamed = mine.length && !mine.some(/** @param {any} a */ a => [...words(`${a.name} ${a.title}`)].some(w => desc.has(w)));
     return `<section><h2>Knowledge</h2>
+      ${unnamed ? `<div class="banner warn">${icon('warning')}<div><b>Name its subjects in the description.</b> Lead decides who to hand work to by reading descriptions; this one does not mention ${mine.map(/** @param {any} a */ a => esc(a.title)).join(', ')}.</div></div>` : ''}
       <div class="field wide"><span class="hint">Reference material it is given, kept apart from its instructions: folders in .relay/knowledge/. It can propose notes for them, which you keep or drop.</span>
         <div class="checks">${chips || '<span class="empty">No knowledge areas yet.</span>'}</div>
         ${how ? `<span class="hint">${how}</span>` : ''}

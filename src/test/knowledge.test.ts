@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
-import { appendNote, createArea, knowledgeBrief, knowledgeDirs, listAreas, readArea, refreshContents } from '../team/Knowledge';
+import { appendNote, createArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, readArea, refreshContents } from '../team/Knowledge';
 
 function tmp(): { home: string; ws: string; project: string; shared: string } {
   const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-knowledge-'));
@@ -75,5 +75,28 @@ suite('Knowledge areas', () => {
     appendNote(area, 'Run 2 plateaued\nat step 600.', 'LTX-Trainer, Plan run 3', new Date('2026-11-16T10:00:00Z'));
     const notes = fs.readFileSync(nodePath.join(area.dir, 'notes.md'), 'utf8');
     assert.match(notes, /- 2026-11-16: Run 2 plateaued at step 600\. _\(LTX-Trainer, Plan run 3\)_/);
+  });
+});
+
+suite('Knowledge for everyone', () => {
+  test('the folder list: one line per other folder, with its owners and contents page', () => {
+    const { ws, project } = tmp();
+    createArea(project, 'Kraken', 'Kraken API quirks and rate limits', 'project', ws);
+    createArea(project, 'Backtesting', 'How runs are scored', 'project', ws);
+    const areas = listAreas(knowledgeDirs([ws], nodePath.join(ws, 'nohome')));
+    const index = libraryIndex(areas, new Map([['kraken', ['Exchanges']]]), new Set(['backtesting']));
+    assert.match(index, /- kraken \(owner: Exchanges\): Kraken\. Kraken API quirks and rate limits \[\d+ files, ~\d+ tokens\] .*kraken\/README\.md/);
+    assert.ok(!/backtesting/.test(index.split('\n').slice(2).join('\n')), 'its own folders are not listed again');
+    assert.strictEqual(libraryIndex(areas, new Map(), new Set(['kraken', 'backtesting'])), '');
+  });
+
+  test('#name pins a folder by its name or its title; other #words do not', () => {
+    const { ws, project } = tmp();
+    createArea(project, 'WAN 3.0', '', 'project', ws);
+    createArea(project, 'kraken', '', 'project', ws);
+    const areas = listAreas(knowledgeDirs([ws], nodePath.join(ws, 'nohome')));
+    assert.deepStrictEqual(pinnedIn('/feature #wan-3-0 build a prompt builder', areas).map(a => a.name), ['wan-3-0']);
+    assert.deepStrictEqual(pinnedIn('fix it #kraken.', areas).map(a => a.name), ['kraken']);
+    assert.deepStrictEqual(pinnedIn('issue #123 and #nothing', areas), []);
   });
 });

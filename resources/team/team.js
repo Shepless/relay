@@ -9,6 +9,7 @@
   /** @type {any} */ let state;
   /** @type {any} */ let work;
   /** @type {any[]} */ let review = [];
+  /** @type {any[]} */ let checks = [];
   /** Lanes whose whole plan is shown (else the items around the current one). */
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
@@ -174,6 +175,13 @@
 
 
 
+  /** What makes routing unreliable: specialists not naming their subjects, folders nobody owns. */
+  function teamChecks() {
+    if (!checks.length) { return ''; }
+    return `<div class="checks-list">${checks.map(c => `<div class="team-check">${icon(c.agent ? 'warning' : 'info')}<span>${esc(c.text)}</span>
+      ${c.agent ? `<button class="link" data-edit="${esc(c.agent)}">Edit ${esc(c.agent)}</button>` : c.area ? `<button class="link" data-open-area="${esc(c.area)}">Open</button>` : ''}</div>`).join('')}</div>`;
+  }
+
   /** What agents proposed (notes, new experts, knowledge), waiting for the user. */
   function toReview() {
     if (!review.length) { return ''; }
@@ -203,6 +211,7 @@
       </div>
       ${toReview()}
       ${flow(state)}
+      ${teamChecks()}
       <h2>Work</h2>
       ${(work?.running ?? []).map(workItem).join('') || '<p class="empty">Nothing running. Start a chat, or queue a task in Relay Tasks.</p>'}
       ${work?.finished?.length ? `<button class="link finished-toggle" data-finished>${icon(showFinished ? 'chevron-down' : 'chevron-right')} Finished <span class="count">${work.finished.length}</span></button>
@@ -214,6 +223,8 @@
   }
 
   root.addEventListener('click', e => {
+    const area = /** @type {HTMLElement} */ (e.target).closest('[data-open-area]');
+    if (area) { vscode.postMessage({ type: 'openArea', id: /** @type {HTMLElement} */ (area).dataset.openArea }); e.stopPropagation(); return; }
     const pick = /** @type {HTMLElement} */ (e.target).closest('[data-review]');
     if (pick) {
       const d = /** @type {HTMLElement} */ (pick).dataset;
@@ -258,6 +269,7 @@
     state = e.data.state;
     work = e.data.work;
     review = e.data.review ?? [];
+    checks = e.data.checks ?? [];
     skew = (e.data.now ?? Date.now()) - Date.now();
     render();
   });

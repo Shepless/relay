@@ -101,7 +101,13 @@ export class TeamHub implements vscode.Disposable {
   private rosterFor(agentName: string | undefined): Array<{ name: string; description?: string }> {
     const configs = getAgentConfigs();
     const def = agentName ? configs[agentName]?.definition : undefined;
-    return (def?.handoffs ?? []).filter(n => n !== def?.name && configs[n]).map(n => ({ name: n, description: configs[n].definition?.description }));
+    return (def?.handoffs ?? []).filter(n => n !== def?.name && configs[n]).map(n => rosterEntry(n, configs[n].definition));
+  }
+
+  /** Knowledge the user pinned (#area) for the work a session is doing: given to every hand-off under it. */
+  private readonly pinned = new Map<string, string>();
+  pin(sessionId: string, brief: string | undefined): void {
+    if (brief) { this.pinned.set(sessionId, brief); } else { this.pinned.delete(sessionId); }
   }
 
   /** The hand-offs a chat turn made (by its response stream), for its summary card. */
@@ -139,7 +145,7 @@ export class TeamHub implements vscode.Disposable {
     if (!this.port) { return { servers: [], bind: () => {} }; }
     const id = crypto.randomUUID();
     this.callers.set(id, { agentName });
-    const roster = targets.map(n => ({ name: n, description: configs[n].definition?.description }));
+    const roster = targets.map(n => rosterEntry(n, configs[n].definition));
     const server: McpServer = {
       name: 'team',
       // The extension host's runtime runs plain Node scripts with ELECTRON_RUN_AS_NODE
@@ -257,7 +263,10 @@ export class TeamHub implements vscode.Disposable {
     // Which session works for which (the Team panel's work tree)
     this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round });
     // What the agent is sent (the block shows the task as given)
-    const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
+    // Knowledge pinned for this work goes with every hand-off under it (and theirs)
+    const pinned = this.pinned.get(from.sessionId) ?? '';
+    if (pinned) { this.pinned.set(sessionId, pinned); }
+    const prompt = `${pinned}${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId} on ${firstAs})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
@@ -304,6 +313,7 @@ export class TeamHub implements vscode.Disposable {
       extra.forEach(releaseInstance);
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
+    this.pinned.delete(sessionId);
 
     const status = turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
     const failed = status !== 'done';
@@ -368,4 +378,10 @@ export class TeamHub implements vscode.Disposable {
 function quote(text: string): string {
   const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;
   return short.split('\n').map(l => `> ${l}`).join('\n');
+}
+
+/** An agent in the hand-off list: its description, and the knowledge folders it owns (the subjects it is the specialist for). */
+function rosterEntry(name: string, def: AgentDefinition | undefined): { name: string; description?: string } {
+  const folders = def?.knowledge?.length ? ` (knowledge: ${def.knowledge.join(', ')})` : '';
+  return { name, description: `${def?.description ?? ''}${folders}`.trim() || undefined };
 }

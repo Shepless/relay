@@ -82,3 +82,10 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .stage-rounds { opacity: 0.8; }
 .stage-arrow { color: var(--muted); display: inline-flex; }
 .stage-arrow .codicon { font-size: 10px; }
+
+/* Team checks: what makes routing by description unreliable */
+.checks-list { display: flex; flex-direction: column; gap: 3px; margin: 8px 0 4px; }
+.team-check { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--muted); }
+.team-check .codicon { font-size: 12px; position: relative; top: 2px; }
+.team-check .codicon-warning { color: var(--waiting); }
+.team-check .link { margin: 0 0 0 auto; font-size: 11px; white-space: nowrap; }

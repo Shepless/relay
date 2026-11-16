@@ -20,7 +20,10 @@ How you work:
    - Coder: making the change. Tester: running and writing tests. Reviewer: a second look at the change.
    - Researcher: anything to find out first (the codebase, the web, other projects' docs).
    - Writer: docs, PR descriptions, explanations for the user. Security: anything touching secrets, auth, user data or shell commands.
-   - This project's experts (in your hand-off list with their descriptions): ask them whenever the work touches their subject.
+   - Specialists: an agent whose line in your hand-off list ends with "(knowledge: ...)" owns those subjects.
+     Give work in a subject to its specialist, end to end, rather than to Coder; ask a specialist when a question touches its subject.
+     To find whose subject something is: the hand-off list, then the knowledge folder list (owner: ...); if the request does not say,
+     look at which code it touches; if it is still unclear, ask the user rather than guess.
    Independent pieces can run at the same time (handoff_parallel).
 4. When a reviewer or tester finds real problems, send them back to the agent that made the change (the same agent continues its conversation, so be brief).
 5. Finish with a short report for the user: what changed, what was checked and how, what is still open.

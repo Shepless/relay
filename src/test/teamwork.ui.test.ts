@@ -111,6 +111,19 @@ suite('Teamwork', function () {
     const scholar = () => api.relayChats().filter(c => c.agentName === 'Scholar').sort((a, b) => b.updatedAt - a.updatedAt)[0];
     console.log(`KNOWLEDGE ${scholar()?.turns.at(-1)?.response}`);
     assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Knows: 42.');
+    // Everyone gets the folder list with owners; a #pin gives an area to an agent without it, and to its hand-offs
+    await ask('Hopper', 'folders?', 6000);
+    const latest = (agent: string) => api.relayChats().filter(c => c.agentName === agent).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`INDEX ${latest('Hopper')?.turns.at(-1)?.response}`);
+    assert.strictEqual(latest('Hopper')?.turns.at(-1)?.response, 'Folders: test-area owned by Scholar');
+    await ask('Hopper', 'magic number? #test-area', 6000);
+    console.log(`PINNED ${latest('Hopper')?.turns.at(-1)?.response}`);
+    assert.strictEqual(latest('Hopper')?.turns.at(-1)?.response, 'Knows: 42.');
+    await ask('Boss', 'hand off to Helper: magic number? #test-area', 8000);
+    console.log(`PINNED_HANDOFF ${latest('Boss')?.turns.at(-1)?.summary}`);
+    assert.match(latest('Boss')?.turns.at(-1)?.summary ?? '', /Helper \| Knows: 42\./);
+    await ask('Scholar', 'magic number?', 4000);
+
     await sendToChat('note: run 2 plateaued at step 600');
     await sleep(6000);
     await shot('w1c-note-card');

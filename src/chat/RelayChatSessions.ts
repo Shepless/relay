@@ -18,6 +18,7 @@ import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
 import { getWorkflows, workflowOf } from '../workflows/Workflows';
+import { pinnedKnowledge } from '../team/AgentKnowledge';
 import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
 
@@ -710,11 +711,15 @@ export function registerRelayChatSessions(
     const extra: string[] = []; // copies claimed on other runners for a fallback, released at the end
     let onFallback = false;
     // A session new to this chat (another runner's) is given the conversation so far
+    // Knowledge pinned with #area: the chat's agent, its hand-offs and a workflow's stages all get it
+    const pinned = team ? pinnedKnowledge(request.prompt) : { areas: [], brief: '' };
+    if (pinned.areas.length) { stream.markdown(`_Knowledge pinned: ${pinned.areas.map(a => `${a.title} (\`${a.name}\`)`).join(', ')}_\n\n`); }
     const withCatchUp = (fresh: boolean, sessionId: string) => {
       // A new session gets the conversation so far; the original one back from another runner, what it missed
       const brief = fresh && chat.turns.length ? catchUp(chat.turns, agentName)
         : missed.length && sessionId === previousSession ? catchUp(missed, agentName, 'missed') : '';
-      return brief ? Object.create(request, { prompt: { value: brief + request.prompt } }) as vscode.ChatRequest : request;
+      const before = pinned.brief + brief;
+      return before ? Object.create(request, { prompt: { value: before + request.prompt } }) as vscode.ChatRequest : request;
     };
     // After the agent's reply: the proposals made in this turn (cards) and, after hand-offs,
     // the team summary. Once per request.
@@ -744,6 +749,8 @@ export function registerRelayChatSessions(
         cwd: chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto'),
         work: team!.work,
+        pinned: pinned.brief || undefined,
+        pin: (id, brief) => team!.pin(id, brief),
       }) : await runOnRoutes({
         agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token,
         current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
@@ -765,6 +772,7 @@ export function registerRelayChatSessions(
         },
         run: (s, route) => {
           onFallback = !!route && !!choice && routes.indexOf(route) > 0;
+          if (pinned.brief) { team?.pin(s.sessionId, pinned.brief); }
           return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token, { beforeEdits: writeEndOfTurn });
         },
       });
@@ -775,6 +783,7 @@ export function registerRelayChatSessions(
       recording.turn.followups = followups.map(f => ({ label: f.label ?? f.prompt, prompt: f.prompt }));
       return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
     } finally {
+      team?.pin(session.sessionId, undefined);
       releaseInstance(runAs);
       extra.forEach(releaseInstance);
       recording.stop();

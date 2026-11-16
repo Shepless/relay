@@ -139,8 +139,14 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Rules: ${rule ?? 'none'}` } });
       return { stopReason: 'end_turn' };
     }
+    // "folders?": the knowledge folder list it was given, and who owns them
+    if (/^folders\?$/im.test(text.split('\n\n').pop() ?? '')) {
+      const line = /^- (\S+) \(owner: ([^)]+)\)/m.exec(text);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: line ? `Folders: ${line[1]} owned by ${line[2]}` : 'Folders: none' } });
+      return { stopReason: 'end_turn' };
+    }
     // "magic number?": what its knowledge areas told it (they come with the first prompt)
-    if (/magic number\?/i.test(text)) {
+    if (/magic number\?/i.test(text) && !/hand off to/i.test(text)) {
       const n = /The magic number is (\d+)/.exec(text)?.[1];
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Knows: ${n ?? 'nothing'}.` } });
       return { stopReason: 'end_turn' };

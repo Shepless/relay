@@ -62,6 +62,9 @@ export interface WorkflowDeps {
   cwd?: string;
   /** Auto-approve the stages' permission requests (the chat's choice). */
   autoApprove(sessionId: string): void;
+  /** Knowledge the user pinned (#area): every stage gets it, and hand-offs from a stage too. */
+  pinned?: string;
+  pin?(sessionId: string, brief: string | undefined): void;
   /** The Work view: the workflow's stages and the sessions of other agents' stages. */
   work?: {
     progress(rootSession: string, progress: WorkflowProgress | undefined): void;
@@ -159,7 +162,8 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       deps.autoApprove(sessionId);
       show(stage.name, 'running');
       if (sessionId !== deps.chatSessionId) { deps.work?.link(deps.chatSessionId, sessionId, stage.agent, `${stage.name}: ${stage.instructions || request}`, round); }
-      const prompt = stagePrompt(wf, stage, round, request, outputs, feedback);
+      const prompt = `${deps.pinned ?? ''}${stagePrompt(wf, stage, round, request, outputs, feedback)}`;
+      if (deps.pinned) { deps.pin?.(sessionId, deps.pinned); }
       feedback = undefined;
       log(`workflow ${wf.command}: ${stage.name} (round ${round}) on ${stage.agent}`);
       const req = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: undefined, model: undefined, id: crypto.randomUUID() } as unknown as vscode.ChatRequest;
@@ -212,6 +216,7 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     status = `failed: ${e?.message ?? e}`;
   } finally {
     claimed.forEach(releaseInstance);
+    for (const id of sessions.values()) { if (id !== deps.chatSessionId) { deps.pin?.(id, undefined); } }
     // Stages still running or waiting when it ended were stopped there
     for (const [name, s] of statuses) { if (s === 'running' || s === 'waiting') { statuses.set(name, status === 'done' ? 'done' : 'stopped'); } }
     show();

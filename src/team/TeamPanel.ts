@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 
 import type { TeamTracker } from './TeamTracker';
 import type { ReviewInbox } from './ReviewInbox';
+import * as path from 'node:path';
+import { projectAreas, TeamCheck, teamChecks } from './AgentKnowledge';
 import type { WorkTree } from './WorkTree';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
@@ -45,6 +47,10 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.newAgent'); }
         if (m.type === 'newExpert') { await vscode.commands.executeCommand('relay.newExpert'); }
         if (m.type === 'rules') { await vscode.commands.executeCommand('relay.editRules'); }
+        if (m.type === 'openArea' && m.id) {
+          const area = projectAreas().find(a => a.name === m.id);
+          if (area) { await vscode.window.showTextDocument(vscode.Uri.file(path.join(area.dir, 'README.md'))); }
+        }
         if (m.type === 'workflows') { await vscode.commands.executeCommand('relay.editWorkflow'); }
         if (m.type === 'review' && m.id && m.action) { await vscode.commands.executeCommand(`relay.review.${m.action}`, m.id); }
         if (m.type === 'chat') { await vscode.commands.executeCommand('relay.newChat'); }
@@ -69,7 +75,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     if (!this.view || (!force && !this.view.visible)) { return; }
     let work: ReturnType<WorkTree['snapshot']> = { running: [], finished: [] };
     try { work = this.work.snapshot(); } catch (e) { logError('team panel: work view failed', e); }
-    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review: this.review.list() });
+    let checks: TeamCheck[] = [];
+    try { checks = teamChecks(); } catch (e) { logError('team panel: checks failed', e); }
+    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review: this.review.list(), checks });
     if (!force && body === this.lastSent) { return; }
     this.lastSent = body;
     void this.view.webview.postMessage({ type: 'state', ...JSON.parse(body), now: Date.now() });

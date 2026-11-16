@@ -13,6 +13,8 @@ export interface TeamServices {
   quota: QuotaRouter;
   /** Workflow gate cards (Approve / Send back / Stop) waiting for the user. */
   gates: GateCards;
+  /** Knowledge pinned (#area) for the work a session does: its hand-offs get it too. */
+  pin(sessionId: string, brief: string | undefined): void;
   /** The Work view (a workflow's stage bar, its stages' sessions). */
   work?: WorkflowDeps['work'];
   /** Proposals made in a turn (notes, agents, knowledge): their cards are shown when it ends. */
