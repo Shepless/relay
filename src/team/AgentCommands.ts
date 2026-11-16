@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { getAgentConfigs, getAgentDefinitions } from '../config/AgentConfig';
+import type { AgentDefinition } from './AgentDefinitions';
 
 /** `relay.newAgent` (agent file from a template) and `relay.editAgent` (open one). */
 export function registerAgentCommands(context: vscode.ExtensionContext): void {
@@ -28,7 +29,7 @@ async function newAgent(): Promise<void> {
   const ws = vscode.workspace.workspaceFolders?.[0];
   const where = await vscode.window.showQuickPick([
     { label: 'Every project', description: '~/.relay/agents', dir: nodePath.join(os.homedir(), '.relay', 'agents') },
-    ...(ws ? [{ label: 'This project', description: `${ws.name}/.relay/agents`, dir: nodePath.join(ws.uri.fsPath, '.relay', 'agents') }] : []),
+    ...(ws ? [{ label: 'This project', description: `${ws.name}/.relay/agents · an expert: agents that hand off can ask it here`, dir: nodePath.join(ws.uri.fsPath, '.relay', 'agents') }] : []),
   ], { title: `New Agent: ${name}`, placeHolder: 'Where should the agent live?' });
   if (!where) { return; }
 
@@ -66,7 +67,7 @@ async function newAgent(): Promise<void> {
 async function editAgent(name?: unknown): Promise<void> {
   const defs = [...getAgentDefinitions().values()];
   const named = typeof name === 'string' ? defs.find(d => d.name === name) : undefined;
-  if (named) { await vscode.window.showTextDocument(vscode.Uri.file(named.file)); return; }
+  if (named) { await openAgentFile(named); return; }
   if (!defs.length) {
     void vscode.window.showInformationMessage('Relay: no agents yet. Create one with New Agent….');
     return;
@@ -75,5 +76,37 @@ async function editAgent(name?: unknown): Promise<void> {
     defs.map(d => ({ label: d.name, description: d.description, detail: vscode.workspace.asRelativePath(d.file), file: d.file })),
     { title: 'Edit Agent', placeHolder: 'Open an agent file' },
   );
-  if (picked) { await vscode.window.showTextDocument(vscode.Uri.file(picked.file)); }
+  const def = picked && defs.find(d => d.file === picked.file);
+  if (def) { await openAgentFile(def); }
+}
+
+/**
+ * Open an agent's file. A shared agent edited from a project asks first: change it for
+ * every project (its file in ~/.relay/agents), or for this project only (a file in the
+ * project's .relay/agents that `extends:` it, made on first use).
+ */
+async function openAgentFile(def: AgentDefinition): Promise<void> {
+  const ws = vscode.workspace.workspaceFolders?.[0];
+  if (def.scope !== 'shared' || def.extends || !ws) {
+    await vscode.window.showTextDocument(vscode.Uri.file(def.file));
+    return;
+  }
+  const choice = await vscode.window.showQuickPick([
+    { label: 'Every project', description: vscode.workspace.asRelativePath(def.file), project: false },
+    { label: `Only ${ws.name}`, description: `adds ${ws.name}/.relay/agents/${def.name}.agent.md (extends: ${def.name})`, project: true },
+  ], { title: `Edit ${def.name}`, placeHolder: `${def.name} is shared by every project. Change it where?` });
+  if (!choice) { return; }
+  if (!choice.project) { await vscode.window.showTextDocument(vscode.Uri.file(def.file)); return; }
+  const dir = nodePath.join(ws.uri.fsPath, '.relay', 'agents');
+  const file = nodePath.join(dir, `${def.name}.agent.md`);
+  const text = [
+    '---',
+    `extends: ${def.name}           # the shared ${def.name}: fields set here replace its, hand-offs are added`,
+    '---',
+    `What ${def.name} should do differently in ${ws.name}. This text comes after the shared instructions.`,
+    '',
+  ].join('\n');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(file, text, { flag: 'wx' }).catch(() => undefined); // (already there: just open it)
+  await vscode.window.showTextDocument(vscode.Uri.file(file));
 }

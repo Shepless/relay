@@ -18,6 +18,7 @@ const KEYS: Array<{ key: string; doc: string; snippet?: string }> = [
   { key: 'handoffs', doc: 'Agents it may hand work to (the `handoff` and `handoff_parallel` tools).', snippet: 'handoffs: [$1]' },
   { key: 'max-rounds', doc: 'Hand-offs to the same agent within one turn (default 3).' },
   { key: 'read-only', doc: '`true`: Relay refuses its edits and permission requests, whatever the runner.' },
+  { key: 'extends', doc: 'Builds on another agent: the fields set here replace its, hand-offs are added and this text comes after its instructions. In a project\'s `.relay/agents`, `extends: Lead` changes the shared Lead for that project only.' },
   { key: 'default', doc: '`true`: new chats start with this agent.' },
   { key: 'native-subagents', doc: '`false`: no subagents of its runner\'s own (Claude Code\'s Agent tool); only the team\'s hand-offs.' },
 ];
@@ -58,7 +59,9 @@ export function registerAgentFileCompletion(extensionUri: vscode.Uri, sessionMan
         });
       }
       const key = keyMatch[1];
-      const runner = fmValue(doc, fm, 'agent');
+      // (an extension without `agent:` runs on its base's runner)
+      const base = fmValue(doc, fm, 'extends');
+      const runner = fmValue(doc, fm, 'agent') ?? (base ? getAgentDefinitions().get(base)?.agent : undefined);
       const values = valuesFor(key, runner, doc, fm);
       if (!values.length) { return undefined; }
       // Inside a [list]: offer the ones not listed yet
@@ -81,6 +84,9 @@ export function registerAgentFileCompletion(extensionUri: vscode.Uri, sessionMan
     if (key === 'icon') { return icons().map(value => ({ value, kind: vscode.CompletionItemKind.Color })); }
     if (key === 'agent') {
       return Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([name, c]) => ({ value: name, detail: [c.command, ...(c.args ?? [])].join(' '), kind: vscode.CompletionItemKind.Module }));
+    }
+    if (key === 'extends') {
+      return [...getAgentDefinitions().values()].map(d => ({ value: d.name, detail: d.description, kind: vscode.CompletionItemKind.Class }));
     }
     if (key === 'handoffs') {
       const self = fmValue(doc, fm, 'name');

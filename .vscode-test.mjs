@@ -6,7 +6,7 @@ const node = execSync('/bin/zsh -l -c "command -v node"').toString().trim();
 export default defineConfig([
 	{
 		label: 'unit',
-		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js', 'out/test/agentNames.test.js'],
+		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js', 'out/test/agentNames.test.js', 'out/test/agentLayers.test.js'],
 		// The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		launchArgs: ['--disable-extension=shepless.relay', '--disable-extension=aminballoon.acp-chat', '--disable-extension=formulahendry.acp-client'],

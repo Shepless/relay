@@ -21,8 +21,16 @@ import * as nodePath from 'node:path';
  *   handoffs: [Coder]             # optional, agents this one may hand off to
  *   max-rounds: 3                 # optional: hand-offs to the same agent per turn (default 3)
  *   read-only: true               # optional: may read but never change anything (enforced by Relay)
+ *   extends: Lead                 # optional: builds on another agent (see below)
  *   ---
  *   You review diffs for bugs...
+ *
+ * Layers: `~/.relay/agents` holds the team shared by every project; a project's
+ * `.relay/agents` adds its own experts. A project file with `extends: Lead` changes the
+ * shared Lead for that project only: the fields it sets replace Lead's, its hand-offs are
+ * added to Lead's and its text comes after Lead's instructions (the shared file is never
+ * changed). A project's new agents (experts) join the hand-offs of every agent that hands
+ * off, so the Lead can ask them without an edit.
  */
 export interface AgentDefinition {
   name: string;
@@ -58,11 +66,29 @@ export interface AgentDefinition {
   readOnly: boolean;
   instructions: string;
   file: string;
+  /** `shared`: from `~/.relay/agents`; `project`: from a project's `.relay/agents`. */
+  scope: 'shared' | 'project';
+  /** The agent it builds on (`extends:`), and the files it was built from (base first). */
+  extends?: string;
+  files?: string[];
 }
 
-/** `~/.relay/agents` for every project, `.relay/agents` in each workspace folder (wins on equal names). */
+export interface AgentDefinitionLayer {
+  dir: string;
+  scope: 'shared' | 'project';
+}
+
+/** `~/.relay/agents` (the shared team), then `.relay/agents` in each workspace folder (the project's). */
+export function agentDefinitionLayers(workspaceFolders: string[], home = os.homedir()): AgentDefinitionLayer[] {
+  return [
+    { dir: nodePath.join(home, '.relay', 'agents'), scope: 'shared' },
+    ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'agents'), scope: 'project' as const })),
+  ];
+}
+
+/** The folders agent files are read from (watched for changes). */
 export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedir()): string[] {
-  return [nodePath.join(home, '.relay', 'agents'), ...workspaceFolders.map(ws => nodePath.join(ws, '.relay', 'agents'))];
+  return agentDefinitionLayers(workspaceFolders, home).map(l => l.dir);
 }
 
 const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -77,8 +103,14 @@ function parseList(value: string | undefined): string[] {
   return value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
 }
 
-/** Parse one agent file; returns an error message instead when it is not usable. */
-export function parseAgentDefinition(text: string, file: string): AgentDefinition | string {
+/** An agent file's front matter (keys lower-cased) and text. */
+interface RawAgentFile {
+  meta: Record<string, string>;
+  instructions: string;
+  file: string;
+}
+
+function readRaw(text: string, file: string): RawAgentFile | string {
   const match = FRONT_MATTER.exec(text);
   if (!match) { return `${file}: no front matter (--- ... ---)`; }
   const meta: Record<string, string> = {};
@@ -86,52 +118,116 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
     const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
     if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim(); }
   }
-  const name = unquote(meta.name ?? '') || nodePath.basename(file).replace(/\.agent\.md$/i, '');
-  const agent = unquote(meta.agent ?? '');
+  return { meta, instructions: text.slice(match[0].length).trim(), file };
+}
+
+const fileName = (file: string) => nodePath.basename(file).replace(/\.agent\.md$/i, '');
+
+/** A definition from a file's fields; `base` fills what the file leaves out (`extends:`). */
+function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentDefinition): AgentDefinition | string {
+  const { meta, file } = raw;
+  const has = (k: string) => k in meta && unquote(meta[k]) !== '';
+  const str = (k: string, fallback?: string) => (has(k) ? unquote(meta[k]) : fallback);
+  const bool = (k: string, yes: RegExp, fallback: boolean) => (has(k) ? yes.test(unquote(meta[k])) : fallback);
+  const agent = str('agent', base?.agent);
   if (!agent) { return `${file}: "agent:" is missing (an relay.agents entry, e.g. Claude Code)`; }
+  const name = str('name') || (base && fileName(file) === base.name ? base.name : fileName(file));
   return {
     name,
-    description: meta.description ? unquote(meta.description) : undefined,
-    icon: meta.icon ? unquote(meta.icon).replace(/^\$\((.*)\)$/, '$1') : undefined,
-    isDefault: /^(true|yes)$/i.test(unquote(meta.default ?? '')),
-    nativeSubagents: !/^(false|no|off)$/i.test(unquote(meta['native-subagents'] ?? '')),
-    readOnly: /^(true|yes|on)$/i.test(unquote(meta['read-only'] ?? '')),
-    maxRounds: Math.max(1, Number.parseInt(unquote(meta['max-rounds'] ?? ''), 10) || 3),
+    description: str('description', base?.description),
+    icon: str('icon', base?.icon)?.replace(/^\$\((.*)\)$/, '$1'),
+    isDefault: bool('default', /^(true|yes)$/i, base?.isDefault ?? false),
+    nativeSubagents: has('native-subagents') ? !/^(false|no|off)$/i.test(unquote(meta['native-subagents'])) : base?.nativeSubagents ?? true,
+    readOnly: bool('read-only', /^(true|yes|on)$/i, base?.readOnly ?? false),
+    maxRounds: has('max-rounds') ? Math.max(1, Number.parseInt(unquote(meta['max-rounds']), 10) || 3) : base?.maxRounds ?? 3,
     agent,
-    model: meta.model ? unquote(meta.model) : undefined,
-    effort: meta.effort ? unquote(meta.effort) : undefined,
-    mode: meta.mode ? unquote(meta.mode) : undefined,
-    fallbacks: parseList(meta.fallbacks),
-    handoffs: parseList(meta.handoffs),
-    instructions: text.slice(match[0].length).trim(),
+    model: str('model', base?.model),
+    effort: str('effort', base?.effort),
+    mode: str('mode', base?.mode),
+    fallbacks: has('fallbacks') ? parseList(meta.fallbacks) : base?.fallbacks ?? [],
+    // Hand-offs add to the base's (an extension can only widen who the agent may ask)
+    handoffs: [...new Set([...(base?.handoffs ?? []), ...parseList(meta.handoffs)])].filter(h => h !== name),
+    instructions: [base?.instructions, raw.instructions].filter(Boolean).join('\n\n'),
     file,
+    // An extension of a shared agent under its own name is still that shared agent
+    scope: base && base.name === name ? base.scope : scope,
+    extends: base?.name,
+    files: base ? [...(base.files ?? [base.file]), file] : undefined,
   };
 }
 
+/** Parse one agent file (no `extends:`); returns an error message instead when it is not usable. */
+export function parseAgentDefinition(text: string, file: string, scope: AgentDefinition['scope'] = 'shared'): AgentDefinition | string {
+  const raw = readRaw(text, file);
+  return typeof raw === 'string' ? raw : build(raw, scope);
+}
+
 /**
- * Every agent file in the given folders, later folders winning on equal names.
- * Read synchronously: the agent list is read in synchronous code paths, and
- * these are a handful of small files.
+ * Every agent file in the given layers (the shared team, then each project's), later
+ * layers winning on equal names. A file with `extends:` builds on the agent of that name
+ * known so far (an earlier layer's, or one from its own folder). Agents a project adds
+ * (not in the shared team) join the hand-offs of every agent that hands off.
+ * Read synchronously: the agent list is read in synchronous code paths, and these are a
+ * handful of small files.
  */
-export function loadAgentDefinitions(dirs: string[]): { definitions: Map<string, AgentDefinition>; errors: string[] } {
+export function loadAgentDefinitions(layers: Array<AgentDefinitionLayer | string>): { definitions: Map<string, AgentDefinition>; errors: string[] } {
   const definitions = new Map<string, AgentDefinition>();
   const errors: string[] = [];
-  for (const dir of dirs) {
+  const shared = new Set<string>();
+  for (const [i, layer] of layers.entries()) {
+    const { dir, scope } = typeof layer === 'string' ? { dir: layer, scope: i === 0 ? 'shared' as const : 'project' as const } : layer;
     let files: string[];
     try {
       files = fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.agent.md')).sort();
     } catch {
       continue; // folder does not exist
     }
+    const raws: RawAgentFile[] = [];
     for (const f of files) {
       const file = nodePath.join(dir, f);
       try {
-        const parsed = parseAgentDefinition(fs.readFileSync(file, 'utf8'), file);
-        if (typeof parsed === 'string') { errors.push(parsed); } else { definitions.set(parsed.name, parsed); }
+        const raw = readRaw(fs.readFileSync(file, 'utf8'), file);
+        if (typeof raw === 'string') { errors.push(raw); } else { raws.push(raw); }
       } catch (e: any) {
         errors.push(`${file}: ${e?.message ?? e}`);
       }
     }
+    // Plain files first, then extensions, whose base may be in this folder (extensions of extensions too)
+    const layerDefs = new Map<string, AgentDefinition>();
+    const add = (def: AgentDefinition) => { layerDefs.set(def.name, def); };
+    let pending = raws;
+    for (const r of pending.filter(r => !has(r, 'extends'))) { const d = build(r, scope); if (typeof d === 'string') { errors.push(d); } else { add(d); } }
+    pending = pending.filter(r => has(r, 'extends'));
+    while (pending.length) {
+      const next: RawAgentFile[] = [];
+      for (const r of pending) {
+        const baseName = unquote(r.meta.extends);
+        // An extension of the same name builds on the earlier layer's agent, not on itself
+        const base = (baseName !== (unquote(r.meta.name ?? '') || fileName(r.file)) ? layerDefs.get(baseName) : undefined) ?? definitions.get(baseName);
+        if (!base) { next.push(r); continue; }
+        const d = build(r, scope, base);
+        if (typeof d === 'string') { errors.push(d); } else { add(d); }
+      }
+      if (next.length === pending.length) {
+        next.forEach(r => errors.push(`${r.file}: "extends: ${unquote(r.meta.extends)}": no agent of that name`));
+        break;
+      }
+      pending = next;
+    }
+    for (const d of layerDefs.values()) {
+      definitions.set(d.name, d);
+      if (scope === 'shared') { shared.add(d.name); }
+    }
+  }
+  // The project's experts join every agent that hands off
+  const experts = [...definitions.values()].filter(d => d.scope === 'project' && !shared.has(d.name)).map(d => d.name);
+  for (const d of definitions.values()) {
+    if (!d.handoffs.length) { continue; }
+    d.handoffs = [...new Set([...d.handoffs, ...experts.filter(e => e !== d.name)])];
   }
   return { definitions, errors };
+}
+
+function has(raw: RawAgentFile, key: string): boolean {
+  return key in raw.meta && unquote(raw.meta[key]) !== '';
 }

@@ -35,6 +35,10 @@ export interface Lane {
   isDefault: boolean;
   /** `read-only: true`: Relay refuses its edits. */
   readOnly?: boolean;
+  /** `project`: from this project's `.relay/agents` (an expert); `shared`: the team of every project. */
+  scope: 'shared' | 'project';
+  /** A shared agent this project changes (`extends:` in its `.relay/agents`). */
+  extended?: boolean;
   /** Its latest plan (todo list), from agent protocol `plan` updates. */
   plan?: Array<{ content: string; status: string }>;
 }
@@ -121,6 +125,8 @@ export class TeamTracker implements vscode.Disposable {
         handoffs: def.handoffs,
         isDefault: def.isDefault,
         readOnly: def.readOnly,
+        scope: def.scope,
+        extended: def.scope === 'shared' && !!def.extends,
         status: 'idle' as LaneStatus,
         ...this.live.get(def.name),
       };

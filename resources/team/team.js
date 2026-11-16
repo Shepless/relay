@@ -59,10 +59,17 @@
     if (!l) { return `<div class="fl-card"><div class="fl-card-head"><span class="fl-card-name">${esc(name)}</span></div><div class="fl-card-meta">not configured</div></div>`; }
     const meta = [l.model, l.effort, l.runner].filter(Boolean).map(esc).join(' · ');
     return `<div class="fl-card" tabindex="0" data-open="${esc(name)}" title="${esc([name, meta.replace(/&[^;]+;/g, ''), l.description].filter(Boolean).join('\n'))}">
-      <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
+      <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}${scopeMark(l)}
         <button class="icon-btn fl-edit" data-edit="${esc(name)}" title="Edit ${esc(name)}" aria-label="Edit ${esc(name)}">${icon('edit')}</button></div>
       ${meta ? `<div class="fl-card-meta">${meta}</div>` : ''}
     </div>`;
+  }
+
+  /** Where the agent comes from: this project's expert, or a shared agent this project changes. @param {any} l */
+  function scopeMark(l) {
+    if (l.scope === 'project') { return `<span class="read-only" title="This project's agent (.relay/agents)">${icon('repo')}</span>`; }
+    if (l.extended) { return `<span class="read-only" title="Shared agent, changed for this project (extends: in .relay/agents)">${icon('layers')}</span>`; }
+    return '';
   }
 
   /**

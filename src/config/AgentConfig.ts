@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { AgentDefinition, agentDefinitionDirs, loadAgentDefinitions } from '../team/AgentDefinitions';
+import { AgentDefinition, agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { logError } from '../utils/Logger';
 import { stripInstance } from './AgentNames';
 
@@ -48,7 +48,7 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
   const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
   const key = folders.join('\n');
   if (defsCache && defsCache.key === key && Date.now() - defsCache.at < MAX_AGE_MS) { return defsCache.defs; }
-  const { definitions, errors } = loadAgentDefinitions(agentDefinitionDirs(folders));
+  const { definitions, errors } = loadAgentDefinitions(agentDefinitionLayers(folders));
   errors.forEach(reportOnce);
   defsCache = { key, at: Date.now(), defs: definitions };
   return definitions;
