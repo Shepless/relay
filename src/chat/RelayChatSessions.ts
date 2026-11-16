@@ -842,7 +842,7 @@ export function registerRelayChatSessions(
     const { [GROUP.effort]: _e, [GROUP.model]: _m, ...rest } = selectionsOf(state.groups);
     refresh(state, rest);
   });
-  const events = ['active-session-changed', 'config-options-changed', 'model-changed', 'mode-changed', 'available-commands-changed'];
+  const events = ['agent-connected', 'active-session-changed', 'config-options-changed', 'model-changed', 'mode-changed', 'available-commands-changed'];
   for (const event of events) { sessionManager.on(event, onOptionsChanged); }
   skills.on('changed', onOptionsChanged);
   context.subscriptions.push({ dispose: () => {

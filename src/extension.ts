@@ -282,7 +282,9 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   if (vscode.workspace.getConfiguration('relay').get<boolean>('connectOnStartup', true)) {
     const startup = setTimeout(() => {
       for (const def of getAgentDefinitions().values()) {
-        sessionManager.ensureConnected(def.name)
+        // A session too (no prompt is sent): the chat toolbar shows its effort, the status bar
+        // shows it connected, and the next new chat with this agent picks the session up
+        sessionManager.connectToAgent(def.name, { exclusive: false })
           .then(() => subsTracker.refresh())
           .catch(e => logError(`Relay: could not start ${def.name} (${def.agent})`, e));
       }

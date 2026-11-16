@@ -32,7 +32,8 @@ export class StatusBarManager {
       this.statusBarItem.tooltip = 'Click to connect to an agent';
       this.statusBarItem.backgroundColor = undefined;
     } else {
-      const agentName = activeSession?.agentDisplayName || connectedAgents[0];
+      // The Relay agent's name (Lead, Coder...), not its runner's; a hidden runner copy shows as its agent
+      const agentName = (activeSession?.agentName || connectedAgents[0]).replace(/@.*$/, '');
       this.statusBarItem.text = `$(hubot) Relay: ${agentName}`;
       this.statusBarItem.tooltip = `Connected to ${agentName}\n${connectedAgents.length} agent(s) connected`;
       this.statusBarItem.backgroundColor = undefined;

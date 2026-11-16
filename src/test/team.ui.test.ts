@@ -67,7 +67,7 @@ suite('Team panel', function () {
     // The chat tab is in the second editor group: focus it, then its input
     await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
     await vscode.commands.executeCommand('workbench.action.chat.focusInput');
-    await sleep(500);
+    await sleep(1500); // typing before the input has focus sends an empty prompt
     await vscode.commands.executeCommand('type', { text: 'change the delay in hello.py to 10 seconds' });
     await vscode.commands.executeCommand('workbench.action.chat.submit');
     await sleep(5000);
