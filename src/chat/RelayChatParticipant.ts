@@ -242,9 +242,15 @@ export function registerChatParticipant(
       const instructions = await readInstructions(picked, stream);
       // The skill instructions stay out of the session title
       sessionManager.recordFirstPrompt(sessionId, promptWithSkills(request.prompt, commands));
-      const res = await sessionManager.sendPrompt(sessionId, promptWithSkills(request.prompt, commands, instructions));
-      sessionManager.touchHistory(sessionId);
-      if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
+      // Stopped while it was still connecting or getting ready: never sent (a cancel before the
+      // prompt reaches the agent finds nothing to cancel, and the turn would run anyway)
+      if (token.isCancellationRequested) {
+        log(`[edits] turn ${requestCount}: stopped before the prompt was sent`);
+      } else {
+        const res = await sessionManager.sendPrompt(sessionId, promptWithSkills(request.prompt, commands, instructions));
+        sessionManager.touchHistory(sessionId);
+        if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
+      }
     } catch (e: any) {
       logError('chat participant: prompt failed', e);
       error = errorText(e);

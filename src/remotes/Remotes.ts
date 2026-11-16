@@ -24,17 +24,36 @@ export function remotesFiles(workspaceFolders: string[], home = os.homedir()): s
   return [nodePath.join(home, '.relay', 'remotes.json'), ...workspaceFolders.map(ws => nodePath.join(ws, '.relay', 'remotes.json'))];
 }
 
-/** Every server, a project's winning over a shared one of the same name. */
-export function loadRemotes(files: string[]): { remotes: Map<string, Remote>; errors: string[] } {
+const STRICTNESS: Record<RemotePolicy, number> = { trusted: 0, 'read-only': 1, ask: 2 };
+/** An ssh host (from ~/.ssh/config, or user@host[:port]); never an option. */
+const SSH_HOST = /^[A-Za-z0-9_.@:-]+$/;
+export const isSshHost = (ssh: string) => SSH_HOST.test(ssh) && !ssh.startsWith('-');
+
+/**
+ * Every server. A project's file cannot make a server trusted (an agent that can write files
+ * could otherwise give itself every command), and a project's entry for a shared server
+ * keeps the stricter of the two policies. `sharedFiles`: the files that are the user's own
+ * (default: ~/.relay/remotes.json).
+ */
+export function loadRemotes(files: string[], sharedFiles = [nodePath.join(os.homedir(), '.relay', 'remotes.json')]): { remotes: Map<string, Remote>; errors: string[] } {
   const remotes = new Map<string, Remote>();
   const errors: string[] = [];
   for (const file of files) {
+    const shared = sharedFiles.includes(file);
     let json: Record<string, Partial<Remote>>;
     try { json = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e: any) { if (e?.code !== 'ENOENT') { errors.push(`${file}: ${e?.message ?? e}`); } continue; }
     for (const [name, r] of Object.entries(json ?? {})) {
       if (!r?.ssh) { errors.push(`${file}: "${name}" has no ssh host`); continue; }
-      const policy = (['read-only', 'ask', 'trusted'] as const).includes(r.policy as RemotePolicy) ? r.policy as RemotePolicy : 'read-only';
-      remotes.set(name, { name, ssh: String(r.ssh), root: r.root ? String(r.root) : undefined, notes: r.notes ? String(r.notes) : undefined, policy, file });
+      const ssh = String(r.ssh).trim();
+      if (!isSshHost(ssh)) { errors.push(`${file}: "${name}": "${ssh}" is not an ssh host (a name from ~/.ssh/config or user@host)`); continue; }
+      let policy: RemotePolicy = (['read-only', 'ask', 'trusted'] as const).includes(r.policy as RemotePolicy) ? r.policy as RemotePolicy : 'read-only';
+      if (!shared && policy === 'trusted') {
+        errors.push(`${file}: "${name}": a project's remotes.json cannot make a server trusted (set that in ~/.relay/remotes.json); it asks instead`);
+        policy = 'ask';
+      }
+      const before = remotes.get(name);
+      if (before && STRICTNESS[before.policy] > STRICTNESS[policy]) { policy = before.policy; }
+      remotes.set(name, { name, ssh, root: r.root ? String(r.root) : undefined, notes: r.notes ? String(r.notes) : undefined, policy, file });
     }
   }
   return { remotes, errors };
@@ -49,48 +68,108 @@ export function saveRemote(file: string, r: Omit<Remote, 'file' | 'name'> & { na
   fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
 }
 
-// Commands that only look. Anything else (or anything this check cannot read) asks first.
-const READ = new Set(['ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'find', 'stat', 'file', 'wc', 'du', 'df', 'free', 'uptime', 'uname',
-  'hostname', 'whoami', 'id', 'date', 'ps', 'pgrep', 'journalctl', 'ss', 'netstat', 'lsblk', 'which', 'echo', 'pwd', 'nproc', 'lscpu', 'sensors',
-  'nvidia-smi', 'ping', 'dig', 'nslookup', 'tree', 'sort', 'uniq', 'cut', 'jq', 'sed', 'test', 'true', 'diff', 'md5sum', 'sha256sum', 'basename', 'dirname',
-  'docker', 'docker-compose', 'systemctl', 'git', 'curl', 'wget', 'top', 'ip', 'tr', 'column', 'realpath', 'readlink', 'last', 'w', 'vmstat', 'iostat']);
-// (not config: compose config prints the resolved settings, secrets from .env included)
-const DOCKER_READ = new Set(['ps', 'logs', 'inspect', 'images', 'stats', 'version', 'info', 'top', 'port', 'events', 'ls']);
-const SYSTEMCTL_READ = new Set(['status', 'is-active', 'is-enabled', 'is-failed', 'list-units', 'list-timers', 'list-unit-files', 'show', 'cat']);
-const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'branch', 'rev-parse', 'describe', 'remote', 'tag', 'ls-files', 'blame', 'shortlog']);
+// Commands that only look, each with the arguments it may take. Anything else (or anything
+// this check cannot read) asks first. An allowlist by construction: shell syntax that could
+// run or write anything (expansions, redirections, chaining, globs, subshells) is refused
+// before a command is looked at, so the only way through is a known command, used to look.
+type Check = (args: string[]) => boolean;
+const any: Check = () => true;
+const none: Check = args => args.length === 0;
+const noArg = (...bad: RegExp[]): Check => args => !args.some(a => bad.some(b => b.test(a)));
+const subIn = (subs: string[], rest: Check = any): Check => args => !!args[0] && subs.includes(args[0]) && rest(args.slice(1));
 
-function words(segment: string): string[] {
-  return segment.trim().split(/\s+/).filter(Boolean).filter((w, i, all) => !(i < all.length - 1 && /^[A-Z_][A-Z0-9_]*=/.test(w) && all.slice(0, i).every(x => /^[A-Z_][A-Z0-9_]*=/.test(x))));
+const GIT_BAD = /^(--output|-c$|-c.|--config-env|--exec-path|--git-dir|--work-tree|-C$|-C.|--ext-diff|--textconv|-o$|-o.|--upload-pack|--receive-pack|--open-files-in-pager|-O)/;
+const git: Check = args => {
+  if (args.some(a => GIT_BAD.test(a))) { return false; }
+  const [sub, ...rest] = args[0] === '--no-pager' ? args.slice(1) : args;
+  const flags = rest.filter(a => a.startsWith('-'));
+  const positional = rest.filter(a => !a.startsWith('-'));
+  switch (sub) {
+    case 'status': case 'log': case 'diff': case 'show': case 'rev-parse': case 'ls-files': case 'blame': case 'shortlog': case 'describe': return true;
+    // (listing only: a name would create a branch or tag, these flags change them)
+    case 'branch': return !positional.length && flags.every(f => /^(-a|--all|-r|--remotes|-v|-vv|--verbose|-l|--list|--show-current|--no-color|--color|--merged|--no-merged|--contains|--sort=.*)$/.test(f));
+    case 'tag': return !positional.length && flags.every(f => /^(-l|--list|-n\d*|--sort=.*|--contains|--merged|--no-merged)$/.test(f));
+    // (not `remote show`: it contacts the remote)
+    case 'remote': return !positional.length && flags.every(f => /^(-v|--verbose)$/.test(f));
+    default: return false;
+  }
+};
+const DOCKER_READ = ['ps', 'images', 'logs', 'version', 'info', 'top', 'port', 'ls'];
+// (not inspect or compose config: they print environment variables, secrets included)
+const COMPOSE_READ = ['ps', 'logs', 'ls', 'images', 'top', 'version'];
+/** `docker compose [-f x.yml] [-p name] ps`: the global options, then a sub-command that only looks. */
+const compose: Check = args => {
+  let i = 0;
+  while (i < args.length && /^(-f|--file|-p|--project-name)$/.test(args[i])) { i += 2; }
+  return subIn(COMPOSE_READ)(args.slice(i));
+};
+const docker: Check = args => {
+  if (args[0] === 'compose') { return compose(args.slice(1)); }
+  if (args[0] === 'stats') { return args.includes('--no-stream'); }
+  return subIn(DOCKER_READ)(args);
+};
+// (ps's BSD-style `e`, as in `ps eww`, shows each process's environment, secrets included)
+const ps: Check = args => args.every(a => a.startsWith('-') || !/e/.test(a));
+
+const READ: Record<string, Check> = {
+  ls: any, cat: any, head: any, tail: any, wc: any, stat: any, file: any, du: any, df: any, free: any, uptime: none, uname: any, whoami: none, id: any,
+  grep: any, egrep: any, fgrep: any, rg: noArg(/^--pre/, /^--search-zip$/, /^-z$/), pgrep: any, lsblk: any, which: any, echo: any, pwd: none, nproc: none, lscpu: none,
+  sensors: none, ping: any, dig: any, nslookup: any, cut: any, jq: noArg(/\benv\b/, /^--(raw|slurp)file/), test: any, true: none, diff: noArg(/^--to-file/, /^--from-file/), md5sum: any, sha256sum: any,
+  basename: any, dirname: any, tr: any, column: any, realpath: any, readlink: any, last: any, w: any, vmstat: any, iostat: any, netstat: any,
+  date: none, hostname: none,
+  'nvidia-smi': args => args.every(a => /^(-L|--list-gpus|-q|--query|--query-gpu=[\w.,]+|--format=[\w,]+|-i|\d+)$/.test(a)),
+  tree: noArg(/^-o/, /^--output/),
+  sort: noArg(/^-o/, /^--output/, /^--compress-program/, /^-[a-zA-Z]*o/),
+  uniq: args => args.filter(a => !a.startsWith('-')).length <= 1,
+  journalctl: noArg(/^--vacuum/, /^--rotate/, /^--flush/, /^--relinquish/, /^--setup-keys/, /^--sync/, /^--update-catalog/),
+  ss: noArg(/^-[a-zA-Z]*K/, /^--kill/),
+  ip: args => {
+    const a = args.filter(x => !/^(-br|-brief|-4|-6|-s|-c|-color)$/.test(x));
+    return !a.length || (['a', 'addr', 'address'].includes(a[0]) && (a.length === 1 || a[1] === 'show')) || (['l', 'link'].includes(a[0]) && (a.length === 1 || a[1] === 'show'))
+      || (['r', 'route'].includes(a[0]) && (a.length === 1 || a[1] === 'show'));
+  },
+  find: args => args.every(a => !a.startsWith('-') || /^-(name|iname|type|maxdepth|mindepth|mtime|mmin|size|newer|path|ipath|not|print|empty|readable)$/.test(a)),
+  top: args => args.some(a => /^-b/.test(a)),
+  git, docker,
+  'docker-compose': compose,
+  systemctl: subIn(['status', 'is-active', 'is-enabled', 'is-failed', 'list-units', 'list-timers', 'list-unit-files']),
+  ps,
+};
+// Secrets stay out of the chat: naming them asks too (globs are refused, so `.e*` cannot hide one)
+const SECRETS = /(^|[\s/'"=])\.env(\.|\b)|secret|password|passwd|shadow|id_rsa|id_ed25519|id_ecdsa|\.pem\b|\.key\b|token|credential|\.netrc|\.pgpass|environ\b/i;
+// Shell syntax that could run, write or hide anything: newlines, chaining, background, expansions,
+// redirections, subshells, globs
+const SHELL = /[\r\n&;`$<>(){}*?[\]\\!]|\|\|/;
+
+/** A pipe segment's words, quotes removed (an empty list when quoting is unbalanced). */
+function words(segment: string): string[] | undefined {
+  const out: string[] = [];
+  const re = /'([^']*)'|"([^"]*)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(segment))) {
+    if (m[3] !== undefined && /['"]/.test(m[3])) { return undefined; } // (a quote inside a word: not read)
+    out.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return out;
 }
 
 /**
  * Whether a command only looks (reads logs, status, files): it then runs without asking.
- * Conservative: redirections, command substitution, sudo, secrets files, and any command
- * or sub-command not known to be read-only make it a change, which asks you first.
+ * Conservative: any shell syntax beyond plain words and pipes, sudo, environment
+ * assignments, secrets, and any command or argument not known to only look make it a
+ * change, which asks you first.
  */
 export function isReadOnly(command: string): boolean {
   const c = command.trim();
-  if (!c || /[`]|\$\(|<\(|>\s*[^&]|>>|\btee\b|\bsudo\b|\bxargs\b|\bdoas\b/.test(c)) { return false; }
-  // Secrets stay out of the chat: reading them asks too
-  if (/(^|[\s/'"])\.env(\.|\b)|secret|password|passwd|shadow|id_rsa|id_ed25519|\.pem\b|\.key\b|token/i.test(c)) { return false; }
-  for (const segment of c.split(/&&|\|\||;|\|/)) {
+  if (!c || SHELL.test(c) || SECRETS.test(c)) { return false; }
+  for (const segment of c.split('|')) {
     const w = words(segment);
-    if (!w.length) { continue; }
-    const [cmd, sub, third] = w;
-    if (!READ.has(cmd)) { return false; }
-    if (cmd === 'docker') {
-      if (sub === 'compose') { if (!third || !DOCKER_READ.has(third)) { return false; } } else if (!sub || !DOCKER_READ.has(sub)) { return false; }
-    }
-    if (cmd === 'docker-compose' && (!sub || !DOCKER_READ.has(sub))) { return false; }
-    if (cmd === 'systemctl' && (!sub || !SYSTEMCTL_READ.has(sub))) { return false; }
-    if (cmd === 'git' && (!sub || !GIT_READ.has(sub))) { return false; }
-    if (cmd === 'sed' && w.some(x => /^-[a-zA-Z]*i/.test(x) || x === '--in-place')) { return false; }
-    if (cmd === 'find' && w.some(x => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fls'].includes(x))) { return false; }
-    if (cmd === 'curl' && w.some(x => /^(-X|--request|-d|--data.*|-F|--form|-T|--upload-file|-o|--output|-O|--remote-name)$/.test(x) && !/^(-X|--request)$/.test(x))) { return false; }
-    if (cmd === 'curl' && w.some((x, i) => /^(-X|--request)$/.test(x) && !/^GET$/i.test(w[i + 1] ?? ''))) { return false; }
-    if (cmd === 'wget' && !w.some(x => /^-q?O-$|^-O$/.test(x))) { return false; }
-    if (cmd === 'top' && !w.includes('-b') && !w.some(x => /^-bn?\d*$/.test(x))) { return false; }
-    if (cmd === 'ip' && sub && !['addr', 'a', 'route', 'r', 'link', 'l', '-br', '-4', '-6'].includes(sub)) { return false; }
+    if (!w?.length) { return false; }
+    const [cmd, ...args] = w;
+    // (no VAR=value before the command: it can make git, pagers or editors run anything)
+    if (/=/.test(cmd)) { return false; }
+    const check = Object.prototype.hasOwnProperty.call(READ, cmd) ? READ[cmd] : undefined;
+    if (!check || !check(args)) { return false; }
   }
   return true;
 }
@@ -101,7 +180,7 @@ export function runRemote(r: Remote, command: string, timeoutMs = 120_000, sshPa
   const quoted = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   const full = r.root ? `cd ${quoted(r.root)} && ${command}` : command;
   return new Promise(resolve => {
-    execFile(sshPath || 'ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', r.ssh, full], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(sshPath || 'ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', r.ssh, full], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       const text = `${stdout}${stderr ? `${stdout ? '\n' : ''}${stderr}` : ''}`.trim();
       const tail = text.length > 30_000 ? `…(first ${text.length - 30_000} characters left out)\n${text.slice(-30_000)}` : text;
       const code = err ? (typeof (err as any).code === 'number' ? (err as any).code : null) : 0;

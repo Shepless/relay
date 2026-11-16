@@ -134,6 +134,8 @@ export class SessionManager extends EventEmitter {
 
   /** Prompts in flight per agent. */
   private busy: Map<string, number> = new Map();
+  /** Bumped when an agent's process is forgotten: prompts started before it no longer count down its busy counter. */
+  private busyGeneration: Map<string, number> = new Map();
   /** Sessions with a prompt running. */
   private readonly busySessions = new Set<string>();
   /** Last connect / prompt time per agent (ms epoch), for idle disconnects. */
@@ -195,6 +197,8 @@ export class SessionManager extends EventEmitter {
     const conn = await this.ensureConnected(agentName);
     const response = await conn.connection.newSession({ _meta: sessionMeta(agentName), cwd: this.getWorkspaceCwd(), mcpServers: [] });
     const options = ((response as any).configOptions ?? []) as SessionConfigOption[];
+    // (a throwaway: closed on the agent, which otherwise keeps a process for it)
+    if (this.canClose(conn)) { void conn.connection.closeSession({ sessionId: response.sessionId }).catch(() => undefined); }
     this.emit('session-options', agentName, options);
     return options;
   }
@@ -469,6 +473,15 @@ export class SessionManager extends EventEmitter {
     this.forgetAgentProcess(agentName, session.agentId);
   }
 
+  /**
+   * A failed session start (or a refused sign-in) stops its agent process only when no
+   * other session uses it: the process may be serving another chat's turn.
+   */
+  private killIfUnused(agentId: string): void {
+    if ([...this.sessions.values()].some(s => s.agentId === agentId)) { log(`Keeping agent process ${agentId}: other sessions use it`); return; }
+    this.agentManager.killAgent(agentId);
+  }
+
   /** Drop every session of an agent process that is gone. */
   private forgetAgentProcess(agentName: string, agentId: string): void {
     const wasActive = this.getActiveSession()?.agentId === agentId;
@@ -477,6 +490,7 @@ export class SessionManager extends EventEmitter {
       if (s.agentId === agentId) { this.sessions.delete(id); }
     }
     this.busy.delete(agentName);
+    this.busyGeneration.set(agentName, (this.busyGeneration.get(agentName) ?? 0) + 1);
     if (wasActive) { this.activeSessionId = null; }
 
     this.emit('agent-disconnected', agentName);
@@ -503,7 +517,7 @@ export class SessionManager extends EventEmitter {
     } catch (e: any) {
       if (!this.isAuthRequiredError(e)) {
         logError('Failed to create session', e);
-        this.agentManager.killAgent(agentId);
+        this.killIfUnused(agentId);
         throw e;
       }
       // Auth required — interactively authenticate, then retry.
@@ -516,7 +530,7 @@ export class SessionManager extends EventEmitter {
         });
       } catch (retryErr) {
         logError('Failed to create session after authentication', retryErr);
-        this.agentManager.killAgent(agentId);
+        this.killIfUnused(agentId);
         throw retryErr;
       }
     }
@@ -562,7 +576,7 @@ export class SessionManager extends EventEmitter {
   ): Promise<void> {
     const authMethods = connInfo.initResponse.authMethods;
     if (!authMethods || authMethods.length === 0) {
-      this.agentManager.killAgent(agentId);
+      this.killIfUnused(agentId);
       throw new Error(
         `Agent "${agentName}" requires authentication but did not advertise any auth methods.`,
       );
@@ -585,7 +599,7 @@ export class SessionManager extends EventEmitter {
         },
       );
       if (!picked) {
-        this.agentManager.killAgent(agentId);
+        this.killIfUnused(agentId);
         throw new Error('Authentication cancelled by user.');
       }
       selectedMethod = picked.method;
@@ -596,7 +610,7 @@ export class SessionManager extends EventEmitter {
         'Authenticate',
       );
       if (confirm !== 'Authenticate') {
-        this.agentManager.killAgent(agentId);
+        this.killIfUnused(agentId);
         throw new Error('Authentication cancelled by user.');
       }
     }
@@ -607,7 +621,7 @@ export class SessionManager extends EventEmitter {
       log('Authentication successful');
     } catch (authErr: any) {
       logError('Authentication failed', authErr);
-      this.agentManager.killAgent(agentId);
+      this.killIfUnused(agentId);
       throw new Error(`Authentication failed: ${authErr.message}`);
     }
   }
@@ -677,6 +691,7 @@ export class SessionManager extends EventEmitter {
 
     const agentName = session.agentName;
     this.busy.set(agentName, (this.busy.get(agentName) ?? 0) + 1);
+    const generation = this.busyGeneration.get(agentName) ?? 0;
     this.busySessions.add(sessionId);
     let response: PromptResponse;
     try {
@@ -686,7 +701,11 @@ export class SessionManager extends EventEmitter {
         connInfo.connection.closed.then(() => { throw new Error(`${agentName} stopped: its process ended.`); }),
       ]);
     } finally {
-      this.busy.set(agentName, (this.busy.get(agentName) ?? 1) - 1);
+      // (not when the process was forgotten meanwhile: its counter started again from nothing)
+      if ((this.busyGeneration.get(agentName) ?? 0) === generation) {
+        const left = (this.busy.get(agentName) ?? 0) - 1;
+        if (left > 0) { this.busy.set(agentName, left); } else { this.busy.delete(agentName); }
+      }
       this.busySessions.delete(sessionId);
       this.markActivity(agentName);
     }
@@ -967,6 +986,7 @@ export class SessionManager extends EventEmitter {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
     const info = this.newSessionInfo(conn, agentId, agentName, sessionId, cwd);
+    const previous = { agentSession: this.agentSessions.get(agentName), active: this.activeSessionId };
     const activate = () => {
       this.agentSessions.set(agentName, sessionId);
       this.activeSessionId = sessionId;
@@ -995,10 +1015,12 @@ export class SessionManager extends EventEmitter {
       if (kind === 'load') {
         this.loadingSessionIds.delete(sessionId);
         this.sessions.delete(sessionId);
-        this.agentSessions.delete(agentName);
-        if (this.activeSessionId === sessionId) { this.activeSessionId = null; }
+        // The agent's session before this load is still live: it stays the agent's
+        const restore = previous.agentSession && previous.agentSession !== sessionId && this.sessions.has(previous.agentSession) ? previous.agentSession : undefined;
+        if (restore) { this.agentSessions.set(agentName, restore); } else { this.agentSessions.delete(agentName); }
+        if (this.activeSessionId === sessionId) { this.activeSessionId = previous.active && this.sessions.has(previous.active) ? previous.active : null; }
         this.emit('session-load-end', sessionId, agentName, false);
-        this.emit('active-session-changed', null);
+        this.emit('active-session-changed', this.activeSessionId);
       }
       // A session its agent no longer has leaves the local history
       if (/not found|no such|unknown session/i.test(String(e?.message || ''))) {
@@ -1116,6 +1138,31 @@ export class SessionManager extends EventEmitter {
   /** Forget a session Relay no longer needs (a side question's copy). */
   forgetSession(sessionId: string): void {
     this.sessions.delete(sessionId);
+  }
+
+  private canClose(conn: ConnectionInfo): boolean {
+    return !!(conn.initResponse.agentCapabilities as any)?.sessionCapabilities?.close;
+  }
+
+  /**
+   * Done with a session for good (a hand-off's, a side question's, a workflow stage's):
+   * closed on its agent when it supports session/close (each open session there can hold
+   * a process of its own), then forgotten. Never for a session a chat may continue.
+   */
+  async closeSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    // (never a chat's live session: only throwaway ones — hand-offs, side questions, probes)
+    if (session && this.agentSessions.get(session.agentName) === sessionId) { return; }
+    this.sessions.delete(sessionId);
+    this.instructed.delete(sessionId);
+    if (!session) { return; }
+    const conn = this.connectionManager.getConnection(session.agentId);
+    if (!conn || !this.canClose(conn)) { return; }
+    try {
+      await conn.connection.closeSession({ sessionId });
+    } catch (e) {
+      log(`Closing session ${sessionId} on ${session.agentName} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   isLoading(sessionId: string): boolean {

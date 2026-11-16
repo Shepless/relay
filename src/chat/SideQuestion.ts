@@ -41,6 +41,8 @@ export class SideQuestions implements vscode.Disposable {
   /** Side sessions (forks) by id: their permission requests are refused. */
   private readonly sideSessions = new Set<string>();
   private current: { sessionId: string; exchange: Exchange; activity?: string } | undefined;
+  /** A question whose session is being made (set before the first wait: a second ask meanwhile is refused). */
+  private starting = false;
   private readonly subs: vscode.Disposable[] = [];
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly deps: SideQuestionDeps) {
@@ -103,7 +105,8 @@ export class SideQuestions implements vscode.Disposable {
   /** Ask in the open pane (as if typed there); resolves once answered. */
   async ask(question: string): Promise<void> {
     const chat = this.chatId ? this.deps.chat(this.chatId) : undefined;
-    if (!chat?.agentName || this.current) { return; }
+    if (!chat?.agentName || this.current || this.starting) { return; }
+    this.starting = true;
     const exchanges = this.history.get(chat.id) ?? [];
     this.history.set(chat.id, exchanges);
     const exchange: Exchange = { question, answer: '' };
@@ -120,6 +123,7 @@ export class SideQuestions implements vscode.Disposable {
       sessionId = session.sessionId;
       this.sideSessions.add(sessionId);
       this.current = { sessionId, exchange };
+      this.starting = false;
       // Read-only whatever the runner: its most cautious mode, and every permission request refused
       await sm.setCautiousMode(sessionId).catch(e => logError('side question: could not set a cautious mode', e));
       await sm.setOptionByCategory(sessionId, 'thought_level', 'low').catch(() => false);
@@ -130,10 +134,12 @@ export class SideQuestions implements vscode.Disposable {
       exchange.error = true;
       exchange.answer = `Could not answer: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
-      this.current = undefined;
+      this.starting = false;
+      if (this.current?.exchange === exchange) { this.current = undefined; }
       if (sessionId) {
         this.sideSessions.delete(sessionId);
-        sm.forgetSession(sessionId);
+        // (its copy of the chat is done with: closed on the agent, which keeps a process per open session)
+        void sm.closeSession(sessionId);
       }
       this.post();
     }
@@ -195,7 +201,7 @@ export class SideQuestions implements vscode.Disposable {
     this.panel.title = chat ? `Side question · ${chat.label}` : 'Side question';
     void this.panel.webview.postMessage({
       type: 'state', chat: chat?.label, agent: chat?.agentName, exchanges,
-      busy: !!this.current, activity: this.current?.activity,
+      busy: !!this.current || this.starting, activity: this.current?.activity,
     });
   }
 

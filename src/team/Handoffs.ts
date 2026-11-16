@@ -15,7 +15,7 @@ import { log, logError } from '../utils/Logger';
 import type { Route } from './ModelRouting';
 import { runOnRoutes } from '../chat/TeamTurn';
 import type { QuotaRouter } from './QuotaRouter';
-import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
+import { createWorktree, finishWorktree, removeWorktree, Worktree, worktreeBrief } from './Worktrees';
 import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
@@ -279,18 +279,41 @@ export class TeamHub implements vscode.Disposable {
     }
     // Where it runs: its own model, else the first fallback whose usage limit is not used up,
     // on any runner (another runner runs the agent's copy there, `Reviewer@Antigravity`)
+    const extra: string[] = []; // copies claimed for other runners, released at the end
+    const created: string[] = []; // sessions made for this hand-off only (closed at the end: never resumed)
+    let shown: string | undefined; // the session the Team panel shows working
+    try {
+      return await this.runHandoffIn(from, agent, task, def, turn, round, parallel, runAs, handoffId, worktree, extra, created, s => { shown = s; });
+    } catch (e) {
+      // Nothing left claimed or half-made: a worktree it never changed goes, and the Team panel's card settles
+      if (worktree) {
+        const done = await finishWorktree(worktree, agent).catch(() => undefined);
+        if (!done?.files.length) { await removeWorktree(worktree); }
+      }
+      if (shown) { this.events.emit('handoff-result', { id: handoffId, toSession: shown, ok: false, status: `failed: ${e instanceof Error ? e.message : String(e)}`, files: [] }); }
+      throw e;
+    } finally {
+      extra.forEach(releaseInstance);
+      for (const id of created) { void this.sessionManager.closeSession(id); }
+    }
+  }
+
+  private async runHandoffIn(
+    from: { agentName: string; sessionId: string }, agent: string, task: string,
+    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean, runAs: string,
+    handoffId: string, worktree: Worktree | undefined, extra: string[], created: string[], onShown: (sessionId: string) => void,
+  ): Promise<HandoffAnswer> {
     const routes = def && this.quota ? this.quota.routes(def) : [];
     const choice = def && this.quota && routes.length ? this.quota.choose(def) : undefined;
-    const extra: string[] = []; // copies claimed for other runners, released at the end
     const runnerOf = (route: Route | undefined) => (!def || !route || route.runner === def.agent ? runAs : (() => {
       const copy = claimInstance(variantName(agent, route.runner), name => this.sessionManager.isAgentBusy(name));
       extra.push(copy);
       return copy;
     })());
     const firstAs = runnerOf(choice?.route);
-    let sessionId = parallel || firstAs !== runAs
-      ? (await this.sessionManager.createDetachedSession(firstAs, worktree?.cwd)).sessionId
-      : await this.subSession(from.sessionId, agent, runAs);
+    const detached = async (as: string) => { const id = (await this.sessionManager.createDetachedSession(as, worktree?.cwd)).sessionId; created.push(id); return id; };
+    let sessionId = parallel || firstAs !== runAs ? await detached(firstAs) : await this.subSession(from.sessionId, agent, runAs);
+    onShown(sessionId);
     // Which session works for which (the Team panel's work tree)
     this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round });
     // What the agent is sent (the block shows the task as given)
@@ -339,8 +362,9 @@ export class TeamHub implements vscode.Disposable {
         sessionOn: async route => {
           const as = runnerOf(route);
           if (as === runAs && !parallel && route.runner === def?.agent) { return { sessionId, fresh: false }; }
-          const next = (await this.sessionManager.createDetachedSession(as, worktree?.cwd)).sessionId;
+          const next = await detached(as);
           this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round });
+          onShown(next);
           if (turn.autoApprove) { this.router.setAutoApproveNextTurn(next, true); }
           sessionId = next;
           return { sessionId: next, fresh: true };
@@ -368,7 +392,6 @@ export class TeamHub implements vscode.Disposable {
         }
       }
     } finally {
-      extra.forEach(releaseInstance);
       this.router.events.off('end', onCallerEnd);
       stopWithCaller.dispose();
       cts.dispose();

@@ -25,6 +25,8 @@ export class ClaudeUsageProbe {
   readonly sessionIds = new Set<string>();
   private lastRun = new Map<string, number>();
   private running = new Set<string>();
+  /** The connection each side session is open on (a new process after a restart has none of them open). */
+  private openOn = new Map<string, unknown>();
 
   constructor(
     private readonly sessionManager: SessionManager,
@@ -71,12 +73,13 @@ export class ClaudeUsageProbe {
   private async sideSession(agentName: string, connection: Awaited<ReturnType<SessionManager['ensureConnected']>>['connection']): Promise<string> {
     const key = `relay.usageProbeSession.${agentName}`;
     const known = this.state.get<string>(key);
-    if (known && this.sessionIds.has(known)) { return known; }
+    if (known && this.sessionIds.has(known) && this.openOn.get(known) === connection) { return known; }
     await fs.mkdir(this.cwd, { recursive: true });
     if (known && this.sessionManager.getCachedCapabilities(agentName)?.resume) {
       try {
         await connection.resumeSession({ sessionId: known, cwd: this.cwd, mcpServers: [] });
         this.sessionIds.add(known);
+        this.openOn.set(known, connection);
         return known;
       } catch {
         // gone: start a new one
@@ -84,6 +87,7 @@ export class ClaudeUsageProbe {
     }
     const { sessionId } = await connection.newSession({ cwd: this.cwd, mcpServers: [] });
     this.sessionIds.add(sessionId);
+    this.openOn.set(sessionId, connection);
     await this.state.update(key, sessionId);
     return sessionId;
   }

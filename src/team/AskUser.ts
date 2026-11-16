@@ -64,8 +64,17 @@ function answerText(value: unknown, q: AskQuestion): string {
   return labelOf(value);
 }
 
-/** One picker per question; closed when the turn is stopped (`token`). */
-async function askWithPickers(qs: AskQuestion[], token?: vscode.CancellationToken): Promise<string[] | undefined> {
+/** Questions waiting for the pickers: VS Code shows one picker at a time (a second would close the first). */
+let pickers: Promise<unknown> = Promise.resolve();
+
+/** One picker per question, one agent's questions at a time; closed when the turn is stopped (`token`). */
+function askWithPickers(qs: AskQuestion[], token?: vscode.CancellationToken): Promise<string[] | undefined> {
+  const turn = pickers.then(() => (token?.isCancellationRequested ? undefined : pickAnswers(qs, token)));
+  pickers = turn.catch(() => undefined);
+  return turn;
+}
+
+async function pickAnswers(qs: AskQuestion[], token?: vscode.CancellationToken): Promise<string[] | undefined> {
   const answers: string[] = [];
   for (const q of qs) {
     type Pick = vscode.QuickPickItem & { own?: boolean };

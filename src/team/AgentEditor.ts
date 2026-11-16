@@ -254,24 +254,30 @@ export class AgentEditor {
   /** Write the agent file; returns the saved target, or what is wrong. (Public for the tests.) */
   async save(t: Target, form: AgentForm, scope: Scope): Promise<Target | string> {
     const name = form.name.trim();
+    if (/[\\/:*?"<>|\r\n]/.test(name) || name.startsWith('.')) { return 'No / \\ : * ? " < > | in the name, and no dot at its start.'; }
     if (!t.base) {
       if (!name) { return 'Give the agent a name.'; }
-      if (/[\\/:*?"<>|]/.test(name)) { return 'No / \\ : * ? " < > | in the name.'; }
       if (!form.agent) { return 'Pick what it runs on.'; }
     }
-    const dir = scope === 'shared' ? sharedDir() : projectDir();
+    // An agent already saved stays in its own folder (in a multi-root workspace, not always the first one)
+    const dir = t.file && scope === t.scope ? nodePath.dirname(t.file) : scope === 'shared' ? sharedDir() : projectDir();
     if (!dir) { return 'Open a project folder to add an agent to it.'; }
     const file = t.base ? t.file! : nodePath.join(dir, `${name}.agent.md`);
+    // (only ever an agent file in a .relay/agents folder)
+    if (!file.endsWith('.agent.md') || nodePath.basename(nodePath.dirname(file)) !== 'agents' || nodePath.basename(nodePath.dirname(nodePath.dirname(file))) !== '.relay') { return `Not an agent file: ${file}`; }
+    // (on macOS and Windows a name that differs only in case is the same file)
+    const caseless = process.platform !== 'linux';
+    const same = (a?: string, b?: string) => !!a && !!b && (caseless ? a.toLowerCase() === b.toLowerCase() : a === b);
     const other = getAgentDefinitions().get(name);
-    if (!t.base && other && other.file !== t.file && nodePath.dirname(other.file) === dir) { return `There is already an agent called ${name} here.`; }
-    if (!t.base && file !== t.file && await fs.access(file).then(() => true, () => false)) { return `${file} already exists.`; }
+    if (!t.base && other && !same(other.file, t.file) && nodePath.dirname(other.file) === dir) { return `There is already an agent called ${name} here.`; }
+    if (!t.base && !same(file, t.file) && await fs.access(file).then(() => true, () => false)) { return `${file} already exists.`; }
 
     // Keys this form does not edit keep their values
     let keep: Record<string, string> = {};
     if (t.file) {
       const text = await fs.readFile(t.file, 'utf8').catch(() => undefined);
       const raw = text === undefined ? undefined : readRaw(text, t.file);
-      if (raw && typeof raw !== 'string') { keep = raw.meta; }
+      if (raw && typeof raw !== 'string') { keep = Object.fromEntries(Object.entries(raw.meta).map(([k, v]) => [k, unquote(v)])); }
     }
     const text = agentFileText({
       ...keep,
@@ -282,8 +288,10 @@ export class AgentEditor {
       'read-only': form.readOnly, default: form.isDefault, 'native-subagents': form.nativeSubagents,
     }, form.instructions);
     await fs.mkdir(nodePath.dirname(file), { recursive: true });
+    // Renamed or moved: the old file goes (first when only the case changed: it is the same file)
+    if (t.file && t.file !== file && same(t.file, file)) { await fs.unlink(t.file).catch(() => undefined); }
     await fs.writeFile(file, text);
-    if (t.file && t.file !== file) { await fs.unlink(t.file).catch(() => undefined); } // renamed or moved
+    if (t.file && !same(t.file, file)) { await fs.unlink(t.file).catch(() => undefined); }
     invalidateAgentConfigs();
     return { file, scope: t.base ? 'project' : scope, base: t.base };
   }

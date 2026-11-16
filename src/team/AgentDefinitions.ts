@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
+import { listItem, unquote, yamlValue } from '../utils/FrontMatter';
 
 /**
  * An agent defined in a `*.agent.md` file: a named role that runs on one of the
@@ -96,9 +97,7 @@ export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedi
 
 const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
-export function unquote(s: string): string {
-  return s.trim().replace(/^(['"])(.*)\1$/, '$2');
-}
+export { unquote };
 
 /** `[a, "b c"]` or `a, b` → list. */
 export function parseList(value: string | undefined): string[] {
@@ -250,8 +249,8 @@ export function agentFileText(meta: Record<string, string | string[] | undefined
   const keys = [...AGENT_FILE_KEYS, ...Object.keys(meta).filter(k => !AGENT_FILE_KEYS.includes(k))];
   const lines = keys.flatMap(k => {
     const v = meta[k];
-    if (Array.isArray(v)) { return v.length ? [`${k}: [${v.join(', ')}]`] : []; }
-    return v !== undefined && v.trim() !== '' ? [`${k}: ${/^[\s#]|:\s|\s#/.test(v) ? JSON.stringify(v) : v.trim()}`] : [];
+    if (Array.isArray(v)) { const items = v.map(listItem).filter(Boolean); return items.length ? [`${k}: [${items.join(', ')}]`] : []; }
+    return v !== undefined && v.trim() !== '' ? [`${k}: ${yamlValue(v)}`] : [];
   });
   return ['---', ...lines, '---', instructions.trim(), ''].join('\n');
 }

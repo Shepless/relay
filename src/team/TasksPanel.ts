@@ -28,6 +28,7 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
         if (m.type === 'add' && m.text?.trim() && m.agent) { q.add(m.workflow ? `/${m.workflow} ${m.text.trim()}` : m.text, m.agent); }
         if (m.type === 'open' && m.id) { void vscode.commands.executeCommand('relay.openSession', q.list().find(t => t.id === m.id)?.chatId); }
         if (m.type === 'stop' && m.id) { q.stop(m.id); }
+        if (m.type === 'answer' && m.id) { q.answer(m.id); }
         if (m.type === 'retry' && m.id) { q.retry(m.id); }
         if (m.type === 'remove' && m.id) { q.remove(m.id); }
         if (m.type === 'move' && m.id && m.by) { q.move(m.id, m.by); }

@@ -141,18 +141,25 @@ export function loadWorkflows(dirs: ReturnType<typeof workflowDirs>): { workflow
   for (const { dir, scope } of dirs) {
     let files: string[];
     try { files = fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.md')).sort(); } catch { continue; }
-    for (const f of files) {
-      const file = nodePath.join(dir, f);
-      let text: string;
-      try { text = fs.readFileSync(file, 'utf8'); } catch (e: any) { errors.push(`${file}: ${e?.message ?? e}`); continue; }
-      const ext = /^extends\s*:\s*(.+)$/m.exec(FRONT.exec(text)?.[1] ?? '')?.[1];
-      const base = ext ? [...workflows.values()].find(w => w.name.toLowerCase() === unquote(ext).toLowerCase() || w.command === slug(unquote(ext))) : undefined;
-      if (ext && !base) { errors.push(`${file}: extends "${unquote(ext)}": no workflow of that name`); continue; }
-      const wf = parseWorkflow(text, file, scope, base);
-      if (typeof wf === 'string') { errors.push(wf); } else {
-        if (base && base.command !== wf.command) { workflows.delete(base.command); }
-        workflows.set(wf.command, wf);
+    // (an extends: file waits for its base, which may come later in the same folder)
+    let pending = files.map(f => nodePath.join(dir, f));
+    while (pending.length) {
+      const waiting: string[] = [];
+      const missing: string[] = [];
+      for (const file of pending) {
+        let text: string;
+        try { text = fs.readFileSync(file, 'utf8'); } catch (e: any) { errors.push(`${file}: ${e?.message ?? e}`); continue; }
+        const ext = /^extends\s*:\s*(.+)$/m.exec(FRONT.exec(text)?.[1] ?? '')?.[1];
+        const base = ext ? [...workflows.values()].find(w => w.name.toLowerCase() === unquote(ext).toLowerCase() || w.command === slug(unquote(ext))) : undefined;
+        if (ext && !base) { waiting.push(file); missing.push(`${file}: extends "${unquote(ext)}": no workflow of that name`); continue; }
+        const wf = parseWorkflow(text, file, scope, base);
+        if (typeof wf === 'string') { errors.push(wf); } else {
+          if (base && base.command !== wf.command) { workflows.delete(base.command); }
+          workflows.set(wf.command, wf);
+        }
       }
+      if (waiting.length === pending.length) { errors.push(...missing); break; }
+      pending = waiting;
     }
   }
   return { workflows, errors };

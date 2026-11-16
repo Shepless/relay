@@ -26,12 +26,18 @@ export function inProject(rel: string): string | undefined {
 }
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'skill';
 
+/** Copy a folder (links followed: skills are often linked from another folder); never into itself, never .git or node_modules. */
 function copyDir(from: string, to: string): void {
+  const real = fs.realpathSync(from);
+  if (nodePath.resolve(to) === real || nodePath.resolve(to).startsWith(real + nodePath.sep)) { return; }
   fs.mkdirSync(to, { recursive: true });
-  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
-    const a = nodePath.join(from, e.name);
-    const b = nodePath.join(to, e.name);
-    if (e.isDirectory()) { copyDir(a, b); } else if (e.isFile() && !fs.existsSync(b)) { fs.copyFileSync(a, b); }
+  for (const name of fs.readdirSync(from)) {
+    if (name === '.git' || name === 'node_modules') { continue; }
+    const a = nodePath.join(from, name);
+    const b = nodePath.join(to, name);
+    let st: fs.Stats;
+    try { st = fs.statSync(a); } catch { continue; } // (a broken link)
+    if (st.isDirectory()) { copyDir(a, b); } else if (st.isFile() && !fs.existsSync(b)) { fs.copyFileSync(a, b); }
   }
 }
 
@@ -47,7 +53,8 @@ export function proposeAdoption(inbox: ReviewInbox, kind: 'rules' | 'skills' | '
   }
   if (kind === 'skills') {
     const skills = (Array.isArray(args.skills) ? args.skills : []) as SkillsProposal['skills'];
-    const bad = skills.filter(s => { const p = inProject(s?.from ?? ''); return !p || !fs.existsSync(p); });
+    // (a skill folder or file: never the whole project or Relay's own folder)
+    const bad = skills.filter(s => { const p = inProject(s?.from ?? ''); return !p || p === root() || p === nodePath.join(root()!, '.relay') || p.startsWith(nodePath.join(root()!, '.relay') + nodePath.sep) || !fs.existsSync(p); });
     if (!skills.length || bad.length) { return { ok: false, report: skills.length ? `Not found in the project: ${bad.map(b => b?.from).join(', ')}.` : 'Name the skill folders (or files) to move.' }; }
     inbox.add({ kind, agent, title: `Skills to move to .relay/skills (${skills.length})`, summary: skills.map(s => s.name ?? nodePath.basename(s.from)).join(', '), from, payload: { skills } satisfies SkillsProposal }, stream);
     return { ok: true, report: `Proposed moving ${skills.length} skill(s) to .relay/skills/. The user keeps or drops them.` };
@@ -126,14 +133,22 @@ async function deleteFiles(i: ReviewItem): Promise<string | undefined> {
   const ok = process.env.RELAY_E2E_NODE ? 'Delete' : await vscode.window.showWarningMessage(`Delete ${p.files.length} old agent file(s)? ${p.files.slice(0, 6).join(', ')}${p.files.length > 6 ? '…' : ''}`, { modal: true }, 'Delete');
   if (ok !== 'Delete') { return 'nothing was deleted.'; }
   const r = root()!;
+  const realRoot = fs.realpathSync(r);
+  const failed: string[] = [];
   for (const f of p.files) {
     const abs = inProject(f);
     // (checked again: the files may have changed since the proposal)
     if (!abs || !isAgentConfig(nodePath.relative(r, abs))) { continue; }
-    fs.rmSync(abs, { force: true });
+    // Where it really is (a linked folder on the way may point outside the project): only inside the project
+    let realParent: string;
+    try { realParent = fs.realpathSync(nodePath.dirname(abs)); } catch { continue; }
+    if (realParent !== realRoot && !realParent.startsWith(realRoot + nodePath.sep)) { failed.push(`${f} (outside the project)`); continue; }
+    // (a folder goes with what is in it; a link goes, not what it points to)
+    try { fs.rmSync(abs, { force: true, recursive: true }); } catch (e) { failed.push(`${f} (${e instanceof Error ? e.message : String(e)})`); continue; }
     // Folders left empty go too (up to the project root)
     let dir = nodePath.dirname(abs);
     while (dir.startsWith(r + nodePath.sep) && fs.existsSync(dir) && !fs.readdirSync(dir).length) { fs.rmdirSync(dir); dir = nodePath.dirname(dir); }
   }
+  if (failed.length) { return `not deleted: ${failed.join(', ')}.`; }
   return undefined;
 }

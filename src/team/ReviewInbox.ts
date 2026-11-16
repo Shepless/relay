@@ -93,23 +93,35 @@ export class ReviewInbox implements vscode.Disposable {
     this.byTurn.delete(stream);
   }
 
+  /** Cards being kept or edited: a second choice on one waits for the first (no note kept twice). */
+  private readonly deciding = new Set<string>();
+
   async keep(id: string): Promise<boolean> {
     const item = this.get(id);
     if (!item) { void vscode.window.showInformationMessage('Relay: that proposal was already kept or dropped.'); return false; }
-    const h = this.handlers.get(item.kind);
-    const error = h ? await h.keep(item).catch(e => { logError(`review: keeping ${item.kind} failed`, e); return String(e?.message ?? e); }) : 'Unknown proposal.';
-    if (error) { void vscode.window.showWarningMessage(`Relay: ${error}`); return false; }
-    this.remove(id);
-    return true;
+    if (this.deciding.has(id)) { void vscode.window.showInformationMessage('Relay: that proposal is being decided (finish or close its editor first).'); return false; }
+    this.deciding.add(id);
+    try {
+      const h = this.handlers.get(item.kind);
+      const error = h ? await h.keep(item).catch(e => { logError(`review: keeping ${item.kind} failed`, e); return String(e?.message ?? e); }) : 'Unknown proposal.';
+      if (error) { void vscode.window.showWarningMessage(`Relay: ${error}`); return false; }
+      this.remove(id);
+      return true;
+    } finally { this.deciding.delete(id); }
   }
 
   async edit(id: string): Promise<void> {
     const item = this.get(id);
     if (!item) { void vscode.window.showInformationMessage('Relay: that proposal was already kept or dropped.'); return; }
-    if (await this.handlers.get(item.kind)?.edit(item)) { this.remove(id); }
+    if (this.deciding.has(id)) { void vscode.window.showInformationMessage('Relay: that proposal is being decided (finish or close its editor first).'); return; }
+    this.deciding.add(id);
+    try {
+      if (await this.handlers.get(item.kind)?.edit(item)) { this.remove(id); }
+    } finally { this.deciding.delete(id); }
   }
 
   drop(id: string): void {
+    if (this.deciding.has(id)) { void vscode.window.showInformationMessage('Relay: that proposal is being decided (finish or close its editor first).'); return; }
     this.remove(id);
   }
 

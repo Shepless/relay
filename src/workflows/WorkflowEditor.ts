@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
+import { readFileSync } from 'node:fs';
 import * as nodePath from 'node:path';
 
 import type { Workflow } from './WorkflowDefinitions';
@@ -54,6 +55,9 @@ export function workflowText(f: WorkflowForm): string {
  * warns that it changes every project, and offers a copy for this project only (which
  * replaces it there).
  */
+/** A workflow file the form cannot show (its parse error). */
+class UnreadableWorkflow extends Error {}
+
 export class WorkflowEditor {
   private readonly panels = new Map<string, vscode.WebviewPanel>();
 
@@ -64,6 +68,15 @@ export class WorkflowEditor {
   openWorkflow(command: string): void {
     const wf = getWorkflows().get(command);
     if (!wf) { void vscode.window.showWarningMessage(`Relay: no workflow /${command}.`); return; }
+    // A project's changes to a shared workflow (extends:) hold only what differs: the form would
+    // save them as a whole workflow of their own, so they open as text
+    let text = '';
+    try { text = readFileSync(wf.file, 'utf8'); } catch { /* a project copy not saved yet */ }
+    if (/^---\r?\n[\s\S]*?^extends\s*:/m.test(text)) {
+      void vscode.window.showTextDocument(vscode.Uri.file(wf.file));
+      void vscode.window.showInformationMessage(`Relay: ${nodePath.basename(wf.file)} changes the shared /${wf.command} for this project (extends:), so it opens as text.`);
+      return;
+    }
     this.open({ file: wf.file, scope: wf.scope });
   }
 
@@ -80,7 +93,15 @@ export class WorkflowEditor {
     this.panels.set(panelKey, panel);
     const rekey = () => { this.panels.delete(panelKey); panelKey = current.file ?? panelKey; this.panels.set(panelKey, panel); };
     const post = async (extra: Record<string, unknown> = {}) => {
-      const state = await this.state(current);
+      const state = await this.state(current).catch(async e => {
+        if (!(e instanceof UnreadableWorkflow) || !current.file) { throw e; }
+        // Opened as text instead, with what is wrong
+        panel.dispose();
+        await vscode.window.showTextDocument(vscode.Uri.file(current.file));
+        void vscode.window.showWarningMessage(`Relay: the workflow editor cannot read this file: ${e.message}`);
+        return undefined;
+      });
+      if (!state) { return; }
       panel.title = state.form.name ? `Workflow: ${state.form.name}` : 'New Workflow';
       await panel.webview.postMessage({ type: 'state', state, ...extra });
     };
@@ -134,6 +155,8 @@ export class WorkflowEditor {
       if (text === undefined) { unsaved = true; }
       const wf = source ? parseWorkflow(source, t.file, t.scope) : undefined;
       if (wf && typeof wf !== 'string') { form = formOf(wf); }
+      // (a file the form cannot read is not shown as an empty form, which Save would write over)
+      if (typeof wf === 'string') { throw new UnreadableWorkflow(wf); }
       if (t.scope === 'project') {
         sharedOf = await fs.access(nodePath.join(sharedDir(), nodePath.basename(t.file))).then(() => nodePath.basename(t.file!), () => undefined);
       }

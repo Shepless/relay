@@ -54,7 +54,9 @@ export class Reports implements vscode.Disposable {
   /** After the turn that wrote them: an Open report button per report. */
   showButtons(stream: vscode.ChatResponseStream): void {
     for (const file of this.byTurn.get(stream) ?? []) {
-      const title = frontMatter(fs.readFileSync(file, 'utf8')).title ?? nodePath.basename(file);
+      let text: string;
+      try { text = fs.readFileSync(file, 'utf8'); } catch { continue; } // (deleted or moved during the turn)
+      const title = frontMatter(text).title ?? nodePath.basename(file);
       stream.markdown(`\n\n**Report:** ${title}\n\n`);
       actionRow(stream, [{ title: 'Open report', command: 'relay.openReport', arguments: [file] }]);
     }
@@ -122,9 +124,14 @@ export class Reports implements vscode.Disposable {
   }
 }
 
-/** A report as one HTML file to share: the rendered page (diagrams already drawn), with simple styles. */
+/**
+ * A report as one HTML file to share: the rendered page (diagrams already drawn), with simple
+ * styles. No script runs in it (the report's HTML comes from an agent): the page's policy
+ * allows only its styles, images and fonts.
+ */
+const EXPORT_CSP = "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:";
 function standalone(title: string, html: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title.replace(/</g, '&lt;')}</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title.replace(/</g, '&lt;')}</title>
 <style>body{max-width:820px;margin:40px auto;padding:0 20px;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1f2328;background:#fff}
 h1,h2,h3{line-height:1.25}h1{font-size:2em}h2{border-bottom:1px solid #d1d9e0;padding-bottom:.3em}code{background:#f1f3f5;padding:.1em .3em;border-radius:4px}
 pre{background:#f6f8fa;padding:12px;border-radius:6px;overflow:auto}pre code{background:none;padding:0}table{border-collapse:collapse}td,th{border:1px solid #d1d9e0;padding:6px 10px}

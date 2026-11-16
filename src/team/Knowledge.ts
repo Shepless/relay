@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
+import { unquote, yamlValue } from '../utils/FrontMatter';
+
 /**
  * Knowledge areas: what an expert knows, kept apart from its instructions. One folder
  * per area under `.relay/knowledge/` (a project's) or `~/.relay/knowledge/` (shared):
@@ -79,7 +81,7 @@ function frontMatter(text: string): { meta: Record<string, string>; body: string
   const meta: Record<string, string> = {};
   for (const line of m[1].split(/\r?\n/)) {
     const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-    if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^(['"])(.*)\1$/, '$2'); }
+    if (kv) { meta[kv[1].toLowerCase()] = unquote(kv[2]); }
   }
   return { meta, body: text.slice(m[0].length) };
 }
@@ -150,7 +152,7 @@ export function createArea(parent: string, title: string, description = '', scop
   fs.mkdirSync(dir, { recursive: true });
   const readme = nodePath.join(dir, README);
   if (!fs.existsSync(readme)) {
-    fs.writeFileSync(readme, ['---', `title: ${title}`, `description: ${description}`, 'include: []', '---', `# ${title}`, '', description, ''].join('\n'));
+    fs.writeFileSync(readme, ['---', `title: ${yamlValue(title)}`, `description: ${yamlValue(description)}`, 'include: []', '---', `# ${title.replace(/\s+/g, ' ').trim()}`, '', description, ''].join('\n'));
   }
   const notes = nodePath.join(dir, NOTES);
   if (!fs.existsSync(notes)) { fs.writeFileSync(notes, `# Notes\n\nLearnings kept from the team's work (each approved by the user).\n`); }

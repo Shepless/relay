@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { actionRow } from '../chat/ActionRow';
 import * as crypto from 'node:crypto';
-import { exec } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 import type { SessionManager } from '../core/SessionManager';
 import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
@@ -95,14 +95,30 @@ function stagePrompt(wf: Workflow, stage: Stage, round: number, request: string,
   ].join('\n');
 }
 
-/** Run a check command in the project: passed, and the end of its output. */
+/**
+ * Run a check command in the project: passed, and the end of its output. It runs in a
+ * process group of its own, so a cancel or the timeout stops everything it started
+ * (a test runner's workers too), not just the shell.
+ */
 function runCheck(command: string, cwd: string | undefined, token: vscode.CancellationToken): Promise<{ ok: boolean; output: string }> {
   return new Promise(resolve => {
-    const child = exec(command, { cwd, timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024, env: process.env }, (err, stdout, stderr) => {
+    const child = spawn(command, { cwd, env: process.env, shell: true, detached: process.platform !== 'win32' });
+    let out = '';
+    const keep = (d: Buffer) => { out = (out + d.toString()).slice(-64 * 1024); };
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
+    const stop = () => {
+      try { if (child.pid && process.platform !== 'win32') { process.kill(-child.pid, 'SIGTERM'); } else { child.kill(); } } catch { /* already gone */ }
+    };
+    const timer = setTimeout(stop, 15 * 60_000);
+    const sub = token.onCancellationRequested(stop);
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
       sub.dispose();
-      resolve({ ok: !err, output: clip(`${stdout}${stderr}`.trim().split('\n').slice(-60).join('\n'), 6000) });
-    });
-    const sub = token.onCancellationRequested(() => child.kill());
+      resolve({ ok, output: clip(out.trim().split('\n').slice(-60).join('\n'), 6000) });
+    };
+    child.on('error', e => { out += `\n${e.message}`; done(false); });
+    child.on('close', code => done(code === 0 && !token.isCancellationRequested));
   });
 }
 
@@ -184,7 +200,8 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       let passed = true;
       let why = '';
       if (stage.gate.kind === 'verdict') {
-        passed = /VERDICT:\s*APPROVED/i.test(text);
+        // (the last verdict counts: "VERDICT: CHANGES NEEDED … then it would be VERDICT: APPROVED" is not approved)
+        passed = /approved/i.test([...text.matchAll(/VERDICT:\s*(APPROVED|CHANGES NEEDED)/gi)].at(-1)?.[1] ?? '');
         why = text;
         stream.markdown(`\n\n_${stage.name}: ${passed ? 'approved' : 'changes needed'}._\n\n`);
       } else if (stage.gate.kind === 'check') {
@@ -222,7 +239,8 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     status = `failed: ${e?.message ?? e}`;
   } finally {
     claimed.forEach(releaseInstance);
-    for (const id of sessions.values()) { if (id !== deps.chatSessionId) { deps.pin?.(id, undefined); } }
+    // The stages' own sessions are done for good: closed on their agents (the chat's own stays)
+    for (const id of sessions.values()) { if (id !== deps.chatSessionId) { deps.pin?.(id, undefined); void sessionManager.closeSession(id); } }
     // Stages still running or waiting when it ended were stopped there
     for (const [name, s] of statuses) { if (s === 'running' || s === 'waiting') { statuses.set(name, status === 'done' ? 'done' : 'stopped'); } }
     show();

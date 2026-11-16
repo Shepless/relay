@@ -93,6 +93,7 @@ export class WorkspaceSnapshots {
   /** Serializes git commands per shadow repository (they share one index). */
   private queues = new Map<string, Promise<unknown>>();
   private disabled = new Set<string>();
+  private failures = new Map<string, number>();
   private collected = new Set<string>();
 
   constructor(private readonly storageDir: string) {}
@@ -104,13 +105,19 @@ export class WorkspaceSnapshots {
     const gitDir = nodePath.join(this.storageDir, 'snapshots', createHash('sha1').update(root).digest('hex').slice(0, 16) + '.git');
     try {
       const tree = await this.serial(gitDir, async () => {
+        // (snapshots of one repo run one at a time: a lock here was left by a window that was closed mid-snapshot)
+        await fs.rm(nodePath.join(gitDir, 'index.lock'), { force: true });
         await this.ensureRepo(gitDir, root);
         return this.writeTree(gitDir, root);
       });
+      this.failures.delete(root);
       return new WorkspaceSnapshot(tree, root, gitDir, this);
     } catch (e: any) {
-      log(`workspace snapshot unavailable for ${root}: ${e?.message ?? e}`);
-      this.disabled.add(root);
+      // Off for this session only after repeated failures (one may be a passing problem)
+      const n = (this.failures.get(root) ?? 0) + 1;
+      this.failures.set(root, n);
+      log(`workspace snapshot unavailable for ${root} (${n}): ${e?.message ?? e}`);
+      if (n >= 3) { this.disabled.add(root); }
       return undefined;
     }
   }

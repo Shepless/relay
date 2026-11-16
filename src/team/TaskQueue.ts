@@ -37,6 +37,8 @@ const STORE_KEY = 'relay.tasks';
  */
 export class TaskQueue implements vscode.Disposable {
   private tasks: Task[];
+  /** Prompts each running task waits on (answered from their notifications). */
+  private readonly prompts = new Map<string, Array<{ title: string; buttons: vscode.Command[] }>>();
   private paused: boolean;
   private readonly running = new Map<string, vscode.CancellationTokenSource>();
   private readonly changed = new vscode.EventEmitter<void>();
@@ -117,16 +119,11 @@ export class TaskQueue implements vscode.Disposable {
     const label = firstLine(task.text, 80);
     const stream = backgroundStream({
       onButtons: (title, buttons) => {
-        if (task.status !== 'running') { return; }
-        task.status = 'needs-you';
-        task.waitingFor = title;
-        this.save();
-        void vscode.window.showWarningMessage(`Relay task "${label}" needs you: ${title}`, ...buttons.map(b => b.title), 'Open Chat').then(async pick => {
-          if (pick === 'Open Chat') { await vscode.commands.executeCommand('relay.openSession', task.chatId); return; }
-          const b = buttons.find(x => x.title === pick);
-          if (b?.command) { await vscode.commands.executeCommand(b.command, ...(b.arguments ?? [])); }
-          if (task.status === 'needs-you') { task.status = 'running'; task.waitingFor = undefined; this.save(); }
-        });
+        if (task.status !== 'running' && task.status !== 'needs-you') { return; }
+        const prompt = { title, buttons };
+        this.prompts.set(task.id, [...this.prompts.get(task.id) ?? [], prompt]);
+        this.waiting(task);
+        this.showPrompt(task, prompt);
       },
     });
     try {
@@ -141,6 +138,7 @@ export class TaskQueue implements vscode.Disposable {
       task.result = e instanceof Error ? e.message : String(e);
     } finally {
       this.running.delete(task.id);
+      this.prompts.delete(task.id);
       cts.dispose();
       task.endedAt = Date.now();
       task.waitingFor = undefined;
@@ -148,6 +146,41 @@ export class TaskQueue implements vscode.Disposable {
       this.notifyEnd(task, label);
       this.pump();
     }
+  }
+
+  /** A task's status from the prompts it still waits on. */
+  private waiting(task: Task): void {
+    const open = this.prompts.get(task.id) ?? [];
+    if (task.status !== 'running' && task.status !== 'needs-you') { return; }
+    task.status = open.length ? 'needs-you' : 'running';
+    task.waitingFor = open.length ? open.map(p => p.title).join('; ') : undefined;
+    this.save();
+  }
+
+  /**
+   * One prompt as a notification (each prompt its own: two at once never share one).
+   * Closing it leaves the prompt waiting: Answer in the Tasks panel shows it again.
+   */
+  private showPrompt(task: Task, prompt: { title: string; buttons: vscode.Command[] }): void {
+    const label = firstLine(task.text, 80);
+    void vscode.window.showWarningMessage(`Relay task "${label}" needs you: ${prompt.title}`, ...prompt.buttons.map(b => b.title), 'Open Chat').then(async pick => {
+      if (!pick || pick === 'Open Chat') {
+        if (pick) { await vscode.commands.executeCommand('relay.openSession', task.chatId); }
+        return;
+      }
+      const open = this.prompts.get(task.id);
+      if (!open?.includes(prompt)) { return; } // (answered already, or the task ended)
+      this.prompts.set(task.id, open.filter(p => p !== prompt));
+      const b = prompt.buttons.find(x => x.title === pick);
+      if (b?.command) { await vscode.commands.executeCommand(b.command, ...(b.arguments ?? [])); }
+      this.waiting(task);
+    });
+  }
+
+  /** Show a task's waiting prompts again (the Tasks panel's Answer). */
+  answer(id: string): void {
+    const task = this.tasks.find(t => t.id === id);
+    for (const p of task ? this.prompts.get(id) ?? [] : []) { this.showPrompt(task!, p); }
   }
 
   private notifyEnd(task: Task, label: string): void {
@@ -178,7 +211,8 @@ export class TaskQueue implements vscode.Disposable {
  */
 function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Command[]): void }): vscode.ChatResponseStream {
   let lastTitle = 'a permission';
-  let pending: vscode.Command[] = [];
+  // A prompt's buttons, by prompt (its command and id): two prompts at once stay two
+  let pending = new Map<string, { title: string; buttons: vscode.Command[] }>();
   let timer: NodeJS.Timeout | undefined;
   const impl: Record<string, unknown> = {
     // (cards' choices come as real buttons here: they become a notification's choices)
@@ -192,10 +226,13 @@ function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Comma
     button: (command: vscode.Command) => {
       // Only a permission prompt's or a workflow gate's choices (Keep / Undo buttons after edits are not questions)
       if (!['relay.permission.answer', 'relay.workflow.gate', 'relay.remote.answer'].includes(command.command)) { return; }
-      pending.push(command);
+      const key = `${command.command}:${String(command.arguments?.[0] ?? '')}`;
+      const group = pending.get(key) ?? { title: lastTitle, buttons: [] };
+      group.buttons.push(command);
+      pending.set(key, group);
       // A prompt's buttons arrive together: show them once the last one is in
       if (timer) { clearTimeout(timer); }
-      timer = setTimeout(() => { const b = pending; pending = []; opts.onButtons(lastTitle, b); }, 50);
+      timer = setTimeout(() => { const groups = pending; pending = new Map(); for (const g of groups.values()) { opts.onButtons(g.title, g.buttons); } }, 50);
     },
   };
   // Not offered: native edits (files go to disk) and the question carousel (questions come as pickers)

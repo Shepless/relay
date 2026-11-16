@@ -112,6 +112,7 @@ function checkExtension(p: AgentProposal, directory: ModelDirectory): string | u
   const base = getAgentDefinitions().get(p.extends!);
   if (!base) { return `There is no agent called ${p.extends} to change. Agents: ${[...getAgentDefinitions().keys()].join(', ')}.`; }
   const name = p.name?.trim() || p.extends!;
+  if (/[\\/:*?"<>|\r\n]/.test(name) || name.startsWith('.')) { return 'Give it a name without / \\ : * ? " < > | (and no dot at its start).'; }
   const ws = project();
   if (name === p.extends && ws && base.file.startsWith(ws.uri.fsPath)) { return `${name} already has changes for this project (${vscode.workspace.asRelativePath(base.file)}): the user edits those in the agent editor.`; }
   if (name !== p.extends && getAgentDefinitions().has(name)) { return `There is already an agent called ${name}.`; }

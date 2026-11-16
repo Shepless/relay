@@ -148,19 +148,18 @@
     const el = /** @type {HTMLInputElement} */ (e.target);
     if (el.name === 'scope') { scope = /** @type {any} */ (el.value); render(); return; }
     if (el.dataset.s && el.tagName === 'SELECT') { stageOf(el)[el.dataset.s] = el.value; render(); }
-    // A renamed stage: on-fail references follow it
+    // A renamed stage: on-fail references follow it (here, before the page is drawn again:
+    // 'change' comes before 'focusout', which would reach an input no longer on the page)
+    if (el.dataset.s === 'name' && el.dataset.was && el.dataset.was !== el.value) {
+      for (const s of form.stages) { if (s.onFail === el.dataset.was) { s.onFail = el.value; } }
+      el.dataset.was = el.value;
+    }
     if (el.dataset.s === 'name' || el.dataset.k === 'name' || el.dataset.k === 'command') { render(); }
     changed();
   });
   app.addEventListener('focusin', e => {
     const el = /** @type {HTMLInputElement} */ (e.target);
     if (el.dataset.s === 'name') { el.dataset.was = el.value; }
-  });
-  app.addEventListener('focusout', e => {
-    const el = /** @type {HTMLInputElement} */ (e.target);
-    if (el.dataset.s === 'name' && el.dataset.was && el.dataset.was !== el.value) {
-      for (const s of form.stages) { if (s.onFail === el.dataset.was) { s.onFail = el.value; } }
-    }
   });
   app.addEventListener('click', e => {
     const t = /** @type {HTMLElement} */ (e.target);

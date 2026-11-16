@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { RemoteTool, sshPath } from './RemoteTool';
-import { RemotePolicy, remotesFiles, runRemote, saveRemote } from './Remotes';
+import { isSshHost, RemotePolicy, remotesFiles, runRemote, saveRemote } from './Remotes';
 
 /** Hosts named in ~/.ssh/config (offered when adding a server). */
 function sshHosts(): string[] {
@@ -31,6 +31,7 @@ async function addServer(tool: RemoteTool): Promise<void> {
   if (!pickedHost) { return; }
   const ssh = pickedHost.label === 'Type a host…' ? (await vscode.window.showInputBox({ title, prompt: 'SSH host: an alias from ~/.ssh/config, or user@host', placeHolder: 'me@192.168.1.20' }))?.trim() : pickedHost.label;
   if (!ssh) { return; }
+  if (!isSshHost(ssh)) { void vscode.window.showErrorMessage(`Relay: "${ssh}" is not an SSH host (an alias from ~/.ssh/config, or user@host).`); return; }
   const name = (await vscode.window.showInputBox({ title, prompt: 'A short name agents use for it', value: ssh.replace(/^.*@/, '').replace(/[^\w-]+/g, '-') }))?.trim();
   if (!name) { return; }
   const root = (await vscode.window.showInputBox({ title, prompt: 'Folder commands run in (optional), e.g. where the app is deployed', placeHolder: '/opt/my-app' }))?.trim();
@@ -43,7 +44,8 @@ async function addServer(tool: RemoteTool): Promise<void> {
   if (!policy) { return; }
   const ws = vscode.workspace.workspaceFolders?.map(f => f.uri.fsPath) ?? [];
   const [shared, project] = [remotesFiles([], os.homedir())[0], ws.length ? remotesFiles(ws)[1] : undefined];
-  const where = project ? await vscode.window.showQuickPick([
+  // (a trusted server is only ever the user's own setting: a project's file cannot make one trusted)
+  const where = project && policy.policy !== 'trusted' ? await vscode.window.showQuickPick([
     { label: `This project: ${nodePath.basename(ws[0])}`, description: '.relay/remotes.json', file: project },
     { label: 'Every project', description: '~/.relay/remotes.json', file: shared },
   ], { title, placeHolder: 'Who can use it?' }) : { file: shared };

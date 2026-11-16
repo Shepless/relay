@@ -28,6 +28,8 @@ interface ManagedTerminal {
   exited: boolean;
   exitPromise: Promise<void>;
   vsTerminal?: vscode.Terminal;
+  /** The terminal's output emitter (disposed with it). */
+  emitter?: vscode.Disposable;
 }
 
 /** Signal the command and everything it started (its process group, see `detached`). */
@@ -47,7 +49,11 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
  * Manages terminals that agents request (terminal/create, terminal/output, etc.).
  * Uses real child processes for capturing output, with VS Code terminals for display.
  */
+/** Released terminals kept open for their output. */
+const KEEP_RELEASED = 10;
+
 export class TerminalHandler {
+  private readonly released: ManagedTerminal[] = [];
   private terminals: Map<string, ManagedTerminal> = new Map();
   private nextId = 1;
 
@@ -72,7 +78,8 @@ export class TerminalHandler {
       env,
       // Own process group, so kill reaches what the command started too
       detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // (no input: a command that reads stdin gets end-of-input at once rather than waiting forever)
+      stdio: ['ignore', 'pipe', 'pipe'],
     };
     const child = params.args?.length
       ? crossSpawn(params.command, params.args, options)
@@ -166,6 +173,7 @@ export class TerminalHandler {
       exited: false,
       exitPromise,
       vsTerminal,
+      emitter: writeEmitter,
     };
 
     // Keep output reference updated
@@ -252,7 +260,13 @@ export class TerminalHandler {
       }
     }
 
-    // Don't dispose VS Code terminal — keep output visible per agent protocol spec
+    // A released terminal stays open so its output can still be read (per the agent protocol);
+    // only the last few do: older ones close (one per command would pile up all session)
+    this.released.push(managed);
+    for (const old of this.released.splice(0, Math.max(0, this.released.length - KEEP_RELEASED))) {
+      old.vsTerminal?.dispose();
+      old.emitter?.dispose();
+    }
     this.terminals.delete(params.terminalId);
 
     return {};
@@ -265,6 +279,7 @@ export class TerminalHandler {
           killTree(managed.process, 'SIGKILL');
         }
         managed.vsTerminal?.dispose();
+        managed.emitter?.dispose();
       } catch {
         // ignore
       }

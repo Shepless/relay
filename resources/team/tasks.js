@@ -54,7 +54,7 @@
         <span class="task-actions">${actions}</span>
       </div>
       <div class="task-text">${esc(t.text)}</div>
-      ${t.waitingFor ? `<div class="task-note waiting">${icon('bell')} Waiting for you: ${esc(t.waitingFor)} (see the notification)</div>` : ''}
+      ${t.waitingFor ? `<div class="task-note waiting">${icon('bell')} Waiting for you: ${esc(t.waitingFor)} <button class="link" data-act="answer" data-id="${esc(t.id)}">Answer</button></div>` : ''}
       ${t.result && t.status !== 'running' ? `<div class="task-note">${esc(t.result.split('\n')[0].slice(0, 200))}</div>` : ''}
       <div class="task-time">${time}</div>
     </article>`;

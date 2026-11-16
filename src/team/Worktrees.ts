@@ -76,3 +76,9 @@ export function worktreeBrief(wt: Worktree): string {
     'Work only inside this folder, and commit your changes on this branch when you are done.',
   ].join(' ');
 }
+
+/** Remove a worktree and its branch (one a hand-off never got to use). */
+export async function removeWorktree(wt: Worktree): Promise<void> {
+  await git(wt.root, 'worktree', 'remove', '--force', wt.path).catch(() => undefined);
+  await git(wt.root, 'branch', '-D', wt.branch).catch(() => undefined);
+}

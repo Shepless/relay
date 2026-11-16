@@ -88,7 +88,7 @@ export async function sendToChat(text: string): Promise<void> {
 }
 
 /** Whether the active editor group's active tab is a chat (VS Code keeps reporting the last text editor as active). */
-function chatTabActive(): boolean {
+export function chatTabActive(): boolean {
   const ChatInput = (vscode as unknown as { TabInputChat?: new () => unknown }).TabInputChat;
   const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
   return !!tab && !!ChatInput && tab.input instanceof ChatInput;
