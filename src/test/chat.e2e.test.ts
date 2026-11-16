@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 
 import type { RelayExtensionApi } from '../extension';
-import { Part, permissionChoices, recordingStream } from './editSession';
+import { commandLinks, Part, permissionChoices, recordingStream } from './editSession';
 import { ORIGINAL, addFakeAgent, connectFakeAgent, fixtureTarget, resetFixture, waitFor } from './helpers';
 
 /** Send a prompt in an agent protocol chat session with the given agent picked (auto-approve). */
@@ -15,7 +15,8 @@ function askChat(api: RelayExtensionApi, chat: string, prompt: string, agent: st
       chatSessionContext: {
         chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chat}`), label: chat },
         inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: agent, name: agent } },
-          { id: 'permissions', name: 'Permissions', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+          // (an agent with modes of its own, as the fake agent has, takes its approval policy from its mode)
+          { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
       },
     } as unknown as vscode.ChatContext,
     recordingStream([]), new vscode.CancellationTokenSource().token,
@@ -66,8 +67,8 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent wrote the file');
 
     assert.ok(parts.some(p => p.kind === 'multiDiff'), 'diff card pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.keep'), 'Keep button pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.undo'), 'Undo button pushed');
+    assert.ok(commandLinks(parts, 'relay.changes.keep').length, 'Keep offered');
+    assert.ok(commandLinks(parts, 'relay.changes.undo').length, 'Undo offered');
 
     const entry = api.changeTracker.get(target);
     assert.ok(entry, 'pending change entry exists');
@@ -88,7 +89,7 @@ suite('Chat participant e2e (fake agent)', function () {
     );
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent changed the file');
     assert.ok(parts.some(p => p.kind === 'multiDiff'), 'diff card pushed');
-    assert.ok(parts.some(p => p.kind === 'button' && p.value?.command === 'relay.changes.undo'), 'Undo button pushed');
+    assert.ok(commandLinks(parts, 'relay.changes.undo').length, 'Undo offered');
     assert.ok(api.changeTracker.get(target)?.baseline?.includes('sleep(2)'), 'baseline is the pre-turn content');
 
     await vscode.commands.executeCommand('relay.changes.undo', { path: target });
@@ -118,7 +119,8 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.ok(seen[0].after.includes('sleep(10)'), 'and reads back the agent result');
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent result stays on disk');
     assert.ok(!parts.some(p => p.kind === 'multiDiff'), 'no fallback card');
-    assert.strictEqual(api.changeTracker.size, 0, 'nothing pending in the fallback tracker');
+    // (also kept in Relay's Changes tab, from the pre-turn content)
+    assert.strictEqual(api.changeTracker.get(target)?.baseline, ORIGINAL, 'in the Changes tab from the pre-turn content');
   });
 
   test('edit reported after it was written (Codex): native diff from the pre-turn content', async () => {
@@ -141,7 +143,7 @@ suite('Chat participant e2e (fake agent)', function () {
     // The tool call's own externalEdit comes too late to see a change; the replay does
     assert.ok(seen.some(s => s.before === ORIGINAL && s.after.includes('sleep(10)')), `native edit with a real diff: ${JSON.stringify(seen)}`);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent result stays on disk');
-    assert.strictEqual(api.changeTracker.size, 0);
+    assert.strictEqual(api.changeTracker.get(target)?.baseline, ORIGINAL, 'in the Changes tab from the pre-turn content');
   });
 
   test('rejected edit: file untouched, no diff card, nothing pending', async () => {
@@ -160,7 +162,7 @@ suite('Chat participant e2e (fake agent)', function () {
         inputState: {
           groups: [
             selected('agent', 'Fake Agent'), selected('model', 'fake-fast'),
-            selected('effort', 'high'), selected('permissions', 'auto'),
+            selected('effort', 'high'), selected('mode', 'auto'),
           ],
         },
       },
@@ -253,7 +255,7 @@ suite('Chat participant e2e (fake agent)', function () {
 
     await api.disconnectIdleAgents(0); // as after a restart: the session must be loaded again
     const opened = await api.openRelayChat(listed.id);
-    assert.deepStrictEqual(opened?.turns.map(t => [t.prompt, t.response]), [['earlier question', 'earlier answer']]);
+    assert.deepStrictEqual(opened?.turns.map(t => [t.prompt, t.response]), [['earlier question', 'earlier answer with code:\n\n```ts\nexport const x = 1;\n```']]);
     assert.strictEqual(opened?.imported, false, 'now a regular saved chat');
   });
 
@@ -286,14 +288,13 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(api.agentStatus('Claude Fake')?.turns, 0);
   });
 
-  test('Pending Changes only covers files in the open workspace', async () => {
+  test('Keep all keeps every change the Changes tab lists, inside the workspace or not (hand-off worktrees)', async () => {
     const outside = '/tmp/relay-outside-workspace.txt';
     await api.changeTracker.noteTurnChange(outside, 'before');
     await api.changeTracker.noteTurnChange(target, ORIGINAL);
     await vscode.commands.executeCommand('relay.changes.keepAll');
     assert.ok(!api.changeTracker.get(target), 'workspace file kept');
-    assert.ok(api.changeTracker.get(outside), 'file outside the workspace untouched');
-    await api.changeTracker.keep(outside);
+    assert.ok(!api.changeTracker.get(outside), 'file outside the workspace kept too');
   });
 
   test('keep clears the pending entry and leaves the agent result', async () => {

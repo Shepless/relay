@@ -107,9 +107,12 @@ export function assertEditsShown(
       problems.push(`${name}: changed but not shown`);
     }
   }
-  // A ChangeTracker entry without a diff card would linger as a pending change
+  // A file shown natively is kept in Relay's Changes tab too, from its pre-edit content; any
+  // other ChangeTracker entry without a diff card would linger as a pending change
   for (const p of before.keys()) {
-    if (api.changeTracker.get(p) && !carded.has(p)) { problems.push(`${nodePath.basename(p)}: stale ChangeTracker entry`); }
+    const entry = api.changeTracker.get(p);
+    if (!entry || carded.has(p)) { continue; }
+    if (!shownNatively(p)) { problems.push(`${nodePath.basename(p)}: stale ChangeTracker entry`); } else if (entry.baseline !== before.get(p)) { problems.push(`${nodePath.basename(p)}: Changes tab starts from ${JSON.stringify(entry.baseline)}`); }
   }
   assert.deepStrictEqual(problems, [], problems.join('\n'));
 }
@@ -201,20 +204,23 @@ export function assertAgentResultKept(file: string): void {
 }
 
 /**
- * The permission prompts' choices in a recorded turn, as `relay.permission.answer` arguments
- * ([promptId, optionId]): real buttons (a background stream) or the command links of a
- * card's action row (a chat).
+ * The arguments of each choice for `command` in a recorded turn: real buttons (a background
+ * stream) or the command links of a card's action row (a chat).
  */
-export function permissionChoices(parts: Part[]): unknown[][] {
+export function commandLinks(parts: Part[], command: string): unknown[][] {
   const out: unknown[][] = [];
+  const link = new RegExp(`\\(command:${command.replace(/\./g, '\\.')}\\?([^\\s)]+)`, 'g');
   for (const p of parts) {
-    if (p.kind === 'button' && p.value?.command === 'relay.permission.answer') { out.push(p.value.arguments ?? []); }
+    if (p.kind === 'button' && p.value?.command === command) { out.push(p.value.arguments ?? []); }
     if (p.kind === 'markdown') {
       const text = typeof p.value === 'string' ? p.value : String(p.value?.value ?? '');
-      for (const m of text.matchAll(/\(command:relay\.permission\.answer\?([^\s)]+)/g)) {
+      for (const m of text.matchAll(link)) {
         try { out.push(JSON.parse(decodeURIComponent(m[1]))); } catch { /* not a choice */ }
       }
     }
   }
   return out;
 }
+
+/** The permission prompts' choices ([promptId, optionId]). */
+export const permissionChoices = (parts: Part[]) => commandLinks(parts, 'relay.permission.answer');

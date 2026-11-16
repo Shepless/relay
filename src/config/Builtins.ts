@@ -13,6 +13,8 @@ import { relayDir } from '../utils/RelayHome';
  * (never written again over what is there).
  */
 export function installBuiltins(extensionUri: vscode.Uri, home = os.homedir()): void {
+  // (test runs use agents of their own, on fake runners: the built-ins would start real ones)
+  if (process.env.RELAY_TEST_NO_BUILTINS) { return; }
   const resources = vscode.Uri.joinPath(extensionUri, 'resources').fsPath;
   copyOnce(nodePath.join(resources, 'team-defaults'), nodePath.join(relayDir(home), 'agents'), '.agent.md', 'agents');
   copyOnce(nodePath.join(resources, 'workflows'), nodePath.join(relayDir(home), 'workflows'), '.md', 'workflows');

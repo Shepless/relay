@@ -1,11 +1,18 @@
 import { defineConfig } from '@vscode/test-cli';
 import { execSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Tests never read or write the real ~/.relay: each run gets a Relay folder of its own
+const RELAY_HOME = mkdtempSync(join(tmpdir(), 'relay-test-home-'));
 
 const node = execSync('/bin/zsh -l -c "command -v node"').toString().trim();
 
 export default defineConfig([
 	{
 		label: 'unit',
+		env: { RELAY_HOME },
 		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js', 'out/test/agentNames.test.js', 'out/test/agentLayers.test.js', 'out/test/knowledge.test.js', 'out/test/houseRules.test.js', 'out/test/adoption.test.js', 'out/test/workflows.test.js', 'out/test/remotes.test.js', 'out/test/finalReport.test.js', 'out/test/knowledgeHealth.test.js', 'out/test/frontMatter.test.js'],
 		// The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
@@ -22,7 +29,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 120000 },
 	},
 	{
@@ -36,7 +43,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '', RELAY_UI_NATIVE: process.env.RELAY_UI_NATIVE ?? '1' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '', RELAY_UI_NATIVE: process.env.RELAY_UI_NATIVE ?? '1' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
@@ -47,7 +54,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
@@ -58,7 +65,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
@@ -69,7 +76,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 400000 },
 	},
 	{
@@ -80,7 +87,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
@@ -91,7 +98,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
@@ -102,7 +109,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
@@ -113,7 +120,7 @@ export default defineConfig([
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
-		env: { RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		env: { RELAY_HOME, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
@@ -127,7 +134,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
@@ -141,7 +148,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node },
+		env: { RELAY_HOME, RELAY_TEST_NO_BUILTINS: '1', RELAY_E2E_NODE: node },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
@@ -155,7 +162,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node, RELAY_CLAUDE_ADAPTER: process.env.RELAY_CLAUDE_ADAPTER ?? '', RELAY_DEBUG_SESSION: process.env.RELAY_DEBUG_SESSION ?? '' },
+		env: { RELAY_HOME, RELAY_E2E_NODE: node, RELAY_CLAUDE_ADAPTER: process.env.RELAY_CLAUDE_ADAPTER ?? '', RELAY_DEBUG_SESSION: process.env.RELAY_DEBUG_SESSION ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 900000 },
 	},
 	{
@@ -169,7 +176,7 @@ export default defineConfig([
 			'--enable-proposed-api=shepless.relay',
 			'--disable-extension=formulahendry.acp-client',
 		],
-		env: { RELAY_E2E_NODE: node, RELAY_CODEX_ADAPTER: process.env.RELAY_CODEX_ADAPTER ?? '' },
+		env: { RELAY_HOME, RELAY_E2E_NODE: node, RELAY_CODEX_ADAPTER: process.env.RELAY_CODEX_ADAPTER ?? '' },
 		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 900000 },
 	},
 ]);
