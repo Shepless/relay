@@ -15,6 +15,7 @@ import { log, logError } from '../utils/Logger';
 import { describeSkip, modelOrder, RATE_LIMIT } from './ModelRouting';
 import type { QuotaRouter } from './QuotaRouter';
 import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
+import { askUser, AskRequest } from './AskUser';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
@@ -93,7 +94,8 @@ export class TeamHub implements vscode.Disposable {
     const def = getAgentConfigs()[agentName]?.definition;
     const configs = getAgentConfigs();
     const targets = (def?.handoffs ?? []).filter(n => n !== agentName && configs[n]);
-    if (!def || !targets.length || !this.port) { return { servers: [], bind: () => {} }; }
+    // Every agent gets the server (its ask_user tool); hand-off tools only with a team
+    if (!this.port) { return { servers: [], bind: () => {} }; }
     const id = crypto.randomUUID();
     this.callers.set(id, { agentName });
     const roster = targets.map(n => ({ name: n, description: configs[n].definition?.description }));
@@ -118,15 +120,15 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || req.url !== '/handoff' || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || (req.url !== '/handoff' && req.url !== '/ask') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest;
+    let body: HandoffRequest & AskRequest;
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
-      reply(200, await this.handoff(body));
+      reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.handoff(body));
     } catch (e: any) {
       logError('team: hand-off failed', e);
       reply(200, { ok: false, report: `Hand-off failed: ${e?.message ?? e}` });

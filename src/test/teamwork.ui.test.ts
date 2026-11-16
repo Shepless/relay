@@ -100,6 +100,15 @@ suite('Teamwork', function () {
     console.log(`PARALLEL main_unchanged=${!fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)')} branches=${made.length} edited=${edited.length}`);
   });
 
+  test('ask_user: an agent asking multiple-choice questions show as a carousel in the chat', async () => {
+    await ask('Helper', 'ask me: How should matrix.ts represent a matrix? plain arrays | a Matrix class | an object type', 3000);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(1000);
+    await shot('w7-questions');
+    await vscode.commands.executeCommand('workbench.action.chat.cancel');
+    await sleep(1500);
+  });
+
   test('task inbox: queued tasks run in the background, one after another', async () => {
     resetFixture();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');

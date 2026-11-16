@@ -203,7 +203,7 @@ export class TeamTracker implements vscode.Disposable {
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       if (this.onOwnSubagent(agent, u)) { return; }
       const title = u.title ?? undefined;
-      if (!/(^|_)handoff$/.test(title ?? '') && title && u.status !== 'completed' && u.status !== 'failed') {
+      if (!/(^|[_/.])(handoff|handoff_parallel|ask_user)$/.test(title ?? '') && title && u.status !== 'completed' && u.status !== 'failed') {
         this.patch(agent, { activity: title });
       }
     } else if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {

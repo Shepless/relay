@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// MCP server (stdio) that gives an agent the `handoff` tool. Each call is
+// MCP server (stdio) that gives an agent Relay's tools: `ask_user` (multiple-choice
+// questions shown in the chat) always, `handoff` / `handoff_parallel` when it has a team.
+// Was: the `handoff` tool only. Each call is
 // forwarded to the Relay extension, which runs the target agent in the
 // caller's chat and answers with that agent's report.
 //
@@ -61,12 +63,54 @@ const PARALLEL = {
   },
 };
 
+const ASK = {
+  name: 'ask_user',
+  description: 'Ask the user one to four multiple-choice questions and wait for the answers. Use it for decisions that are '
+    + 'the user\'s to make (a design choice, which option to take, missing requirements) instead of writing the questions '
+    + 'in your reply. Give 2-4 clear options per question, put your recommendation first and add "(Recommended)" to its label. '
+    + 'The user can always type their own answer instead.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      questions: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 4,
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string', description: 'The full question, ending with a question mark' },
+            header: { type: 'string', description: 'A very short label for it (max 12 characters)' },
+            options: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 4,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string', description: 'The choice, 1-5 words' },
+                  description: { type: 'string', description: 'What it means or its trade-off' },
+                },
+                required: ['label'],
+              },
+            },
+            multiSelect: { type: 'boolean', description: 'Whether several options may be chosen' },
+          },
+          required: ['question', 'options'],
+        },
+      },
+    },
+    required: ['questions'],
+  },
+};
+const askUrl = new URL('/ask', url);
+
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 
-function forward(args) {
+function forward(args, target = url, payload) {
   return new Promise(resolve => {
-    const body = JSON.stringify({ caller, agent: args.agent, task: args.task, parallel: !!args.parallel });
-    const req = http.request(url, {
+    const body = JSON.stringify(payload ?? { caller, agent: args.agent, task: args.task, parallel: !!args.parallel });
+    const req = http.request(target, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${token}` },
     }, res => {
@@ -95,8 +139,12 @@ async function handle(msg) {
     case 'ping':
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
-      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL, PARALLEL] : [] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL, PARALLEL, ASK] : [ASK] } });
     case 'tools/call': {
+      if (params?.name === 'ask_user') {
+        const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
+      }
       if (params?.name === 'handoff_parallel') {
         const items = Array.isArray(params.arguments?.handoffs) ? params.arguments.handoffs : [];
         const results = await Promise.all(items.map(h => forward({ ...h, parallel: true })));

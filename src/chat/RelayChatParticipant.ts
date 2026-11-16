@@ -103,6 +103,9 @@ function claudeMeta(u: { _meta?: unknown }): { toolName?: string; parentToolUseI
   return (u._meta as { claudeCode?: { toolName?: string; parentToolUseId?: string } } | undefined)?.claudeCode;
 }
 
+/** Relay's own tools (hand-offs, questions): drawn as blocks or carousels, never as tool rows. */
+export const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user)$/;
+
 /** What a turn produced, in `ChatResult.metadata.outcome` (read by hand-offs). */
 export interface TurnOutcome {
   /** The agent's final message (after its last tool call; all its text when it made none). */
@@ -314,7 +317,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       if (parentBlock && !parentBlock.shown) { drawNativeBlock(parentBlock, 'in_progress', st, ''); }
       const inBlock = parentBlock?.blockId;
       // The hand-off's subagent block stands for the caller's `handoff` call
-      st.activity.tool(u.toolCallId, u.title, status, isUpdate, /(^|_)handoff$/.test(u.title ?? ''), inBlock);
+      st.activity.tool(u.toolCallId, u.title, status, isUpdate, RELAY_TOOL.test(u.title ?? ''), inBlock);
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
       if (u.content?.some(c => c.type === 'diff')) { st.diffs.set(u.toolCallId, u.content); }

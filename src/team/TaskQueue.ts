@@ -198,7 +198,8 @@ function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Comma
       timer = setTimeout(() => { const b = pending; pending = []; opts.onButtons(lastTitle, b); }, 50);
     },
   };
-  const NATIVE = new Set(['textEdit', 'workspaceEdit', 'externalEdit', 'notebookEdit']);
+  // Not offered: native edits (files go to disk) and the question carousel (questions come as pickers)
+  const NATIVE = new Set(['textEdit', 'workspaceEdit', 'externalEdit', 'notebookEdit', 'questionCarousel']);
   return new Proxy(impl, {
     get: (target, prop: string) => (prop in target ? target[prop] : NATIVE.has(prop) || prop === 'then' ? undefined : () => undefined),
   }) as unknown as vscode.ChatResponseStream;

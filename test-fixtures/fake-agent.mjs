@@ -121,6 +121,18 @@ class FakeAgent {
       return { stopReason: 'end_turn' };
     }
     // "hand off to X: task" (one or more lines): calls Relay's hand-off server, like the handoff tool
+    // "ask me: Question? A | B | C": the ask_user tool (Relay shows the question carousel)
+    const askMe = /ask me: ([^?]+\?)\s*(.+)/i.exec(text);
+    if (askMe) {
+      const team = this.teams?.get(sessionId);
+      const res = await fetch(new URL('/ask', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, questions: [
+          { question: askMe[1], header: 'Shape', options: askMe[2].split('|').map((l, i) => ({ label: `${l.trim()}${i === 0 ? ' (Recommended)' : ''}`, description: `Option ${i + 1}` })) },
+          { question: 'Move the shared test helper into its own file?', header: 'Helpers', options: [{ label: 'Yes (Recommended)' }, { label: 'No' }] },
+        ] }) });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Answers:\n${(await res.json()).report}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "in parallel: X: task | Y: task": the handoff_parallel tool (concurrent calls, parallel: true)
     const par = /in parallel: ([^\n]+)/i.exec(text);
     if (par) {
