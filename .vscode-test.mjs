@@ -6,7 +6,7 @@ const node = execSync('/bin/zsh -l -c "command -v node"').toString().trim();
 export default defineConfig([
 	{
 		label: 'unit',
-		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js', 'out/test/agentNames.test.js', 'out/test/agentLayers.test.js', 'out/test/knowledge.test.js', 'out/test/houseRules.test.js', 'out/test/adoption.test.js', 'out/test/workflows.test.js', 'out/test/remotes.test.js', 'out/test/finalReport.test.js'],
+		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js', 'out/test/agentNames.test.js', 'out/test/agentLayers.test.js', 'out/test/knowledge.test.js', 'out/test/houseRules.test.js', 'out/test/adoption.test.js', 'out/test/workflows.test.js', 'out/test/remotes.test.js', 'out/test/finalReport.test.js', 'out/test/knowledgeHealth.test.js'],
 		// The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		launchArgs: ['--disable-extension=shepless.relay', '--disable-extension=aminballoon.acp-chat', '--disable-extension=formulahendry.acp-client'],
@@ -23,7 +23,7 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node },
-		mocha: { ui: 'tdd', timeout: 120000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 120000 },
 	},
 	{
 		// Drives the real Chat view; see scripts/ui-test.sh for screenshots.
@@ -37,7 +37,7 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '', RELAY_UI_NATIVE: process.env.RELAY_UI_NATIVE ?? '1' },
-		mocha: { ui: 'tdd', timeout: 180000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
 		// The side question pane: a forking runner and one without session/fork
@@ -48,7 +48,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 300000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
 		// The agent editor (screenshots only; saves nothing)
@@ -59,7 +59,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 300000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
 		// Team features: fallbacks, read-only, hand-off summary, round cap
@@ -70,7 +70,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 400000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 400000 },
 	},
 	{
 		// The sessions panel: Relay chats and external (CLI) sessions, continued in their own folder
@@ -81,7 +81,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 300000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 300000 },
 	},
 	{
 		// A runner's own subagents (fake agent): chat block, team sub-row, native-subagents: false
@@ -92,7 +92,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 240000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
 		// The team panel through a fake agent's turn (no provider)
@@ -103,7 +103,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 240000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
 		// Relay's models in VS Code's own model picker, real runners (model lists only, no prompts)
@@ -114,7 +114,7 @@ export default defineConfig([
 		workspaceFolder: './test-fixtures/ws',
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
-		mocha: { ui: 'tdd', timeout: 240000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 240000 },
 	},
 	{
 		// Codex edit turns through the real Chat view; checks VS Code's own editing session.
@@ -128,7 +128,7 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node },
-		mocha: { ui: 'tdd', timeout: 180000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
 		// Claude-style edit turns (fake agent) through the real Chat view, turn after turn.
@@ -142,7 +142,7 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node },
-		mocha: { ui: 'tdd', timeout: 180000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 180000 },
 	},
 	{
 		// Real Claude Code (claude-agent-acp) through the real Chat view. Opt-in: uses the Claude account.
@@ -156,7 +156,7 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node, RELAY_CLAUDE_ADAPTER: process.env.RELAY_CLAUDE_ADAPTER ?? '', RELAY_DEBUG_SESSION: process.env.RELAY_DEBUG_SESSION ?? '' },
-		mocha: { ui: 'tdd', timeout: 900000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 900000 },
 	},
 	{
 		// Real Codex (codex-acp) through the real Chat view. Opt-in: uses the Codex account.
@@ -170,6 +170,6 @@ export default defineConfig([
 			'--disable-extension=formulahendry.acp-client',
 		],
 		env: { RELAY_E2E_NODE: node, RELAY_CODEX_ADAPTER: process.env.RELAY_CODEX_ADAPTER ?? '' },
-		mocha: { ui: 'tdd', timeout: 900000 },
+		mocha: { ui: 'tdd', grep: process.env.UI_GREP, timeout: 900000 },
 	},
 ]);

@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto';
 import { log, logError } from '../utils/Logger';
 
 /** What agents propose for the user to approve. */
-export type ReviewKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup';
+export type ReviewKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'knowledge-update';
 
 /** One proposal waiting for the user: a note, a new agent, or starter knowledge for an area. */
 export interface ReviewItem {

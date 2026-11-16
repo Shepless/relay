@@ -210,6 +210,20 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Report: ${answer.ok ? 'saved' : answer.report}` } });
       return { stopReason: 'end_turn' };
     }
+    // "refresh knowledge AREA": mark_verified for one file, propose_knowledge_update for another (as a refresh would)
+    const refresh = /refresh knowledge (\S+)/i.exec(text.split('\n\n').pop() ?? '')?.[1];
+    if (refresh) {
+      const team = this.teams?.get(sessionId);
+      const post = (kind, args) => fetch(new URL('/propose', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, kind, args }) }).then(r => r.json()).then(a => (a.ok ? 'ok' : 'refused'));
+      const results = [
+        await post('verified', { area: refresh, file: 'steady.md' }),
+        await post('knowledge-update', { area: refresh, file: 'greeting.md', content: '# Greeting\n\nThe greeting lives in `hello.py:1`.\n', why: 'The old file named a function that is gone.' }),
+        await post('knowledge-update', { area: refresh, file: '../escape.md', content: 'x' }),
+      ];
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Refresh: ${results.join(', ')}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "note: text": the propose_note tool (Relay shows a Keep / Edit / Drop card)
     const noteText = /^note: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
     if (noteText) {

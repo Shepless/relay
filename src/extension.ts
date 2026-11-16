@@ -26,6 +26,8 @@ import { RemoteTool } from './remotes/RemoteTool';
 import { registerRemoteCommands } from './remotes/RemoteCommands';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
+import { KnowledgeHealthService } from './team/KnowledgeHealthService';
+import { refreshKnowledge, registerUpdateHandler } from './team/KnowledgeRefresh';
 import { adoptProject } from './team/AgentCommands';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -66,6 +68,8 @@ export interface RelayExtensionApi {
   agentEditor: AgentEditor;
   /** Proposals agents made (notes, agents, knowledge), waiting for the user. */
   review: ReviewInbox;
+  /** The knowledge health check (tests read what it flagged). */
+  knowledgeHealth: KnowledgeHealthService;
   /** Workflow gate cards waiting for the user. */
   gates: GateCards;
   /** The workflow editor (tests save its form without the page). */
@@ -274,13 +278,25 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     openAgentForm: (form, scope, id, base) => agentEditor.openNew(form, scope, () => review.done(id), base),
   });
   registerAdoptionHandlers(review);
+  // Knowledge health: free checks for stale knowledge (code moved, newer releases, age, notes), and Refresh
+  const knowledgeHealth = new KnowledgeHealthService(context.workspaceState);
+  team.setKnowledgeHealth(knowledgeHealth);
+  registerUpdateHandler(review, knowledgeHealth);
+  context.subscriptions.push(knowledgeHealth,
+    vscode.commands.registerCommand('relay.checkKnowledge', async () => {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Checking knowledge…' }, () => knowledgeHealth.check());
+      const n = knowledgeHealth.list().length;
+      void vscode.window.showInformationMessage(n ? `Relay: ${n} knowledge item(s) may be out of date.` : 'Relay: the knowledge folders look up to date.', ...(n ? ['Refresh…'] : []))
+        .then(c => { if (c) { void refreshKnowledge(knowledgeHealth); } });
+    }),
+    vscode.commands.registerCommand('relay.refreshKnowledge', (area?: string) => refreshKnowledge(knowledgeHealth, typeof area === 'string' ? area : undefined)));
   context.subscriptions.push(vscode.commands.registerCommand('relay.adoptProject', adoptProject));
   team.setReview(review, modelDirectory, id => relaySessions?.store.findBySession(workTree.rootOf(id))?.label ?? 'an agent session');
   context.subscriptions.push(review,
     vscode.commands.registerCommand('relay.review.keep', (id: string) => review.keep(id)),
     vscode.commands.registerCommand('relay.review.edit', (id: string) => review.edit(id)),
     vscode.commands.registerCommand('relay.review.drop', (id: string) => review.drop(id)));
-  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review, id => sessionManager.isBusy(id));
+  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review, id => sessionManager.isBusy(id), knowledgeHealth);
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
   context.subscriptions.push(teamTracker, teamPanel,
@@ -498,6 +514,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   return {
     agentEditor,
     review,
+    knowledgeHealth,
     gates,
     workflowEditor,
     remotes,

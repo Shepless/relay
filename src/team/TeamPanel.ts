@@ -4,6 +4,7 @@ import type { TeamTracker } from './TeamTracker';
 import type { ReviewInbox } from './ReviewInbox';
 import * as path from 'node:path';
 import { projectAreas, TeamCheck, teamChecks } from './AgentKnowledge';
+import type { KnowledgeHealthService } from './KnowledgeHealthService';
 import type { WorkTree } from './WorkTree';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
@@ -20,8 +21,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly subs: vscode.Disposable[] = [];
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree, private readonly review: ReviewInbox,
-    private readonly isBusy: (sessionId: string) => boolean = () => false) {
+    private readonly isBusy: (sessionId: string) => boolean = () => false, private readonly health?: KnowledgeHealthService) {
     this.subs.push(tracker.onDidChange(() => this.schedule()), work.onDidChange(() => this.schedule()), review.onDidChange(() => this.schedule()));
+    if (health) { this.subs.push(health.onDidChange(() => this.schedule())); }
   }
 
   /** Updates come in bursts while agents work: at most one post per THROTTLE_MS. */
@@ -57,6 +59,7 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
           const area = projectAreas().find(a => a.name === m.id);
           if (area) { await vscode.window.showTextDocument(vscode.Uri.file(path.join(area.dir, 'README.md'))); }
         }
+        if (m.type === 'refreshKnowledge') { await vscode.commands.executeCommand('relay.refreshKnowledge', m.id); }
         if (m.type === 'workflows') { await vscode.commands.executeCommand('relay.editWorkflow'); }
         if (m.type === 'review' && m.id && m.action) { await vscode.commands.executeCommand(`relay.review.${m.action}`, m.id); }
         if (m.type === 'chat') { await vscode.commands.executeCommand('relay.newChat'); }
@@ -83,7 +86,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     try { work = this.work.snapshot(); } catch (e) { logError('team panel: work view failed', e); }
     let checks: TeamCheck[] = [];
     try { checks = teamChecks(); } catch (e) { logError('team panel: checks failed', e); }
-    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review: this.review.list(), checks });
+    let knowledge: unknown[] = [];
+    try { knowledge = this.health?.summary() ?? []; } catch (e) { logError('team panel: knowledge health failed', e); }
+    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review: this.review.list(), checks, knowledge });
     if (!force && body === this.lastSent) { return; }
     this.lastSent = body;
     void this.view.webview.postMessage({ type: 'state', ...JSON.parse(body), now: Date.now() });

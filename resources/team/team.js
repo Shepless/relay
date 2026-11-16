@@ -10,6 +10,7 @@
   /** @type {any} */ let work;
   /** @type {any[]} */ let review = [];
   /** @type {any[]} */ let checks = [];
+  /** @type {any[]} */ let knowledge = [];
   /** Lanes whose whole plan is shown (else the items around the current one). */
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
@@ -177,8 +178,10 @@
 
   /** What makes routing unreliable: specialists not naming their subjects, folders nobody owns. */
   function teamChecks() {
-    if (!checks.length) { return ''; }
-    return `<div class="checks-list">${checks.map(c => `<div class="team-check">${icon(c.info ? 'info' : 'warning')}<span>${esc(c.text)}</span>
+    const stale = knowledge.map(k => `<div class="team-check">${icon('history')}<span>${esc(k.title)}: ${k.count} item${k.count === 1 ? '' : 's'} may be out of date${k.owner ? ` (owner: ${esc(k.owner)})` : ''}</span>
+      <button class="link" data-refresh-knowledge="${esc(k.area)}">Refresh…</button></div>`).join('');
+    if (!checks.length && !stale) { return ''; }
+    return `<div class="checks-list">${stale}${checks.map(c => `<div class="team-check">${icon(c.info ? 'info' : 'warning')}<span>${esc(c.text)}</span>
       ${c.agent ? `<button class="link" data-edit="${esc(c.agent)}">Edit ${esc(c.agent)}</button>` : ''}</div>`).join('')}</div>`;
   }
 
@@ -223,6 +226,8 @@
   }
 
   root.addEventListener('click', e => {
+    const refresh = /** @type {HTMLElement} */ (e.target).closest('[data-refresh-knowledge]');
+    if (refresh) { vscode.postMessage({ type: 'refreshKnowledge', id: /** @type {HTMLElement} */ (refresh).dataset.refreshKnowledge }); e.stopPropagation(); return; }
     const area = /** @type {HTMLElement} */ (e.target).closest('[data-open-area]');
     if (area) { vscode.postMessage({ type: 'openArea', id: /** @type {HTMLElement} */ (area).dataset.openArea }); e.stopPropagation(); return; }
     const pick = /** @type {HTMLElement} */ (e.target).closest('[data-review]');
@@ -270,6 +275,7 @@
     work = e.data.work;
     review = e.data.review ?? [];
     checks = e.data.checks ?? [];
+    knowledge = e.data.knowledge ?? [];
     skew = (e.data.now ?? Date.now()) - Date.now();
     render();
   });

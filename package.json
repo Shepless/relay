@@ -582,6 +582,18 @@
         "title": "Open Chat",
         "category": "Relay",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "relay.checkKnowledge",
+        "title": "Check Knowledge (find what may be out of date)",
+        "category": "Relay",
+        "icon": "$(history)"
+      },
+      {
+        "command": "relay.refreshKnowledge",
+        "title": "Refresh Knowledge…",
+        "category": "Relay",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -846,6 +858,11 @@
           "type": "string",
           "default": "ssh",
           "description": "The ssh program Relay runs for agents' commands on your servers (remote_run). Servers are set up with Relay: Add Server…."
+        },
+        "relay.knowledge.checkSources": {
+          "type": "boolean",
+          "default": true,
+          "description": "Knowledge health: ask public release feeds (GitHub, npm, PyPI, Hugging Face) whether the sources in a folder's sources.md have newer releases than when they were read."
         }
       }
     },

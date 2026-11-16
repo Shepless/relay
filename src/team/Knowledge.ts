@@ -37,6 +37,8 @@ export interface KnowledgeArea {
   tokens: number;
   /** The project an area belongs to (its `include:` paths are relative to it). */
   root?: string;
+  /** `review-every: 30d` in its README: how often its topic files should be re-verified. */
+  reviewEvery?: string;
   /** `everyone: true` in its README: given in full to every agent (small essentials, e.g. a project overview), owned by none. */
   everyone?: boolean;
 }
@@ -118,6 +120,7 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
   return {
     name, dir, scope, include, root,
     everyone: /^(true|yes|on)$/i.test(meta.everyone ?? '') || undefined,
+    reviewEvery: meta['review-every'] || undefined,
     title: meta.title || name,
     description: meta.description || undefined,
     files,
@@ -209,6 +212,7 @@ export function knowledgeBrief(areas: KnowledgeArea[], budget = FULL_LOAD_TOKENS
   return [
     'Your knowledge areas: reference material for your work. Prefer them to what you remember, and say when they do not cover a question.',
     `When you learn something lasting that belongs in an area (a result, a gotcha, a decision), propose it with the \`propose_note\` tool (area: ${areas.map(a => a.name).join(', ')}). The user approves each note before it is kept.`,
+    'When you write knowledge, point to code as path:line and give sources with the date read: that is how stale knowledge is found later.',
     '',
     ...parts,
   ].join('\n');

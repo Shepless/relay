@@ -21,6 +21,8 @@ import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
 import type { Reports } from '../reports/Reports';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
+import type { KnowledgeHealthService } from './KnowledgeHealthService';
+import { markVerified, proposeUpdate } from './KnowledgeRefresh';
 import { FINAL_NUDGE, HANDOFF_CONTRACT, looksLikeProgress, waitForQuiet } from './FinalReport';
 import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
@@ -88,6 +90,9 @@ export class TeamHub implements vscode.Disposable {
   private review: { inbox: ReviewInbox; directory: ModelDirectory; labelOf(sessionId: string): string } | undefined;
   private reports: Reports | undefined;
   private updates: SessionUpdateHandler | undefined;
+  private health: KnowledgeHealthService | undefined;
+  /** Knowledge checks (mark_verified clears a file's items). */
+  setKnowledgeHealth(health: KnowledgeHealthService): void { this.health = health; }
   /** Session updates: a hand-off's late ones (work it left running) are waited for before asking for its answer. */
   setUpdates(updates: SessionUpdateHandler): void { this.updates = updates; }
   private remotes: { tool: RemoteTool; rootOf(sessionId: string): string } | undefined;
@@ -107,6 +112,8 @@ export class TeamHub implements vscode.Disposable {
     const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
     const def = getAgentConfigs()[agent]?.definition;
     const stream = this.router.get(from.sessionId)?.stream;
+    if (kind === 'knowledge-update') { return proposeUpdate(this.review.inbox, agent, args, this.review.labelOf(from.sessionId), stream); }
+    if (kind === 'verified') { return this.health ? markVerified(this.health, args, stream) : { ok: false, report: 'Knowledge checks are not available here.' }; }
     if (kind === 'report') {
       return this.reports ? this.reports.write(args, agent, this.review.labelOf(from.sessionId), stream) : { ok: false, report: 'Reports are not available here.' };
     }

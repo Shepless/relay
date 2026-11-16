@@ -180,6 +180,7 @@ function creatorTools() {
       + 'project\'s own docs, and use your web search and fetch tools, starting from primary sources (official docs, model cards, papers, '
       + 'the official repository, release notes), then practical ones. Write focused topic files (architecture, how-to, known issues, ...), '
       + 'facts not padding, with versions and dates where they matter; mark anything uncertain or disputed instead of choosing silently. '
+      + 'Point to this project\'s code as path:line (the health check notices when that code changes) rather than copying values the code holds. '
       + 'List every source you used. The user reviews the files before they are kept.',
     inputSchema: {
       type: 'object',
@@ -203,6 +204,26 @@ function creatorTools() {
       },
       required: ['area'],
     },
+  }, {
+    name: 'propose_knowledge_update',
+    description: 'Propose a corrected knowledge file (the whole file), or its removal, when refreshing knowledge that has gone stale. '
+      + 'Correct or delete wrong statements; never leave an old statement next to a new one that contradicts it. Point to code as '
+      + 'path:line rather than copying values the code holds; give sources with the date read. The user reviews the diff and keeps or drops it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        area: { type: 'string', description: 'The knowledge folder name' },
+        file: { type: 'string', description: 'The file in it, e.g. training.md' },
+        content: { type: 'string', description: 'The whole corrected file (Markdown)' },
+        delete: { type: 'boolean', description: 'Remove the file instead' },
+        why: { type: 'string', description: 'What was out of date, in a sentence or two' },
+      },
+      required: ['area', 'file'],
+    },
+  }, {
+    name: 'mark_verified',
+    description: 'Mark a knowledge file as checked and still true (its verified date becomes today). Use it only after checking it against the code and sources.',
+    inputSchema: { type: 'object', properties: { area: { type: 'string' }, file: { type: 'string' } }, required: ['area', 'file'] },
   }, {
     name: 'propose_rules',
     description: 'Propose house rules for this project (.relay/rules.md): what every agent must always or never do here, one per line, with the '
@@ -312,7 +333,7 @@ async function handle(msg) {
         const result = await forward(null, remoteUrl, { caller, server: params.arguments?.server, command: params.arguments?.command });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
-      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup', write_report: 'report' }[params?.name];
+      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup', write_report: 'report', propose_knowledge_update: 'knowledge-update', mark_verified: 'verified' }[params?.name];
       if (proposal) {
         const result = await forward(null, proposeUrl, { caller, kind: proposal, args: params.arguments ?? {} });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
