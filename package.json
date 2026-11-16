@@ -398,6 +398,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.runWorkflow",
+        "title": "Run Workflow…",
+        "category": "Relay",
+        "icon": "$(run-all)"
+      },
+      {
         "command": "relay.adoptProject",
         "title": "Adopt This Project (move other AI tools' agent setup into Relay)",
         "category": "Relay",

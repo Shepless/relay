@@ -17,6 +17,8 @@ import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
 import { ReviewInbox } from './team/ReviewInbox';
+import { GateCards } from './workflows/WorkflowRunner';
+import { installBuiltinWorkflows, pickAndRunWorkflow } from './workflows/Workflows';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
@@ -58,6 +60,8 @@ export interface RelayExtensionApi {
   agentEditor: AgentEditor;
   /** Proposals agents made (notes, agents, knowledge), waiting for the user. */
   review: ReviewInbox;
+  /** Workflow gate cards waiting for the user. */
+  gates: GateCards;
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
@@ -222,6 +226,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
   // Knowledge areas' contents pages follow their files
   context.subscriptions.push(watchKnowledge());
+  // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
+  installBuiltinWorkflows(context.extensionUri);
+  const gates = new GateCards();
+  context.subscriptions.push(
+    vscode.commands.registerCommand('relay.workflow.gate', (id: string, action: 'approve' | 'back' | 'stop') => gates.answer(id, action)),
+    vscode.commands.registerCommand('relay.runWorkflow', pickAndRunWorkflow));
   // Proposals agents make (notes, new experts, starter knowledge), until the user keeps or drops each
   const review = new ReviewInbox(context.workspaceState);
   registerProposalHandlers(review, {
@@ -382,7 +392,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
   const quota = new QuotaRouter(subsTracker, modelDirectory);
   team.setQuotaRouter(quota);
-  relaySessions?.setTeam({ quota, review, recordsFor: stream => team.recordsFor(stream) });
+  relaySessions?.setTeam({ quota, review, gates, recordsFor: stream => team.recordsFor(stream) });
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {
@@ -458,6 +468,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   return {
     agentEditor,
     review,
+    gates,
     changeTracker,
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,

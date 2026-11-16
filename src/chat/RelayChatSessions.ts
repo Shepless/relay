@@ -17,6 +17,8 @@ import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
+import { workflowOf } from '../workflows/Workflows';
+import { runWorkflow } from '../workflows/WorkflowRunner';
 
 import type { SessionConfigOption, SessionConfigSelectOption } from '@agentclientprotocol/sdk';
 import { agentOfName } from '../config/AgentNames';
@@ -703,8 +705,13 @@ export function registerRelayChatSessions(
       recording.turn.summary = card;
     };
     try {
-      // Explicit session: another chat may switch the active one meanwhile
-      const result = await runOnRoutes({
+      // `/feature …`: a workflow, its stages run one after another in this turn
+      const wf = team ? workflowOf(request.prompt) : undefined;
+      const result = wf ? await runWorkflow(wf.workflow, wf.request, {
+        sessionManager, runTurn, gates: team!.gates, chatAgent: agentName, chatSessionId: session.sessionId, stream, token,
+        cwd: chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+        autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto'),
+      }) : await runOnRoutes({
         agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token,
         current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
         // A later fallback on another runner: the chat moves to the agent's copy there

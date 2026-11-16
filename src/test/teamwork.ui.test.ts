@@ -218,6 +218,31 @@ suite('Teamwork', function () {
       await shot('w3b-reopened');
     }
 
+    // A workflow: Plan (your approval), Build, Review (a verdict: changes in round 1, back to Build,
+    // approved in round 2), Check (a command that must pass)
+    const wfDir = path.join(path.dirname(fixtureTarget()), '.relay', 'workflows');
+    fs.mkdirSync(wfDir, { recursive: true });
+    fs.writeFileSync(path.join(wfDir, 'tryout.md'), [
+      '---', 'name: Tryout', 'command: tryout', '---',
+      '## Plan', 'agent: Boss', 'gate: you', 'Plan it.', '',
+      '## Build', 'agent: Helper', 'Build it.', '',
+      '## Review', 'agent: Watcher', 'gate: verdict', 'on-fail: Build', 'Review it.', '',
+      '## Check', 'agent: Helper', 'gate: check node -e "process.exit(0)"', 'Check it.', '',
+    ].join('\n'));
+    await ask('Boss', '/tryout make the delay 10 seconds', 5000);
+    // Approve the plan from its card
+    await waitFor(() => api.gates.pending().length > 0, 20_000, 'the plan card');
+    await shot('w5a-workflow-plan-card');
+    await vscode.commands.executeCommand('relay.workflow.gate', api.gates.pending()[0], 'approve');
+    await waitFor(() => (api.relayChats().find(c => c.agentName === 'Boss' && c.turns.at(-1)?.prompt.startsWith('/tryout'))?.turns.length ?? 0) > 0, 60_000, 'the workflow to finish');
+    await sleep(1500);
+    await shot('w5b-workflow-done');
+    const wfChat = api.relayChats().find(c => c.turns.at(-1)?.prompt.startsWith('/tryout'));
+    console.log(`WORKFLOW ${wfChat?.turns.at(-1)?.response}`);
+    // Boss's own stage is recorded in the chat; the run went Build → Review (changes) → Build → Review (approved) → Check
+    assert.match(wfChat?.turns.at(-1)?.response ?? '', /Did Plan \(round 1\)/);
+    fs.rmSync(wfDir, { recursive: true, force: true });
+
     // A lead that also edits a file itself: its answer stays in view above the summary (the turn's
     // edit rows come after the summary, not between the answer and it)
     resetFixture();

@@ -103,6 +103,17 @@ class FakeAgent {
     const name = (text.split('\n\n').pop().match(/(\S+\.\w+)/) || [])[1];
     const path = name && nodePath.resolve(this.cwds.get(sessionId) || process.cwd(), name);
     const send = update => this.conn.sessionUpdate({ sessionId, update });
+    // A workflow stage: a verdict stage asks for changes in round 1 and approves from round 2; others say what they did
+    const stageOf = /You are doing the "([^"]+)" stage of the "([^"]+)" workflow(?: \(round (\d+)\))?/.exec(text);
+    if (stageOf) {
+      const round = Number(stageOf[3] ?? 1);
+      const verdict = /End your reply with one line: "VERDICT: APPROVED"/.test(text);
+      const reply = verdict
+        ? (round >= 2 ? `Round ${round} looks right. VERDICT: APPROVED` : 'The delay is wrong. VERDICT: CHANGES NEEDED: set it to 10')
+        : `Did ${stageOf[1]} (round ${round})${/This stage was sent back/.test(text) ? ' with the feedback' : ''}.`;
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } });
+      return { stopReason: 'end_turn' };
+    }
     // Like claude-agent-acp's structured /usage reply (answered locally, no model call)
     // Says which folder its session runs in (an external session continues in its own)
     // A side question: says how it was set up, and tries a write (the client must refuse it)

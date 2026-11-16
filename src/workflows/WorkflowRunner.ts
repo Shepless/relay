@@ -1,0 +1,201 @@
+import * as vscode from 'vscode';
+import * as crypto from 'node:crypto';
+import { exec } from 'node:child_process';
+
+import type { SessionManager } from '../core/SessionManager';
+import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
+import type { Stage, Workflow } from './WorkflowDefinitions';
+import { claimInstance, getAgentConfigs, releaseInstance } from '../config/AgentConfig';
+import { log, logError } from '../utils/Logger';
+
+/** A decision on a gate card: go on, send the work back (with a note), or stop the workflow. */
+export type GateDecision = { action: 'approve' } | { action: 'back'; note: string } | { action: 'stop' };
+
+/** Gate cards waiting for the user, answered by `relay.workflow.gate` (their buttons). */
+export class GateCards {
+  private readonly waiting = new Map<string, (d: GateDecision) => void>();
+
+  /** Show a card with Approve / Send back… / Stop and wait for the user (Stop when the turn is cancelled). */
+  ask(stream: vscode.ChatResponseStream, token: vscode.CancellationToken, text: string, approveLabel = 'Approve'): Promise<GateDecision> {
+    const id = crypto.randomUUID().slice(0, 8);
+    stream.markdown(`\n\n${text}\n\n`);
+    stream.button({ title: approveLabel, command: 'relay.workflow.gate', arguments: [id, 'approve'] });
+    stream.button({ title: 'Send back…', command: 'relay.workflow.gate', arguments: [id, 'back'] });
+    stream.button({ title: 'Stop', command: 'relay.workflow.gate', arguments: [id, 'stop'] });
+    return new Promise(resolve => {
+      const sub = token.onCancellationRequested(() => { this.waiting.delete(id); sub.dispose(); resolve({ action: 'stop' }); });
+      this.waiting.set(id, d => { sub.dispose(); resolve(d); });
+    });
+  }
+
+  /** Cards waiting for an answer (their ids, oldest first). */
+  pending(): string[] {
+    return [...this.waiting.keys()];
+  }
+
+  /** A card's button. Send back asks for the note first. */
+  async answer(id: string, action: 'approve' | 'back' | 'stop'): Promise<void> {
+    const resolve = this.waiting.get(id);
+    if (!resolve) { void vscode.window.showInformationMessage('Relay: that step of the workflow was already decided.'); return; }
+    if (action === 'back') {
+      const note = await vscode.window.showInputBox({ title: 'Send back', prompt: 'What should change? (the stage it goes back to gets this note)' });
+      if (note === undefined) { return; } // (Escape: the card keeps waiting)
+      this.waiting.delete(id);
+      resolve({ action: 'back', note });
+      return;
+    }
+    this.waiting.delete(id);
+    resolve({ action });
+  }
+}
+
+export interface WorkflowDeps {
+  sessionManager: SessionManager;
+  runTurn: ChatTurnRunner;
+  gates: GateCards;
+  /** The chat's agent and session: stages it runs use the chat's own session. */
+  chatAgent: string;
+  chatSessionId: string;
+  stream: vscode.ChatResponseStream;
+  token: vscode.CancellationToken;
+  cwd?: string;
+  /** Auto-approve the stages' permission requests (the chat's choice). */
+  autoApprove(sessionId: string): void;
+}
+
+interface StageOutput { stage: string; agent: string; round: number; text: string }
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** What a stage's agent is sent: the request, the earlier stages' results, any note it was sent back with, and its job. */
+function stagePrompt(wf: Workflow, stage: Stage, round: number, request: string, outputs: StageOutput[], feedback?: string): string {
+  // The latest result of each earlier stage
+  const latest = new Map<string, StageOutput>();
+  for (const o of outputs) { latest.set(o.stage, o); }
+  const earlier = [...latest.values()].filter(o => o.stage !== stage.name || feedback);
+  return [
+    `You are doing the "${stage.name}" stage of the "${wf.name}" workflow${round > 1 ? ` (round ${round})` : ''}.`,
+    '', `The request:\n${request || '(none given)'}`,
+    ...(earlier.length ? ['', 'Results of the stages so far:', ...earlier.map(o => `\n### ${o.stage} (${o.agent}${o.round > 1 ? `, round ${o.round}` : ''})\n${clip(o.text, 6000)}`)] : []),
+    ...(feedback ? ['', `This stage was sent back. What must change:\n${clip(feedback, 6000)}`] : []),
+    '', `Your job in this stage:\n${stage.instructions || stage.name}`,
+    ...(stage.gate.kind === 'verdict' ? ['', 'End your reply with one line: "VERDICT: APPROVED" when it is ready, or "VERDICT: CHANGES NEEDED" followed by exactly what must change.'] : []),
+  ].join('\n');
+}
+
+/** Run a check command in the project: passed, and the end of its output. */
+function runCheck(command: string, cwd: string | undefined, token: vscode.CancellationToken): Promise<{ ok: boolean; output: string }> {
+  return new Promise(resolve => {
+    const child = exec(command, { cwd, timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024, env: process.env }, (err, stdout, stderr) => {
+      sub.dispose();
+      resolve({ ok: !err, output: clip(`${stdout}${stderr}`.trim().split('\n').slice(-60).join('\n'), 6000) });
+    });
+    const sub = token.onCancellationRequested(() => child.kill());
+  });
+}
+
+/**
+ * Run a workflow in a chat turn: each stage by its agent (the chat's own agent in the chat's
+ * session, others in sessions of their own for the run, kept across rounds), its gate
+ * deciding what comes next. A failed gate sends the work back (`on-fail`); after
+ * `max-rounds` failures you are asked. Paid stages always ask before they start.
+ */
+export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowDeps): Promise<vscode.ChatResult> {
+  const { stream, token, sessionManager } = deps;
+  const configs = getAgentConfigs();
+  const missing = [...new Set(wf.stages.map(s => s.agent))].filter(a => !configs[a]);
+  if (missing.length) {
+    stream.markdown(`**The ${wf.name} workflow needs agents you do not have:** ${missing.join(', ')}. Create them, or change the workflow (${vscode.workspace.asRelativePath(wf.file)}).`);
+    return {};
+  }
+  stream.markdown(`**${wf.name} workflow**: ${wf.stages.map(s => s.name).join(' → ')}\n\n`);
+  const sessions = new Map<string, string>([[deps.chatAgent, deps.chatSessionId]]);
+  const claimed: string[] = [];
+  const sessionFor = async (agent: string): Promise<string> => {
+    const known = sessions.get(agent);
+    if (known) { return known; }
+    const as = claimInstance(agent, n => sessionManager.isAgentBusy(n));
+    claimed.push(as);
+    const id = (await sessionManager.createDetachedSession(as, deps.cwd)).sessionId;
+    sessions.set(agent, id);
+    return id;
+  };
+  const outputs: StageOutput[] = [];
+  const rounds = new Map<string, number>();
+  const failures = new Map<string, number>();
+  const done: string[] = [];
+  const index = (name: string) => wf.stages.findIndex(s => s.name.toLowerCase() === name.toLowerCase());
+  let feedback: string | undefined;
+  let i = 0;
+  let status = 'done';
+  try {
+    while (i < wf.stages.length) {
+      if (token.isCancellationRequested) { status = 'stopped'; break; }
+      const stage = wf.stages[i];
+      // A paid stage starts only on your yes, every time
+      if (stage.gate.kind === 'paid') {
+        const d = await deps.gates.ask(stream, token, `**${stage.name} starts paid work** (it costs money: ${stage.agent} runs it). Start it only if you mean to.`, 'Start paid stage');
+        if (d.action === 'stop') { status = 'stopped'; break; }
+        if (d.action === 'back') { feedback = d.note; i = index(stage.onFail ?? wf.stages[Math.max(0, i - 1)].name); continue; }
+      }
+      const round = (rounds.get(stage.name) ?? 0) + 1;
+      rounds.set(stage.name, round);
+      stream.markdown(`\n\n### ${i + 1}. ${stage.name} · ${stage.agent}${round > 1 ? ` · round ${round}` : ''}\n\n`);
+      const sessionId = await sessionFor(stage.agent);
+      deps.autoApprove(sessionId);
+      const prompt = stagePrompt(wf, stage, round, request, outputs, feedback);
+      feedback = undefined;
+      log(`workflow ${wf.command}: ${stage.name} (round ${round}) on ${stage.agent}`);
+      const req = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: undefined, model: undefined, id: crypto.randomUUID() } as unknown as vscode.ChatRequest;
+      const result = await deps.runTurn(sessionId, req, stream, token);
+      const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+      if (token.isCancellationRequested) { status = 'stopped'; break; }
+      if (outcome?.error) { stream.markdown(`\n\n**${stage.name} failed:** ${outcome.error}`); status = `failed at ${stage.name}`; break; }
+      const text = outcome?.text ?? '';
+      outputs.push({ stage: stage.name, agent: stage.agent, round, text });
+
+      // The gate
+      let passed = true;
+      let why = '';
+      if (stage.gate.kind === 'verdict') {
+        passed = /VERDICT:\s*APPROVED/i.test(text);
+        why = text;
+        stream.markdown(`\n\n_${stage.name}: ${passed ? 'approved' : 'changes needed'}._\n\n`);
+      } else if (stage.gate.kind === 'check') {
+        stream.markdown(`\n\n_Checking: \`${stage.gate.command}\`…_\n\n`);
+        const check = await runCheck(stage.gate.command, deps.cwd, token);
+        passed = check.ok;
+        why = `\`${stage.gate.command}\` failed:\n\n${check.output}`;
+        stream.markdown(`${passed ? '_Check passed._' : `_Check failed:_\n\n\`\`\`\n${check.output}\n\`\`\``}\n\n`);
+      } else if (stage.gate.kind === 'you') {
+        const d = await deps.gates.ask(stream, token, `**${stage.name} is done.** Approve to go on to ${wf.stages[i + 1]?.name ?? 'the end'}, or send it back with a note.`);
+        if (d.action === 'stop') { status = 'stopped'; break; }
+        if (d.action === 'back') { feedback = d.note; i = index(stage.onFail ?? stage.name); continue; }
+      }
+      if (passed) { done.push(stage.name); i++; continue; }
+
+      // A failed gate: back to on-fail, until max-rounds; then you are asked
+      const fails = (failures.get(stage.name) ?? 0) + 1;
+      failures.set(stage.name, fails);
+      if (fails >= stage.maxRounds) {
+        const d = await deps.gates.ask(stream, token, `**Stuck at ${stage.name}** after ${fails} round${fails === 1 ? '' : 's'}. Approve it anyway, send it back with a note, or stop.`, 'Approve anyway');
+        if (d.action === 'stop') { status = `stopped at ${stage.name}`; break; }
+        if (d.action === 'approve') { done.push(stage.name); i++; continue; }
+        failures.set(stage.name, 0);
+        feedback = `${d.note}\n\n${why}`;
+      } else {
+        feedback = why;
+      }
+      i = index(stage.onFail ?? stage.name);
+    }
+  } catch (e: any) {
+    logError(`workflow ${wf.command} failed`, e);
+    status = `failed: ${e?.message ?? e}`;
+  } finally {
+    claimed.forEach(releaseInstance);
+  }
+  const line = wf.stages.map(s => `${done.includes(s.name) ? '✓' : '·'} ${s.name}${(rounds.get(s.name) ?? 0) > 1 ? ` (${rounds.get(s.name)} rounds)` : ''}`).join('  ');
+  stream.markdown(`\n\n---\n\n**${wf.name}: ${status}**  ${line}\n`);
+  const last = outputs.at(-1);
+  return { metadata: { outcome: { text: last?.text ?? '', error: status.startsWith('failed') ? status : undefined, changedFiles: [] } satisfies TurnOutcome } };
+}

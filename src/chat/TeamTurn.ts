@@ -6,10 +6,13 @@ import type { QuotaRouter } from '../team/QuotaRouter';
 import { describeSkip, RATE_LIMIT, Route, RouteChoice, routeLabel } from '../team/ModelRouting';
 import type { TurnOutcome } from './RelayChatParticipant';
 import { logError } from '../utils/Logger';
+import type { GateCards } from '../workflows/WorkflowRunner';
 
 /** What a chat turn needs from the team (set once the hand-off hub and usage tracking exist). */
 export interface TeamServices {
   quota: QuotaRouter;
+  /** Workflow gate cards (Approve / Send back / Stop) waiting for the user. */
+  gates: GateCards;
   /** Proposals made in a turn (notes, agents, knowledge): their cards are shown when it ends. */
   review: { showCards(stream: vscode.ChatResponseStream): void };
   recordsFor(stream: object): HandoffRecord[];
