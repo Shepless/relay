@@ -1,0 +1,251 @@
+import * as vscode from 'vscode';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+
+import type { ModelDirectory } from './ModelDirectory';
+import { AgentDefinition, agentFileText, parseList, readRaw, unquote } from './AgentDefinitions';
+import { getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from '../config/AgentConfig';
+import { codiconNames } from '../ui/Codicons';
+import { webviewHtml } from '../ui/WebviewHtml';
+import { log, logError } from '../utils/Logger';
+
+type Scope = 'shared' | 'project';
+type Flag = '' | 'true' | 'false';
+
+/** The form's fields: an agent file's own values ('' = not set: the default, or the base's). */
+export interface AgentForm {
+  name: string;
+  description: string;
+  icon: string;
+  agent: string;
+  model: string;
+  effort: string;
+  mode: string;
+  fallbacks: string[];
+  handoffs: string[];
+  maxRounds: string;
+  readOnly: Flag;
+  isDefault: Flag;
+  nativeSubagents: Flag;
+  instructions: string;
+}
+
+/** What the editor edits: a file (none yet for a new agent), where it lives, and its base. */
+export interface Target {
+  file?: string;
+  scope: Scope;
+  /** `extends:` a shared agent for this project. */
+  base?: string;
+}
+
+const EMPTY: AgentForm = {
+  name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [],
+  maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '', instructions: '',
+};
+
+const sharedDir = () => nodePath.join(os.homedir(), '.relay', 'agents');
+const project = () => vscode.workspace.workspaceFolders?.[0];
+const projectDir = () => { const ws = project(); return ws ? nodePath.join(ws.uri.fsPath, '.relay', 'agents') : undefined; };
+const flag = (v: string | undefined): Flag => (!v ? '' : /^(true|yes|on)$/i.test(unquote(v)) ? 'true' : 'false');
+
+/** A resolved definition as form values (an extension's base, shown as what empty fields keep). */
+function formOf(def: AgentDefinition): AgentForm {
+  return {
+    name: def.name, description: def.description ?? '', icon: def.icon ?? '', agent: def.agent, model: def.model ?? '',
+    effort: def.effort ?? '', mode: def.mode ?? '', fallbacks: def.fallbacks, handoffs: def.handoffs, maxRounds: String(def.maxRounds),
+    readOnly: def.readOnly ? 'true' : 'false', isDefault: def.isDefault ? 'true' : 'false',
+    nativeSubagents: def.nativeSubagents ? 'true' : 'false', instructions: def.instructions,
+  };
+}
+
+/**
+ * The agent editor: a form in an editor tab for a new agent (this project's expert, or
+ * one shared by every project) or an existing one. Editing a shared agent from a project
+ * warns that it changes every project, and offers to change it for this project only
+ * (an `extends:` file). Saves the agent file; Relay's watchers pick the change up.
+ */
+export class AgentEditor {
+  private readonly panels = new Map<string, vscode.WebviewPanel>();
+
+  constructor(private readonly extensionUri: vscode.Uri, private readonly directory: ModelDirectory) {}
+
+  /** A new agent: this project's expert when a folder is open, else a shared one. */
+  openNew(): void {
+    this.open({ scope: project() ? 'project' : 'shared' });
+  }
+
+  /** Edit an agent by name (its last file: a project's `extends:` file wins over the shared one). */
+  openAgent(name: string): void {
+    const def = getAgentDefinitions().get(name);
+    if (!def) { void vscode.window.showWarningMessage(`Relay: no agent called ${name}.`); return; }
+    this.open({ file: def.file, scope: def.file.startsWith(sharedDir()) ? 'shared' : 'project', base: def.extends });
+  }
+
+  private open(target: Target): void {
+    const key = target.file ?? `new-${Date.now()}`;
+    const existing = this.panels.get(key);
+    if (existing) { existing.reveal(); return; }
+    const panel = vscode.window.createWebviewPanel('relay.agentEditor', 'New Agent', vscode.ViewColumn.Active, {
+      enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'resources')],
+    });
+    panel.iconPath = new vscode.ThemeIcon('hubot');
+    let current = target;
+    let panelKey = key;
+    this.panels.set(panelKey, panel);
+    const rekey = (t: Target) => {
+      this.panels.delete(panelKey);
+      panelKey = t.file ?? panelKey;
+      this.panels.set(panelKey, panel);
+    };
+    const post = async (extra: Record<string, unknown> = {}) => {
+      panel.title = current.file ? `Agent: ${nodePath.basename(current.file).replace(/\.agent\.md$/i, '')}` : 'New Agent';
+      await panel.webview.postMessage({ type: 'state', state: await this.state(current), ...extra });
+    };
+    panel.webview.onDidReceiveMessage(async (m: { type: string; form?: AgentForm; scope?: Scope; message?: string }) => {
+      log(`agent editor: ${m.type}`);
+      try {
+        if (m.type === 'ready') { await post(); }
+        if (m.type === 'pageError') { logError(`agent editor page: ${(m as { message?: string }).message}`, undefined); }
+        if (m.type === 'save' && m.form) {
+          const saved = await this.save(current, m.form, m.scope ?? current.scope);
+          if (typeof saved === 'string') { await panel.webview.postMessage({ type: 'error', message: saved }); return; }
+          current = saved;
+          rekey(current);
+          await post({ saved: true });
+        }
+        if (m.type === 'projectOnly' && current.file) {
+          const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
+          const dir = projectDir();
+          if (!dir) { return; }
+          current = { file: nodePath.join(dir, `${name}.agent.md`), scope: 'project', base: name };
+          rekey(current);
+          await post();
+        }
+        if (m.type === 'editShared' && current.base) {
+          // The base's own file (a shared agent's, or the project agent this one is built on)
+          const def = getAgentDefinitions().get(current.base);
+          const own = current.file?.endsWith(`${nodePath.sep}${current.base}.agent.md`);
+          const file = own ? def?.files?.at(-2) ?? nodePath.join(sharedDir(), `${current.base}.agent.md`) : def?.file;
+          if (!file) { return; }
+          current = { file, scope: file.startsWith(sharedDir()) ? 'shared' : 'project', base: own ? undefined : def?.extends };
+          rekey(current);
+          await post();
+        }
+        if (m.type === 'openFile' && current.file) { await vscode.window.showTextDocument(vscode.Uri.file(current.file)); }
+        if (m.type === 'delete' && current.file) {
+          const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
+          const what = current.base ? `Remove ${project()?.name}'s changes to ${name}? The shared ${name} is kept.` : `Delete the agent ${name}? Its file is removed${current.scope === 'shared' ? ' from every project' : ''}.`;
+          if (await vscode.window.showWarningMessage(what, { modal: true }, 'Delete') !== 'Delete') { return; }
+          await fs.unlink(current.file);
+          invalidateAgentConfigs();
+          panel.dispose();
+        }
+      } catch (e: any) {
+        logError('agent editor', e);
+        await panel.webview.postMessage({ type: 'error', message: String(e?.message ?? e) });
+      }
+    });
+    panel.onDidDispose(() => this.panels.delete(panelKey));
+    panel.webview.html = webviewHtml(panel.webview, this.extensionUri, {
+      title: 'Agent', styles: [['agents', 'editor.css']], scripts: [['agents', 'editor.js']], body: '<main id="app"></main>',
+    });
+  }
+
+  /** What the page shows: the file's own values, its base's (an extension), and the choices. */
+  private async state(t: Target) {
+    let form: AgentForm = { ...EMPTY };
+    let unsaved = !t.file;
+    if (t.file) {
+      const text = await fs.readFile(t.file, 'utf8').catch(() => undefined);
+      const raw = text === undefined ? undefined : readRaw(text, t.file);
+      if (raw && typeof raw !== 'string') {
+        const s = (k: string) => (raw.meta[k] ? unquote(raw.meta[k]) : '');
+        form = {
+          name: s('name'), description: s('description'), icon: s('icon'), agent: s('agent'), model: s('model'), effort: s('effort'),
+          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), maxRounds: s('max-rounds'),
+          readOnly: flag(raw.meta['read-only']), isDefault: flag(raw.meta.default), nativeSubagents: flag(raw.meta['native-subagents']),
+          instructions: raw.instructions,
+        };
+      } else {
+        unsaved = true; // a project-only change not saved yet
+      }
+      if (!form.name && !t.base) { form.name = nodePath.basename(t.file).replace(/\.agent\.md$/i, ''); }
+    }
+    // The agent an extension builds on: for a same-name extension (a project's changes to a
+    // shared agent) the base's own file; for a new agent built on another, that agent as resolved
+    const defs = getAgentDefinitions();
+    let base: AgentForm | undefined;
+    let baseFile: string | undefined;
+    if (t.base) {
+      const sameName = !form.name || form.name === t.base;
+      const merged = defs.get(t.base);
+      baseFile = sameName ? merged?.files?.at(-2) ?? nodePath.join(sharedDir(), `${t.base}.agent.md`) : merged?.file;
+      const text = sameName && baseFile ? await fs.readFile(baseFile, 'utf8').catch(() => undefined) : undefined;
+      const raw = text === undefined ? undefined : readRaw(text, baseFile!);
+      if (raw && typeof raw !== 'string') {
+        const s = (k: string) => (raw.meta[k] ? unquote(raw.meta[k]) : '');
+        base = {
+          ...EMPTY, name: t.base, description: s('description'), icon: s('icon'), agent: s('agent'), model: s('model'), effort: s('effort'),
+          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), maxRounds: s('max-rounds') || '3',
+          readOnly: flag(raw.meta['read-only']) || 'false', isDefault: flag(raw.meta.default) || 'false',
+          nativeSubagents: flag(raw.meta['native-subagents']) || 'true', instructions: raw.instructions,
+        };
+      } else if (merged) {
+        base = formOf(merged);
+      }
+    }
+    const self = form.name || t.base;
+    const runners = Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([name]) => ({
+      name,
+      models: this.directory.catalogOf(name).map(e => ({ id: e.id, name: e.name })),
+      efforts: this.directory.effortsOf(name),
+    }));
+    const ws = project();
+    return {
+      file: t.file ? t.file.replace(os.homedir(), '~') : undefined,
+      unsaved, scope: t.scope, base, form, runners,
+      baseShared: !!baseFile?.startsWith(sharedDir()),
+      agents: [...defs.values()].filter(d => d.name !== self).map(d => ({ name: d.name, description: d.description, scope: d.scope })),
+      icons: codiconNames(this.extensionUri),
+      project: ws?.name,
+    };
+  }
+
+  /** Write the agent file; returns the saved target, or what is wrong. (Public for the tests.) */
+  async save(t: Target, form: AgentForm, scope: Scope): Promise<Target | string> {
+    const name = form.name.trim();
+    if (!t.base) {
+      if (!name) { return 'Give the agent a name.'; }
+      if (/[\\/:*?"<>|]/.test(name)) { return 'No / \\ : * ? " < > | in the name.'; }
+      if (!form.agent) { return 'Pick what it runs on.'; }
+    }
+    const dir = scope === 'shared' ? sharedDir() : projectDir();
+    if (!dir) { return 'Open a project folder to add an agent to it.'; }
+    const file = t.base ? t.file! : nodePath.join(dir, `${name}.agent.md`);
+    const other = getAgentDefinitions().get(name);
+    if (!t.base && other && other.file !== t.file && nodePath.dirname(other.file) === dir) { return `There is already an agent called ${name} here.`; }
+    if (!t.base && file !== t.file && await fs.access(file).then(() => true, () => false)) { return `${file} already exists.`; }
+
+    // Keys this form does not edit keep their values
+    let keep: Record<string, string> = {};
+    if (t.file) {
+      const text = await fs.readFile(t.file, 'utf8').catch(() => undefined);
+      const raw = text === undefined ? undefined : readRaw(text, t.file);
+      if (raw && typeof raw !== 'string') { keep = raw.meta; }
+    }
+    const text = agentFileText({
+      ...keep,
+      name: t.base && (!name || name === t.base) ? undefined : name,
+      extends: t.base,
+      description: form.description, icon: form.icon, agent: form.agent, model: form.model, effort: form.effort, mode: form.mode,
+      fallbacks: form.fallbacks, handoffs: form.handoffs, 'max-rounds': form.maxRounds,
+      'read-only': form.readOnly, default: form.isDefault, 'native-subagents': form.nativeSubagents,
+    }, form.instructions);
+    await fs.mkdir(nodePath.dirname(file), { recursive: true });
+    await fs.writeFile(file, text);
+    if (t.file && t.file !== file) { await fs.unlink(t.file).catch(() => undefined); } // renamed or moved
+    invalidateAgentConfigs();
+    return { file, scope: t.base ? 'project' : scope, base: t.base };
+  }
+}

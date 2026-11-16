@@ -1,0 +1,88 @@
+/* The agent editor (an editor tab): header, banners, sections of fields, a sticky save bar. */
+body { padding: 0; background: var(--vscode-editor-background); }
+#app { max-width: 860px; margin: 0 auto; padding: 20px 24px 0; }
+
+.head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.head-icon {
+  display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none;
+  border-radius: 8px; background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+}
+.head-icon .codicon { font-size: 22px; }
+.head-text { min-width: 0; }
+.head h1 { margin: 0; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.head .file { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head .btn { flex: none; }
+
+.tag {
+  display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 10px; font-weight: 500; line-height: 16px;
+  color: var(--muted); background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent); vertical-align: middle;
+}
+.tag.shared { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 15%, transparent); }
+
+.banner { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--radius); margin-bottom: 14px; font-size: 12px; border: 1px solid; }
+.banner > .codicon { font-size: 16px; margin-top: 1px; }
+.banner .link { margin: 0 0 0 4px; }
+.banner.warn { border-color: color-mix(in srgb, var(--waiting) 50%, transparent); background: color-mix(in srgb, var(--waiting) 10%, transparent); }
+.banner.warn > .codicon { color: var(--waiting); }
+.banner.info { border-color: color-mix(in srgb, var(--working) 45%, transparent); background: color-mix(in srgb, var(--working) 8%, transparent); }
+.banner.info > .codicon { color: var(--working); }
+
+section { margin-bottom: 18px; }
+section h2 { margin-bottom: 8px; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 16px; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field .label { font-size: 12px; font-weight: 600; }
+.field .hint { font-size: 11px; color: var(--muted); }
+section > .field.wide { margin-top: 12px; }
+section > .field.wide:first-of-type { margin-top: 0; }
+.field.wide + .grid { margin-top: 14px; }
+
+input:not([type=checkbox]):not([type=radio]), select, textarea {
+  width: 100%; box-sizing: border-box; padding: 4px 7px; border-radius: 4px; font: inherit; font-size: 13px;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+}
+select { color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border-color: var(--vscode-dropdown-border, var(--line)); }
+input:focus, select:focus, textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
+textarea { resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 12px; line-height: 1.5; }
+
+.icon-input { display: flex; align-items: center; gap: 6px; }
+.icon-input > .codicon { font-size: 16px; flex: none; }
+
+.checks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.check {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 6px; border-radius: 14px; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card);
+}
+.check:has(input:checked) { border-color: color-mix(in srgb, var(--working) 60%, transparent); background: color-mix(in srgb, var(--working) 10%, transparent); }
+.check.inherited { opacity: 0.75; cursor: default; }
+
+.toggle .switch { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+
+.scopes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.scope {
+  display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; padding: 10px 12px; border-radius: var(--radius); cursor: pointer;
+  border: 1px solid var(--line); background: var(--card);
+}
+.scope input { grid-row: span 2; margin-top: 3px; }
+.scope span { font-size: 12px; color: var(--muted); }
+.scope.on { border-color: var(--vscode-focusBorder); }
+.scope.disabled { opacity: 0.5; cursor: default; }
+
+.shared-text { margin-bottom: 8px; font-size: 12px; }
+.shared-text summary { cursor: pointer; color: var(--muted); }
+.shared-text pre {
+  max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 6px 0 0; padding: 8px 10px; border-radius: 4px;
+  font-family: var(--vscode-editor-font-family); font-size: 12px; background: var(--card); border: 1px solid var(--line);
+}
+
+.foot {
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; margin: 0 -24px; padding: 10px 24px;
+  background: var(--vscode-editor-background); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+.foot .error { color: var(--vscode-errorForeground); }
+
+@media (max-width: 560px) { .scopes { grid-template-columns: 1fr; } }

@@ -51,6 +51,17 @@ export default defineConfig([
 		mocha: { ui: 'tdd', timeout: 300000 },
 	},
 	{
+		// The agent editor (screenshots only; saves nothing)
+		label: 'ui-agents',
+		extensionDevelopmentPath: ['.'],
+		files: ['out/test/agentEditor.ui.test.js'],
+		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
+		workspaceFolder: './test-fixtures/ws',
+		launchArgs: ['--enable-proposed-api=shepless.relay'],
+		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		mocha: { ui: 'tdd', timeout: 300000 },
+	},
+	{
 		// Team features: fallbacks, read-only, hand-off summary, round cap
 		label: 'ui-teamwork',
 		extensionDevelopmentPath: ['.'],

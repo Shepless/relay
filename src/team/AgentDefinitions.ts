@@ -93,24 +93,25 @@ export function agentDefinitionDirs(workspaceFolders: string[], home = os.homedi
 
 const FRONT_MATTER = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
-function unquote(s: string): string {
+export function unquote(s: string): string {
   return s.trim().replace(/^(['"])(.*)\1$/, '$2');
 }
 
 /** `[a, "b c"]` or `a, b` → list. */
-function parseList(value: string | undefined): string[] {
+export function parseList(value: string | undefined): string[] {
   if (!value) { return []; }
   return value.replace(/^\[|\]$/g, '').split(',').map(unquote).filter(Boolean);
 }
 
 /** An agent file's front matter (keys lower-cased) and text. */
-interface RawAgentFile {
+export interface RawAgentFile {
   meta: Record<string, string>;
   instructions: string;
   file: string;
 }
 
-function readRaw(text: string, file: string): RawAgentFile | string {
+/** An agent file's own fields (unresolved: no `extends:` base applied). */
+export function readRaw(text: string, file: string): RawAgentFile | string {
   const match = FRONT_MATTER.exec(text);
   if (!match) { return `${file}: no front matter (--- ... ---)`; }
   const meta: Record<string, string> = {};
@@ -230,4 +231,22 @@ export function loadAgentDefinitions(layers: Array<AgentDefinitionLayer | string
 
 function has(raw: RawAgentFile, key: string): boolean {
   return key in raw.meta && unquote(raw.meta[key]) !== '';
+}
+
+/** Front matter keys in the order agent files are written. */
+export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'mode', 'fallbacks', 'handoffs',
+  'max-rounds', 'read-only', 'default', 'native-subagents'];
+
+/**
+ * An agent file's text from its fields (empty ones left out; lists as `[a, b]`). Keys
+ * Relay does not know keep their place after the known ones.
+ */
+export function agentFileText(meta: Record<string, string | string[] | undefined>, instructions: string): string {
+  const keys = [...AGENT_FILE_KEYS, ...Object.keys(meta).filter(k => !AGENT_FILE_KEYS.includes(k))];
+  const lines = keys.flatMap(k => {
+    const v = meta[k];
+    if (Array.isArray(v)) { return v.length ? [`${k}: [${v.join(', ')}]`] : []; }
+    return v !== undefined && v.trim() !== '' ? [`${k}: ${/^[\s#]|:\s|\s#/.test(v) ? JSON.stringify(v) : v.trim()}`] : [];
+  });
+  return ['---', ...lines, '---', instructions.trim(), ''].join('\n');
 }

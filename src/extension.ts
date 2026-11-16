@@ -15,6 +15,7 @@ import { registerSkillCommands } from './chat/SkillCommands';
 import { registerRelayChatSessions, RELAY_SESSION_TYPE } from './chat/RelayChatSessions';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
+import { AgentEditor } from './team/AgentEditor';
 import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
 import { TeamTracker } from './team/TeamTracker';
@@ -47,6 +48,8 @@ import { registerRunnerCommands } from './commands/RunnerCommands';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
+  /** The agent editor (tests save its form without the page). */
+  agentEditor: AgentEditor;
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
@@ -184,9 +187,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Agent hand-offs: agents from *.agent.md files with `handoffs:` get a `handoff` tool
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
   context.subscriptions.push(team);
-  registerAgentCommands(context);
   // Every model the runners offer, for VS Code's model picker in Relay chats
   const modelDirectory = new ModelDirectory(context.globalState);
+  const agentEditor = new AgentEditor(context.extensionUri, modelDirectory);
+  registerAgentCommands(context, agentEditor);
   context.subscriptions.push(modelDirectory);
   const runnerOf = (agentName: string) => getAgentConfigs()[agentName]?.definition?.agent ?? agentName;
   sessionManager.on('session-options', (agentName: string, options) => modelDirectory.record(runnerOf(agentName), options));
@@ -423,6 +427,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   sendEvent('extension/activated', { version: vscode.extensions.getExtension('shepless.relay')?.packageJSON?.version ?? 'unknown' });
   log('Relay extension activated.');
   return {
+    agentEditor,
     changeTracker,
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,

@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import * as fs from 'node:fs';
 
 import type { SessionManager } from '../core/SessionManager';
 import type { ModelDirectory } from './ModelDirectory';
 import { getAgentConfigs, getAgentDefinitions } from '../config/AgentConfig';
+import { codiconNames } from '../ui/Codicons';
 
 /** The front matter keys of an agent file, with what each does (shown in the completion list). */
 const KEYS: Array<{ key: string; doc: string; snippet?: string }> = [
@@ -31,13 +31,7 @@ const LIST_KEYS = new Set(['fallbacks', 'handoffs']);
  * offers, its modes (from its running sessions), other agents, codicons, true / false.
  */
 export function registerAgentFileCompletion(extensionUri: vscode.Uri, sessionManager: SessionManager, directory: ModelDirectory): vscode.Disposable {
-  let codicons: string[] | undefined;
-  const icons = () => codicons ??= (() => {
-    try {
-      const css = fs.readFileSync(vscode.Uri.joinPath(extensionUri, 'resources', 'codicons', 'codicon.css').fsPath, 'utf8');
-      return [...new Set([...css.matchAll(/\.codicon-([a-z0-9-]+):before/g)].map(m => m[1]))].sort();
-    } catch { return []; }
-  })();
+  const icons = () => codiconNames(extensionUri);
 
   return vscode.languages.registerCompletionItemProvider({ pattern: '**/*.agent.md' }, {
     provideCompletionItems(doc, pos) {
