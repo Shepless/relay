@@ -37,6 +37,8 @@ export interface KnowledgeArea {
   tokens: number;
   /** The project an area belongs to (its `include:` paths are relative to it). */
   root?: string;
+  /** `everyone: true` in its README: given in full to every agent (small essentials, e.g. a project overview), owned by none. */
+  everyone?: boolean;
 }
 
 /** Areas a whole agent loads in full up to this many tokens; past it, the rest come as contents pages. */
@@ -115,6 +117,7 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
   const files = [...own, ...extra];
   return {
     name, dir, scope, include, root,
+    everyone: /^(true|yes|on)$/i.test(meta.everyone ?? '') || undefined,
     title: meta.title || name,
     description: meta.description || undefined,
     files,
@@ -231,4 +234,16 @@ export function libraryIndex(areas: KnowledgeArea[], owners: Map<string, string[
 export function pinnedIn(text: string, areas: KnowledgeArea[]): KnowledgeArea[] {
   const tags = new Set([...text.matchAll(/(?:^|\s)#([a-z0-9][\w.-]*)/gi)].map(m => m[1].toLowerCase().replace(/\.$/, '')));
   return areas.filter(a => tags.has(a.name.toLowerCase()) || tags.has(areaSlug(a.title)));
+}
+
+/** Set or clear a folder's `everyone: true` (its README's front matter; the rest is kept). */
+export function setEveryone(dir: string, on: boolean): void {
+  const path = nodePath.join(dir, README);
+  let text = '';
+  try { text = fs.readFileSync(path, 'utf8'); } catch { /* none yet */ }
+  const m = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  const lines = (m?.[1] ?? '').split(/\r?\n/).filter(l => l.trim() && !/^everyone\s*:/i.test(l));
+  if (on) { lines.push('everyone: true'); }
+  const rest = m ? text.slice(m[0].length) : text;
+  fs.writeFileSync(path, `---\n${lines.join('\n')}\n---\n${rest}`);
 }

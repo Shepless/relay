@@ -162,7 +162,7 @@ function creatorTools() {
         fallbacks: { type: 'array', items: { type: 'string' }, description: 'Models to try when its model is used up: a model id of its runner, or Runner/model for another runner' },
         readOnly: { type: 'boolean', description: 'true for an adviser that must never edit files or run commands' },
         handoffs: { type: 'array', items: { type: 'string' }, description: 'Agents it may hand work to (usually none for an expert)' },
-        knowledge: { type: 'array', items: { type: 'string' }, description: 'Knowledge areas it is given (names of areas, existing or proposed with propose_knowledge)' },
+        knowledge: { type: 'array', items: { type: 'string' }, description: 'The knowledge folders it OWNS: its subjects (it gets them at the start, and Lead hands work in them to it). Only for specialists; a general agent owns none (every agent sees all folders and can look them up). Name these subjects in its description' },
         instructions: { type: 'string', description: 'Its instructions (markdown): role, method, limits, what to report' },
         scope: { type: 'string', enum: ['project', 'shared'], description: 'project (default): this project only; shared: every project (only if the user asked)' },
         extends: { type: 'string', description: 'Instead of a new agent: change this existing agent for this project only. Set only what differs (instructions are added after its own); name, description and runner may be left out' },
@@ -181,6 +181,7 @@ function creatorTools() {
       properties: {
         area: { type: 'string', description: 'The area\'s title, e.g. "LTX 2.5" (its folder name is made from it)' },
         description: { type: 'string', description: 'One line on what the area covers' },
+        everyone: { type: 'boolean', description: 'Give it in full to every agent: only for small essentials every agent needs (a project overview)' },
         files: {
           type: 'array', minItems: 1,
           items: { type: 'object', properties: { name: { type: 'string', description: 'File name, e.g. architecture.md' }, content: { type: 'string', description: 'Markdown, starting with a # heading' } }, required: ['name', 'content'] },

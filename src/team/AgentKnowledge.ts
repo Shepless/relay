@@ -18,11 +18,17 @@ export function areasOf(def: { knowledge?: string[] } | undefined): KnowledgeAre
   return def.knowledge.flatMap(n => all.get(n) ?? []);
 }
 
+/** Areas every agent is given in full (`everyone: true`). */
+export function everyoneAreas(all = projectAreas()): KnowledgeArea[] {
+  return all.filter(a => a.everyone);
+}
+
 /** Which agents own each area (they list it in `knowledge:`): the specialists for its subject. */
 export function areaOwners(): Map<string, string[]> {
   const owners = new Map<string, string[]>();
+  const shared = new Set(everyoneAreas().map(a => a.name));
   for (const d of getAgentDefinitions().values()) {
-    for (const a of d.knowledge ?? []) { owners.set(a, [...owners.get(a) ?? [], d.name]); }
+    for (const a of (d.knowledge ?? []).filter(x => !shared.has(x))) { owners.set(a, [...owners.get(a) ?? [], d.name]); }
   }
   return owners;
 }
@@ -34,7 +40,8 @@ export function areaOwners(): Map<string, string[]> {
  */
 export function knowledgeFor(def: { knowledge?: string[] } | undefined): string {
   const all = projectAreas();
-  const own = areasOf(def);
+  // Its own subjects, plus the essentials every agent gets
+  const own = [...everyoneAreas(all), ...areasOf(def).filter(a => !a.everyone)];
   return [knowledgeBrief(own), libraryIndex(all, areaOwners(), new Set(own.map(a => a.name)))].filter(Boolean).join('\n\n');
 }
 
@@ -81,33 +88,55 @@ export function rulesForAgents(): string {
   return houseRules(rulesFiles((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)));
 }
 
-export interface TeamCheck { text: string; agent?: string; area?: string }
+export interface TeamCheck { text: string; agent?: string; area?: string; info?: boolean }
+
+/** Agents others hand work to: routing to them depends on their descriptions. */
+function handedTo(): Set<string> {
+  return new Set([...getAgentDefinitions().values()].flatMap(d => d.handoffs));
+}
+
+/** Folders an agent owns (its knowledge:, without the everyone folders). */
+export function ownedBy(def: { knowledge?: string[] }, all = projectAreas()): KnowledgeArea[] {
+  const byName = new Map(all.map(a => [a.name, a]));
+  return (def.knowledge ?? []).flatMap(n => byName.get(n) ?? []).filter(a => !a.everyone);
+}
+
+/** Whether a description names at least one of the folders' subjects. */
+export function namesSubjects(description: string | undefined, areas: KnowledgeArea[]): boolean {
+  const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3));
+  const desc = words(description ?? '');
+  return areas.some(a => [...words(`${a.name} ${a.title}`)].some(w => desc.has(w)));
+}
+
+/** Folders past which an agent is a generalist carrying everything rather than a specialist. */
+export const MANY_FOLDERS = 3;
 
 /**
- * What makes routing by description unreliable, for the Team panel: a specialist whose
- * description names none of its subjects (Lead picks agents by their descriptions), an
- * agent listing a folder that does not exist, and folders no agent owns.
+ * What makes routing by description unreliable, for the Team panel: an agent others hand
+ * work to that owns folders but whose description names none of them, an agent owning so
+ * many folders it is no longer a specialist, folders that do not exist, folders no one owns.
  */
 export function teamChecks(): TeamCheck[] {
-  const areas = new Map(projectAreas().map(a => [a.name, a]));
-  const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3));
+  const all = projectAreas();
+  const names = new Set(all.map(a => a.name));
+  const routed = handedTo();
   const checks: TeamCheck[] = [];
   const owned = new Set<string>();
   for (const d of getAgentDefinitions().values()) {
-    const mine = (d.knowledge ?? []).filter(a => areas.has(a));
-    for (const a of (d.knowledge ?? []).filter(x => !areas.has(x))) {
+    for (const a of (d.knowledge ?? []).filter(x => !names.has(x))) {
       checks.push({ agent: d.name, text: `${d.name} lists the knowledge folder "${a}", which does not exist.` });
     }
-    mine.forEach(a => owned.add(a));
-    if (!mine.length) { continue; }
-    const desc = words(d.description ?? '');
-    const named = mine.filter(a => [...words(`${a} ${areas.get(a)!.title}`)].some(w => desc.has(w)));
-    if (!named.length) {
-      checks.push({ agent: d.name, text: `${d.name}'s description names none of its subjects (${mine.join(', ')}). Lead chooses who to hand work to by descriptions: name them.` });
+    const mine = ownedBy(d, all);
+    mine.forEach(a => owned.add(a.name));
+    if (mine.length > MANY_FOLDERS) {
+      checks.push({ agent: d.name, text: `${d.name} owns ${mine.length} folders: Lead treats it as the specialist for all of them, and they all load at the start of its sessions. A general agent usually owns none (it still sees every folder and can look things up).` });
+    } else if (mine.length && routed.has(d.name) && !namesSubjects(d.description, mine)) {
+      checks.push({ agent: d.name, text: `${d.name}'s description names none of its subjects (${mine.map(a => a.title).join(', ')}). Lead chooses who to hand work to by descriptions: name them.` });
     }
   }
-  for (const a of areas.values()) {
-    if (!owned.has(a.name)) { checks.push({ area: a.name, text: `No agent owns "${a.title}": it is in everyone's folder list, but there is no specialist for it.` }); }
+  const unowned = all.filter(a => !a.everyone && !owned.has(a.name));
+  if (unowned.length) {
+    checks.push({ area: unowned[0].name, info: true, text: `No specialist for: ${unowned.map(a => a.title).join(', ')}. Every agent can still look ${unowned.length === 1 ? 'it' : 'them'} up.` });
   }
   return checks;
 }

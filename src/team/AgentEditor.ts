@@ -7,8 +7,8 @@ import type { ModelDirectory } from './ModelDirectory';
 import { AgentDefinition, agentFileText, parseList, readRaw, unquote } from './AgentDefinitions';
 import { getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from '../config/AgentConfig';
 import { codiconNames } from '../ui/Codicons';
-import { createArea, FULL_LOAD_TOKENS } from './Knowledge';
-import { projectAreas } from './AgentKnowledge';
+import { createArea, FULL_LOAD_TOKENS, setEveryone } from './Knowledge';
+import { MANY_FOLDERS, projectAreas } from './AgentKnowledge';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { log, logError } from '../utils/Logger';
 
@@ -158,6 +158,10 @@ export class AgentEditor {
           const area = createArea(parent, title.trim(), description.trim(), parent.startsWith(os.homedir() + nodePath.sep + '.relay') ? 'shared' : 'project', ws?.uri.fsPath);
           await post({ areaCreated: area.name });
         }
+        if (m.type === 'setEveryone' && m.message) {
+          const area = projectAreas().find(a => a.name === m.message);
+          if (area) { setEveryone(area.dir, !area.everyone); await post({ keepForm: true }); }
+        }
         if (m.type === 'openArea' && m.message) {
           const area = projectAreas().find(a => a.name === m.message);
           if (area) { await vscode.window.showTextDocument(vscode.Uri.file(nodePath.join(area.dir, 'README.md'))); }
@@ -238,7 +242,10 @@ export class AgentEditor {
       baseShared: !!baseFile?.startsWith(sharedDir()),
       agents: [...defs.values()].filter(d => d.name !== self).map(d => ({ name: d.name, description: d.description, scope: d.scope })),
       icons: codiconNames(this.extensionUri),
-      areas: projectAreas().map(a => ({ name: a.name, title: a.title, description: a.description, scope: a.scope, tokens: a.tokens, files: a.files.length })),
+      areas: projectAreas().map(a => ({ name: a.name, title: a.title, description: a.description, scope: a.scope, tokens: a.tokens, files: a.files.length, everyone: !!a.everyone })),
+      // (others hand work to it: Lead finds it by its description)
+      routed: [...defs.values()].some(d => self !== undefined && d.handoffs.includes(self)),
+      manyFolders: MANY_FOLDERS,
       fullLoadTokens: FULL_LOAD_TOKENS,
       project: ws?.name,
     };

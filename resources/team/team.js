@@ -178,8 +178,8 @@
   /** What makes routing unreliable: specialists not naming their subjects, folders nobody owns. */
   function teamChecks() {
     if (!checks.length) { return ''; }
-    return `<div class="checks-list">${checks.map(c => `<div class="team-check">${icon(c.agent ? 'warning' : 'info')}<span>${esc(c.text)}</span>
-      ${c.agent ? `<button class="link" data-edit="${esc(c.agent)}">Edit ${esc(c.agent)}</button>` : c.area ? `<button class="link" data-open-area="${esc(c.area)}">Open</button>` : ''}</div>`).join('')}</div>`;
+    return `<div class="checks-list">${checks.map(c => `<div class="team-check">${icon(c.info ? 'info' : 'warning')}<span>${esc(c.text)}</span>
+      ${c.agent ? `<button class="link" data-edit="${esc(c.agent)}">Edit ${esc(c.agent)}</button>` : ''}</div>`).join('')}</div>`;
   }
 
   /** What agents proposed (notes, new experts, knowledge), waiting for the user. */

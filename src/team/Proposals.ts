@@ -6,7 +6,7 @@ import * as nodePath from 'node:path';
 import type { ReviewHandler, ReviewInbox, ReviewItem } from './ReviewInbox';
 import type { ModelDirectory } from './ModelDirectory';
 import type { AgentForm } from './AgentEditor';
-import { appendNote, areaSlug, createArea, refreshContents } from './Knowledge';
+import { appendNote, areaSlug, createArea, refreshContents, setEveryone } from './Knowledge';
 import { projectAreas } from './AgentKnowledge';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { parseRoute } from './ModelRouting';
@@ -48,6 +48,8 @@ export interface KnowledgeProposal {
   sources?: Array<{ title: string; url: string; read?: string }>;
   /** Existing project files or folders copied in as they are (paths from the project root). */
   copy?: Array<{ from: string; name?: string }>;
+  /** Given in full to every agent (small essentials, e.g. a project overview). */
+  everyone?: boolean;
 }
 
 const answer = (ok: boolean, report: string) => ({ ok, report });
@@ -196,7 +198,7 @@ export function registerProposalHandlers(inbox: ReviewInbox, deps: {
       const size = p.files.reduce((n, f) => n + tokens(f.content), 0)
         + (p.copy ?? []).reduce((n, c) => { try { return n + tokens(fs.readFileSync(inProject(c.from)!, 'utf8')); } catch { return n; } }, 0);
       return [
-        `Area **${p.area}** (\`${areaSlug(p.area)}\`, ${exists ? 'adds to it' : 'new'}) · ${p.files.length + (p.copy?.length ?? 0)} file${p.files.length + (p.copy?.length ?? 0) === 1 ? '' : 's'} · ~${k(size)} tokens · ${p.sources?.length ?? 0} source${p.sources?.length === 1 ? '' : 's'}`,
+        `Area **${p.area}** (\`${areaSlug(p.area)}\`, ${exists ? 'adds to it' : 'new'}${p.everyone ? ', given to every agent' : ''}) · ${p.files.length + (p.copy?.length ?? 0)} file${p.files.length + (p.copy?.length ?? 0) === 1 ? '' : 's'} · ~${k(size)} tokens · ${p.sources?.length ?? 0} source${p.sources?.length === 1 ? '' : 's'}`,
         '', ...p.files.map(f => `- \`${fileName(f.name)}\`: ${(/^#{1,3}\s+(.+)$/m.exec(f.content)?.[1] ?? f.content.split('\n')[0] ?? '').trim().slice(0, 100)}`),
         ...(p.copy ?? []).map(c => `- \`${c.from}\` copied as \`${fileName(c.name ?? nodePath.basename(c.from))}\``),
         ...(p.sources?.length ? ['', 'Sources:', ...p.sources.slice(0, 8).map(s => `- [${s.title}](${s.url})`), p.sources.length > 8 ? `- and ${p.sources.length - 8} more` : ''] : []),
@@ -252,6 +254,7 @@ async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> 
     const today = new Date().toISOString().slice(0, 10);
     fs.appendFileSync(sources, `\n${p.sources.map(s => `- [${s.title}](${s.url}) (read ${s.read ?? today})`).join('\n')}\n`);
   }
+  if (p.everyone) { setEveryone(area.dir, true); }
   refreshContents(area.dir, area.scope, area.root);
   void vscode.window.setStatusBarMessage(`Relay: knowledge kept in ${area.name}${skipped.length ? ` (kept the existing ${skipped.join(', ')})` : ''}`, 5000);
   return undefined;
@@ -286,7 +289,7 @@ export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: Pro
   const missing = copy.filter(c => { const abs = inProject(c.from); return !abs || !fs.existsSync(abs); });
   if (missing.length) { return answer(false, `Not found in the project: ${missing.map(m => m.from).join(', ')}.`); }
   if (!files.length && !copy.length) { return answer(false, 'Give at least one file with content, or files to copy.'); }
-  const payload: KnowledgeProposal = { area: p.area.trim(), description: p.description, files, copy, sources: Array.isArray(p.sources) ? p.sources.filter(s => s?.url) : [] };
+  const payload: KnowledgeProposal = { area: p.area.trim(), description: p.description, files, copy, everyone: !!p.everyone, sources: Array.isArray(p.sources) ? p.sources.filter(s => s?.url) : [] };
   const count = files.length + copy.length;
   inbox.add({ kind, agent, title: `Knowledge for ${payload.area}`, summary: `${count} file(s), ${payload.sources?.length ?? 0} source(s)`, from, payload }, stream);
   return answer(true, `Proposed ${count} file(s) for the area "${payload.area}" (folder ${areaSlug(payload.area)}). The user keeps or drops them; do not write them yourself.`);

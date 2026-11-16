@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
-import { appendNote, createArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, readArea, refreshContents } from '../team/Knowledge';
+import { appendNote, createArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, readArea, refreshContents, setEveryone } from '../team/Knowledge';
 
 function tmp(): { home: string; ws: string; project: string; shared: string } {
   const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-knowledge-'));
@@ -98,5 +98,20 @@ suite('Knowledge for everyone', () => {
     assert.deepStrictEqual(pinnedIn('/feature #wan-3-0 build a prompt builder', areas).map(a => a.name), ['wan-3-0']);
     assert.deepStrictEqual(pinnedIn('fix it #kraken.', areas).map(a => a.name), ['kraken']);
     assert.deepStrictEqual(pinnedIn('issue #123 and #nothing', areas), []);
+  });
+});
+
+suite('Knowledge for every agent', () => {
+  test('everyone: true is set and cleared in the README, keeping the rest', () => {
+    const { ws, project } = tmp();
+    const area = createArea(project, 'Project overview', 'What WAN Editor is', 'project', ws);
+    assert.strictEqual(readArea(area.dir, 'project', ws).everyone, undefined);
+    setEveryone(area.dir, true);
+    const on = readArea(area.dir, 'project', ws);
+    assert.strictEqual(on.everyone, true);
+    assert.strictEqual(on.description, 'What WAN Editor is');
+    assert.match(fs.readFileSync(nodePath.join(area.dir, 'README.md'), 'utf8'), /# Project overview/);
+    setEveryone(area.dir, false);
+    assert.strictEqual(readArea(area.dir, 'project', ws).everyone, undefined);
   });
 });

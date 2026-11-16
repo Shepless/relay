@@ -19,6 +19,12 @@
 
   window.addEventListener('message', e => {
     const m = e.data;
+    if (m.type === 'state' && m.keepForm && form) {
+      // (a folder's everyone switch: keep the edits in progress)
+      state = m.state;
+      render();
+      return;
+    }
     if (m.type === 'state' && m.areaCreated && form) {
       // A new area: keep the edits in progress, and tick it
       state = m.state;
@@ -141,33 +147,44 @@
       <button class="link fb-add" data-fb-add>${icon('add')} Add fallback</button></div>`;
   }
 
-  /** Knowledge areas: what it knows (kept apart from its instructions), as checkable chips with their size. */
+  /**
+   * Knowledge: the folders it owns (its subjects: given at the start, and Lead hands work in
+   * them to it), the folders every agent gets, and a note that every other folder is in its
+   * list to look up.
+   */
   function knowledgeSection() {
     const k = (/** @type {number} */ n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
     const chosen = new Set([...(base()?.knowledge ?? []), ...form.knowledge]);
-    const total = state.areas.filter(/** @param {any} a */ a => chosen.has(a.name)).reduce((/** @type {number} */ n, /** @type {any} */ a) => n + a.tokens, 0);
-    const chips = state.areas.map(/** @param {any} a */ a => {
+    const loaded = state.areas.filter(/** @param {any} a */ a => a.everyone || chosen.has(a.name));
+    const total = loaded.reduce((/** @type {number} */ n, /** @type {any} */ a) => n + a.tokens, 0);
+    const chip = (/** @type {any} */ a) => {
       const fromBase = base()?.knowledge?.includes(a.name);
-      const on = form.knowledge.includes(a.name) || fromBase;
+      const on = a.everyone || form.knowledge.includes(a.name) || fromBase;
+      const lock = a.everyone || fromBase;
       return `<span class="area">
-        <label class="check ${fromBase ? 'inherited' : ''}" title="${esc(a.description ?? '')}"><input type="checkbox" data-list="knowledge" value="${esc(a.name)}" ${on ? 'checked' : ''} ${fromBase ? 'disabled' : ''}>
-          <span>${esc(a.title)} <span class="tag">${a.files} file${a.files === 1 ? '' : 's'} · ~${k(a.tokens)} tokens</span>${a.scope === 'shared' ? ' <span class="tag">shared</span>' : ''}${fromBase ? ` <span class="tag">from ${esc(base().name)}</span>` : ''}</span></label>
+        <label class="check ${lock ? 'inherited' : ''}" title="${esc(a.description ?? '')}"><input type="checkbox" data-list="knowledge" value="${esc(a.name)}" ${on ? 'checked' : ''} ${lock ? 'disabled' : ''}>
+          <span>${esc(a.title)} <span class="tag">${a.files} file${a.files === 1 ? '' : 's'} · ~${k(a.tokens)} tokens</span>${a.everyone ? ' <span class="tag">everyone</span>' : ''}${a.scope === 'shared' ? ' <span class="tag">shared</span>' : ''}${fromBase ? ` <span class="tag">from ${esc(base().name)}</span>` : ''}</span></label>
+        <button class="icon-btn" data-everyone="${esc(a.name)}" title="${a.everyone ? 'Stop giving it to every agent' : 'Give it to every agent in full (for small essentials, like a project overview)'}">${icon(a.everyone ? 'organization-filled' : 'organization')}</button>
         <button class="icon-btn" data-area="${esc(a.name)}" title="Open ${esc(a.title)}'s contents page">${icon('go-to-file')}</button></span>`;
-    }).join('');
-    const how = total > state.fullLoadTokens
-      ? `About ${k(total)} tokens chosen: more than ${k(state.fullLoadTokens)}, so the largest areas are given as a contents page it reads from.`
-      : total ? `About ${k(total)} tokens chosen: given in full with its instructions.` : '';
+    };
+    const owned = state.areas.filter(/** @param {any} a */ a => !a.everyone && chosen.has(a.name));
     // Lead picks who to hand work to by descriptions: a specialist's should name its subjects
     const words = (/** @type {string} */ s) => new Set(String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3));
     const desc = words(form.description || base()?.description);
-    const mine = state.areas.filter(/** @param {any} a */ a => form.knowledge.includes(a.name));
-    const unnamed = mine.length && !mine.some(/** @param {any} a */ a => [...words(`${a.name} ${a.title}`)].some(w => desc.has(w)));
+    const unnamed = state.routed && owned.length && owned.length <= state.manyFolders && !owned.some(/** @param {any} a */ a => [...words(`${a.name} ${a.title}`)].some(w => desc.has(w)));
+    const warning = owned.length > state.manyFolders
+      ? `<b>It owns ${owned.length} folders.</b> Lead treats it as the specialist for all of them, and they all load at the start of its sessions. A general agent (Coder, Reviewer) usually owns none: it still sees every folder and looks things up.`
+      : unnamed ? `<b>Name its subjects in the description.</b> Lead decides who to hand work to by reading descriptions; this one does not mention ${owned.map(/** @param {any} a */ a => esc(a.title)).join(', ')}.` : '';
+    const how = total > state.fullLoadTokens
+      ? `About ${k(total)} tokens at the start: more than ${k(state.fullLoadTokens)}, so the largest go as contents pages it reads from.`
+      : total ? `About ${k(total)} tokens given at the start of its sessions.` : '';
     return `<section><h2>Knowledge</h2>
-      ${unnamed ? `<div class="banner warn">${icon('warning')}<div><b>Name its subjects in the description.</b> Lead decides who to hand work to by reading descriptions; this one does not mention ${mine.map(/** @param {any} a */ a => esc(a.title)).join(', ')}.</div></div>` : ''}
-      <div class="field wide"><span class="hint">Reference material it is given, kept apart from its instructions: folders in .relay/knowledge/. It can propose notes for them, which you keep or drop.</span>
-        <div class="checks">${chips || '<span class="empty">No knowledge areas yet.</span>'}</div>
+      ${warning ? `<div class="banner warn">${icon('warning')}<div>${warning}</div></div>` : ''}
+      <div class="field wide"><span class="hint"><b>Tick the folders it owns</b>: its subjects. It gets them at the start, and Lead hands work in those subjects to it.
+        Every other folder is still in its folder list, to look up when needed. ${icon('organization')} gives a folder to every agent.</span>
+        <div class="checks">${state.areas.length ? state.areas.map(chip).join('') : '<span class="empty">No knowledge folders yet.</span>'}</div>
         ${how ? `<span class="hint">${how}</span>` : ''}
-        <button class="link fb-add" data-act="newArea">${icon('add')} New area…</button></div></section>`;
+        <button class="link fb-add" data-act="newArea">${icon('add')} New folder…</button></div></section>`;
   }
 
   function banners() {
@@ -297,6 +314,8 @@
       dirty = true; message = ''; render();
       return;
     }
+    const every = /** @type {HTMLElement} */ (e.target).closest('[data-everyone]');
+    if (every) { vscode.postMessage({ type: 'setEveryone', message: /** @type {HTMLElement} */ (every).dataset.everyone }); return; }
     const area = /** @type {HTMLElement} */ (e.target).closest('[data-area]');
     if (area) { vscode.postMessage({ type: 'openArea', message: /** @type {HTMLElement} */ (area).dataset.area }); return; }
     const t = /** @type {HTMLElement} */ (e.target).closest('[data-act]');
