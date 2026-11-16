@@ -236,3 +236,38 @@ h2:first-child { margin-top: 2px; }
 .instance-no { font-weight: 400; color: var(--muted); }
 .instance-for { margin-top: 3px; font-size: 12px; color: var(--handing); }
 .instance-lane { border-style: dashed; }
+
+/* Work: each chat or task as a tree of the agents on it */
+.work { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 8px 10px; margin-bottom: var(--gap); min-width: 0; }
+.work.finished { opacity: 0.85; }
+.work-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; min-width: 0; }
+.work-head > .codicon { color: var(--muted); }
+.work-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 0; min-width: 0; }
+button.work-title { color: var(--vscode-foreground); }
+button.work-title:hover { color: var(--vscode-textLink-foreground); text-decoration: underline; }
+.node { min-width: 0; }
+.node-row { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; }
+.node-status { display: inline-flex; width: 14px; justify-content: center; flex: none; }
+.node.done .node-status .codicon { color: var(--vscode-charts-green, #89d185); }
+.node.failed .node-status .codicon { color: var(--vscode-errorForeground); }
+.node.waiting .node-status .codicon { color: var(--waiting); }
+.node.stopped .node-status .codicon { color: var(--muted); }
+.node-agent { font-weight: 600; white-space: nowrap; }
+.node-model { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.node-round { font-size: 10px; padding: 0 5px; border-radius: 999px; color: var(--handing); background: color-mix(in srgb, var(--handing) 14%, transparent); white-space: nowrap; }
+.node-time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.node-task, .node-activity { margin-left: 20px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-task { opacity: 0.9; }
+.node-activity { color: var(--muted); }
+.node-activity.waiting { color: var(--waiting); }
+.node-activity.failed { color: var(--vscode-errorForeground); }
+.node .plan { margin-left: 20px; }
+.node-children { margin-left: 6px; padding-left: 12px; border-left: 1px solid var(--line); margin-top: 2px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.finished-toggle { display: inline-flex; align-items: center; gap: 4px; margin: 2px 0 8px; color: var(--muted); }
+/* Agents: one line each */
+.roster { display: flex; flex-direction: column; gap: 2px; }
+.roster-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; cursor: pointer; min-width: 0; }
+.roster-row:hover { background: var(--card-hover); }
+.roster-row:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.roster-name { font-weight: 600; white-space: nowrap; }
+.roster-meta { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as crypto from 'node:crypto';
 
 import type { TeamTracker } from './TeamTracker';
+import type { WorkTree } from './WorkTree';
+import { logError } from '../utils/Logger';
 
 export const TEAM_VIEW_ID = 'relay-team';
 
@@ -14,8 +16,8 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private view: vscode.WebviewView | undefined;
   private readonly subs: vscode.Disposable[] = [];
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker) {
-    this.subs.push(tracker.onDidChange(() => this.post()));
+  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree) {
+    this.subs.push(tracker.onDidChange(() => this.post()), work.onDidChange(() => this.post()));
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -24,7 +26,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     view.webview.html = this.html(view.webview, media);
     this.subs.push(
-      view.webview.onDidReceiveMessage(async (m: { type: string; agent?: string }) => {
+      view.webview.onDidReceiveMessage(async (m: { type: string; agent?: string; sessionId?: string; chatId?: string }) => {
+        if (m.type === 'stopNode' && m.sessionId) { await this.tracker.stopSessions(this.work.sessionsUnder(m.sessionId)); }
+        if (m.type === 'openChat' && m.chatId) { await vscode.commands.executeCommand('relay.openSession', m.chatId); }
         if (m.type === 'ready') { this.post(); }
         if (m.type === 'stop' && m.agent) { await this.tracker.stop(m.agent); }
         if (m.type === 'stopAll') { await vscode.commands.executeCommand('relay.stopAll'); }
@@ -45,7 +49,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
 
   private post(): void {
     if (!this.view?.visible) { return; }
-    void this.view.webview.postMessage({ type: 'state', state: this.tracker.snapshot(), now: Date.now() });
+    let work: ReturnType<WorkTree['snapshot']> = { running: [], finished: [] };
+    try { work = this.work.snapshot(); } catch (e) { logError('team panel: work view failed', e); }
+    void this.view.webview.postMessage({ type: 'state', state: this.tracker.snapshot(), work, now: Date.now() });
   }
 
   private html(webview: vscode.Webview, media: vscode.Uri): string {

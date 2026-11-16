@@ -1,0 +1,246 @@
+import * as vscode from 'vscode';
+import type { SessionNotification } from '@agentclientprotocol/sdk';
+
+import type { SessionManager } from '../core/SessionManager';
+import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
+import type { TurnRouter } from '../chat/TurnRouter';
+import type { TeamHub } from './Handoffs';
+import type { ModelDirectory } from './ModelDirectory';
+import { getAgentConfigs } from '../config/AgentConfig';
+import { pickerName } from '../chat/RelayModel';
+
+export type WorkStatus = 'working' | 'waiting' | 'handing-off' | 'done' | 'failed' | 'stopped';
+
+/** One agent session in a piece of work: a chat's or task's own agent, or a hand-off under it. */
+export interface WorkNode {
+  sessionId: string;
+  /** The agent, or its instance (`Reviewer#2`). */
+  agent: string;
+  icon: string;
+  /** "Claude Opus 5.5 · high". */
+  model?: string;
+  status: WorkStatus;
+  activity?: string;
+  /** Epoch ms the node started, and ended. */
+  startedAt: number;
+  endedAt?: number;
+  /** A hand-off: its task (first line) and round; files it changed. */
+  task?: string;
+  round?: number;
+  files?: string[];
+  plan?: Array<{ content: string; status: string }>;
+  children: WorkNode[];
+}
+
+/** A piece of work: a chat or task, with the tree of agents working on it. */
+export interface WorkItem {
+  /** Its chat (open it from the panel), when it has one. */
+  chatId?: string;
+  label: string;
+  kind: 'chat' | 'task' | 'side';
+  root: WorkNode;
+}
+
+/** What the tree needs from the rest of Relay. */
+export interface WorkSources {
+  /** The chat a session belongs to (task chats are `task-…`), if any. */
+  chatOf(sessionId: string): { id: string; label: string } | undefined;
+  isSideQuestion(sessionId: string): boolean;
+}
+
+interface NodeState extends Omit<WorkNode, 'children' | 'icon' | 'model'> {
+  parent?: string;
+  children: string[];
+}
+
+const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user)$/;
+
+/**
+ * The Team panel's work view: each running (or recently finished) chat or task as a
+ * tree of who works on it. Built from turns (begin / end), hand-off events (which
+ * session works for which), permission prompts and session updates (current step,
+ * plan). Finished work is kept for 30 minutes.
+ */
+export class WorkTree implements vscode.Disposable {
+  private readonly nodes = new Map<string, NodeState>();
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+  private readonly disposers: Array<() => void> = [];
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly sessionManager: SessionManager,
+    updates: SessionUpdateHandler,
+    router: TurnRouter,
+    hub: TeamHub,
+    private readonly directory: ModelDirectory,
+    private readonly sources: WorkSources,
+  ) {
+    const on = (emitter: NodeJS.EventEmitter, event: string, fn: (...a: any[]) => void) => {
+      emitter.on(event, fn);
+      this.disposers.push(() => emitter.off(event, fn));
+    };
+    const listener = (n: SessionNotification) => this.onUpdate(n);
+    updates.addListener(listener);
+    this.disposers.push(() => updates.removeListener(listener));
+    on(router.events, 'begin', (id: string) => this.begin(id));
+    on(router.events, 'end', (id: string) => this.end(id));
+    on(router.events, 'permission', (id: string, title: string) => this.set(id, { status: 'waiting', activity: `Waiting for you: ${title}` }));
+    on(router.events, 'permission-done', (id: string) => this.set(id, { status: 'working', activity: undefined }));
+    on(hub.events, 'handoff-session', (h: { fromSession: string; toSession: string; agent: string; task: string; round: number }) => {
+      const child = this.node(h.toSession);
+      // A later round reuses the session: it is that hand-off again, not a new branch
+      Object.assign(child, { parent: h.fromSession, task: firstLine(h.task), round: h.round, agent: h.agent, status: 'working', startedAt: Date.now(), endedAt: undefined, files: undefined });
+      const parent = this.node(h.fromSession);
+      if (!parent.children.includes(h.toSession)) { parent.children.push(h.toSession); }
+      parent.status = 'handing-off';
+      parent.activity = `Handed to ${shown(h.agent)}`;
+      this.fire();
+    });
+    on(hub.events, 'handoff-result', (h: { toSession: string; ok: boolean; status: string; files: string[] }) => {
+      const child = this.nodes.get(h.toSession);
+      if (!child) { return; }
+      Object.assign(child, { status: h.ok ? 'done' : /stopped/.test(h.status) ? 'stopped' : 'failed', files: h.files, endedAt: Date.now(), activity: h.ok ? undefined : h.status });
+      const parent = child.parent ? this.nodes.get(child.parent) : undefined;
+      if (parent && parent.status === 'handing-off' && !parent.children.some(c => this.nodes.get(c)?.status === 'working')) {
+        Object.assign(parent, { status: 'working', activity: `${shown(child.agent)} reported back` });
+      }
+      this.fire();
+    });
+  }
+
+  /** Stop one node's work: what it runs and everything under it. */
+  sessionsUnder(sessionId: string): string[] {
+    const n = this.nodes.get(sessionId);
+    return n ? [sessionId, ...n.children.flatMap(c => this.sessionsUnder(c))] : [sessionId];
+  }
+
+  snapshot(): { running: WorkItem[]; finished: WorkItem[] } {
+    const now = Date.now();
+    for (const [id, n] of this.nodes) {
+      if (!n.parent && n.endedAt && now - n.endedAt > 30 * 60_000) { this.drop(id); }
+    }
+    const roots = [...this.nodes.entries()].filter(([, n]) => !n.parent || !this.nodes.has(n.parent));
+    const items = roots.map(([id]) => this.item(id)).sort((a, b) => b.root.startedAt - a.root.startedAt);
+    const busy = (n: WorkNode): boolean => n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off' || n.children.some(busy);
+    return { running: items.filter(i => busy(i.root)), finished: items.filter(i => !busy(i.root)).slice(0, 8) };
+  }
+
+  private item(id: string): WorkItem {
+    const chat = this.sources.chatOf(id);
+    const side = this.sources.isSideQuestion(id);
+    return {
+      chatId: chat?.id,
+      label: side ? 'Side question' : chat?.label ?? 'Agent session',
+      kind: side ? 'side' : chat?.id.startsWith('task-') ? 'task' : 'chat',
+      root: this.tree(id),
+    };
+  }
+
+  private tree(id: string, seen = new Set<string>()): WorkNode {
+    seen.add(id);
+    const n = this.nodes.get(id)!;
+    const def = getAgentConfigs()[n.agent]?.definition;
+    return {
+      sessionId: id, agent: n.agent, icon: def?.icon ?? 'hubot', model: this.modelOf(id, def),
+      status: n.status, activity: n.activity, startedAt: n.startedAt, endedAt: n.endedAt,
+      task: n.task, round: n.round, files: n.files, plan: n.plan,
+      // (a session never appears twice in one tree, even if hand-off records loop)
+      children: n.children.filter(c => this.nodes.has(c) && !seen.has(c)).map(c => this.tree(c, seen)),
+    };
+  }
+
+  /** "Claude Opus 5.5 · high": the session's current model and effort, else its agent file's. */
+  private modelOf(id: string, def: { agent: string; model?: string; effort?: string } | undefined): string | undefined {
+    const s = this.sessionManager.getSession(id);
+    const opt = (category: string) => {
+      const o = s?.configOptions?.find(c => c.category === category);
+      return o && 'currentValue' in o ? String(o.currentValue) : undefined;
+    };
+    const value = opt('model') ?? def?.model;
+    const entry = def && value ? this.directory.entryFor(def.agent, value) : undefined;
+    return [entry ? pickerName(entry) : value, opt('thought_level') ?? def?.effort].filter(Boolean).join(' · ') || undefined;
+  }
+
+  private begin(id: string): void {
+    const n = this.node(id);
+    if (!n.parent) { Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: [], plan: undefined }); }
+    Object.assign(n, { status: 'working', activity: 'Starting…' });
+    this.fire();
+  }
+
+  private end(id: string): void {
+    const n = this.nodes.get(id);
+    if (!n) { return; }
+    if (n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off') { n.status = 'done'; }
+    n.endedAt = Date.now();
+    n.activity = undefined;
+    this.fire();
+  }
+
+  private onUpdate(note: SessionNotification): void {
+    const n = this.nodes.get(note.sessionId);
+    if (!n) { return; }
+    const u = note.update;
+    if (u.sessionUpdate === 'plan') {
+      n.plan = u.entries.map(e => ({ content: e.content, status: e.status }));
+    } else if (n.status !== 'working') {
+      return;
+    } else if ((u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') && u.title && !RELAY_TOOL.test(u.title)
+      && u.status !== 'completed' && u.status !== 'failed') {
+      n.activity = u.title.split('\n')[0];
+    } else if (u.sessionUpdate === 'agent_message_chunk') {
+      n.activity = 'Writing…';
+    } else if (u.sessionUpdate === 'agent_thought_chunk') {
+      n.activity = 'Thinking…';
+    } else {
+      return;
+    }
+    this.fire();
+  }
+
+  private set(id: string, patch: Partial<NodeState>): void {
+    const n = this.nodes.get(id);
+    if (!n) { return; }
+    Object.assign(n, patch);
+    this.fire();
+  }
+
+  private node(id: string): NodeState {
+    let n = this.nodes.get(id);
+    if (!n) {
+      const agent = this.sessionManager.getSession(id)?.agentName ?? 'agent';
+      n = { sessionId: id, agent: agent.replace(/@[^#]*/, ''), status: 'working', startedAt: Date.now(), children: [] };
+      this.nodes.set(id, n);
+    }
+    return n;
+  }
+
+  private drop(id: string): void {
+    const n = this.nodes.get(id);
+    this.nodes.delete(id);
+    n?.children.forEach(c => this.drop(c));
+  }
+
+  /** Debounced: session updates come in bursts. */
+  private fire(): void {
+    if (this.timer) { return; }
+    this.timer = setTimeout(() => { this.timer = undefined; this.changed.fire(); }, 150);
+  }
+
+  dispose(): void {
+    this.disposers.forEach(d => d());
+    if (this.timer) { clearTimeout(this.timer); }
+    this.changed.dispose();
+  }
+}
+
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0];
+  return line.length > 90 ? `${line.slice(0, 87)}…` : line;
+}
+
+/** "Reviewer#2" → "Reviewer #2". */
+function shown(agent: string): string {
+  return agent.replace(/@[^#]*/, '').replace(/#(\d+)$/, ' #$1');
+}

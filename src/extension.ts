@@ -43,6 +43,7 @@ import { exportDebugReport } from './utils/DebugReport';
 import { SideQuestions } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
 import { TaskQueue } from './team/TaskQueue';
+import { WorkTree } from './team/WorkTree';
 import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
 
 /** Exposed for integration tests. */
@@ -188,7 +189,14 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   try { registerRelayModels(context, modelDirectory); } catch (e) { logError('Relay model provider unavailable', e); }
   // Team panel: a lane per agent, the hand-off flow and subscription quotas
   const teamTracker = new TeamTracker(sessionManager, sessionUpdateHandler, turnRouter, team, agentStatus, modelDirectory);
-  const teamPanel = new TeamPanel(context.extensionUri, teamTracker);
+  let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
+  // The work view: each running chat or task as a tree of who works on it
+  const workTree = new WorkTree(sessionManager, sessionUpdateHandler, turnRouter, team, modelDirectory, {
+    chatOf: id => { const c = relaySessions?.store.list().find(x => x.agentSessionId === id); return c ? { id: c.id, label: c.label } : undefined; },
+    isSideQuestion: id => !!sideQuestions?.owns(id),
+  });
+  context.subscriptions.push(workTree);
+  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree);
   context.subscriptions.push(teamTracker, teamPanel,
     vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
   // Subscriptions panel: a card per runner (state, account, usage, models, agents, sign in / stop / edit)
@@ -306,7 +314,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // "Relay" chat session type: agent / model / effort / permission pickers in the Chat input.
   // Built on a proposed API: when this VS Code can't run it, only @relay is offered.
   // (Without --enable-proposed-api VS Code does not load the extension at all.)
-  let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
   try {
     if (!hasChatSessions()) { throw new Error('the chatSessionsProvider API is missing'); }
     relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection, modelDirectory);

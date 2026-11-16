@@ -1,10 +1,12 @@
-// Relay team panel: draws the state TeamPanel posts (hand-off flow and agent lanes).
+// Relay team panel: draws what TeamPanel posts: the work (each chat or task as a tree of
+// who works on it), the hand-off flow and the agents.
 // @ts-check
 (function () {
   // @ts-ignore acquireVsCodeApi is provided by VS Code
   const vscode = acquireVsCodeApi();
   const root = /** @type {HTMLElement} */ (document.getElementById('root'));
   /** @type {any} */ let state;
+  /** @type {any} */ let work;
   /** Lanes whose whole plan is shown (else the items around the current one). */
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
@@ -87,51 +89,79 @@
     </div>`;
   }
 
+  const NODE_ICON = { done: 'pass-filled', failed: 'error', stopped: 'circle-slash', waiting: 'bell' };
+  /** "Reviewer#2" → "Reviewer #2". @param {string} a */
+  const shown = a => String(a).replace(/#(\d+)$/, ' #$1');
+  /** Finished work is shown when this is open. */
+  let showFinished = false;
+
   /**
-   * An agent working in two or more sessions at once (a chat and a hand-off...): one row each.
-   * @param {any} lane
+   * One agent in a piece of work, and the agents it handed work to, as a tree.
+   * @param {any} n @param {boolean} isRoot
    */
-  function instances(lane) {
-    if (!lane.instances?.length) { return ''; }
-    return `<div class="instances">${lane.instances.map(/** @param {any} i */ i => `
-      <div class="instance">${MARK}<span class="instance-label">${esc(i.label)}</span><span class="instance-activity">${esc(i.activity ?? '')}</span></div>`).join('')}</div>`;
+  function node(n, isRoot) {
+    const now = Date.now() + skew;
+    const busy = n.status === 'working' || n.status === 'handing-off' || n.status === 'waiting';
+    const lead = busy && n.status !== 'waiting' ? MARK : icon(NODE_ICON[n.status] ?? 'circle-large-outline');
+    const time = busy ? `<span class="node-time" data-since="${n.startedAt}">${elapsed(now - n.startedAt)}</span>`
+      : n.endedAt ? `<span class="node-time">${elapsed(n.endedAt - n.startedAt)}</span>` : '';
+    const stop = busy && !isRoot ? `<button class="icon-btn stop" data-stop-node="${esc(n.sessionId)}" title="Stop ${esc(shown(n.agent))} (and what it handed on)" aria-label="Stop ${esc(shown(n.agent))}">${icon('debug-stop')}</button>` : '';
+    const what = n.status === 'done' && n.files?.length ? `${icon('diff')} ${n.files.map(esc).join(', ')}`
+      : esc(n.activity ?? (n.status === 'done' ? 'Done' : n.status === 'stopped' ? 'Stopped' : n.status === 'failed' ? 'Failed' : ''));
+    return `<div class="node ${esc(n.status)}">
+      <div class="node-row">
+        <span class="node-status">${lead}</span>
+        ${icon(n.icon)}<span class="node-agent">${esc(shown(n.agent))}</span>
+        ${n.round > 1 ? `<span class="node-round">round ${n.round}</span>` : ''}
+        ${n.model ? `<span class="node-model">${esc(n.model)}</span>` : ''}
+        <span class="lane-spacer"></span>${time}${stop}
+      </div>
+      ${n.task && !isRoot ? `<div class="node-task">${esc(n.task)}</div>` : ''}
+      ${what ? `<div class="node-activity ${n.status}">${what}</div>` : ''}
+      ${plan({ name: n.sessionId, plan: n.plan })}
+      ${n.children.length ? `<div class="node-children">${n.children.map(/** @param {any} c */ c => node(c, false)).join('')}</div>` : ''}
+    </div>`;
   }
 
-  /** @param {any} lane */
-  function laneCard(lane) {
-    // An instance (`Reviewer#2`: the same agent in a process of its own) is shown as the agent with its number
-    const agent = String(lane.name).replace(/#\d+$/, '');
-    const title = lane.instance ? `${esc(agent)} <span class="instance-no">#${lane.instance}</span>` : esc(agent);
+  /** A chat or task and its tree. @param {any} w */
+  function workItem(w) {
+    const busy = w.root.status === 'working' || w.root.status === 'handing-off' || w.root.status === 'waiting' || hasBusy(w.root);
+    const kindIcon = w.kind === 'task' ? 'tasklist' : w.kind === 'side' ? 'comment-discussion' : 'comment';
+    return `<section class="work ${busy ? 'busy' : 'finished'}">
+      <div class="work-head">
+        ${icon(kindIcon)}
+        ${w.chatId ? `<button class="work-title link" data-open-chat="${esc(w.chatId)}" title="Open this chat">${esc(w.label)}</button>` : `<span class="work-title">${esc(w.label)}</span>`}
+        <span class="lane-spacer"></span>
+        ${busy ? `<button class="icon-btn stop" data-stop-node="${esc(w.root.sessionId)}" title="Stop this work (every agent on it)" aria-label="Stop this work">${icon('debug-stop')}</button>` : ''}
+      </div>
+      ${node(w.root, true)}
+    </section>`;
+  }
+
+  /** @param {any} n @returns {boolean} */
+  function hasBusy(n) {
+    return n.children.some(/** @param {any} c */ c => c.status === 'working' || c.status === 'handing-off' || c.status === 'waiting' || hasBusy(c));
+  }
+
+  /** The team as one line per agent: status (how many running), model, read-only, edit. @param {any} lane */
+  function rosterRow(lane) {
+    const running = (work?.running ?? []).reduce(/** @param {number} k @param {any} w */ (k, w) => k + count(w.root, lane.name), 0);
+    const status = lane.status === 'waiting' ? `<span class="pill waiting"><span class="dot"></span>Needs you</span>`
+      : running ? `<span class="pill working">${MARK}${running > 1 ? `${running} running` : 'Working'}</span>`
+      : `<span class="pill idle"><span class="dot"></span>Idle</span>`;
     const meta = [lane.model, lane.effort, lane.runner].filter(Boolean).map(esc).join(' · ');
-    const busy = lane.status !== 'idle';
-    const activity = busy && lane.activity
-      ? `<div class="lane-activity">${icon(lane.status === 'waiting' ? 'bell' : lane.status === 'handing-off' ? 'arrow-right' : 'loading~spin')}<span title="${esc(lane.activity)}">${esc(lane.activity)}</span></div>`
-      : '';
-    // (an instance's card already says who it works for)
-    const handed = lane.handedBy && !lane.instance ? `<div class="handed">${icon('reply')} from ${esc(lane.handedBy)}</div>` : '';
-    const message = busy && lane.message ? `<div class="lane-message">${esc(lane.message.trim())}</div>` : '';
-    // Subagents the agent's runner started itself (not team members)
-    const own = (lane.ownSubagents ?? []).map(/** @param {any} s */ s => `
-      <div class="own-sub" title="${esc(s.name)}: started by ${esc(lane.name)}'s ${esc(lane.runner)}, not one of your agents">
-        ${icon('type-hierarchy-sub')}<span class="own-name">${esc(s.name)}</span><span class="own-tag">${esc(lane.runner)}'s own</span>
-        ${s.description ? `<span class="own-desc">${esc(s.description)}</span>` : ''}
-        ${s.activity ? `<div class="own-activity">${icon('loading~spin')}<span>${esc(s.activity)}</span></div>` : ''}
-      </div>`).join('');
-    const stop = busy ? `<button class="icon-btn stop" data-stop="${esc(lane.name)}" title="Stop ${esc(agent)}${lane.instance ? ` #${lane.instance}` : ''}" aria-label="Stop ${esc(lane.name)}">${icon('debug-stop')}</button>` : '';
-    const workingOn = lane.instanceLabel ? `<div class="instance-for">${esc(lane.instanceLabel)}</div>` : '';
-    return `
-      <article class="lane ${lane.status}${lane.instance ? ' instance-lane' : ''}" tabindex="0" data-open="${esc(agent)}" title="${esc(lane.description || `Chat with ${agent}`)}">
-        <div class="lane-head">
-          ${icon(lane.icon)}<span class="lane-name">${title}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
-          ${pill(lane)}
-          <span class="lane-spacer"></span>
-          ${stop}
-          <button class="icon-btn" data-edit="${esc(agent)}" title="Edit ${esc(agent)}" aria-label="Edit ${esc(agent)}">${icon('edit')}</button>
-        </div>
-        <div class="lane-meta">${meta}</div>
-        ${workingOn}
-        ${instances(lane) || `${handed}${activity}`}${own}${plan(lane)}${message}
-      </article>`;
+    return `<div class="roster-row" tabindex="0" data-open="${esc(lane.name)}" title="${esc(lane.description || `Chat with ${lane.name}`)}">
+      ${icon(lane.icon)}<span class="roster-name">${esc(lane.name)}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
+      ${status}<span class="roster-meta">${meta}</span>
+      <span class="lane-spacer"></span>
+      <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
+    </div>`;
+  }
+
+  /** Busy nodes of an agent (and its instances) in a tree. @param {any} n @param {string} agent @returns {number} */
+  function count(n, agent) {
+    const busy = n.status === 'working' || n.status === 'handing-off' || n.status === 'waiting';
+    return (busy && String(n.agent).replace(/#\d+$/, '') === agent ? 1 : 0) + n.children.reduce(/** @param {number} k @param {any} c */ (k, c) => k + count(c, agent), 0);
   }
 
   function render() {
@@ -143,21 +173,28 @@
     }
     root.innerHTML = `
       <div class="top-actions">
-        ${state.lanes.some(/** @param {any} l */ l => l.status !== 'idle') ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon('debug-stop')}Stop all</button>` : ''}
+        ${(work?.running ?? []).length || state.lanes.some(/** @param {any} l */ l => l.status !== 'idle') ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon('debug-stop')}Stop all</button>` : ''}
         <button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button>
       </div>
+      <h2>Work</h2>
+      ${(work?.running ?? []).map(workItem).join('') || '<p class="empty">Nothing running. Start a chat, or queue a task in Relay Tasks.</p>'}
+      ${work?.finished?.length ? `<button class="link finished-toggle" data-finished>${icon(showFinished ? 'chevron-down' : 'chevron-right')} Finished <span class="count">${work.finished.length}</span></button>
+        ${showFinished ? work.finished.map(workItem).join('') : ''}` : ''}
       ${flow(state)}
       <h2>Agents</h2>
-      <div class="lanes">${state.lanes.map(laneCard).join('')}</div>
+      <div class="roster">${state.lanes.filter(/** @param {any} l */ l => !l.instance).map(rosterRow).join('')}</div>
       <button class="link" data-new>${icon('add')} New Agent…</button>`;
     // Bar widths through the CSSOM: the page's CSP blocks inline style attributes
     root.querySelectorAll('[data-pct]').forEach(el => { /** @type {HTMLElement} */ (el).style.width = `${/** @type {HTMLElement} */ (el).dataset.pct}%`; });
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
+    if (d.finished !== undefined) { showFinished = !showFinished; render(); e.stopPropagation(); return; }
+    if (d.stopNode) { vscode.postMessage({ type: 'stopNode', sessionId: d.stopNode }); e.stopPropagation(); return; }
+    if (d.openChat) { vscode.postMessage({ type: 'openChat', chatId: d.openChat }); e.stopPropagation(); return; }
     if (d.planMore || d.planLess) {
       if (d.planMore) { openPlans.add(d.planMore); } else { openPlans.delete(d.planLess); }
       render();
@@ -180,6 +217,7 @@
   window.addEventListener('message', e => {
     if (e.data?.type !== 'state') { return; }
     state = e.data.state;
+    work = e.data.work;
     skew = (e.data.now ?? Date.now()) - Date.now();
     render();
   });

@@ -44,7 +44,11 @@ export interface HandoffRecord {
  * so later hand-offs continue the same conversation.
  */
 export class TeamHub implements vscode.Disposable {
-  /** `handoff-start` ({ id, from, to, task }) and `handoff-end` ({ id, from, to, status }). */
+  /**
+   * `handoff-start` ({ id, from, to, task }), `handoff-session` ({ id, fromSession, toSession,
+   * agent, task, round }) once the helper's session is known, `handoff-result` ({ id,
+   * toSession, ok, status, files }) and `handoff-end` ({ id, from, to }).
+   */
   readonly events = new EventEmitter();
   private server: http.Server | undefined;
   private port = 0;
@@ -173,7 +177,7 @@ export class TeamHub implements vscode.Disposable {
     const handoffId = crypto.randomUUID();
     this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: runAs, task });
     try {
-      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs);
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs, handoffId);
     } finally {
       releaseInstance(runAs);
       this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: runAs });
@@ -183,6 +187,7 @@ export class TeamHub implements vscode.Disposable {
   private async runHandoff(
     from: { agentName: string; sessionId: string }, agent: string, task: string,
     def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean, runAs: string,
+    handoffId: string,
   ): Promise<HandoffAnswer> {
     // In parallel: a session of its own, and an agent that may edit works in its own git worktree
     let worktree: Worktree | undefined;
@@ -194,6 +199,8 @@ export class TeamHub implements vscode.Disposable {
       ? (await this.sessionManager.createDetachedSession(runAs, worktree?.cwd)).sessionId
       : await this.subSession(from.sessionId, agent, runAs);
     this.handoffCallers.set(sessionId, from.agentName);
+    // Which session works for which (the Team panel's work tree)
+    this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: runAs, task, round });
     // What the agent is sent (the block shows the task as given)
     const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId})`);
@@ -248,6 +255,7 @@ export class TeamHub implements vscode.Disposable {
     }
     const done = worktree ? await finishWorktree(worktree, agent).catch(e => { logError('team: worktree not finished', e); return undefined; }) : undefined;
     const files = done ? done.files : outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
+    this.events.emit('handoff-result', { id: handoffId, toSession: sessionId, ok: !failed, status, files });
     const records = this.records.get(stream) ?? [];
     this.records.set(stream, records);
     records.push({ from: from.agentName, agent, round, status, ok: !failed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });

@@ -217,6 +217,24 @@ export class TeamTracker implements vscode.Disposable {
     }
   }
 
+  /**
+   * Stop some sessions (a work node and everything under it): cancel their turns; those
+   * still running after `graceMs` have their process (the agent or instance) killed.
+   */
+  async stopSessions(sessionIds: string[], graceMs = 5000): Promise<void> {
+    await Promise.all(sessionIds.map(id => Promise.race([
+      this.sessionManager.cancelTurn(id).catch(() => undefined),
+      new Promise(r => setTimeout(r, 1000)),
+    ])));
+    const deadline = Date.now() + graceMs;
+    const busy = () => sessionIds.filter(id => this.sessionManager.isBusy(id));
+    while (busy().length && Date.now() < deadline) { await new Promise(r => setTimeout(r, 250)); }
+    for (const name of new Set(busy().map(id => this.sessionManager.getSession(id)?.agentName).filter((n): n is string => !!n))) {
+      log(`team: ${name} did not stop within ${graceMs} ms; killing its process`);
+      this.sessionManager.forceStop(name);
+    }
+  }
+
   /** Stop every agent that is working (the kill switch). */
   async stopAll(): Promise<void> {
     await Promise.all([...this.turns.entries()].filter(([, s]) => s.size).map(([agent]) => this.stop(agent)));
