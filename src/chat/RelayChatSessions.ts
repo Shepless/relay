@@ -713,6 +713,8 @@ export function registerRelayChatSessions(
           return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token);
         },
       });
+      // Notes the agents proposed in this turn: Keep / Edit / Drop cards after the reply
+      team?.notes.showCards(stream);
       // A turn with hand-offs ends with a summary card and one-click next steps
       const records = team?.recordsFor(stream) ?? [];
       if (!records.length) { return result; }

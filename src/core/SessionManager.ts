@@ -20,6 +20,7 @@ import { AgentManager } from './AgentManager';
 import { ConnectionManager, ConnectionInfo } from './ConnectionManager';
 import { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { SessionHistoryStore } from './SessionHistoryStore';
+import { knowledgeFor } from '../team/AgentKnowledge';
 import { getAgentConfigs, AgentConfigEntry } from '../config/AgentConfig';
 import type { McpServer } from '@agentclientprotocol/sdk';
 
@@ -657,10 +658,15 @@ export class SessionManager extends EventEmitter {
     }
     log(`sendPrompt: session=${sessionId}, text="${text.substring(0, 50)}..."`);
 
-    // An agent file's instructions go with the session's first prompt
+    // An agent file's instructions, then its knowledge areas, go with the session's first prompt
     const def = getAgentConfigs()[session.agentName]?.definition;
-    if (def?.instructions && !this.instructed.has(sessionId)) {
-      text = `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>\n\n${text}`;
+    if (def && !this.instructed.has(sessionId)) {
+      const knowledge = knowledgeFor(def);
+      const parts = [
+        def.instructions ? `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>` : '',
+        knowledge ? `<agent-knowledge>\n${knowledge}\n</agent-knowledge>` : '',
+      ].filter(Boolean);
+      if (parts.length) { text = `${parts.join('\n\n')}\n\n${text}`; }
     }
 
     const prompt: ContentBlock[] = [

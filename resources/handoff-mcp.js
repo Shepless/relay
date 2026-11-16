@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // MCP server (stdio) that gives an agent Relay's tools: `ask_user` (multiple-choice
-// questions shown in the chat) always, `handoff` / `handoff_parallel` when it has a team.
+// questions shown in the chat) and `propose_note` (a note for its knowledge, kept once the
+// user approves) always, `handoff` / `handoff_parallel` when it has a team.
 // Was: the `handoff` tool only. Each call is
 // forwarded to the Relay extension, which runs the target agent in the
 // caller's chat and answers with that agent's report.
@@ -120,6 +121,22 @@ const ASK = {
 };
 const askUrl = new URL('/ask', url);
 
+const NOTE = {
+  name: 'propose_note',
+  description: 'Propose a note for one of your knowledge areas: something lasting you learned in this work that you '
+    + 'or the team will need again (a result, a gotcha, a decision and why). Short and specific, one fact per note. '
+    + 'The user approves each note before it is kept; you do not need to wait for that.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      note: { type: 'string', description: 'The note: one or two sentences, specific (numbers, names, dates)' },
+      area: { type: 'string', description: 'Which of your knowledge areas it belongs to (default: your first)' },
+    },
+    required: ['note'],
+  },
+};
+const noteUrl = new URL('/note', url);
+
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 
 function forward(args, target = url, payload) {
@@ -155,10 +172,14 @@ async function handle(msg) {
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
       await refreshRoster(false).catch(() => {});
-      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [...teamTools(), ASK] : [ASK] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [...teamTools(), ASK, NOTE] : [ASK, NOTE] } });
     case 'tools/call': {
       if (params?.name === 'ask_user') {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
+      }
+      if (params?.name === 'propose_note') {
+        const result = await forward(null, noteUrl, { caller, note: params.arguments?.note ?? '', area: params.arguments?.area });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
       if (params?.name === 'handoff_parallel') {

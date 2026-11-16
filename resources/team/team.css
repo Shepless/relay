@@ -59,3 +59,11 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .node-activity.failed { color: var(--vscode-errorForeground); }
 .node .plan { margin-left: 20px; }
 .node-children { margin: 2px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+
+/* Notes agents proposed, waiting for the user */
+.note { padding: 7px 9px; margin-bottom: 6px; border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent); border-radius: var(--radius); background: color-mix(in srgb, var(--waiting) 7%, transparent); }
+.note-head { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.note-head .codicon { color: var(--waiting); }
+.note-area { margin-left: auto; font-size: 11px; color: var(--muted); }
+.note-text { margin: 4px 0 6px; font-size: 12px; white-space: pre-wrap; }
+.note-actions { display: flex; gap: 6px; }

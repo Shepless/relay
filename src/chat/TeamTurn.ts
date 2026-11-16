@@ -10,6 +10,8 @@ import { logError } from '../utils/Logger';
 /** What a chat turn needs from the team (set once the hand-off hub and usage tracking exist). */
 export interface TeamServices {
   quota: QuotaRouter;
+  /** Notes proposed in a turn: their cards are shown when it ends. */
+  notes: { showCards(stream: vscode.ChatResponseStream): void };
   recordsFor(stream: object): HandoffRecord[];
 }
 

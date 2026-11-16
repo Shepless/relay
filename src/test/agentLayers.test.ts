@@ -41,7 +41,7 @@ suite('Agent layers', () => {
 
   test('extends: changes the shared agent for the project, adding hand-offs and text', () => {
     const { definitions, errors } = setup(TEAM, {
-      Lead: file('extends: Lead\neffort: high\nhandoffs: [Trainer]', 'Ask Trainer before any training run.'),
+      Lead: file('extends: Lead\neffort: high\nhandoffs: [Trainer]\nknowledge: [ltx25]', 'Ask Trainer before any training run.'),
       Trainer: file('agent: Antigravity', 'You train.'),
     });
     assert.deepStrictEqual(errors, []);
@@ -52,6 +52,7 @@ suite('Agent layers', () => {
     assert.strictEqual(lead.scope, 'shared');
     assert.strictEqual(lead.extends, 'Lead');
     assert.deepStrictEqual(lead.handoffs, ['Coder', 'Reviewer', 'Trainer']);
+    assert.deepStrictEqual(lead.knowledge, ['ltx25']);
     assert.strictEqual(lead.instructions, 'You lead.\n\nAsk Trainer before any training run.');
     assert.strictEqual(lead.files?.length, 2);
   });

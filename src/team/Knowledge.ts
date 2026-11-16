@@ -1,0 +1,212 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+
+/**
+ * Knowledge areas: what an expert knows, kept apart from its instructions. One folder
+ * per area under `.relay/knowledge/` (a project's) or `~/.relay/knowledge/` (shared):
+ *
+ *   .relay/knowledge/ltx25/
+ *     README.md      contents page: front matter (title, description, include) kept,
+ *                    the list of files below it written by Relay
+ *     architecture.md, training-adapters.md, ...   topic files
+ *     notes.md       approved learnings (Keep on a note card)
+ *     sources.md     sources used, with the date each was read
+ *
+ * `include: [docs/ltx25/]` in the README adds folders outside the area (paths relative
+ * to the project) without moving them. An agent names its areas: `knowledge: [ltx25]`.
+ */
+
+export interface KnowledgeFile {
+  path: string;
+  /** Path shown to the agent and in the contents page (from the area, or the project for included folders). */
+  rel: string;
+  /** Its first heading, else its first line. */
+  heading: string;
+  tokens: number;
+}
+
+export interface KnowledgeArea {
+  name: string;
+  dir: string;
+  scope: 'shared' | 'project';
+  title: string;
+  description?: string;
+  include: string[];
+  files: KnowledgeFile[];
+  tokens: number;
+  /** The project an area belongs to (its `include:` paths are relative to it). */
+  root?: string;
+}
+
+/** Areas a whole agent loads in full up to this many tokens; past it, the rest come as contents pages. */
+export const FULL_LOAD_TOKENS = 20_000;
+
+const README = 'README.md';
+const NOTES = 'notes.md';
+const SOURCES = 'sources.md';
+const MARK = '<!-- Contents below are kept up to date by Relay -->';
+const TEXT = /\.(md|markdown|txt)$/i;
+
+/** Where areas live: each project's `.relay/knowledge` first (wins on equal names), then the shared one. */
+export function knowledgeDirs(workspaceFolders: string[], home = os.homedir()): Array<{ dir: string; scope: KnowledgeArea['scope']; root?: string }> {
+  return [
+    ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'knowledge'), scope: 'project' as const, root: ws })),
+    { dir: nodePath.join(home, '.relay', 'knowledge'), scope: 'shared' },
+  ];
+}
+
+/** An area name as a folder name: "LTX 2.5" → "ltx-2-5". */
+export function areaSlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'area';
+}
+
+const estimate = (text: string) => Math.ceil(text.length / 4);
+
+function headingOf(text: string): string {
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  const h = /^#{1,3}\s+(.+)$/m.exec(body)?.[1];
+  return (h ?? body.split('\n').find(l => l.trim()) ?? '').trim().slice(0, 120);
+}
+
+function frontMatter(text: string): { meta: Record<string, string>; body: string } {
+  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  if (!m) { return { meta: {}, body: text }; }
+  const meta: Record<string, string> = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
+    if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^(['"])(.*)\1$/, '$2'); }
+  }
+  return { meta, body: text.slice(m[0].length) };
+}
+
+const list = (v: string | undefined) => (v ? v.replace(/^\[|\]$/g, '').split(',').map(s => s.trim().replace(/^(['"])(.*)\1$/, '$2')).filter(Boolean) : []);
+
+/** Text files under a folder (a few levels deep), sorted. */
+function textFiles(dir: string, depth = 3): string[] {
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.sort((a, b) => a.name.localeCompare(b.name)).flatMap(e => {
+    const p = nodePath.join(dir, e.name);
+    if (e.isDirectory()) { return depth > 0 && !e.name.startsWith('.') ? textFiles(p, depth - 1) : []; }
+    return TEXT.test(e.name) ? [p] : [];
+  });
+}
+
+/** One area as it is on disk (`root`: the project, for `include:` paths). */
+export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: string): KnowledgeArea {
+  const name = nodePath.basename(dir);
+  let readme = '';
+  try { readme = fs.readFileSync(nodePath.join(dir, README), 'utf8'); } catch { /* no README yet */ }
+  const { meta } = frontMatter(readme);
+  const include = list(meta.include);
+  const file = (path: string, rel: string): KnowledgeFile => {
+    let text = '';
+    try { text = fs.readFileSync(path, 'utf8'); } catch { /* unreadable */ }
+    return { path, rel, heading: headingOf(text), tokens: estimate(text) };
+  };
+  const own = textFiles(dir).filter(p => nodePath.relative(dir, p) !== README).map(p => file(p, nodePath.relative(dir, p)));
+  const extra = include.flatMap(inc => {
+    const base = inc.startsWith('~/') ? nodePath.join(os.homedir(), inc.slice(2)) : nodePath.isAbsolute(inc) ? inc : root ? nodePath.join(root, inc) : undefined;
+    if (!base) { return []; }
+    const paths = fs.existsSync(base) && fs.statSync(base).isFile() ? [base] : textFiles(base);
+    return paths.map(p => file(p, root ? nodePath.relative(root, p) : p));
+  });
+  const files = [...own, ...extra];
+  return {
+    name, dir, scope, include, root,
+    title: meta.title || name,
+    description: meta.description || undefined,
+    files,
+    tokens: files.reduce((n, f) => n + f.tokens, 0),
+  };
+}
+
+/** Every area: a project's first, then the shared ones not shadowed by a project area of the same name. */
+export function listAreas(dirs: ReturnType<typeof knowledgeDirs>): KnowledgeArea[] {
+  const seen = new Set<string>();
+  const areas: KnowledgeArea[] = [];
+  for (const { dir, scope, root } of dirs) {
+    let names: string[];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name).sort(); } catch { continue; }
+    for (const n of names) {
+      if (seen.has(n)) { continue; }
+      seen.add(n);
+      areas.push(readArea(nodePath.join(dir, n), scope, root));
+    }
+  }
+  return areas;
+}
+
+/** A new area: its folder, a README (title and description), and an empty notes file. */
+export function createArea(parent: string, title: string, description = '', scope: KnowledgeArea['scope'] = 'project', root?: string): KnowledgeArea {
+  const dir = nodePath.join(parent, areaSlug(title));
+  fs.mkdirSync(dir, { recursive: true });
+  const readme = nodePath.join(dir, README);
+  if (!fs.existsSync(readme)) {
+    fs.writeFileSync(readme, ['---', `title: ${title}`, `description: ${description}`, 'include: []', '---', `# ${title}`, '', description, ''].join('\n'));
+  }
+  const notes = nodePath.join(dir, NOTES);
+  if (!fs.existsSync(notes)) { fs.writeFileSync(notes, `# Notes\n\nLearnings kept from the team's work (each approved by the user).\n`); }
+  refreshContents(dir, scope, root);
+  return readArea(dir, scope, root);
+}
+
+/**
+ * Rewrite the README's contents list (below Relay's marker) from the files on disk; what
+ * is above the marker (front matter, the user's text) is kept. Writes only on a change.
+ */
+export function refreshContents(dir: string, scope: KnowledgeArea['scope'] = 'project', root?: string): boolean {
+  const path = nodePath.join(dir, README);
+  let text = '';
+  try { text = fs.readFileSync(path, 'utf8'); } catch { /* none yet */ }
+  const area = readArea(dir, scope, root);
+  const head = (text.includes(MARK) ? text.slice(0, text.indexOf(MARK)) : text || `# ${area.title}\n`).trimEnd();
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  const rows = area.files.map(f => `- \`${f.rel}\`: ${f.heading || '(empty)'} (~${k(f.tokens)} tokens)`);
+  const next = `${head}\n\n${MARK}\n\n## Contents\n\n${rows.length ? rows.join('\n') : '_No files yet._'}\n\nAbout ${k(area.tokens)} tokens in all.\n`;
+  if (next === text) { return false; }
+  fs.writeFileSync(path, next);
+  return true;
+}
+
+/** Keep an approved note: a dated line in the area's notes file. */
+export function appendNote(area: KnowledgeArea, note: string, from: string, now = new Date()): void {
+  const path = nodePath.join(area.dir, NOTES);
+  if (!fs.existsSync(path)) { fs.writeFileSync(path, '# Notes\n\nLearnings kept from the team\'s work (each approved by the user).\n'); }
+  const date = now.toISOString().slice(0, 10);
+  const text = note.trim().replace(/\s*\n\s*/g, ' ');
+  fs.appendFileSync(path, `\n- ${date}: ${text} _(${from})_\n`);
+  refreshContents(area.dir, area.scope, area.root);
+}
+
+/**
+ * What an agent is given about its areas with its instructions: each area in full while the
+ * total stays within `budget` tokens, the others as contents pages (paths to read), and how
+ * to propose a note.
+ */
+export function knowledgeBrief(areas: KnowledgeArea[], budget = FULL_LOAD_TOKENS): string {
+  if (!areas.length) { return ''; }
+  let used = 0;
+  const parts = areas.map(a => {
+    const head = `## ${a.title} (area \`${a.name}\`)${a.description ? `\n${a.description}` : ''}`;
+    const files = a.files.filter(f => nodePath.basename(f.path) !== SOURCES);
+    if (used + a.tokens <= budget) {
+      used += a.tokens;
+      const texts = files.map(f => {
+        let text = '';
+        try { text = fs.readFileSync(f.path, 'utf8').trim(); } catch { /* gone */ }
+        return text ? `### ${f.rel}\n\n${text}` : '';
+      }).filter(Boolean);
+      return [head, ...texts].join('\n\n');
+    }
+    const rows = a.files.map(f => `- ${f.path}: ${f.heading || '(empty)'} (~${f.tokens} tokens)`);
+    return `${head}\n\nToo large to include here (~${a.tokens} tokens): read the files you need before answering.\n${rows.join('\n')}`;
+  });
+  return [
+    'Your knowledge areas: reference material for your work. Prefer them to what you remember, and say when they do not cover a question.',
+    `When you learn something lasting that belongs in an area (a result, a gotcha, a decision), propose it with the \`propose_note\` tool (area: ${areas.map(a => a.name).join(', ')}). The user approves each note before it is kept.`,
+    '',
+    ...parts,
+  ].join('\n');
+}

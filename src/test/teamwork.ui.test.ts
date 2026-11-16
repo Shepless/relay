@@ -21,7 +21,7 @@ async function shot(name: string): Promise<void> {
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');
-const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router'];
+const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router', 'Scholar'];
 function agentFile(name: string, extra: string[]): void {
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, `${name}.agent.md`), ['---', `name: ${name}`, 'icon: beaker', 'agent: Fake Agent', ...extra, '---', 'You are a test agent.', ''].join('\n'));
@@ -100,6 +100,30 @@ suite('Teamwork', function () {
     const routed = api.relayChats().filter(c => c.agentName?.startsWith('Router')).sort((a, b) => b.updatedAt - a.updatedAt)[0];
     console.log(`FALLBACK_HANDOFF :: ${routed?.turns.at(-1)?.summary}`);
     assert.match(routed?.turns.at(-1)?.summary ?? '', /Answered on fake-fast \(two\)/);
+
+    // Knowledge: an area's text comes with the first prompt; a proposed note is a card, kept in notes.md
+    const areaDir = path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge', 'test-area');
+    fs.mkdirSync(areaDir, { recursive: true });
+    fs.writeFileSync(path.join(areaDir, 'facts.md'), '# Facts\n\nThe magic number is 42.\n');
+    agentFile('Scholar', ['knowledge: [test-area]']);
+    await sleep(3000);
+    await ask('Scholar', 'magic number?', 6000);
+    const scholar = () => api.relayChats().filter(c => c.agentName === 'Scholar').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`KNOWLEDGE ${scholar()?.turns.at(-1)?.response}`);
+    assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Knows: 42.');
+    await sendToChat('note: run 2 plateaued at step 600');
+    await sleep(6000);
+    await shot('w1c-note-card');
+    const pending = api.notes.list().find(n => n.agent === 'Scholar');
+    console.log(`NOTE ${JSON.stringify(pending)}`);
+    assert.strictEqual(pending?.area, 'test-area');
+    await vscode.commands.executeCommand('relay.note.keep', pending!.id);
+    const kept = fs.readFileSync(path.join(areaDir, 'notes.md'), 'utf8');
+    assert.match(kept, /run 2 plateaued at step 600 _\(Scholar, /);
+    assert.ok(!api.notes.list().some(n => n.id === pending!.id));
+    await sleep(1500); // (the contents page follows its files)
+    assert.match(fs.readFileSync(path.join(areaDir, 'README.md'), 'utf8'), /`facts\.md`: Facts/);
+    fs.rmSync(path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge'), { recursive: true, force: true });
 
     // A read-only agent's edit is refused, even with Auto-approve on
     await ask('Watcher', 'change the delay in hello.py to 10 seconds', 6000);

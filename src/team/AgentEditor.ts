@@ -7,6 +7,8 @@ import type { ModelDirectory } from './ModelDirectory';
 import { AgentDefinition, agentFileText, parseList, readRaw, unquote } from './AgentDefinitions';
 import { getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from '../config/AgentConfig';
 import { codiconNames } from '../ui/Codicons';
+import { createArea, FULL_LOAD_TOKENS } from './Knowledge';
+import { projectAreas } from './AgentKnowledge';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { log, logError } from '../utils/Logger';
 
@@ -24,6 +26,7 @@ export interface AgentForm {
   mode: string;
   fallbacks: string[];
   handoffs: string[];
+  knowledge: string[];
   maxRounds: string;
   readOnly: Flag;
   isDefault: Flag;
@@ -40,7 +43,7 @@ export interface Target {
 }
 
 const EMPTY: AgentForm = {
-  name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [],
+  name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],
   maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '', instructions: '',
 };
 
@@ -53,7 +56,7 @@ const flag = (v: string | undefined): Flag => (!v ? '' : /^(true|yes|on)$/i.test
 function formOf(def: AgentDefinition): AgentForm {
   return {
     name: def.name, description: def.description ?? '', icon: def.icon ?? '', agent: def.agent, model: def.model ?? '',
-    effort: def.effort ?? '', mode: def.mode ?? '', fallbacks: def.fallbacks, handoffs: def.handoffs, maxRounds: String(def.maxRounds),
+    effort: def.effort ?? '', mode: def.mode ?? '', fallbacks: def.fallbacks, handoffs: def.handoffs, knowledge: def.knowledge, maxRounds: String(def.maxRounds),
     readOnly: def.readOnly ? 'true' : 'false', isDefault: def.isDefault ? 'true' : 'false',
     nativeSubagents: def.nativeSubagents ? 'true' : 'false', instructions: def.instructions,
   };
@@ -138,6 +141,20 @@ export class AgentEditor {
           const name = (await this.state(current)).form.name || current.base;
           if (name) { await vscode.commands.executeCommand('relay.openChat', name); }
         }
+        if (m.type === 'newArea') {
+          const title = await vscode.window.showInputBox({ title: 'New knowledge area', prompt: 'What it covers, e.g. "LTX 2.5" or "Trading risk rules"', placeHolder: 'LTX 2.5' });
+          if (!title?.trim()) { return; }
+          const description = await vscode.window.showInputBox({ title: `New knowledge area: ${title}`, prompt: 'One line on what it holds (optional)' }) ?? '';
+          // A shared agent's areas are shared too; otherwise the project's
+          const ws = project();
+          const parent = current.scope === 'shared' && !current.base || !ws ? nodePath.join(os.homedir(), '.relay', 'knowledge') : nodePath.join(ws.uri.fsPath, '.relay', 'knowledge');
+          const area = createArea(parent, title.trim(), description.trim(), parent.startsWith(os.homedir() + nodePath.sep + '.relay') ? 'shared' : 'project', ws?.uri.fsPath);
+          await post({ areaCreated: area.name });
+        }
+        if (m.type === 'openArea' && m.message) {
+          const area = projectAreas().find(a => a.name === m.message);
+          if (area) { await vscode.window.showTextDocument(vscode.Uri.file(nodePath.join(area.dir, 'README.md'))); }
+        }
         if (m.type === 'openFile' && current.file) { await vscode.window.showTextDocument(vscode.Uri.file(current.file)); }
         if (m.type === 'delete' && current.file) {
           const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
@@ -169,7 +186,7 @@ export class AgentEditor {
         const s = (k: string) => (raw.meta[k] ? unquote(raw.meta[k]) : '');
         form = {
           name: s('name'), description: s('description'), icon: s('icon'), agent: s('agent'), model: s('model'), effort: s('effort'),
-          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), maxRounds: s('max-rounds'),
+          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), knowledge: parseList(raw.meta.knowledge), maxRounds: s('max-rounds'),
           readOnly: flag(raw.meta['read-only']), isDefault: flag(raw.meta.default), nativeSubagents: flag(raw.meta['native-subagents']),
           instructions: raw.instructions,
         };
@@ -193,7 +210,7 @@ export class AgentEditor {
         const s = (k: string) => (raw.meta[k] ? unquote(raw.meta[k]) : '');
         base = {
           ...EMPTY, name: t.base, description: s('description'), icon: s('icon'), agent: s('agent'), model: s('model'), effort: s('effort'),
-          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), maxRounds: s('max-rounds') || '3',
+          mode: s('mode'), fallbacks: parseList(raw.meta.fallbacks), handoffs: parseList(raw.meta.handoffs), knowledge: parseList(raw.meta.knowledge), maxRounds: s('max-rounds') || '3',
           readOnly: flag(raw.meta['read-only']) || 'false', isDefault: flag(raw.meta.default) || 'false',
           nativeSubagents: flag(raw.meta['native-subagents']) || 'true', instructions: raw.instructions,
         };
@@ -214,6 +231,8 @@ export class AgentEditor {
       baseShared: !!baseFile?.startsWith(sharedDir()),
       agents: [...defs.values()].filter(d => d.name !== self).map(d => ({ name: d.name, description: d.description, scope: d.scope })),
       icons: codiconNames(this.extensionUri),
+      areas: projectAreas().map(a => ({ name: a.name, title: a.title, description: a.description, scope: a.scope, tokens: a.tokens, files: a.files.length })),
+      fullLoadTokens: FULL_LOAD_TOKENS,
       project: ws?.name,
     };
   }
@@ -245,7 +264,7 @@ export class AgentEditor {
       name: t.base && (!name || name === t.base) ? undefined : name,
       extends: t.base,
       description: form.description, icon: form.icon, agent: form.agent, model: form.model, effort: form.effort, mode: form.mode,
-      fallbacks: form.fallbacks, handoffs: form.handoffs, 'max-rounds': form.maxRounds,
+      fallbacks: form.fallbacks, handoffs: form.handoffs, knowledge: form.knowledge, 'max-rounds': form.maxRounds,
       'read-only': form.readOnly, default: form.isDefault, 'native-subagents': form.nativeSubagents,
     }, form.instructions);
     await fs.mkdir(nodePath.dirname(file), { recursive: true });

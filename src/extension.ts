@@ -16,6 +16,8 @@ import { registerRelayChatSessions, RELAY_SESSION_TYPE } from './chat/RelayChatS
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
+import { NoteInbox } from './team/NoteInbox';
+import { watchKnowledge } from './team/AgentKnowledge';
 import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
 import { TeamTracker } from './team/TeamTracker';
@@ -50,6 +52,8 @@ import { registerRunnerCommands } from './commands/RunnerCommands';
 export interface RelayExtensionApi {
   /** The agent editor (tests save its form without the page). */
   agentEditor: AgentEditor;
+  /** Notes agents proposed, waiting for the user. */
+  notes: NoteInbox;
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
@@ -212,7 +216,16 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     return { key: chat.id, label: chat.label, chatId: chat.id, folder: chat.sessionCwd && chat.sessionCwd !== ws ? chat.sessionCwd : undefined };
   });
-  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree);
+  // Knowledge areas' contents pages follow their files
+  context.subscriptions.push(watchKnowledge());
+  // Notes agents propose for their knowledge areas, until the user keeps or drops each
+  const notes = new NoteInbox(context.workspaceState);
+  team.setNotes(notes, id => relaySessions?.store.findBySession(workTree.rootOf(id))?.label ?? 'an agent session');
+  context.subscriptions.push(notes,
+    vscode.commands.registerCommand('relay.note.keep', (id: string) => notes.keep(id)),
+    vscode.commands.registerCommand('relay.note.edit', (id: string) => notes.edit(id)),
+    vscode.commands.registerCommand('relay.note.drop', (id: string) => notes.drop(id)));
+  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, notes);
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
   context.subscriptions.push(teamTracker, teamPanel,
@@ -353,7 +366,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
   const quota = new QuotaRouter(subsTracker, modelDirectory);
   team.setQuotaRouter(quota);
-  relaySessions?.setTeam({ quota, recordsFor: stream => team.recordsFor(stream) });
+  relaySessions?.setTeam({ quota, notes, recordsFor: stream => team.recordsFor(stream) });
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {
@@ -428,6 +441,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   log('Relay extension activated.');
   return {
     agentEditor,
+    notes,
     changeTracker,
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,

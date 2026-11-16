@@ -19,6 +19,14 @@
 
   window.addEventListener('message', e => {
     const m = e.data;
+    if (m.type === 'state' && m.areaCreated && form) {
+      // A new area: keep the edits in progress, and tick it
+      state = m.state;
+      if (!form.knowledge.includes(m.areaCreated)) { form.knowledge.push(m.areaCreated); }
+      dirty = true;
+      render();
+      return;
+    }
     if (m.type === 'state') {
       state = m.state;
       form = JSON.parse(JSON.stringify(m.state.form));
@@ -87,6 +95,7 @@
           ${toggle('nativeSubagents', 'Own subagents', "May start its runner's own subagents (Claude Code's Agent tool). Off: only the team's hand-offs", true)}
         </div>
       </section>
+      ${knowledgeSection()}
       <section><h2>Instructions</h2>
         ${b ? `<details class="shared-text"><summary>${esc(b.name)}'s instructions (these come first, then yours)</summary><pre>${esc(b.instructions || '(none)')}</pre></details>` : ''}
         <textarea data-k="instructions" rows="16" placeholder="${b ? `What ${esc(b.name)} should do differently in ${esc(state.project)}.` : 'You are … Describe the job, how to do it well, and what to report back.'}">${esc(form.instructions)}</textarea>
@@ -130,6 +139,29 @@
       ${inherited ? `<span class="hint">${esc(base().name)}'s fallbacks apply while this list is empty: ${inherited.map(/** @param {string} f */ f => esc(f)).join(', ')}</span>` : ''}
       <div class="fb-list">${rows}</div>
       <button class="link fb-add" data-fb-add>${icon('add')} Add fallback</button></div>`;
+  }
+
+  /** Knowledge areas: what it knows (kept apart from its instructions), as checkable chips with their size. */
+  function knowledgeSection() {
+    const k = (/** @type {number} */ n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    const chosen = new Set([...(base()?.knowledge ?? []), ...form.knowledge]);
+    const total = state.areas.filter(/** @param {any} a */ a => chosen.has(a.name)).reduce((/** @type {number} */ n, /** @type {any} */ a) => n + a.tokens, 0);
+    const chips = state.areas.map(/** @param {any} a */ a => {
+      const fromBase = base()?.knowledge?.includes(a.name);
+      const on = form.knowledge.includes(a.name) || fromBase;
+      return `<span class="area">
+        <label class="check ${fromBase ? 'inherited' : ''}" title="${esc(a.description ?? '')}"><input type="checkbox" data-list="knowledge" value="${esc(a.name)}" ${on ? 'checked' : ''} ${fromBase ? 'disabled' : ''}>
+          <span>${esc(a.title)} <span class="tag">${a.files} file${a.files === 1 ? '' : 's'} · ~${k(a.tokens)} tokens</span>${a.scope === 'shared' ? ' <span class="tag">shared</span>' : ''}${fromBase ? ` <span class="tag">from ${esc(base().name)}</span>` : ''}</span></label>
+        <button class="icon-btn" data-area="${esc(a.name)}" title="Open ${esc(a.title)}'s contents page">${icon('go-to-file')}</button></span>`;
+    }).join('');
+    const how = total > state.fullLoadTokens
+      ? `About ${k(total)} tokens chosen: more than ${k(state.fullLoadTokens)}, so the largest areas are given as a contents page it reads from.`
+      : total ? `About ${k(total)} tokens chosen: given in full with its instructions.` : '';
+    return `<section><h2>Knowledge</h2>
+      <div class="field wide"><span class="hint">Reference material it is given, kept apart from its instructions: folders in .relay/knowledge/. It can propose notes for them, which you keep or drop.</span>
+        <div class="checks">${chips || '<span class="empty">No knowledge areas yet.</span>'}</div>
+        ${how ? `<span class="hint">${how}</span>` : ''}
+        <button class="link fb-add" data-act="newArea">${icon('add')} New area…</button></div></section>`;
   }
 
   function banners() {
@@ -220,6 +252,7 @@
     if (el.dataset.list) {
       const list = /** @type {string[]} */ (form[el.dataset.list]);
       form[el.dataset.list] = el.checked ? [...list, el.value] : list.filter(v => v !== el.value);
+      if (el.dataset.list === 'knowledge') { render(); }
     }
     if (el.dataset.flag) {
       // Stored only when it differs from the default (a file keeps just what was chosen)
@@ -258,6 +291,8 @@
       dirty = true; message = ''; render();
       return;
     }
+    const area = /** @type {HTMLElement} */ (e.target).closest('[data-area]');
+    if (area) { vscode.postMessage({ type: 'openArea', message: /** @type {HTMLElement} */ (area).dataset.area }); return; }
     const t = /** @type {HTMLElement} */ (e.target).closest('[data-act]');
     if (!t) { return; }
     const act = /** @type {HTMLElement} */ (t).dataset.act;

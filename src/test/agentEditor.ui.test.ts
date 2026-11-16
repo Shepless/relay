@@ -34,6 +34,7 @@ suite('Agent editor', function () {
     await addFakeAgent('Fake Agent');
   });
   suiteTeardown(() => {
+    fs.rmSync(path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge'), { recursive: true, force: true });
     for (const n of made) { fs.rmSync(path.join(agents, `${n}.agent.md`), { force: true }); }
   });
 
@@ -43,7 +44,11 @@ suite('Agent editor', function () {
     await sleep(4000);
     await shot('a01-new-agent');
 
-    write('UI-Expert', ['name: UI-Expert', 'description: Knows how LTX 2.5 works', 'icon: mortar-board', 'agent: Fake Agent', 'read-only: true', 'fallbacks: [fake-fast, Claude Code/sonnet]']);
+    const area = path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge', 'ui-area');
+    fs.mkdirSync(area, { recursive: true });
+    fs.writeFileSync(path.join(area, 'README.md'), '---\ntitle: LTX 2.5\ndescription: How LTX 2.5 works\ninclude: []\n---\n');
+    fs.writeFileSync(path.join(area, 'architecture.md'), `# Architecture\n\n${'A diffusion transformer. '.repeat(200)}\n`);
+    write('UI-Expert', ['name: UI-Expert', 'description: Knows how LTX 2.5 works', 'icon: mortar-board', 'agent: Fake Agent', 'read-only: true', 'fallbacks: [fake-fast, Claude Code/sonnet]', 'knowledge: [ui-area]']);
     await sleep(4000); // (agent configs are cached for 2 s)
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await vscode.commands.executeCommand('relay.editAgent', 'UI-Expert');
@@ -83,7 +88,7 @@ suite('Agent editor', function () {
 
   test('saving: a new expert, then a project-only change to an agent (never the shared files)', async () => {
     const api = vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi;
-    const empty: AgentForm = { name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [],
+    const empty: AgentForm = { name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],
       maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '', instructions: '' };
     // Not valid: no runner
     assert.match(String(await api.agentEditor.save({ scope: 'project' }, { ...empty, name: 'UI-Saved' }, 'project')), /runs on/);

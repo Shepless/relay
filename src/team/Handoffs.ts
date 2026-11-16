@@ -18,6 +18,8 @@ import type { QuotaRouter } from './QuotaRouter';
 import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
 import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
+import type { NoteInbox } from './NoteInbox';
+import { agentOfName } from '../config/AgentNames';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
@@ -75,6 +77,22 @@ export class TeamHub implements vscode.Disposable {
   /** Quota-aware model choice (Subscriptions' usage limits) for hand-off turns. */
   setQuotaRouter(quota: QuotaRouter): void {
     this.quota = quota;
+  }
+
+  private notes: { inbox: NoteInbox; labelOf(sessionId: string): string } | undefined;
+  /** Where proposed notes go (`propose_note`), and how to name the chat a note came from. */
+  setNotes(inbox: NoteInbox, labelOf: (sessionId: string) => string): void {
+    this.notes = { inbox, labelOf };
+  }
+
+  /** `propose_note`: a card in the caller's chat (and the Team panel's list) for the user to keep or drop. */
+  private proposeNote(caller: string, text: string, area?: string): HandoffAnswer {
+    const from = this.callers.get(caller);
+    if (!from?.sessionId || !this.notes) { return { ok: false, report: 'Notes are not available here.' }; }
+    const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
+    const def = getAgentConfigs()[agent]?.definition;
+    const stream = this.router.get(from.sessionId)?.stream;
+    return this.notes.inbox.propose(agent, def?.knowledge ?? [], text, area, this.notes.labelOf(from.sessionId), stream);
   }
 
   /** Who an agent may hand work to now (its agent file's `handoffs`, read live), with descriptions. */
@@ -141,12 +159,12 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster', '/note'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & AskRequest;
+    let body: HandoffRequest & AskRequest & { note?: string; area?: string };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
@@ -154,6 +172,7 @@ export class TeamHub implements vscode.Disposable {
         res.end(JSON.stringify({ ok: true, report: '', agents: this.rosterFor(this.callers.get(body.caller)?.agentName) }));
         return;
       }
+      if (req.url === '/note') { return reply(200, this.proposeNote(body.caller, String(body.note ?? ''), body.area)); }
       reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.handoff(body));
     } catch (e: any) {
       logError('team: hand-off failed', e);

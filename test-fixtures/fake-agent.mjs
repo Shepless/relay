@@ -122,6 +122,22 @@ class FakeAgent {
       ].join('\n') } });
       return { stopReason: 'end_turn' };
     }
+    // "magic number?": what its knowledge areas told it (they come with the first prompt)
+    if (/magic number\?/i.test(text)) {
+      const n = /The magic number is (\d+)/.exec(text)?.[1];
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Knows: ${n ?? 'nothing'}.` } });
+      return { stopReason: 'end_turn' };
+    }
+    // "note: text": the propose_note tool (Relay shows a Keep / Edit / Drop card)
+    const noteText = /^note: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
+    if (noteText) {
+      const team = this.teams?.get(sessionId);
+      const res = await fetch(new URL('/note', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, note: noteText }) });
+      const answer = await res.json();
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Note: ${answer.report}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "hand off to X: task" (one or more lines): calls Relay's hand-off server, like the handoff tool
     // "ask me: Question? A | B | C": the ask_user tool (Relay shows the question carousel)
     const askMe = /ask me: ([^?]+\?)\s*(.+)/i.exec(text);

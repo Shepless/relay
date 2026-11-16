@@ -4,6 +4,7 @@ import type { SessionManager } from '../core/SessionManager';
 import type { ModelDirectory } from './ModelDirectory';
 import { getAgentConfigs, getAgentDefinitions } from '../config/AgentConfig';
 import { codiconNames } from '../ui/Codicons';
+import { projectAreas } from './AgentKnowledge';
 
 /** The front matter keys of an agent file, with what each does (shown in the completion list). */
 const KEYS: Array<{ key: string; doc: string; snippet?: string }> = [
@@ -18,12 +19,13 @@ const KEYS: Array<{ key: string; doc: string; snippet?: string }> = [
   { key: 'handoffs', doc: 'Agents it may hand work to (the `handoff` and `handoff_parallel` tools).', snippet: 'handoffs: [$1]' },
   { key: 'max-rounds', doc: 'Hand-offs to the same agent within one turn (default 3).' },
   { key: 'read-only', doc: '`true`: Relay refuses its edits and permission requests, whatever the runner.' },
+  { key: 'knowledge', doc: 'Knowledge areas it is given: folders in `.relay/knowledge/` (the project\'s, else `~/.relay/knowledge/`). Small areas are included in full, large ones as a contents page it reads from.', snippet: 'knowledge: [$1]' },
   { key: 'extends', doc: 'Builds on another agent: the fields set here replace its, hand-offs are added and this text comes after its instructions. In a project\'s `.relay/agents`, `extends: Lead` changes the shared Lead for that project only.' },
   { key: 'default', doc: '`true`: new chats start with this agent.' },
   { key: 'native-subagents', doc: '`false`: no subagents of its runner\'s own (Claude Code\'s Agent tool); only the team\'s hand-offs.' },
 ];
 const BOOLEAN_KEYS = new Set(['read-only', 'default', 'native-subagents']);
-const LIST_KEYS = new Set(['fallbacks', 'handoffs']);
+const LIST_KEYS = new Set(['fallbacks', 'handoffs', 'knowledge']);
 
 /**
  * Autocomplete in `*.agent.md` front matter: the keys (with what each does) and their
@@ -78,6 +80,9 @@ export function registerAgentFileCompletion(extensionUri: vscode.Uri, sessionMan
     if (key === 'icon') { return icons().map(value => ({ value, kind: vscode.CompletionItemKind.Color })); }
     if (key === 'agent') {
       return Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([name, c]) => ({ value: name, detail: [c.command, ...(c.args ?? [])].join(' '), kind: vscode.CompletionItemKind.Module }));
+    }
+    if (key === 'knowledge') {
+      return projectAreas().map(a => ({ value: a.name, detail: `${a.title} · ${a.scope === 'shared' ? 'shared' : 'this project'} · ~${a.tokens} tokens`, kind: vscode.CompletionItemKind.Folder }));
     }
     if (key === 'extends') {
       return [...getAgentDefinitions().values()].map(d => ({ value: d.name, detail: d.description, kind: vscode.CompletionItemKind.Class }));

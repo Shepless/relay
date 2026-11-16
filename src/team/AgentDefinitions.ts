@@ -21,6 +21,7 @@ import * as nodePath from 'node:path';
  *   handoffs: [Coder]             # optional, agents this one may hand off to
  *   max-rounds: 3                 # optional: hand-offs to the same agent per turn (default 3)
  *   read-only: true               # optional: may read but never change anything (enforced by Relay)
+ *   knowledge: [ltx25]            # optional: knowledge areas (.relay/knowledge/<area>/) it is given
  *   extends: Lead                 # optional: builds on another agent (see below)
  *   ---
  *   You review diffs for bugs...
@@ -57,6 +58,8 @@ export interface AgentDefinition {
   mode?: string;
   fallbacks: string[];
   handoffs: string[];
+  /** Knowledge areas it is given (`.relay/knowledge/<area>/`, a project's or the shared one). */
+  knowledge: string[];
   /** Hand-offs to the same agent within one turn (`max-rounds`, default 3). */
   maxRounds: number;
   /**
@@ -148,6 +151,8 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
     fallbacks: has('fallbacks') ? parseList(meta.fallbacks) : base?.fallbacks ?? [],
     // Hand-offs add to the base's (an extension can only widen who the agent may ask)
     handoffs: [...new Set([...(base?.handoffs ?? []), ...parseList(meta.handoffs)])].filter(h => h !== name),
+    // Knowledge adds to the base's too
+    knowledge: [...new Set([...(base?.knowledge ?? []), ...parseList(meta.knowledge)])],
     instructions: [base?.instructions, raw.instructions].filter(Boolean).join('\n\n'),
     file,
     // An extension of a shared agent under its own name is still that shared agent
@@ -234,7 +239,7 @@ function has(raw: RawAgentFile, key: string): boolean {
 }
 
 /** Front matter keys in the order agent files are written. */
-export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'mode', 'fallbacks', 'handoffs',
+export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'mode', 'fallbacks', 'handoffs', 'knowledge',
   'max-rounds', 'read-only', 'default', 'native-subagents'];
 
 /**
