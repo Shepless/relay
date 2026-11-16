@@ -26,4 +26,15 @@ suite('Project adoption', () => {
     assert.match(prompt, /- backend\/AGENTS\.md \(1 B\)/);
     assert.match(prompt, /shared team already has Lead, Coder/);
   });
+
+  test('a link to another tool\'s copy is listed as a link (its target is listed on its own)', () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-adopt-'));
+    fs.mkdirSync(nodePath.join(root, '.agents', 'skills', 'ship'), { recursive: true });
+    fs.writeFileSync(nodePath.join(root, '.agents', 'skills', 'ship', 'SKILL.md'), 'x');
+    fs.mkdirSync(nodePath.join(root, '.claude', 'skills'), { recursive: true });
+    fs.symlinkSync('../../.agents/skills/ship', nodePath.join(root, '.claude', 'skills', 'ship'));
+    const found = findAgentConfig(root);
+    assert.deepStrictEqual(found.map(f => `${f.rel}${f.link ? ' (link)' : ''}`).sort(), ['.agents/skills/ship/SKILL.md', '.claude/skills/ship (link)']);
+    assert.match(adoptionPrompt('demo', found, [], root), /\.claude\/skills\/ship \(a link to \.\.\/\.\.\/\.agents\/skills\/ship/);
+  });
 });

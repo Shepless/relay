@@ -94,5 +94,5 @@ export async function adoptProject(): Promise<void> {
   const shared = defs.filter(d => d.scope === 'shared').map(d => d.name);
   await vscode.commands.executeCommand('relay.openChat', lead.name);
   await new Promise(r => setTimeout(r, 1200));
-  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: adoptionPrompt(ws.name, files, shared) });
+  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: adoptionPrompt(ws.name, files, shared, ws.uri.fsPath) });
 }

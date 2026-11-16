@@ -54,7 +54,8 @@ export function proposeAdoption(inbox: ReviewInbox, kind: 'rules' | 'skills' | '
   }
   const files = (Array.isArray(args.files) ? args.files : []).map(String);
   // Only other tools' agent setup, inside the project, that exists: never anything else
-  const refused = files.filter(f => { const p = inProject(f); return !p || !isAgentConfig(nodePath.relative(root()!, p)) || !fs.existsSync(p); });
+  const exists = (p: string) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+  const refused = files.filter(f => { const p = inProject(f); return !p || !isAgentConfig(nodePath.relative(root()!, p)) || !exists(p); });
   if (!files.length || refused.length) {
     return { ok: false, report: files.length ? `Clean-up can only delete other AI tools' agent setup files that exist in the project. Not allowed or not found: ${refused.join(', ')}.` : 'List the files to delete.' };
   }

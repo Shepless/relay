@@ -18,6 +18,8 @@ export interface ConfigFile {
   /** Path from the project root, with `/`. */
   rel: string;
   bytes: number;
+  /** A symbolic link (to another tool's copy). */
+  link?: boolean;
 }
 
 /** Whether a project path is another tool's agent setup (what adoption may delete). */
@@ -43,10 +45,11 @@ export function findAgentConfig(root: string, maxFiles = 400): ConfigFile[] {
       if (e.isDirectory()) {
         // Inside a tool's folder everything counts; elsewhere only instruction files, a few levels down
         if (isAgentConfig(rel) || depth < 4) { walk(abs, depth + 1); }
-      } else if (e.isFile() && isAgentConfig(rel)) {
+      } else if ((e.isFile() || e.isSymbolicLink()) && isAgentConfig(rel)) {
+        // (a link, e.g. .claude/skills/x → .agents/skills/x, is listed as itself: deleting it never touches its target)
         let bytes = 0;
-        try { bytes = fs.statSync(abs).size; } catch { /* gone */ }
-        found.push({ rel, bytes });
+        try { bytes = fs.lstatSync(abs).size; } catch { /* gone */ }
+        found.push({ rel, bytes, link: e.isSymbolicLink() || undefined });
       }
     }
   };
@@ -55,12 +58,13 @@ export function findAgentConfig(root: string, maxFiles = 400): ConfigFile[] {
 }
 
 /** What the lead agent is asked: read the files, then propose the move to `.relay/` piece by piece. */
-export function adoptionPrompt(project: string, files: ConfigFile[], sharedAgents: string[]): string {
+export function adoptionPrompt(project: string, files: ConfigFile[], sharedAgents: string[], root?: string): string {
+  const linkTarget = (f: ConfigFile) => { try { return root ? fs.readlinkSync(nodePath.join(root, f.rel)) : 'another file'; } catch { return 'another file'; } };
   const k = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
   return [
     `Adopt ${project} into Relay. These files hold agent setup for other AI tools (Claude Code, Codex, Gemini, Copilot, Cursor):`,
     '',
-    ...files.map(f => `- ${f.rel} (${k(f.bytes)})`),
+    ...files.map(f => `- ${f.rel}${f.link ? ` (a link to ${linkTarget(f)}: delete it with the clean-up once the target is moved)` : ` (${k(f.bytes)})`}`),
     '',
     'Read every one of them. Then move what they say into Relay with your propose_* tools (I approve each card; never write or delete files yourself):',
     '1. House rules (propose_rules): the always / never rules and conventions every agent must follow in this project. Keep them short; leave out anything only about a particular tool (hooks, how Claude Code loads files, Codex settings).',
