@@ -11,12 +11,6 @@
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
 
-  const STATUS = {
-    idle: 'Idle',
-    working: 'Working',
-    waiting: 'Needs you',
-    'handing-off': 'Handed off',
-  };
 
   /** The Relay mark, animated: its three arcs pass the baton round while an agent works. */
   const MARK = '<span class="relay-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path class="a1" d="M11.02 3.52A5.4 5.4 0 0 1 13.39 7.62"/><path class="a2" d="M10.37 12.85A5.4 5.4 0 0 1 5.63 12.85"/><path class="a3" d="M2.61 7.62A5.4 5.4 0 0 1 4.98 3.52"/></svg></span>';
@@ -48,18 +42,13 @@
     return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
   }
 
-  /** @param {any} lane */
-  function pill(lane) {
-    const time = lane.status !== 'idle' && lane.since ? ` · <span data-since="${lane.since}">${elapsed(Date.now() + skew - lane.since)}</span>` : '';
-    const busy = lane.status === 'working' || lane.status === 'handing-off';
-    return `<span class="pill ${lane.status}">${busy ? MARK : '<span class="dot"></span>'}${STATUS[lane.status] ?? lane.status}${time}</span>`;
-  }
+
 
   /** @param {any} s */
   function flow(s) {
     // The team's structure (who may hand work to whom), as a flow chart. Live work is in
     // Work above; instances (`Lead#2`) are copies of an agent, not more structure.
-    const lanes = s.lanes.filter(/** @param {any} l */ l => !l.instance);
+    const lanes = s.lanes;
     const byName = new Map(lanes.map(/** @param {any} l */ l => [l.name, l]));
     const targets = new Set(lanes.flatMap(/** @param {any} l */ l => l.handoffs));
     const leads = lanes.filter(/** @param {any} l */ l => l.handoffs.length && !targets.has(l.name));
@@ -70,8 +59,8 @@
       const l = byName.get(name);
       const next = seen.has(name) ? [] : (l?.handoffs ?? []).filter(/** @param {string} t */ t => !seen.has(t));
       const chain = new Set([...seen, name]);
-      return `<div class="fl-node">${chip(name)}${next.length ? `<span class="fl-stem"></span>
-        <div class="fl-targets${next.length === 1 ? ' single' : ''}">${next.map(/** @param {string} t */ t => `<div class="fl-target">${branch(t, chain)}</div>`).join('')}</div>` : ''}</div>`;
+      return `<div class="fl-node">${chip(name)}${next.length ? `
+        <div class="fl-targets">${next.map(/** @param {string} t */ t => `<div class="fl-target">${branch(t, chain)}</div>`).join('')}</div>` : ''}</div>`;
     };
     // Agents in no flow (no hand-offs either way) as loose cards
     const inFlow = new Set([...leads.map(/** @param {any} l */ l => l.name), ...targets]);
@@ -209,7 +198,7 @@
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.finished !== undefined) { showFinished = !showFinished; render(); e.stopPropagation(); return; }
@@ -227,7 +216,6 @@
       return;
     }
     if (d.stopAll !== undefined) { vscode.postMessage({ type: 'stopAll' }); }
-    else if (d.stop) { vscode.postMessage({ type: 'stop', agent: d.stop }); }
     else if (d.edit) { vscode.postMessage({ type: 'edit', agent: d.edit }); }
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }
     else if (d.chat !== undefined) { vscode.postMessage({ type: 'chat' }); }

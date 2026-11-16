@@ -17,6 +17,8 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { TurnActivity } from './TurnActivity';
 import { ReplayedEditUndo } from './ReplayedEditUndo';
 import { fingerprint, log, logError } from '../utils/Logger';
+import { shownName } from '../config/AgentNames';
+import { NATIVE_SUBAGENT_TOOLS, RELAY_TOOL } from '../protocol/ToolNames';
 
 import type {
   SessionNotification, SessionUpdate, ToolCallContent, ToolCallLocation, ToolKind,
@@ -99,7 +101,6 @@ interface NativeBlock {
 }
 
 /** Claude Code's tools that start its own subagents. */
-const NATIVE_SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 
 /** claude-agent-acp's `_meta.claudeCode` on an update: the tool's name and, for a subagent's own updates, the call that started it. */
 function claudeMeta(u: { _meta?: unknown }): { toolName?: string; parentToolUseId?: string } | undefined {
@@ -107,7 +108,7 @@ function claudeMeta(u: { _meta?: unknown }): { toolName?: string; parentToolUseI
 }
 
 /** Relay's own tools (hand-offs, questions): drawn as blocks or carousels, never as tool rows. */
-export const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user)$/;
+export { RELAY_TOOL } from '../protocol/ToolNames';
 
 /** What a turn produced, in `ChatResult.metadata.outcome` (read by hand-offs). */
 export interface TurnOutcome {
@@ -693,6 +694,6 @@ export function errorText(e: any): string {
 
 /** How a session's agent is named in chat rows: the Relay agent and instance, else the runner's own name. */
 function agentLabel(agentName: string | undefined, displayName: string | undefined): string {
-  if (agentName && getAgentConfigs()[agentName]?.definition) { return agentName.replace(/@[^#]*/, '').replace(/#(\d+)$/, ' #$1'); }
+  if (agentName && getAgentConfigs()[agentName]?.definition) { return shownName(agentName); }
   return displayName || agentName || 'agent';
 }

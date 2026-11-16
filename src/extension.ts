@@ -29,7 +29,6 @@ import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
 import { SessionUpdateHandler } from './handlers/SessionUpdateHandler';
-import { AgentTreeProvider } from './ui/AgentTreeProvider';
 import { AgentStatusInfo, AgentStatusStore } from './core/AgentStatus';
 import { readCodexRateLimits } from './core/CodexRateLimits';
 import { readAntigravityUsage } from './core/AntigravityUsage';
@@ -47,6 +46,7 @@ import { WorkTree } from './team/WorkTree';
 import { setChangeOwnerResolver } from './changes/ChangeOwners';
 import { registerAgentFileCompletion } from './team/AgentFileCompletion';
 import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
+import { isRunnerCopy } from './config/AgentNames';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -178,7 +178,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // --- UI ---
   // (the left Agents tree is gone: the team and subscriptions panels show its contents;
   // the provider stays as the existing refresh calls expect it)
-  const agentTreeProvider = new AgentTreeProvider(sessionManager, agentStatus);
 
   const skillSelection = new SkillSelection();
   registerSkillCommands(context);
@@ -243,7 +242,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     stop: async (name: string) => {
       const ok = await vscode.window.showWarningMessage(`Stop ${name} and every agent running on it? Work in progress is interrupted.`, { modal: true }, 'Stop');
       if (ok !== 'Stop') { return; }
-      const onRunner = (agent: string) => agent === name || agent.endsWith(`@${name}`) || getAgentConfigs()[agent]?.definition?.agent === name;
+      const onRunner = (agent: string) => agent === name || isRunnerCopy(agent, name) || getAgentConfigs()[agent]?.definition?.agent === name;
       for (const agent of sessionManager.getConnectedAgentNames().filter(onRunner)) { await sessionManager.disconnectAgent(agent); }
       for (const instance of agentManager.getRunningAgents().filter(a => onRunner(a.name))) { agentManager.killAgent(instance.id); }
       subsTracker.refresh();
@@ -384,10 +383,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       scheme: RELAY_SESSION_TYPE,
     });
     sideQuestions = side;
-    // Team lanes name an agent's parallel sessions: the chat's title, the agent it works for, or a side question
-    teamTracker.setLabeler(id => side.owns(id) ? 'Side question'
-      : team.callerOf(id) ? `for ${team.callerOf(id)!.replace(/@.*$/, '')}`
-      : chats.store.findBySession(id)?.label);
 
     // Task inbox: tasks queued for the team, run in the background in their own chats
     const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token) => chats.runInBackground(id, label, agent, prompt, stream, token));
@@ -536,11 +531,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     });
   });
 
-  // Refresh Agents tree
-  const refreshAgentsCmd = vscode.commands.registerCommand('relay.refreshAgents', () => {
-    agentTreeProvider.refresh();
-  });
-
   // Add Agent Configuration
   const addAgentCmd = vscode.commands.registerCommand('relay.addAgent', async () => {
     const name = await vscode.window.showInputBox({
@@ -568,7 +558,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     const agents: Record<string, any> = { ...(config.get<Record<string, any>>('agents') || {}) };
     agents[name] = { command, args };
     await config.update('agents', agents, vscode.ConfigurationTarget.Global);
-    agentTreeProvider.refresh();
     vscode.window.showInformationMessage(`Agent "${name}" added.`);
     sendEvent('agent/added');
   });
@@ -601,7 +590,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
 
     delete agents[name];
     await config.update('agents', agents, vscode.ConfigurationTarget.Global);
-    agentTreeProvider.refresh();
     vscode.window.showInformationMessage(`Agent "${name}" removed.`);
     sendEvent('agent/removed', { agentName: name });
   });
@@ -639,7 +627,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     showLogCmd,
     showTrafficCmd,
     exportDebugReportCmd,
-    refreshAgentsCmd,
     addAgentCmd,
     removeAgentCmd,
     browseRegistryCmd,
@@ -647,7 +634,6 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       dispose: () => {
         sessionManager.dispose();
         sessionUpdateHandler.dispose();
-        agentTreeProvider.dispose();
         disposeChannels();
       },
     },

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 
 import { AgentDefinition, agentDefinitionDirs, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { logError } from '../utils/Logger';
+import { stripInstance } from './AgentNames';
 
 /**
  * Configuration for a single agent.
@@ -113,7 +114,7 @@ const reserved = new Map<string, number>();
 
 /** The agent an instance name belongs to (`Reviewer#2` → `Reviewer`); other names unchanged. */
 export function baseOfInstance(name: string): string {
-  return name.replace(/#\d+$/, '');
+  return stripInstance(name);
 }
 
 /** Make an instance name known again (a chat that ran on it, after a reload). */

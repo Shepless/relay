@@ -8,6 +8,8 @@ import type { TeamHub } from './Handoffs';
 import type { ModelDirectory } from './ModelDirectory';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { pickerName } from '../chat/RelayModel';
+import { laneName, shownName } from '../config/AgentNames';
+import { firstLine, RELAY_TOOL } from '../protocol/ToolNames';
 
 export type WorkStatus = 'working' | 'waiting' | 'handing-off' | 'done' | 'failed' | 'stopped';
 
@@ -53,7 +55,6 @@ interface NodeState extends Omit<WorkNode, 'children' | 'icon' | 'model'> {
   children: string[];
 }
 
-const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user)$/;
 
 /**
  * The Team panel's work view: each running (or recently finished) chat or task as a
@@ -233,7 +234,7 @@ export class WorkTree implements vscode.Disposable {
     let n = this.nodes.get(id);
     if (!n) {
       const agent = this.sessionManager.getSession(id)?.agentName ?? 'agent';
-      n = { sessionId: id, agent: agent.replace(/@[^#]*/, ''), status: 'working', startedAt: Date.now(), children: [] };
+      n = { sessionId: id, agent: laneName(agent), status: 'working', startedAt: Date.now(), children: [] };
       this.nodes.set(id, n);
     }
     return n;
@@ -258,12 +259,8 @@ export class WorkTree implements vscode.Disposable {
   }
 }
 
-function firstLine(text: string): string {
-  const line = text.trim().split('\n')[0];
-  return line.length > 90 ? `${line.slice(0, 87)}…` : line;
-}
 
 /** "Reviewer#2" → "Reviewer #2". */
 function shown(agent: string): string {
-  return agent.replace(/@[^#]*/, '').replace(/#(\d+)$/, ' #$1');
+  return shownName(agent);
 }

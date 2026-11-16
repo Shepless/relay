@@ -16,6 +16,7 @@ import { describeSkip, modelOrder, RATE_LIMIT } from './ModelRouting';
 import type { QuotaRouter } from './QuotaRouter';
 import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
 import { askUser, AskRequest } from './AskUser';
+import { firstLine } from '../protocol/ToolNames';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
@@ -62,8 +63,6 @@ export class TeamHub implements vscode.Disposable {
   /** Per chat turn (by its response stream, shared by nested hand-offs): what each hand-off did. */
   private readonly records = new WeakMap<object, HandoffRecord[]>();
   private quota: QuotaRouter | undefined;
-  /** Hand-off sessions → the agent that handed the work over. */
-  private readonly handoffCallers = new Map<string, string>();
 
   constructor(
     private readonly extensionPath: string,
@@ -82,11 +81,6 @@ export class TeamHub implements vscode.Disposable {
     const configs = getAgentConfigs();
     const def = agentName ? configs[agentName]?.definition : undefined;
     return (def?.handoffs ?? []).filter(n => n !== def?.name && configs[n]).map(n => ({ name: n, description: configs[n].definition?.description }));
-  }
-
-  /** The agent a hand-off session works for (undefined for any other session). */
-  callerOf(sessionId: string): string | undefined {
-    return this.handoffCallers.get(sessionId);
   }
 
   /** The hand-offs a chat turn made (by its response stream), for its summary card. */
@@ -113,7 +107,6 @@ export class TeamHub implements vscode.Disposable {
     const live = (id: string | undefined) => !!id && !!this.sessionManager.getSession(id);
     for (const [id, c] of this.callers) { if (c.sessionId && !live(c.sessionId)) { this.callers.delete(id); } }
     for (const [key, id] of this.subSessions) { if (!live(id) || !live(key.split('\n')[0])) { this.subSessions.delete(key); } }
-    for (const id of this.handoffCallers.keys()) { if (!live(id)) { this.handoffCallers.delete(id); } }
   }
 
   mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void } {
@@ -224,7 +217,6 @@ export class TeamHub implements vscode.Disposable {
     const sessionId = parallel
       ? (await this.sessionManager.createDetachedSession(runAs, worktree?.cwd)).sessionId
       : await this.subSession(from.sessionId, agent, runAs);
-    this.handoffCallers.set(sessionId, from.agentName);
     // Which session works for which (the Team panel's work tree)
     this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: runAs, task, round });
     // What the agent is sent (the block shows the task as given)
@@ -246,7 +238,7 @@ export class TeamHub implements vscode.Disposable {
     const blockId = hasSubagentParts() ? `handoff-${crypto.randomUUID()}` : undefined;
     const block: SubagentState = {
       agentName: agent,
-      description: round > 1 ? `Round ${round} · ${firstLine(task)}` : firstLine(task),
+      description: round > 1 ? `Round ${round} · ${firstLine(task, 100)}` : firstLine(task, 100),
       prompt: task,
       modelName: this.modelLabel(def, sessionId),
       done: false,
@@ -330,10 +322,6 @@ export class TeamHub implements vscode.Disposable {
   }
 }
 
-function firstLine(text: string): string {
-  const line = text.trim().split('\n')[0];
-  return line.length > 100 ? `${line.slice(0, 100)}…` : line;
-}
 
 function quote(text: string): string {
   const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;

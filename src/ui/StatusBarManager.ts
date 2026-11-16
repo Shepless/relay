@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { SessionManager } from '../core/SessionManager';
+import { shownName } from '../config/AgentNames';
 
 /**
  * Manages the status bar item showing agent protocol connection status.
@@ -33,7 +34,7 @@ export class StatusBarManager {
       this.statusBarItem.backgroundColor = undefined;
     } else {
       // The Relay agent's name (Lead, Coder...), not its runner's; a hidden runner copy shows as its agent
-      const agentName = (activeSession?.agentName || connectedAgents[0]).replace(/@.*$/, '');
+      const agentName = shownName(activeSession?.agentName || connectedAgents[0]);
       this.statusBarItem.text = `$(hubot) Relay: ${agentName}`;
       this.statusBarItem.tooltip = `Connected to ${agentName}\n${connectedAgents.length} agent(s) connected`;
       this.statusBarItem.backgroundColor = undefined;

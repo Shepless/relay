@@ -13,7 +13,6 @@
 }
 .search:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 
-.count { font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 4px; }
 .runner { display: flex; align-items: center; gap: 6px; margin: 10px 0 4px; padding: 2px 0; width: 100%; border: none; background: none; color: var(--vscode-foreground); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; }
 .runner:hover { color: var(--vscode-textLink-foreground); }
 .runner:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }

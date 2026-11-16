@@ -52,24 +52,5 @@
 }
 
 .sub-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border: 1px solid var(--vscode-button-border, transparent);
-  border-radius: 4px;
-  font: inherit;
-  font-size: 12px;
-  color: var(--vscode-button-secondaryForeground);
-  background: var(--vscode-button-secondaryBackground);
-  cursor: pointer;
-}
-.btn:hover { background: var(--vscode-button-secondaryHoverBackground); }
-.btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-.btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-.btn.primary:hover { background: var(--vscode-button-hoverBackground); }
-.btn.danger { color: var(--vscode-errorForeground); }
-.btn .codicon { font-size: 13px; }
 
 .footer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }

@@ -143,7 +143,7 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${uri('codicons', 'codicon.css')}">
-<link rel="stylesheet" href="${uri('team', 'team.css')}">
+<link rel="stylesheet" href="${uri('common', 'base.css')}">
 <link rel="stylesheet" href="${uri('team', 'sessions.css')}">
 <title>Sessions</title>
 </head>

@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto';
 
 import type { TurnOutcome } from '../chat/RelayChatParticipant';
 import { log, logError } from '../utils/Logger';
+import { firstLine } from '../protocol/ToolNames';
 
 export type TaskStatus = 'queued' | 'running' | 'needs-you' | 'done' | 'failed' | 'stopped';
 
@@ -113,7 +114,7 @@ export class TaskQueue implements vscode.Disposable {
     Object.assign(task, { status: 'running', startedAt: Date.now(), endedAt: undefined, result: undefined });
     this.save();
     log(`tasks: starting ${task.id} with ${task.agent}`);
-    const label = firstLine(task.text);
+    const label = firstLine(task.text, 80);
     const stream = backgroundStream({
       onButtons: (title, buttons) => {
         if (task.status !== 'running') { return; }
@@ -168,10 +169,6 @@ export class TaskQueue implements vscode.Disposable {
   }
 }
 
-function firstLine(text: string): string {
-  const line = text.trim().split('\n')[0];
-  return line.length > 80 ? `${line.slice(0, 77)}…` : line;
-}
 
 /**
  * A response stream for a turn with no chat on screen. Without the native edit

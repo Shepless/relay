@@ -29,6 +29,8 @@ export interface SessionTools {
 }
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
+import { isInstance } from '../config/AgentNames';
+import { NATIVE_SUBAGENT_TOOLS } from '../protocol/ToolNames';
 
 export interface SessionInfo {
   sessionId: string;
@@ -73,7 +75,6 @@ export interface AgentCapabilitySummary {
 const SESSION_META = { claudeCode: { emitRawSDKMessages: [{ type: 'rate_limit_event' }] } };
 
 /** Claude Code's tools that start its own subagents. */
-const NATIVE_SUBAGENT_TOOLS = ['Agent', 'Task'];
 
 /**
  * Session `_meta` for an agent: an agent file with `native-subagents: false` gets
@@ -83,7 +84,7 @@ const NATIVE_SUBAGENT_TOOLS = ['Agent', 'Task'];
 function sessionMeta(agentName: string) {
   const def = getAgentConfigs()[agentName]?.definition;
   if (!def || def.nativeSubagents) { return SESSION_META; }
-  return { claudeCode: { ...SESSION_META.claudeCode, options: { disallowedTools: NATIVE_SUBAGENT_TOOLS } } };
+  return { claudeCode: { ...SESSION_META.claudeCode, options: { disallowedTools: [...NATIVE_SUBAGENT_TOOLS] } } };
 }
 
 export interface ConnectOptions {
@@ -1235,7 +1236,7 @@ export class SessionManager extends EventEmitter {
    */
   idleInstances(maxIdleMs: number, isReserved: (name: string) => boolean): string[] {
     const now = Date.now();
-    const names = new Set(this.agentManager.getRunningAgents().map(a => a.name).filter(n => /#\d+$/.test(n)));
+    const names = new Set(this.agentManager.getRunningAgents().map(a => a.name).filter(isInstance));
     return [...names].filter(n => !this.busy.get(n) && !isReserved(n) && now - (this.lastActivity.get(n) ?? 0) >= maxIdleMs);
   }
 

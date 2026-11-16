@@ -381,11 +381,6 @@
         "title": "Relay: Browse Agent Registry"
       },
       {
-        "command": "relay.refreshAgents",
-        "title": "Refresh",
-        "icon": "$(refresh)"
-      },
-      {
         "command": "relay.restartAgent",
         "title": "Relay: Restart Agent",
         "icon": "$(debug-restart)"
@@ -407,12 +402,6 @@
         "title": "Edit Agent",
         "category": "Relay",
         "icon": "$(edit)"
-      },
-      {
-        "command": "relay.chooseModel",
-        "title": "Choose Model",
-        "category": "Relay",
-        "icon": "$(sparkle)"
       },
       {
         "command": "relay.toggleTeam",

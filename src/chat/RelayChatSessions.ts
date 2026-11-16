@@ -20,6 +20,7 @@ import { log, logError } from '../utils/Logger';
 import { followupsFor, runOnBestModel, summaryCard, TeamServices } from './TeamTurn';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
+import { agentOfName } from '../config/AgentNames';
 
 /** Chat session type contributed in package.json (`chatSessions`). */
 export const RELAY_SESSION_TYPE = 'relay';
@@ -799,7 +800,7 @@ export function registerRelayChatSessions(
       return {};
     }
     const runAs = ownLive ? reserveInstance(ranAs!) : claimInstance(target, n => sessionManager.isAgentBusy(n), sameTarget ? ranAs : undefined);
-    if (chat.turns.length && ranAs && baseOfInstance(ranAs) !== target && (baseOfInstance(ranAs) === agentName || ranAs.startsWith(`${agentName}@`))) {
+    if (chat.turns.length && ranAs && baseOfInstance(ranAs) !== target && agentOfName(ranAs) === agentName) {
       stream.markdown(`_${agentName} now runs through ${picked?.runner ?? def?.agent} for ${picked?.entry.name ?? 'its own model'}, in a fresh conversation._\n\n`);
     }
 

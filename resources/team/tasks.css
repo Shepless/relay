@@ -33,7 +33,4 @@ h2 { display: flex; align-items: center; gap: 4px; }
 .task-note { margin-top: 4px; font-size: 12px; color: var(--muted); word-break: break-word; }
 .task-note.waiting { color: var(--waiting); display: flex; gap: 4px; align-items: center; }
 .task-time { margin-top: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.pill.done { --status-text: var(--vscode-charts-green, #89d185); }
-.pill.failed { --status-text: var(--vscode-errorForeground); }
 .paused { font-size: 12px; color: var(--waiting); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.empty { color: var(--muted); font-size: 12px; }
