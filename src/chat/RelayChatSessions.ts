@@ -241,7 +241,9 @@ export function registerRelayChatSessions(
     const agentItems: Item[] = (defined.length ? defined : names).map(name => {
       const def = getAgentConfig(name)?.definition;
       const icon = def ? new vscode.ThemeIcon(def.icon ?? 'hubot') : agentLogo(name);
-      return { id: name, name, icon, ...(def?.description ? { description: def.description } : {}) };
+      // (no description: the picker shows it instead of the name on the highlighted row; it is
+      // in the Team panel and the agent editor)
+      return { id: name, name, icon };
     });
     // A chat keeps its agent; a new one starts with the default agent (`default: true`), else the first
     const fallback = defined.find(n => getAgentConfig(n)?.definition?.isDefault) ?? (defined.length ? undefined : sessionManager.getActiveAgentName() ?? undefined);

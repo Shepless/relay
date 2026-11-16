@@ -154,7 +154,7 @@ function creatorTools() {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Short name, e.g. LTX-Trainer (letters, digits, -)' },
-        description: { type: 'string', description: 'One specific line: other agents read it to decide when to ask this one' },
+        description: { type: 'string', description: 'One short, specific line (at most 120 characters): other agents read it to decide when to ask this one. Detail goes in instructions' },
         icon: { type: 'string', description: 'A codicon name, e.g. mortar-board, beaker, graph, book' },
         runner: { type: 'string', description: 'Which runner it runs on (one listed above)' },
         model: { type: 'string', description: 'A model id that runner offers (optional: the runner\'s default)' },

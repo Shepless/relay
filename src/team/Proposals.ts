@@ -77,6 +77,7 @@ export function checkAgent(p: AgentProposal, directory: ModelDirectory, pendingN
   if (!p.name?.trim() || /[\\/:*?"<>|]/.test(p.name)) { return 'Give it a name without / \\ : * ? " < > |.'; }
   if (getAgentDefinitions().has(p.name.trim())) { return `There is already an agent called ${p.name}.`; }
   if (!p.description?.trim()) { return 'Give it a one-line description: agents that hand off read it to decide when to ask it.'; }
+  if (p.description.trim().length > 120) { return `The description is ${p.description.trim().length} characters: keep it to one short line (at most 120). Put the detail in its instructions.`; }
   if (!p.instructions?.trim()) { return 'Give it instructions: its job, how to do it well, what to report back.'; }
   const runner = choices.find(c => c.name === p.runner);
   if (!runner) { return `"${p.runner}" is not one of the user's runners. Runners: ${list}.`; }

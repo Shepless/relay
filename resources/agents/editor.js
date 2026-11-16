@@ -71,7 +71,7 @@
           ${!b || form.name ? field('name', 'Name', 'Shown in the agent picker and the Team panel', input('name', '', 'Tester')) : ''}
           ${field('icon', 'Icon', 'A codicon name', `<div class="icon-input">${icon(form.icon || b?.icon || 'hubot')}${input('icon', from(b?.icon), 'hubot', 'icons')}</div>
             <datalist id="icons">${state.icons.map(/** @param {string} i */ i => `<option value="${esc(i)}">`).join('')}</datalist>`)}
-          ${field('description', 'Description', 'One line on what it does. Agents that hand off read it to decide when to ask this one, so be specific.', input('description', from(b?.description), 'Knows how LTX 2.5 works: architecture, conditioning, adapters'), 'wide')}
+          ${field('description', 'Description', 'One short line on what it does (at most about 120 characters). Agents that hand off read it to decide when to ask this one, so be specific.', input('description', from(b?.description), 'Knows how LTX 2.5 works: architecture, conditioning, adapters'), 'wide')}
         </div>
       </section>
       <section><h2>Runs on</h2>
