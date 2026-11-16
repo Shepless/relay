@@ -230,7 +230,7 @@ export function registerChatParticipant(
       if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
     } catch (e: any) {
       logError('chat participant: prompt failed', e);
-      error = String(e?.message ?? e);
+      error = errorText(e);
       stream.markdown(`\n\n**Error:** ${error}`);
     } finally {
       state.activity.dispose();
@@ -651,4 +651,15 @@ async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, t
     stream.button({ title: 'Open diff', command: 'relay.changes.openDiff', arguments: [{ path: p }] });
   }
   return changed;
+}
+
+/**
+ * An agent's error as text: its message plus the details agent protocol errors carry in
+ * `data` (a JSON-RPC "Internal error" says what went wrong only there, e.g. a usage limit).
+ */
+export function errorText(e: any): string {
+  const message = String(e?.message ?? e);
+  const data = e?.data;
+  const detail = typeof data === 'string' ? data : data?.details ?? data?.message ?? (data ? JSON.stringify(data) : '');
+  return detail && !message.includes(String(detail)) ? `${message}: ${detail}` : message;
 }

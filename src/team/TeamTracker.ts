@@ -34,6 +34,8 @@ export interface Lane {
   waitingOn?: string;
   handoffs: string[];
   isDefault: boolean;
+  /** `read-only: true`: Relay refuses its edits. */
+  readOnly?: boolean;
   /** Subagents its runner started itself (Claude Code's Agent tool), while they work. */
   ownSubagents?: OwnSubagent[];
   /** Its latest plan (todo list), from agent protocol `plan` updates. */
@@ -139,6 +141,7 @@ export class TeamTracker implements vscode.Disposable {
         effort: opt('thought_level') ?? def.effort,
         handoffs: def.handoffs,
         isDefault: def.isDefault,
+        readOnly: def.readOnly,
         ...live,
       };
     });

@@ -42,6 +42,8 @@ export class AgentClientImpl implements Client {
     private readonly permissionHandler: PermissionHandler,
     private readonly sessionUpdateHandler: SessionUpdateHandler,
     private readonly onExtNotification?: (method: string, params: Record<string, unknown>) => void,
+    /** Read-only sessions: their file writes are rejected. */
+    private readonly isReadOnly?: (sessionId: string) => boolean,
   ) {}
 
   /** Agent-specific notifications (e.g. codex-acp's `_auth/status_update`). */
@@ -75,6 +77,9 @@ export class AgentClientImpl implements Client {
     params: WriteTextFileRequest,
   ): Promise<WriteTextFileResponse> {
     log(`Client.writeTextFile: ${params.path}`);
+    if (this.isReadOnly?.(params.sessionId)) {
+      throw new Error('This agent is read-only in Relay: it may not change files.');
+    }
     return this.fsHandler.writeTextFile(params);
   }
 

@@ -41,6 +41,7 @@ import { log, logError, disposeChannels, getOutputChannel, getTrafficChannel } f
 import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 import { exportDebugReport } from './utils/DebugReport';
 import { SideQuestions } from './chat/SideQuestion';
+import { QuotaRouter } from './team/QuotaRouter';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -89,8 +90,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     changeTracker,
     turnRouter,
     // In a chat turn: native confirmation; otherwise PermissionHandler falls back to a QuickPick
-    // Side questions may read but never change anything: their requests are refused
-    permissionPrompter: async params => sideQuestions?.refusePermission(params) ?? turnRouter.requestPermission(params),
+    permissionPrompter: params => turnRouter.requestPermission(params),
+    // Read-only: side questions, and agents whose file says `read-only: true` (refused before any auto-approve)
+    isReadOnly: (sessionId: string): boolean => !!sideQuestions?.owns(sessionId)
+      || !!getAgentConfigs()[sessionManager.getSession(sessionId)?.agentName ?? '']?.definition?.readOnly,
   });
   const sessionManager = new SessionManager(
     agentManager,
@@ -304,6 +307,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     logError('Relay chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
   }
+
+  // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
+  const quota = new QuotaRouter(subsTracker, modelDirectory);
+  team.setQuotaRouter(quota);
+  relaySessions?.setTeam({ quota, recordsFor: stream => team.recordsFor(stream) });
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {

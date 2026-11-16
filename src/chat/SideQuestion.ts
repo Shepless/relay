@@ -1,13 +1,12 @@
 import * as vscode from 'vscode';
 import * as crypto from 'node:crypto';
 import { marked } from 'marked';
-import type { RequestPermissionRequest, SessionNotification } from '@agentclientprotocol/sdk';
+import type { SessionNotification } from '@agentclientprotocol/sdk';
 
 import type { SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { StoredChat } from './RelayChatStore';
 import type { Lane } from '../team/TeamTracker';
-import { pickOption } from '../handlers/PermissionHandler';
 import { focusChatGroup } from '../team/ChatPlacement';
 import { logError } from '../utils/Logger';
 
@@ -50,10 +49,9 @@ export class SideQuestions implements vscode.Disposable {
     this.subs.push({ dispose: () => deps.updates.removeListener(listener) });
   }
 
-  /** Answer for a permission request from a side session; undefined for any other session. */
-  refusePermission(params: RequestPermissionRequest): string | undefined {
-    if (!this.sideSessions.has(params.sessionId)) { return undefined; }
-    return pickOption(params.options, 'reject')?.optionId ?? 'cancelled';
+  /** Whether a session is a side question's (read-only: Relay refuses its permission requests and writes). */
+  owns(sessionId: string): boolean {
+    return this.sideSessions.has(sessionId);
   }
 
   /** Open the pane for a chat (the chat input button passes `{ sessionResource }`). */

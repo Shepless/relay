@@ -674,6 +674,13 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Start every agent (your `.agent.md` files) when Relay loads, so the first message doesn't wait for it to start. Agents left idle are stopped again after `#relay.chat.idleDisconnectMinutes#`."
+        },
+        "relay.fallbacks.switchAtPercent": {
+          "type": "number",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 100,
+          "markdownDescription": "Switch an agent to its next `fallbacks` model when a usage limit that applies to its model (as shown in Relay Subscriptions) is at this percentage. `100` = only once it is used up."
         }
       }
     },

@@ -6,7 +6,7 @@ const node = execSync('/bin/zsh -l -c "command -v node"').toString().trim();
 export default defineConfig([
 	{
 		label: 'unit',
-		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js'],
+		files: ['out/test/extension.test.js', 'out/test/changes.test.js', 'out/test/skills.test.js', 'out/test/activity.test.js', 'out/test/terminal.test.js', 'out/test/modelChooser.test.js', 'out/test/usageParse.test.js', 'out/test/antigravityUsage.test.js', 'out/test/chatPruning.test.js', 'out/test/modelRouting.test.js'],
 		// The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
 		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
 		launchArgs: ['--disable-extension=shepless.relay', '--disable-extension=aminballoon.acp-chat', '--disable-extension=formulahendry.acp-client'],
@@ -49,6 +49,17 @@ export default defineConfig([
 		launchArgs: ['--enable-proposed-api=shepless.relay'],
 		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
 		mocha: { ui: 'tdd', timeout: 300000 },
+	},
+	{
+		// Team features: fallbacks, read-only, hand-off summary, round cap
+		label: 'ui-teamwork',
+		extensionDevelopmentPath: ['.'],
+		files: ['out/test/teamwork.ui.test.js'],
+		useInstallation: { fromPath: '/Applications/Visual Studio Code.app/Contents/MacOS/Code' },
+		workspaceFolder: './test-fixtures/ws',
+		launchArgs: ['--enable-proposed-api=shepless.relay'],
+		env: { RELAY_E2E_NODE: node, RELAY_UI_SIGNAL_DIR: process.env.RELAY_UI_SIGNAL_DIR ?? '' },
+		mocha: { ui: 'tdd', timeout: 400000 },
 	},
 	{
 		// The sessions panel: Relay chats and external (CLI) sessions, continued in their own folder

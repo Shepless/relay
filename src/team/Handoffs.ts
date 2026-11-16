@@ -12,11 +12,23 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
+import { describeSkip, modelOrder, RATE_LIMIT } from './ModelRouting';
+import type { QuotaRouter } from './QuotaRouter';
 
 interface HandoffRequest { caller: string; agent: string; task: string }
 interface HandoffAnswer { ok: boolean; report: string }
 
-const RATE_LIMIT = /rate.?limit|usage limit|quota|429|too many requests|overloaded|resource.?exhausted/i;
+/** One hand-off in a chat turn, for the turn's summary card. */
+export interface HandoffRecord {
+  from: string;
+  agent: string;
+  round: number;
+  status: string;
+  ok: boolean;
+  files: string[];
+  report: string;
+  readOnly: boolean;
+}
 
 /**
  * Agent-to-agent hand-offs.
@@ -38,6 +50,11 @@ export class TeamHub implements vscode.Disposable {
   private readonly callers = new Map<string, { agentName: string; sessionId?: string }>();
   /** `${callerSessionId}\n${agent}` → the target's session for that caller. */
   private readonly subSessions = new Map<string, string>();
+  /** Per caller turn: hand-offs so far to each agent (the round cap, `max-rounds`). */
+  private readonly rounds = new WeakMap<object, Map<string, number>>();
+  /** Per chat turn (by its response stream, shared by nested hand-offs): what each hand-off did. */
+  private readonly records = new WeakMap<object, HandoffRecord[]>();
+  private quota: QuotaRouter | undefined;
 
   constructor(
     private readonly extensionPath: string,
@@ -45,6 +62,16 @@ export class TeamHub implements vscode.Disposable {
     private readonly router: TurnRouter,
     private readonly runTurn: ChatTurnRunner,
   ) {}
+
+  /** Quota-aware model choice (Subscriptions' usage limits) for hand-off turns. */
+  setQuotaRouter(quota: QuotaRouter): void {
+    this.quota = quota;
+  }
+
+  /** The hand-offs a chat turn made (by its response stream), for its summary card. */
+  recordsFor(stream: object): HandoffRecord[] {
+    return this.records.get(stream) ?? [];
+  }
 
   async start(): Promise<void> {
     this.server = http.createServer((req, res) => void this.serve(req, res));
@@ -116,11 +143,21 @@ export class TeamHub implements vscode.Disposable {
     if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
     if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
 
+    // Round cap: hand-offs to the same agent within this turn of the caller
+    const counts = this.rounds.get(turn) ?? new Map<string, number>();
+    this.rounds.set(turn, counts);
+    const round = (counts.get(agent) ?? 0) + 1;
+    if (round > fromDef.maxRounds) {
+      turn.stream.markdown(`\n\n_${from.agentName} reached its limit of ${fromDef.maxRounds} hand-offs to ${agent} this turn (\`max-rounds\`)._\n\n`);
+      return { ok: false, report: `Round limit reached: you have handed off to ${agent} ${fromDef.maxRounds} times this turn (max-rounds: ${fromDef.maxRounds}). Do not hand off to ${agent} again; report where the work stands to the user instead.` };
+    }
+    counts.set(agent, round);
+
     const def = configs[agent].definition;
     const handoffId = crypto.randomUUID();
     this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: agent, task });
     try {
-      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn);
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round);
     } finally {
       this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: agent });
     }
@@ -128,18 +165,27 @@ export class TeamHub implements vscode.Disposable {
 
   private async runHandoff(
     from: { agentName: string; sessionId: string }, agent: string, task: string,
-    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>,
+    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number,
   ): Promise<HandoffAnswer> {
     const sessionId = await this.subSession(from.sessionId, agent);
-    log(`team: ${from.agentName} → ${agent} (session ${sessionId})`);
+    log(`team: ${from.agentName} → ${agent} round ${round} (session ${sessionId})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
     const { stream } = turn;
+    // Its model: the file's, else the first fallback whose usage limit is not used up
+    const order = modelOrder(def);
+    const choice = this.quota && def ? this.quota.choose(def) : { model: order[0], skipped: [] };
+    const start = Math.max(0, order.indexOf(choice.model));
+    const models = order.slice(start);
+    if (start > 0 && choice.model) {
+      await this.sessionManager.setModel(sessionId, choice.model).catch(e => logError(`team: model ${choice.model} not set`, e));
+      stream.markdown(`\n\n${describeSkip(agent, choice.skipped, choice.model)}\n\n`);
+    }
     // VS Code's subagent block when available (collapsible, tool calls nested), headings otherwise
     const blockId = hasSubagentParts() ? `handoff-${crypto.randomUUID()}` : undefined;
     const block: SubagentState = {
       agentName: agent,
-      description: firstLine(task),
+      description: round > 1 ? `Round ${round} · ${firstLine(task)}` : firstLine(task),
       prompt: task,
       modelName: this.modelLabel(def, sessionId),
       done: false,
@@ -147,10 +193,9 @@ export class TeamHub implements vscode.Disposable {
     if (blockId) {
       pushSubagent(stream, blockId, block, false);
     } else {
-      stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${[`**${agent}**`, def?.agent, block.modelName].filter(Boolean).join(' · ')}\n\n${quote(task)}\n\n`);
+      stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${[`**${agent}**`, round > 1 ? `round ${round}` : '', def?.agent, block.modelName].filter(Boolean).join(' · ')}\n\n${quote(task)}\n\n`);
     }
 
-    const models = def?.fallbacks.length ? [def.model, ...def.fallbacks] : [def?.model];
     let outcome: TurnOutcome = { text: '', changedFiles: [] };
     for (let i = 0; i < models.length; i++) {
       if (i > 0) {
@@ -174,6 +219,9 @@ export class TeamHub implements vscode.Disposable {
       stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
     }
     const files = outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
+    const records = this.records.get(stream) ?? [];
+    this.records.set(stream, records);
+    records.push({ from: from.agentName, agent, round, status, ok: !failed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
     return {
       ok: !outcome.error && !turn.token.isCancellationRequested,
       report: [

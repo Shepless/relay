@@ -220,3 +220,6 @@ h2:first-child { margin-top: 2px; }
 @keyframes relay-turn { to { transform: rotate(360deg); } }
 @keyframes relay-baton { 0%, 100% { opacity: 0.35; } 33% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .relay-mark svg, .relay-mark path { animation: none; } .relay-mark path { opacity: 1; } }
+
+.read-only { display: inline-flex; color: var(--muted); }
+.read-only .codicon { font-size: 12px; }

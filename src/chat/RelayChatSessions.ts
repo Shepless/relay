@@ -17,6 +17,7 @@ import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
+import { followupsFor, runOnBestModel, summaryCard, TeamServices } from './TeamTurn';
 
 import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
 
@@ -161,6 +162,8 @@ export function registerRelayChatSessions(
   store: RelayChatStore;
   disconnectIdleAgents(maxIdleMs: number): Promise<string[]>;
   preferAgent(agentName: string): void;
+  /** Quota-aware model choice and hand-off records (set once the team hub and usage tracking exist). */
+  setTeam(team: TeamServices): void;
   /** Saved chats plus agent sessions not owned by a chat (what the sessions list shows). */
   listChats(): Promise<StoredChat[]>;
   /** A chat as opened from the list (loads an imported session's history). */
@@ -176,6 +179,7 @@ export function registerRelayChatSessions(
   /** Delete a chat from Relay (the agent's own saved session stays). */
   deleteChat(id: string): Promise<void>;
 } {
+  let team: TeamServices | undefined;
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
   const store = new RelayChatStore(`${storageDir}/relay-chats`);
 
@@ -760,8 +764,17 @@ export function registerRelayChatSessions(
 
     const recording = recordTurn(session.sessionId, request.prompt);
     try {
-      // Explicit session: another chat may switch the active one meanwhile
-      return await runTurn(session.sessionId, request, stream, token);
+      // Explicit session: another chat may switch the active one meanwhile. On the agent's
+      // own model, quota-aware: a used-up model gives way to the file's fallbacks
+      const result = await runOnBestModel({
+        agentName, def, sessionId: session.sessionId, team, sessionManager, stream, token,
+        ownModel: runAs === agentName && (!picked || !def?.model || picked.value.toLowerCase() === def.model.toLowerCase()),
+        run: () => runTurn(session.sessionId, request, stream, token),
+      });
+      // A turn with hand-offs ends with a summary card and one-click next steps
+      const records = team?.recordsFor(stream) ?? [];
+      if (records.length) { stream.markdown(summaryCard(records)); }
+      return records.length ? { ...result, metadata: { ...(result.metadata ?? {}), followups: followupsFor(records) } } : result;
     } finally {
       recording.stop();
       Object.assign(chat, {
@@ -808,6 +821,9 @@ export function registerRelayChatSessions(
 
   const participant = vscode.chat.createChatParticipant(RELAY_SESSION_TYPE, sessionHandler);
   participant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
+  participant.followupProvider = {
+    provideFollowups: result => (result.metadata as { followups?: vscode.ChatFollowup[] } | undefined)?.followups ?? [],
+  };
 
   context.subscriptions.push(
     controller,
@@ -890,6 +906,7 @@ export function registerRelayChatSessions(
   }));
   return {
     handler: sessionHandler, store, disconnectIdleAgents,
+    setTeam: t => { team = t; },
     listChats: async () => {
       await store.load();
       await importAgentSessions();

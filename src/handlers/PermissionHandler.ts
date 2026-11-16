@@ -24,9 +24,16 @@ export class PermissionHandler {
     private readonly inlinePrompter?: InlinePermissionPrompter,
     /** Runs before any answer, auto-approved ones included (e.g. let VS Code snapshot the files first). */
     private readonly prepare?: (params: RequestPermissionRequest) => Promise<void> | undefined,
+    /** Read-only sessions: refused before anything else, auto-approve settings included. */
+    private readonly isReadOnly?: (sessionId: string) => boolean,
   ) {}
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    if (this.isReadOnly?.(params.sessionId)) {
+      log(`requestPermission: refused for a read-only session (${params.toolCall?.title ?? ''})`);
+      const reject = pickOption(params.options, 'reject');
+      return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };
+    }
     await this.prepare?.(params);
     const autoApprove = vscode.workspace.getConfiguration('relay').get<string>('autoApprovePermissions', 'none');
     const title = params.toolCall?.title || 'Permission Request';

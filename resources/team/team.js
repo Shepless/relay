@@ -106,7 +106,7 @@
     return `
       <article class="lane ${lane.status}" tabindex="0" data-open="${esc(lane.name)}" title="${esc(lane.description || `Chat with ${lane.name}`)}">
         <div class="lane-head">
-          ${icon(lane.icon)}<span class="lane-name">${esc(lane.name)}</span>
+          ${icon(lane.icon)}<span class="lane-name">${esc(lane.name)}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
           ${pill(lane)}
           <span class="lane-spacer"></span>
           ${stop}

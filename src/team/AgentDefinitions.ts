@@ -19,6 +19,8 @@ import * as nodePath from 'node:path';
  *   mode: plan                    # optional: the agent's own mode (default: auto, when it has one)                  # optional
  *   fallbacks: [gemini-4-argon]   # optional, tried in order on rate limits
  *   handoffs: [Coder]             # optional, agents this one may hand off to
+ *   max-rounds: 3                 # optional: hand-offs to the same agent per turn (default 3)
+ *   read-only: true               # optional: may read but never change anything (enforced by Relay)
  *   ---
  *   You review diffs for bugs...
  */
@@ -47,6 +49,13 @@ export interface AgentDefinition {
   mode?: string;
   fallbacks: string[];
   handoffs: string[];
+  /** Hand-offs to the same agent within one turn (`max-rounds`, default 3). */
+  maxRounds: number;
+  /**
+   * `read-only: true`: Relay refuses the agent's permission requests and file writes,
+   * and starts it in its runner's most cautious mode, whatever the runner.
+   */
+  readOnly: boolean;
   instructions: string;
   file: string;
 }
@@ -86,6 +95,8 @@ export function parseAgentDefinition(text: string, file: string): AgentDefinitio
     icon: meta.icon ? unquote(meta.icon).replace(/^\$\((.*)\)$/, '$1') : undefined,
     isDefault: /^(true|yes)$/i.test(unquote(meta.default ?? '')),
     nativeSubagents: !/^(false|no|off)$/i.test(unquote(meta['native-subagents'] ?? '')),
+    readOnly: /^(true|yes|on)$/i.test(unquote(meta['read-only'] ?? '')),
+    maxRounds: Math.max(1, Number.parseInt(unquote(meta['max-rounds'] ?? ''), 10) || 3),
     agent,
     model: meta.model ? unquote(meta.model) : undefined,
     effort: meta.effort ? unquote(meta.effort) : undefined,

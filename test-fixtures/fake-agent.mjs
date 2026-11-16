@@ -59,6 +59,9 @@ class FakeAgent {
     // Like claude-agent-acp: tools the client disallows for the session (e.g. its own subagents)
     (this.disallowed ??= new Map()).set(sessionId, params._meta?.claudeCode?.options?.disallowedTools ?? []);
     this.config = { model: 'fake-smart', effort: 'medium' };
+    // Relay's hand-off server, as a real agent's hand-off tool reaches it (see resources/handoff-mcp.js)
+    const team = params.mcpServers?.find(s => s.name === 'team');
+    if (team) { (this.teams ??= new Map()).set(sessionId, Object.fromEntries(team.env.map(e => [e.name, e.value]))); }
     // Like codex-acp: account and plan as an agent extension notification
     await this.conn.extNotification('_auth/status_update', {
       authStatus: { kind: 'account', label: 'Fake Pro', account: { email: 'dev@example.com', plan: 'pro' } },
@@ -114,6 +117,25 @@ class FakeAgent {
         `- chat turns in prompt: ${text.includes("The main chat's latest turns") ? 'yes' : 'no'}`,
         `- team status in prompt: ${text.includes('Team status in Relay') ? 'yes' : 'no'}`,
       ].join('\n') } });
+      return { stopReason: 'end_turn' };
+    }
+    // "hand off to X: task" (one or more lines): calls Relay's hand-off server, like the handoff tool
+    const handoffs = [...text.matchAll(/hand off to (\w+): ([^\n]+)/gi)];
+    if (handoffs.length) {
+      const team = this.teams?.get(sessionId);
+      const reports = [];
+      for (const [, agent, task] of handoffs) {
+        const res = await fetch(team.RELAY_TEAM_URL, { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, agent, task }) });
+        reports.push((await res.json()).report.split('\n')[1]);
+      }
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Hand-offs: ${reports.join('; ')}` } });
+      return { stopReason: 'end_turn' };
+    }
+    // A model out of quota: fails on fake-smart, answers on fake-fast (the fallback)
+    if (/hit the limit/i.test(text)) {
+      if (this.config.model !== 'fake-fast') { throw new Error(`Usage limit reached for ${this.config.model}`); }
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Answered on ${this.config.model}.` } });
       return { stopReason: 'end_turn' };
     }
     // Silent for a while, like a model thinking before it answers

@@ -71,6 +71,12 @@ export class ModelDirectory implements vscode.Disposable {
     return this.runners.has(runner);
   }
 
+  /** Every model a runner offers (not deduplicated against other runners). */
+  catalogOf(runner: string): CatalogEntry[] {
+    const rm = this.runners.get(runner);
+    return rm ? buildCatalog(rm.models) : [];
+  }
+
   /** Record what a runner's session reported; fires a change when it differs. */
   record(runner: string, options: SessionConfigOption[]): void {
     const models = runnerModelsFrom(options);

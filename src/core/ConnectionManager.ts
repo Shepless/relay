@@ -35,6 +35,8 @@ export class ConnectionManager {
       changeTracker?: ChangeTracker;
       turnRouter?: TurnRouter;
       permissionPrompter?: InlinePermissionPrompter;
+      /** Sessions that may read but never change anything: permission requests refused, writes rejected. */
+      isReadOnly?: (sessionId: string) => boolean;
     } = {},
   ) {}
 
@@ -61,7 +63,7 @@ export class ConnectionManager {
     // Create handlers
     const fsHandler = new FileSystemHandler(this.chat.changeTracker, this.chat.turnRouter);
     const terminalHandler = new TerminalHandler();
-    const permissionHandler = new PermissionHandler(this.chat.permissionPrompter, params => this.chat.turnRouter?.prepareAnswer(params));
+    const permissionHandler = new PermissionHandler(this.chat.permissionPrompter, params => this.chat.turnRouter?.prepareAnswer(params), this.chat.isReadOnly);
 
     // Create client implementation
     const client = new AgentClientImpl(
@@ -70,6 +72,7 @@ export class ConnectionManager {
       permissionHandler,
       this.sessionUpdateHandler,
       (method, params) => this.onExtNotification?.(agentId, method, params),
+      this.chat.isReadOnly,
     );
 
     // Create connection — toClient factory receives the Agent proxy

@@ -238,9 +238,10 @@ export class SessionManager extends EventEmitter {
   private async applyDefinition(session: SessionInfo): Promise<void> {
     const def = getAgentConfigs()[session.agentName]?.definition;
     if (!def) { return; }
-    // Mode: the file's, else the agent's auto mode when it has one (agents just get on with it)
+    // Mode: the file's, else the agent's auto mode when it has one (agents just get on with it);
+    // a read-only agent gets its runner's most cautious mode instead (set below)
     const modes = optionValues(session.configOptions?.find(o => o.category === 'mode') ?? ({} as SessionConfigOption));
-    const mode = def.mode ?? modes.find(v => v.toLowerCase() === 'auto');
+    const mode = def.mode ?? (def.readOnly ? undefined : modes.find(v => v.toLowerCase() === 'auto'));
     for (const [category, wanted] of [['model', def.model], ['thought_level', def.effort], ['mode', mode]] as const) {
       if (!wanted) { continue; }
       const opt = session.configOptions?.find(o => o.category === category);
@@ -256,6 +257,9 @@ export class SessionManager extends EventEmitter {
       } catch (e) {
         logError(`${def.name}: setting ${category} to ${value} failed`, e);
       }
+    }
+    if (def.readOnly && !def.mode) {
+      await this.setCautiousMode(session.sessionId).catch(e => logError(`${def.name}: could not set a read-only mode`, e));
     }
   }
 
