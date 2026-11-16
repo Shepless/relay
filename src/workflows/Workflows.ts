@@ -1,7 +1,4 @@
 import * as vscode from 'vscode';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as nodePath from 'node:path';
 
 import { loadWorkflows, matchWorkflow, Workflow, workflowDirs } from './WorkflowDefinitions';
 import { getAgentDefinitions } from '../config/AgentConfig';
@@ -27,23 +24,6 @@ export function getWorkflows(): Map<string, Workflow> {
 /** A prompt that starts a workflow (`/feature add dark mode`), if it is one. */
 export function workflowOf(prompt: string): ReturnType<typeof matchWorkflow> {
   return /^\s*\//.test(prompt) ? matchWorkflow(prompt, getWorkflows()) : undefined;
-}
-
-/**
- * The built-in workflows (Feature, Bug fix, Research, Paid run), written to
- * ~/.relay/workflows the first time: from then on they are the user's to edit or delete.
- */
-export function installBuiltinWorkflows(extensionUri: vscode.Uri, home = os.homedir()): void {
-  const dir = nodePath.join(home, '.relay', 'workflows');
-  if (fs.existsSync(dir)) { return; }
-  const src = vscode.Uri.joinPath(extensionUri, 'resources', 'workflows').fsPath;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    for (const f of fs.readdirSync(src).filter(n => n.endsWith('.md'))) { fs.copyFileSync(nodePath.join(src, f), nodePath.join(dir, f)); }
-    log(`workflows: built-in workflows written to ${dir}`);
-  } catch (e) {
-    log(`workflows: could not write the built-in workflows: ${e}`);
-  }
 }
 
 /** `Relay: Run Workflow…`: pick one, say what it is for, and it starts in a chat with the default agent. */

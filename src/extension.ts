@@ -18,7 +18,8 @@ import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
 import { ReviewInbox } from './team/ReviewInbox';
 import { GateCards } from './workflows/WorkflowRunner';
-import { getWorkflows, installBuiltinWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflows/Workflows';
+import { getWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflows/Workflows';
+import { installBuiltins } from './config/Builtins';
 import { WorkflowEditor } from './workflows/WorkflowEditor';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
@@ -230,7 +231,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Knowledge areas' contents pages follow their files
   context.subscriptions.push(watchKnowledge());
   // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
-  installBuiltinWorkflows(context.extensionUri);
+  installBuiltins(context.extensionUri);
   getWorkflows(); // (shows the declared /feature, /bugfix, ... for the workflows that exist)
   const gates = new GateCards();
   context.subscriptions.push(

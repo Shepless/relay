@@ -98,3 +98,19 @@ suite('Workflow editor files', () => {
     assert.deepStrictEqual(wf.stages.map(s => `${s.name}:${s.gate.kind}:${s.onFail ?? '-'}:${s.maxRounds}`), ['Reproduce:verdict:-:2', 'Fix:none:-:3', 'Check:check:Fix:3']);
   });
 });
+
+suite('Built-in team', () => {
+  test('the built-in agents parse, and every agent the built-in workflows name is one of them', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { loadAgentDefinitions } = require('../team/AgentDefinitions') as typeof import('../team/AgentDefinitions');
+    const root = nodePath.resolve(__dirname, '..', '..', 'resources');
+    const { definitions, errors } = loadAgentDefinitions([{ dir: nodePath.join(root, 'team-defaults'), scope: 'shared' }]);
+    assert.deepStrictEqual(errors, []);
+    assert.deepStrictEqual([...definitions.keys()].sort(), ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'Tester', 'Writer']);
+    for (const d of definitions.values()) { assert.ok(d.description && d.description.length <= 120, `${d.name}: a short description`); }
+    assert.deepStrictEqual(definitions.get('Lead')!.handoffs.filter(h => !definitions.has(h)), [], "Lead's hand-offs are all in the team");
+    const { workflows } = loadWorkflows([{ dir: nodePath.join(root, 'workflows'), scope: 'shared' }]);
+    const missing = [...workflows.values()].flatMap(w => w.stages.filter(s => !definitions.has(s.agent)).map(s => `${w.command}/${s.name}: ${s.agent}`));
+    assert.deepStrictEqual(missing, []);
+  });
+});

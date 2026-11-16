@@ -23,7 +23,7 @@ Review the change against the plan and the house rules: bugs, missed cases, risk
 Be specific: file, line, what is wrong, what to do instead.
 
 ## Test
-agent: Test
+agent: Tester
 gate: verdict
 on-fail: Build
 max-rounds: 3

@@ -10,12 +10,12 @@ Restate the question precisely: what we need to know, why, and what a good answe
 List the sub-questions and which experts (hand-offs) or sources you will use. Change no files.
 
 ## Research
-agent: Lead
-Research it: ask the relevant experts (handoff), read the project's own files, and search the web from primary sources.
+agent: Researcher
+Research it: read the project's own files and knowledge areas, and search the web from primary sources.
 Keep a list of every source with its URL. Mark anything uncertain or disputed. Change no files.
 
 ## Write-up
-agent: Lead
+agent: Writer
 gate: you
 Write the findings: the answer, the evidence, the options with their trade-offs, your recommendation, and the sources.
 If an expert should remember something from this, propose it as a note (propose_note).

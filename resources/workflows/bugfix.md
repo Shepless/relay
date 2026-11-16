@@ -15,7 +15,7 @@ agent: Coder
 Fix the bug with the smallest change that makes the failing test pass. Do not change the test.
 
 ## Check
-agent: Test
+agent: Tester
 gate: verdict
 on-fail: Fix
 max-rounds: 3
