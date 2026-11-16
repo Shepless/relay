@@ -51,6 +51,7 @@
     return `${head}<div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>
       ${loose.length ? `<div class="fl-loose">${loose.map(/** @param {any} l */ l => card(l, l.name)).join('')}</div>` : ''}
       <div class="new-agent-links"><button class="link" data-new>${icon('add')} New Agent…</button>
+        <button class="link" data-workflows title="Open a workflow (stages, gates) in the editor, or make a new one">${icon('run-all')} Workflows…</button>
         <button class="link" data-rules title="Rules every agent follows, on any runner (this project's and the shared ones)">${icon('law')} House rules…</button>
         <button class="link" data-new-expert title="Lead asks what you need, researches it and proposes the expert and its knowledge for you to approve">${icon('sparkle')} New expert with Lead…</button></div>`;
   }
@@ -220,7 +221,7 @@
       e.stopPropagation();
       return;
     }
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-new-expert],[data-rules],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-new-expert],[data-rules],[data-workflows],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.finished !== undefined) { showFinished = !showFinished; render(); e.stopPropagation(); return; }
@@ -242,6 +243,7 @@
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }
     else if (d.newExpert !== undefined) { vscode.postMessage({ type: 'newExpert' }); }
     else if (d.rules !== undefined) { vscode.postMessage({ type: 'rules' }); }
+    else if (d.workflows !== undefined) { vscode.postMessage({ type: 'workflows' }); }
     else if (d.chat !== undefined) { vscode.postMessage({ type: 'chat' }); }
     else if (d.open) { vscode.postMessage({ type: 'open', agent: d.open }); }
     e.stopPropagation();

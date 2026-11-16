@@ -47,10 +47,11 @@ export function installBuiltinWorkflows(extensionUri: vscode.Uri, home = os.home
 }
 
 /** `Relay: Run Workflow…`: pick one, say what it is for, and it starts in a chat with the default agent. */
-export async function pickAndRunWorkflow(): Promise<void> {
+export async function pickAndRunWorkflow(command?: string): Promise<void> {
   const workflows = [...getWorkflows().values()];
   if (!workflows.length) { void vscode.window.showInformationMessage('Relay: no workflows yet (~/.relay/workflows or .relay/workflows).'); return; }
-  const picked = await vscode.window.showQuickPick(workflows.map(w => ({
+  const given = typeof command === 'string' ? workflows.find(w => w.command === command) : undefined;
+  const picked = given ? { w: given } : await vscode.window.showQuickPick(workflows.map(w => ({
     label: w.name, description: `/${w.command}`, detail: `${w.stages.map(s => s.name).join(' → ')}${w.description ? ` · ${w.description}` : ''}`, w,
   })), { title: 'Run a workflow', placeHolder: 'Which workflow?' });
   if (!picked) { return; }
@@ -61,4 +62,14 @@ export async function pickAndRunWorkflow(): Promise<void> {
   await vscode.commands.executeCommand('relay.openChat', lead?.name);
   await new Promise(r => setTimeout(r, 1200));
   await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: `/${picked.w.command} ${request.trim()}` });
+}
+
+/** `Relay: Edit Workflow…`: pick one (or New Workflow…) to open in the workflow editor. */
+export async function pickWorkflowToEdit(editor: { openWorkflow(command: string): void; openNew(): void }): Promise<void> {
+  const items = [...getWorkflows().values()].map(w => ({
+    label: w.name, description: `/${w.command} · ${w.scope === 'shared' ? 'every project' : 'this project'}`, detail: w.stages.map(s => `${s.name} (${s.agent})`).join(' → '), command: w.command,
+  }));
+  const picked = await vscode.window.showQuickPick([...items, { label: '$(add) New Workflow…', description: '', detail: undefined, command: '' }], { title: 'Workflows', placeHolder: 'Open a workflow in the editor' });
+  if (!picked) { return; }
+  if (picked.command) { editor.openWorkflow(picked.command); } else { editor.openNew(); }
 }

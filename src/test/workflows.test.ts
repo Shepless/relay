@@ -78,3 +78,23 @@ suite('Workflows', () => {
     assert.strictEqual(workflows.get('paidrun')!.stages.find(s => s.name === 'Run')!.gate.kind, 'paid');
   });
 });
+
+suite('Workflow editor files', () => {
+  test("the editor's text reads back as the same workflow (defaults left out)", () => {
+    // (required here: the editor module needs vscode, which the unit host provides)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { workflowText } = require('../workflows/WorkflowEditor') as typeof import('../workflows/WorkflowEditor');
+    const text = workflowText({
+      name: 'Bug fix', command: '', description: 'Reproduce, fix, check',
+      stages: [
+        { name: 'Reproduce', agent: 'Coder', gate: 'verdict', check: '', onFail: '', maxRounds: '2', instructions: 'Write a failing test.' },
+        { name: 'Fix', agent: 'Coder', gate: 'none', check: '', onFail: '', maxRounds: '', instructions: 'Fix it.' },
+        { name: 'Check', agent: 'Test', gate: 'check', check: 'npm test', onFail: 'Fix', maxRounds: '', instructions: 'Run the tests.' },
+      ],
+    });
+    assert.strictEqual(text, '---\nname: Bug fix\ndescription: Reproduce, fix, check\ncommand: bug-fix\n---\n## Reproduce\nagent: Coder\ngate: verdict\nmax-rounds: 2\nWrite a failing test.\n\n## Fix\nagent: Coder\nFix it.\n\n## Check\nagent: Test\ngate: check npm test\non-fail: Fix\nRun the tests.\n');
+    const wf = parseWorkflow(text, 'bug-fix.md', 'project');
+    assert.ok(typeof wf !== 'string', String(wf));
+    assert.deepStrictEqual(wf.stages.map(s => `${s.name}:${s.gate.kind}:${s.onFail ?? '-'}:${s.maxRounds}`), ['Reproduce:verdict:-:2', 'Fix:none:-:3', 'Check:check:Fix:3']);
+  });
+});

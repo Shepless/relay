@@ -18,7 +18,8 @@ import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
 import { ReviewInbox } from './team/ReviewInbox';
 import { GateCards } from './workflows/WorkflowRunner';
-import { getWorkflows, installBuiltinWorkflows, pickAndRunWorkflow } from './workflows/Workflows';
+import { getWorkflows, installBuiltinWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflows/Workflows';
+import { WorkflowEditor } from './workflows/WorkflowEditor';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
@@ -62,6 +63,8 @@ export interface RelayExtensionApi {
   review: ReviewInbox;
   /** Workflow gate cards waiting for the user. */
   gates: GateCards;
+  /** The workflow editor (tests save its form without the page). */
+  workflowEditor: WorkflowEditor;
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
@@ -232,7 +235,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const gates = new GateCards();
   context.subscriptions.push(
     vscode.commands.registerCommand('relay.workflow.gate', (id: string, action: 'approve' | 'back' | 'stop') => gates.answer(id, action)),
-    vscode.commands.registerCommand('relay.runWorkflow', pickAndRunWorkflow));
+    vscode.commands.registerCommand('relay.runWorkflow', (command?: string) => pickAndRunWorkflow(command)));
+  const workflowEditor = new WorkflowEditor(context.extensionUri);
+  context.subscriptions.push(
+    vscode.commands.registerCommand('relay.editWorkflow', (command?: string) => (typeof command === 'string' ? workflowEditor.openWorkflow(command) : pickWorkflowToEdit(workflowEditor))),
+    vscode.commands.registerCommand('relay.newWorkflow', () => workflowEditor.openNew()));
   // Proposals agents make (notes, new experts, starter knowledge), until the user keeps or drops each
   const review = new ReviewInbox(context.workspaceState);
   registerProposalHandlers(review, {
@@ -470,6 +477,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     agentEditor,
     review,
     gates,
+    workflowEditor,
     changeTracker,
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,

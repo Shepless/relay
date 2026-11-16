@@ -418,6 +418,18 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.editWorkflow",
+        "title": "Edit Workflow…",
+        "category": "Relay",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "relay.newWorkflow",
+        "title": "New Workflow…",
+        "category": "Relay",
+        "icon": "$(add)"
+      },
+      {
         "command": "relay.runWorkflow",
         "title": "Run Workflow…",
         "category": "Relay",

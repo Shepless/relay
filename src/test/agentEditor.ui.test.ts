@@ -86,6 +86,27 @@ suite('Agent editor', function () {
     }
   });
 
+  test('the workflow editor: a shared workflow (with its warning) and a new one', async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('relay.editWorkflow', 'feature');
+    await sleep(4000);
+    await shot('a06-workflow-editor');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('relay.newWorkflow');
+    await sleep(4000);
+    await shot('a07-new-workflow');
+
+    // Saving a project workflow: refused while a stage has no agent; then written and loaded
+    const api = vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi;
+    const stage = { name: 'Do', agent: '', gate: 'none' as const, check: '', onFail: '', maxRounds: '', instructions: 'Do it.' };
+    assert.match(String(await api.workflowEditor.save({ scope: 'project' }, { name: 'UI Flow', command: '', description: '', stages: [stage] }, 'project')), /Pick the agent/);
+    const saved = await api.workflowEditor.save({ scope: 'project' }, { name: 'UI Flow', command: '', description: 'A test', stages: [{ ...stage, agent: 'UI-Expert' }] }, 'project');
+    assert.ok(typeof saved !== 'string', String(saved));
+    const file = path.join(path.dirname(fixtureTarget()), '.relay', 'workflows', 'ui-flow.md');
+    assert.match(fs.readFileSync(file, 'utf8'), /^---\nname: UI Flow\ndescription: A test\ncommand: ui-flow\n---\n## Do\nagent: UI-Expert\nDo it\.\n$/);
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+
   test('saving: a new expert, then a project-only change to an agent (never the shared files)', async () => {
     const api = vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi;
     const empty: AgentForm = { name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],
