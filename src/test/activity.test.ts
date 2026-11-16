@@ -73,7 +73,7 @@ suite('Turn activity', () => {
 		advance(QUIET_MS - 1);
 		activity.tick();
 		assert.strictEqual(rendered.length, 0);
-		advance(15_000 - (QUIET_MS - 1));
+		advance(5_000);
 		activity.tick();
 		assert.deepStrictEqual([last().isUpdate, last().presentation], [false, 'hiddenAfterComplete']);
 		assert.match(last().title, /^Waiting for Claude Code \(quiet since \d{1,2}:\d{2}( ?[AP]M)?\)$/);

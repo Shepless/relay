@@ -732,7 +732,7 @@
     "configurationDefaults": {
       "chat.viewSessions.enabled": false,
       "chat.agentSessions.openInEditor": true,
-      "chat.persistentProgress": "off"
+      "chat.persistentProgress": "drawMonochromeNoIcon"
     }
   },
   "scripts": {

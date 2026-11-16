@@ -2,8 +2,12 @@ import type { ToolState } from './proposed';
 
 /** How often running rows are redrawn. */
 export const TICK_MS = 1000;
-/** Silence from the agent, with no tool running, before a "Waiting for …" row appears. */
-export const QUIET_MS = 10_000;
+/**
+ * Silence from the agent, with no tool running, before a "Waiting for …" row appears.
+ * A minute: reasoning models are often quiet for tens of seconds, and VS Code keeps
+ * every finished row, so a short threshold litters the chat.
+ */
+export const QUIET_MS = 60_000;
 
 /** "8s", "1m 05s", "1h 02m". */
 export function formatElapsed(ms: number): string {

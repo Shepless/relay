@@ -168,6 +168,8 @@ class FakeAgent {
     if (/^hang\b/i.test(text.split('\n\n').pop())) { await new Promise(() => {}); }
     // Silent for a while, like a model thinking before it answers
     if (/think slowly/i.test(text)) {
+      // Reasoning first (VS Code shows a "Thinking" header), then quiet
+      await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Considering where the delay is set…' } });
       await delay(9000);
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done thinking.' } });
       return { stopReason: 'end_turn' };

@@ -183,7 +183,8 @@ export function registerChatParticipant(
       externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
       nativeBlocks: new Map(), planId: ++planCounter, planShown: false,
       runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
-      activity: new TurnActivity(session?.agentDisplayName || session?.agentName || 'agent', (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, tool.subagentId ?? options.subagentId), Date.now, true, !options.subagentId),
+      // Rows name the Relay agent ("Reviewer", "Reviewer #2"), not its runner ("Antigravity ACP Server")
+      activity: new TurnActivity(agentLabel(session?.agentName, session?.agentDisplayName), (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, tool.subagentId ?? options.subagentId), Date.now, true, !options.subagentId),
     };
 
     const listener = (n: SessionNotification) => {
@@ -665,4 +666,10 @@ export function errorText(e: any): string {
   const data = e?.data;
   const detail = typeof data === 'string' ? data : data?.details ?? data?.message ?? (data ? JSON.stringify(data) : '');
   return detail && !message.includes(String(detail)) ? `${message}: ${detail}` : message;
+}
+
+/** How a session's agent is named in chat rows: the Relay agent and instance, else the runner's own name. */
+function agentLabel(agentName: string | undefined, displayName: string | undefined): string {
+  if (agentName && getAgentConfigs()[agentName]?.definition) { return agentName.replace(/@[^#]*/, '').replace(/#(\d+)$/, ' #$1'); }
+  return displayName || agentName || 'agent';
 }
