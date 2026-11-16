@@ -4,7 +4,7 @@
  */
 
 /** Relay's own MCP tools (hand-offs, questions): drawn as blocks or carousels, never as tool rows. */
-export const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user|propose_note|propose_agent|propose_knowledge)$/;
+export const RELAY_TOOL = /(^|[_/.])(handoff|handoff_parallel|ask_user|propose_[a-z]+)$/;
 
 /** The runner's own subagent tools (Claude Code's Agent, formerly Task). */
 export const NATIVE_SUBAGENT_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']);

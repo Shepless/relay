@@ -20,7 +20,7 @@ import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
 import type { ModelDirectory } from './ModelDirectory';
-import { propose, runnerChoices } from './Proposals';
+import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
 import { agentOfName } from '../config/AgentNames';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
@@ -88,7 +88,7 @@ export class TeamHub implements vscode.Disposable {
   }
 
   /** A proposal from an agent: checked, then a card after the caller's turn (and the Team panel's list). */
-  private propose(caller: string, kind: 'note' | 'agent' | 'knowledge', args: Record<string, unknown>): HandoffAnswer {
+  private propose(caller: string, kind: ProposalKind, args: Record<string, unknown>): HandoffAnswer {
     const from = this.callers.get(caller);
     if (!from?.sessionId || !this.review) { return { ok: false, report: 'Proposals are not available here.' }; }
     const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
@@ -166,7 +166,7 @@ export class TeamHub implements vscode.Disposable {
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & AskRequest & { kind?: 'note' | 'agent' | 'knowledge'; args?: Record<string, unknown> };
+    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown> };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
@@ -176,7 +176,7 @@ export class TeamHub implements vscode.Disposable {
         return;
       }
       if (req.url === '/propose') {
-        if (!['note', 'agent', 'knowledge'].includes(body.kind ?? '')) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }
+        if (!PROPOSAL_KINDS.includes(body.kind!)) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }
         return reply(200, this.propose(body.caller, body.kind!, body.args ?? {}));
       }
       reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.handoff(body));

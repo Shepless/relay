@@ -77,8 +77,11 @@ export class AgentEditor {
   constructor(private readonly extensionUri: vscode.Uri, private readonly directory: ModelDirectory) {}
 
   /** A new agent: this project's expert when a folder is open, else a shared one (filled in: a proposed agent). */
-  openNew(prefill?: AgentForm, scope?: Scope, onSaved?: () => void): void {
-    this.open({ scope: scope ?? (project() ? 'project' : 'shared'), prefill, onSaved });
+  openNew(prefill?: AgentForm, scope?: Scope, onSaved?: () => void, base?: string): void {
+    // A project's change to an agent (extends:) is that agent's file in the project's .relay/agents
+    const dir = projectDir();
+    const file = base && dir ? nodePath.join(dir, `${prefill?.name || base}.agent.md`) : undefined;
+    this.open({ scope: scope ?? (project() ? 'project' : 'shared'), prefill, onSaved, base, file });
   }
 
   /** Edit an agent by name (its last file: a project's `extends:` file wins over the shared one). */

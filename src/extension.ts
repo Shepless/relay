@@ -18,6 +18,9 @@ import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
 import { ReviewInbox } from './team/ReviewInbox';
 import { registerProposalHandlers } from './team/Proposals';
+import { registerAdoptionHandlers } from './team/AdoptProposals';
+import { adoptProject } from './team/AgentCommands';
+import * as path from 'node:path';
 import { watchKnowledge } from './team/AgentKnowledge';
 import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
@@ -222,12 +225,17 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Proposals agents make (notes, new experts, starter knowledge), until the user keeps or drops each
   const review = new ReviewInbox(context.workspaceState);
   registerProposalHandlers(review, {
-    createAgent: async (form, scope) => {
-      const saved = await agentEditor.save({ scope }, form, scope);
+    createAgent: async (form, scope, base) => {
+      // A project's change to an agent: its file in the project's .relay/agents, extending it
+      const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const file = base && ws ? path.join(ws, '.relay', 'agents', `${form.name || base}.agent.md`) : undefined;
+      const saved = await agentEditor.save({ scope, base, file }, form, scope);
       return typeof saved === 'string' ? saved : undefined;
     },
-    openAgentForm: (form, scope, id) => agentEditor.openNew(form, scope, () => review.done(id)),
+    openAgentForm: (form, scope, id, base) => agentEditor.openNew(form, scope, () => review.done(id), base),
   });
+  registerAdoptionHandlers(review);
+  context.subscriptions.push(vscode.commands.registerCommand('relay.adoptProject', adoptProject));
   team.setReview(review, modelDirectory, id => relaySessions?.store.findBySession(workTree.rootOf(id))?.label ?? 'an agent session');
   context.subscriptions.push(review,
     vscode.commands.registerCommand('relay.review.keep', (id: string) => review.keep(id)),

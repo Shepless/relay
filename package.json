@@ -398,6 +398,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.adoptProject",
+        "title": "Adopt This Project (move other AI tools' agent setup into Relay)",
+        "category": "Relay",
+        "icon": "$(repo-pull)"
+      },
+      {
         "command": "relay.editRules",
         "title": "Edit House Rules",
         "category": "Relay",

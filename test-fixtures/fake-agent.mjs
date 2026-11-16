@@ -146,6 +146,22 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Bad runner: ${bad.ok ? 'accepted' : 'refused'}. Knowledge: ${knowledge.report} Agent: ${agent.report}` } });
       return { stopReason: 'end_turn' };
     }
+    // "adopt it": the proposals of a project adoption, as Lead would make them after reading the files
+    if (/^adopt it$/im.test(text.split('\n\n').pop() ?? '')) {
+      const team = this.teams?.get(sessionId);
+      const post = (kind, args) => fetch(new URL('/propose', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, kind, args }) }).then(r => r.json());
+      const results = [
+        await post('rules', { text: '- Never touch production.' }),
+        await post('skills', { skills: [{ from: '.agents/skills/ship' }] }),
+        await post('agent', { extends: 'Helper', name: 'Helper-Plus', instructions: 'Also run the tests.' }),
+        await post('knowledge', { area: 'Backend', copy: [{ from: 'backend/AGENTS.md', name: 'backend-guide.md' }] }),
+        await post('cleanup', { files: ['hello.py'] }),
+        await post('cleanup', { files: ['CLAUDE.md', 'AGENTS.md', 'backend/AGENTS.md', '.agents/skills/ship/SKILL.md'], why: 'All moved to .relay/.' }),
+      ];
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Adopt: ${results.map(r => (r.ok ? 'ok' : 'refused')).join(', ')}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "note: text": the propose_note tool (Relay shows a Keep / Edit / Drop card)
     const noteText = /^note: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
     if (noteText) {

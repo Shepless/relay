@@ -11,6 +11,11 @@ import { projectAreas } from './AgentKnowledge';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { parseRoute } from './ModelRouting';
 import { runnerNames } from './QuotaRouter';
+import { inProject, proposeAdoption } from './AdoptProposals';
+
+/** What agents can propose (`propose_<kind>`). */
+export type ProposalKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup';
+export const PROPOSAL_KINDS: ProposalKind[] = ['note', 'agent', 'knowledge', 'rules', 'skills', 'cleanup'];
 
 /** A note for one of an agent's knowledge areas (`propose_note`). */
 export interface NoteProposal { area: string; text: string }
@@ -31,6 +36,8 @@ export interface AgentProposal {
   instructions: string;
   /** `project` (default): this project's expert; `shared`: every project's team. */
   scope?: 'project' | 'shared';
+  /** A change to an existing agent for this project only (`extends:`): only the fields that differ are set. */
+  extends?: string;
 }
 
 /** Starter knowledge for an area (`propose_knowledge`), from research. */
@@ -39,6 +46,8 @@ export interface KnowledgeProposal {
   description?: string;
   files: Array<{ name: string; content: string }>;
   sources?: Array<{ title: string; url: string; read?: string }>;
+  /** Existing project files or folders copied in as they are (paths from the project root). */
+  copy?: Array<{ from: string; name?: string }>;
 }
 
 const answer = (ok: boolean, report: string) => ({ ok, report });
@@ -72,6 +81,7 @@ export function runnerChoices(directory: ModelDirectory): Array<{ name: string; 
  * agents proposed too).
  */
 export function checkAgent(p: AgentProposal, directory: ModelDirectory, pendingNames: string[]): string | undefined {
+  if (p.extends) { return checkExtension(p, directory); }
   const choices = runnerChoices(directory);
   const list = choices.map(c => `${c.name}${c.models.length ? ` (models: ${c.models.join(', ')}${c.efforts.length ? `; effort: ${c.efforts.join(', ')}` : ''})` : ''}`).join('; ');
   if (!p.name?.trim() || /[\\/:*?"<>|]/.test(p.name)) { return 'Give it a name without / \\ : * ? " < > |.'; }
@@ -95,12 +105,29 @@ export function checkAgent(p: AgentProposal, directory: ModelDirectory, pendingN
   return undefined;
 }
 
+/** A project-only change to an existing agent: the base exists, the project has no change to it yet, and its models are the user's. */
+function checkExtension(p: AgentProposal, directory: ModelDirectory): string | undefined {
+  const base = getAgentDefinitions().get(p.extends!);
+  if (!base) { return `There is no agent called ${p.extends} to change. Agents: ${[...getAgentDefinitions().keys()].join(', ')}.`; }
+  const name = p.name?.trim() || p.extends!;
+  const ws = project();
+  if (name === p.extends && ws && base.file.startsWith(ws.uri.fsPath)) { return `${name} already has changes for this project (${vscode.workspace.asRelativePath(base.file)}): the user edits those in the agent editor.`; }
+  if (name !== p.extends && getAgentDefinitions().has(name)) { return `There is already an agent called ${name}.`; }
+  if (p.runner || p.model) {
+    const runner = runnerChoices(directory).find(c => c.name === (p.runner || base.agent));
+    if (!runner) { return `"${p.runner}" is not one of the user's runners.`; }
+    if (p.model && runner.models.length && !runner.models.some(m => m.toLowerCase() === p.model!.toLowerCase())) { return `${runner.name} does not offer "${p.model}" (models: ${runner.models.join(', ')}).`; }
+  }
+  if (!p.instructions?.trim() && !p.handoffs?.length && !p.knowledge?.length && !p.model && !p.effort) { return 'Say what differs in this project (instructions to add, hand-offs, knowledge, model or effort).'; }
+  return undefined;
+}
+
 /** A proposed agent as the agent editor's form. */
 export function formOf(p: AgentProposal): AgentForm {
   return {
-    name: p.name.trim(), description: p.description.trim(), icon: p.icon ?? '', agent: p.runner, model: p.model ?? '', effort: p.effort ?? '', mode: '',
+    name: (p.name ?? p.extends ?? '').trim(), description: (p.description ?? '').trim(), icon: p.icon ?? '', agent: p.runner ?? '', model: p.model ?? '', effort: p.effort ?? '', mode: '',
     fallbacks: p.fallbacks ?? [], handoffs: p.handoffs ?? [], knowledge: (p.knowledge ?? []).map(areaSlug),
-    maxRounds: '', readOnly: p.readOnly ? 'true' : '', isDefault: '', nativeSubagents: '', instructions: p.instructions.trim(),
+    maxRounds: '', readOnly: p.readOnly ? 'true' : '', isDefault: '', nativeSubagents: '', instructions: (p.instructions ?? '').trim(),
   };
 }
 
@@ -113,8 +140,8 @@ function ensureAreas(names: string[]): void {
 
 /** The review handlers for notes, agents and knowledge. */
 export function registerProposalHandlers(inbox: ReviewInbox, deps: {
-  createAgent(form: AgentForm, scope: 'project' | 'shared'): Promise<string | undefined>;
-  openAgentForm(form: AgentForm, scope: 'project' | 'shared', reviewId: string): void;
+  createAgent(form: AgentForm, scope: 'project' | 'shared', base?: string): Promise<string | undefined>;
+  openAgentForm(form: AgentForm, scope: 'project' | 'shared', reviewId: string, base?: string): void;
 }): void {
   inbox.register('note', {
     labels: ['Keep', 'Edit…'],
@@ -131,6 +158,14 @@ export function registerProposalHandlers(inbox: ReviewInbox, deps: {
     labels: ['Create', 'Open in editor'],
     card: i => {
       const p = i.payload as AgentProposal;
+      if (p.extends) {
+        return [
+          `Changes **${p.extends}** for ${project()?.name ?? 'this project'} only (\`extends: ${p.extends}\`): the shared ${p.extends} is not edited.`, '',
+          [p.runner, p.model, p.effort].some(Boolean) ? `- Runs on **${[p.runner, p.model, p.effort].filter(Boolean).join(' · ')}**` : '',
+          p.handoffs?.length ? `- Also hands off to: ${p.handoffs.join(', ')}` : '',
+          p.knowledge?.length ? `- Also given knowledge: ${p.knowledge.map(a => `\`${areaSlug(a)}\``).join(', ')}` : '',
+        ].filter(Boolean).join('\n') + (p.instructions?.trim() ? `\n\nAdded after its instructions:\n\n${quote(p.instructions)}` : '');
+      }
       return [
         `*${p.description}*`, '',
         `- Runs on **${[p.runner, p.model, p.effort].filter(Boolean).join(' · ')}**${p.fallbacks?.length ? `, falling back to ${p.fallbacks.join(', ')}` : ''}`,
@@ -143,12 +178,12 @@ export function registerProposalHandlers(inbox: ReviewInbox, deps: {
     keep: async i => {
       const p = i.payload as AgentProposal;
       ensureAreas(p.knowledge ?? []);
-      return deps.createAgent(formOf(p), p.scope ?? 'project');
+      return deps.createAgent(formOf(p), p.extends ? 'project' : p.scope ?? 'project', p.extends);
     },
     edit: async i => {
       const p = i.payload as AgentProposal;
       ensureAreas(p.knowledge ?? []);
-      deps.openAgentForm(formOf(p), p.scope ?? 'project', i.id);
+      deps.openAgentForm(formOf(p), p.extends ? 'project' : p.scope ?? 'project', i.id, p.extends);
       return false; // kept when the editor saves it
     },
   } satisfies ReviewHandler);
@@ -158,10 +193,12 @@ export function registerProposalHandlers(inbox: ReviewInbox, deps: {
     card: i => {
       const p = i.payload as KnowledgeProposal;
       const exists = projectAreas().some(a => a.name === areaSlug(p.area));
-      const size = p.files.reduce((n, f) => n + tokens(f.content), 0);
+      const size = p.files.reduce((n, f) => n + tokens(f.content), 0)
+        + (p.copy ?? []).reduce((n, c) => { try { return n + tokens(fs.readFileSync(inProject(c.from)!, 'utf8')); } catch { return n; } }, 0);
       return [
-        `Area **${p.area}** (\`${areaSlug(p.area)}\`, ${exists ? 'adds to it' : 'new'}) · ${p.files.length} file${p.files.length === 1 ? '' : 's'} · ~${k(size)} tokens · ${p.sources?.length ?? 0} source${p.sources?.length === 1 ? '' : 's'}`,
+        `Area **${p.area}** (\`${areaSlug(p.area)}\`, ${exists ? 'adds to it' : 'new'}) · ${p.files.length + (p.copy?.length ?? 0)} file${p.files.length + (p.copy?.length ?? 0) === 1 ? '' : 's'} · ~${k(size)} tokens · ${p.sources?.length ?? 0} source${p.sources?.length === 1 ? '' : 's'}`,
         '', ...p.files.map(f => `- \`${fileName(f.name)}\`: ${(/^#{1,3}\s+(.+)$/m.exec(f.content)?.[1] ?? f.content.split('\n')[0] ?? '').trim().slice(0, 100)}`),
+        ...(p.copy ?? []).map(c => `- \`${c.from}\` copied as \`${fileName(c.name ?? nodePath.basename(c.from))}\``),
         ...(p.sources?.length ? ['', 'Sources:', ...p.sources.slice(0, 8).map(s => `- [${s.title}](${s.url})`), p.sources.length > 8 ? `- and ${p.sources.length - 8} more` : ''] : []),
       ].join('\n');
     },
@@ -196,6 +233,19 @@ async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> 
     if (['README.md', 'notes.md'].includes(fileName(f.name)) || fs.existsSync(path)) { skipped.push(fileName(f.name)); continue; }
     fs.writeFileSync(path, `${f.content.trim()}\n`);
   }
+  for (const c of p.copy ?? []) {
+    const src = inProject(c.from);
+    if (!src || !fs.existsSync(src)) { skipped.push(c.from); continue; }
+    if (fs.statSync(src).isDirectory()) {
+      for (const f of fs.readdirSync(src).filter(n => /\.(md|markdown|txt)$/i.test(n))) {
+        const to = nodePath.join(area.dir, f);
+        if (fs.existsSync(to)) { skipped.push(f); } else { fs.copyFileSync(nodePath.join(src, f), to); }
+      }
+      continue;
+    }
+    const to = nodePath.join(area.dir, fileName(c.name ?? nodePath.basename(c.from)));
+    if (fs.existsSync(to)) { skipped.push(nodePath.basename(to)); } else { fs.copyFileSync(src, to); }
+  }
   if (p.sources?.length) {
     const sources = nodePath.join(area.dir, 'sources.md');
     if (!fs.existsSync(sources)) { fs.writeFileSync(sources, '# Sources\n\nWhere this area\'s knowledge came from, with the date each was read.\n'); }
@@ -208,8 +258,9 @@ async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> 
 }
 
 /** `propose_*` from an agent: check it, then add it to the inbox (its card shows when the turn ends). */
-export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: 'note' | 'agent' | 'knowledge', agent: string,
+export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: ProposalKind, agent: string,
   ownAreas: string[], args: Record<string, unknown>, from: string, stream?: vscode.ChatResponseStream): { ok: boolean; report: string } {
+  if (kind === 'rules' || kind === 'skills' || kind === 'cleanup') { return proposeAdoption(inbox, kind, agent, args, from, stream); }
   if (kind === 'note') {
     const text = String(args.note ?? '').trim();
     if (!text) { return answer(false, 'The note is empty.'); }
@@ -224,14 +275,19 @@ export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: 'no
     const pendingNames = inbox.list().filter(i => i.kind === 'agent').map(i => (i.payload as AgentProposal).name);
     const wrong = checkAgent(p, directory, pendingNames);
     if (wrong) { return answer(false, `Not proposed: ${wrong}`); }
-    inbox.add({ kind, agent, title: `New ${p.scope === 'shared' ? 'shared agent' : 'expert'}: ${p.name}`, summary: p.description, from, payload: p }, stream);
-    return answer(true, `Proposed ${p.name}. The user creates it from the card (or edits it first); do not write its file yourself.`);
+    const title = p.extends ? `${p.extends}: changes for this project` : `New ${p.scope === 'shared' ? 'shared agent' : 'expert'}: ${p.name}`;
+    inbox.add({ kind, agent, title, summary: p.extends ? (p.instructions ?? '').trim().split('\n')[0] ?? '' : p.description, from, payload: p }, stream);
+    return answer(true, `Proposed ${p.extends ? `changes to ${p.extends} for this project` : p.name}. The user creates it from the card (or edits it first); do not write its file yourself.`);
   }
   const p = args as unknown as KnowledgeProposal;
   if (!p.area?.trim()) { return answer(false, 'Name the knowledge area.'); }
   const files = (Array.isArray(p.files) ? p.files : []).filter(f => f?.name && f?.content?.trim());
-  if (!files.length) { return answer(false, 'Give at least one file with content.'); }
-  const payload: KnowledgeProposal = { area: p.area.trim(), description: p.description, files, sources: Array.isArray(p.sources) ? p.sources.filter(s => s?.url) : [] };
-  inbox.add({ kind, agent, title: `Knowledge for ${payload.area}`, summary: `${files.length} file(s), ${payload.sources?.length ?? 0} source(s)`, from, payload }, stream);
-  return answer(true, `Proposed ${files.length} file(s) for the area "${payload.area}" (folder ${areaSlug(payload.area)}). The user keeps or drops them; do not write them yourself.`);
+  const copy = (Array.isArray(p.copy) ? p.copy : []).filter(c => c?.from);
+  const missing = copy.filter(c => { const abs = inProject(c.from); return !abs || !fs.existsSync(abs); });
+  if (missing.length) { return answer(false, `Not found in the project: ${missing.map(m => m.from).join(', ')}.`); }
+  if (!files.length && !copy.length) { return answer(false, 'Give at least one file with content, or files to copy.'); }
+  const payload: KnowledgeProposal = { area: p.area.trim(), description: p.description, files, copy, sources: Array.isArray(p.sources) ? p.sources.filter(s => s?.url) : [] };
+  const count = files.length + copy.length;
+  inbox.add({ kind, agent, title: `Knowledge for ${payload.area}`, summary: `${count} file(s), ${payload.sources?.length ?? 0} source(s)`, from, payload }, stream);
+  return answer(true, `Proposed ${count} file(s) for the area "${payload.area}" (folder ${areaSlug(payload.area)}). The user keeps or drops them; do not write them yourself.`);
 }

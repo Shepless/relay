@@ -5,6 +5,7 @@ import type { AgentEditor } from './AgentEditor';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { rulesFiles, rulesTemplate } from './HouseRules';
+import { adoptionPrompt, findAgentConfig } from './ProjectAdoption';
 
 /** `relay.newAgent` and `relay.editAgent`: the agent editor, for a new agent or an existing one. */
 export function registerAgentCommands(context: vscode.ExtensionContext, editor: AgentEditor): void {
@@ -71,4 +72,27 @@ async function editRules(): Promise<void> {
   }
   const doc = await vscode.window.showTextDocument(vscode.Uri.file(picked.path));
   doc.selection = new vscode.Selection(doc.document.lineCount - 1, 0, doc.document.lineCount - 1, 0);
+}
+
+/**
+ * Adopt the open project: find the agent setup other AI tools keep (CLAUDE.md, AGENTS.md,
+ * .claude/, .codex/, .gemini/, .agents/, ...) and ask the default agent to move it into
+ * .relay/ as cards to approve: rules, agents, skills, knowledge, then the clean-up.
+ */
+export async function adoptProject(): Promise<void> {
+  const ws = vscode.workspace.workspaceFolders?.[0];
+  if (!ws) { void vscode.window.showInformationMessage('Relay: open a project folder first.'); return; }
+  const files = findAgentConfig(ws.uri.fsPath);
+  if (!files.length) { void vscode.window.showInformationMessage(`Relay: ${ws.name} has no other AI tools' agent setup to adopt.`); return; }
+  const defs = [...getAgentDefinitions().values()];
+  const lead = defs.find(d => d.isDefault) ?? defs.find(d => d.handoffs.length) ?? defs[0];
+  if (!lead) { void vscode.window.showInformationMessage('Relay: create an agent first (New Agent…): it reads the files and proposes the move.'); return; }
+  const go = await vscode.window.showInformationMessage(
+    `Adopt ${ws.name}? ${lead.name} reads ${files.length} agent setup file(s) from other AI tools and proposes the move to .relay/ (rules, agents, skills, knowledge, then the clean-up). You approve every change.`,
+    { modal: true }, 'Adopt');
+  if (go !== 'Adopt') { return; }
+  const shared = defs.filter(d => d.scope === 'shared').map(d => d.name);
+  await vscode.commands.executeCommand('relay.openChat', lead.name);
+  await new Promise(r => setTimeout(r, 1200));
+  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: adoptionPrompt(ws.name, files, shared) });
 }

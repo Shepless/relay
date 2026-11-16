@@ -21,7 +21,7 @@ async function shot(name: string): Promise<void> {
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');
-const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router', 'Scholar', 'Abacus'];
+const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router', 'Scholar', 'Abacus', 'Helper-Plus'];
 function agentFile(name: string, extra: string[]): void {
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, `${name}.agent.md`), ['---', `name: ${name}`, 'icon: beaker', 'agent: Fake Agent', ...extra, '---', 'You are a test agent.', ''].join('\n'));
@@ -156,6 +156,31 @@ suite('Teamwork', function () {
     const abacusChat = api.relayChats().filter(c => c.agentName === 'Abacus').sort((a, b) => b.updatedAt - a.updatedAt)[0];
     assert.strictEqual(abacusChat?.turns.at(-1)?.response, 'Knows: 7.');
     fs.rmSync(path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge'), { recursive: true, force: true });
+
+    // Adopting a project: rules, skills, a project-only change to an agent, copied knowledge, then the clean-up
+    // (which deletes only other tools' agent files: hello.py is refused)
+    const fx = path.dirname(fixtureTarget());
+    const put = (rel: string, text: string) => { fs.mkdirSync(path.dirname(path.join(fx, rel)), { recursive: true }); fs.writeFileSync(path.join(fx, rel), text); };
+    put('CLAUDE.md', '@AGENTS.md\n');
+    put('AGENTS.md', '# Rules\n\nNever touch production.\n');
+    put('backend/AGENTS.md', '# Backend\n\nRoutes stay under 300 lines.\n');
+    put('.agents/skills/ship/SKILL.md', '---\nname: ship\ndescription: Ship a PR\n---\nRun the checks, then open the PR.\n');
+    await ask('Scholar', 'adopt it', 6000);
+    console.log(`ADOPT ${scholar()?.turns.at(-1)?.response}`);
+    assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Adopt: ok, ok, ok, ok, refused, ok');
+    for (const kind of ['rules', 'skills', 'agent', 'knowledge', 'cleanup'] as const) {
+      const item = api.review.list().find(i => i.kind === kind);
+      assert.ok(item, `${kind} waits for review`);
+      await vscode.commands.executeCommand('relay.review.keep', item!.id);
+    }
+    assert.match(fs.readFileSync(path.join(fx, '.relay', 'rules.md'), 'utf8'), /Never touch production\./);
+    assert.match(fs.readFileSync(path.join(fx, '.relay', 'skills', 'ship', 'SKILL.md'), 'utf8'), /Run the checks/);
+    const plus = fs.readFileSync(path.join(agents, 'Helper-Plus.agent.md'), 'utf8');
+    assert.match(plus, /name: Helper-Plus\nextends: Helper/);
+    assert.match(fs.readFileSync(path.join(fx, '.relay', 'knowledge', 'backend', 'backend-guide.md'), 'utf8'), /under 300 lines/);
+    for (const gone of ['CLAUDE.md', 'AGENTS.md', 'backend', '.agents']) { assert.ok(!fs.existsSync(path.join(fx, gone)), `${gone} deleted`); }
+    assert.ok(fs.existsSync(fixtureTarget()), 'hello.py is never deleted');
+    for (const p of ['.relay/rules.md', '.relay/skills', '.relay/knowledge']) { fs.rmSync(path.join(fx, p), { recursive: true, force: true }); }
 
     // A read-only agent's edit is refused, even with Auto-approve on
     await ask('Watcher', 'change the delay in hello.py to 10 seconds', 6000);

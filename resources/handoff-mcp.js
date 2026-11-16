@@ -165,8 +165,9 @@ function creatorTools() {
         knowledge: { type: 'array', items: { type: 'string' }, description: 'Knowledge areas it is given (names of areas, existing or proposed with propose_knowledge)' },
         instructions: { type: 'string', description: 'Its instructions (markdown): role, method, limits, what to report' },
         scope: { type: 'string', enum: ['project', 'shared'], description: 'project (default): this project only; shared: every project (only if the user asked)' },
+        extends: { type: 'string', description: 'Instead of a new agent: change this existing agent for this project only. Set only what differs (instructions are added after its own); name, description and runner may be left out' },
       },
-      required: ['name', 'description', 'runner', 'instructions'],
+      required: ['instructions'],
     },
   }, {
     name: 'propose_knowledge',
@@ -188,8 +189,38 @@ function creatorTools() {
           type: 'array',
           items: { type: 'object', properties: { title: { type: 'string' }, url: { type: 'string' }, read: { type: 'string', description: 'Date read, YYYY-MM-DD' } }, required: ['title', 'url'] },
         },
+        copy: {
+          type: 'array',
+          description: 'Existing project files (or folders of .md files) to copy in as they are, instead of retyping them',
+          items: { type: 'object', properties: { from: { type: 'string', description: 'Path from the project root' }, name: { type: 'string', description: 'File name in the area (default: the same)' } }, required: ['from'] },
+        },
       },
-      required: ['area', 'files'],
+      required: ['area'],
+    },
+  }, {
+    name: 'propose_rules',
+    description: 'Propose house rules for this project (.relay/rules.md): what every agent must always or never do here, one per line, with the '
+      + 'reason when it is not obvious. Every agent on every runner is given them. Leave out anything only about one tool, and anything '
+      + 'only one agent needs (that goes in its instructions). The user approves the card.',
+    inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'The rules (markdown: bullets or short sections)' } }, required: ['text'] },
+  }, {
+    name: 'propose_skills',
+    description: 'Propose moving existing skills (a folder with a SKILL.md, or a single .md file) into .relay/skills/, copied as they are, where Relay '
+      + 'offers them to every agent. Used when adopting a project from another AI tool.',
+    inputSchema: {
+      type: 'object',
+      properties: { skills: { type: 'array', minItems: 1, items: { type: 'object', properties: { from: { type: 'string', description: 'Path from the project root' }, name: { type: 'string' } }, required: ['from'] } } },
+      required: ['skills'],
+    },
+  }, {
+    name: 'propose_cleanup',
+    description: 'Propose deleting other AI tools\' agent setup files (CLAUDE.md, AGENTS.md, GEMINI.md, .claude/, .codex/, .gemini/, .agents/, Copilot and '
+      + 'Cursor files) once everything in them is in .relay/. Only those files can be listed; leave out any not fully carried over. '
+      + 'Propose it last, after the rules, agents, skills and knowledge.',
+    inputSchema: {
+      type: 'object',
+      properties: { files: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'Paths from the project root' }, why: { type: 'string', description: 'What moved where, in a sentence or two' } },
+      required: ['files'],
     },
   }];
 }
@@ -236,7 +267,7 @@ async function handle(msg) {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
-      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge' }[params?.name];
+      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup' }[params?.name];
       if (proposal) {
         const result = await forward(null, proposeUrl, { caller, kind: proposal, args: params.arguments ?? {} });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
