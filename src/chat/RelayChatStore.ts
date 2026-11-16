@@ -28,6 +28,12 @@ export interface StoredChat {
   pendingPrompt?: string;
   /** Its last turn ran on one of its agent's fallbacks (the picker shows that model; it is not the user's pick). */
   onFallback?: boolean;
+  /**
+   * The session on the agent's own runner the chat left for another runner (a fallback or
+   * a model only another runner offers), and how many turns it had then: coming back
+   * reopens it and tells it only what it missed.
+   */
+  home?: { agentName: string; sessionId: string; turns: number };
   /** Turns replayed from the agent's saved session when it was opened (not added in Relay). */
   replayedTurns?: number;
   /**

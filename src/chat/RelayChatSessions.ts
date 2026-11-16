@@ -6,7 +6,7 @@ import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { ChatTurnRunner } from './RelayChatParticipant';
 import type { TurnRouter } from './TurnRouter';
 import { SkillSelection, skillsLabel } from './SkillSelection';
-import { RelayChatStore, StoredChat } from './RelayChatStore';
+import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { ChatImporter } from './ChatImporter';
 import { GROUP } from './ChatGroups';
 import { historyOf, recordTurn, RELAY_SESSION_TYPE } from './ChatTranscript';
@@ -510,7 +510,8 @@ export function registerRelayChatSessions(
   };
 
   /** agent sessions already bound to a chat; a fresh chat must not reuse them. */
-  const isClaimed = (sessionId: string) => !!store.findBySession(sessionId);
+  // (a chat's original session, waiting while the chat runs on another runner, is taken too)
+  const isClaimed = (sessionId: string) => !!store.findBySession(sessionId) || store.list().some(c => c.home?.sessionId === sessionId);
 
   /**
    * Reattach a chat to its agent session after the agent was disconnected
@@ -611,6 +612,22 @@ export function registerRelayChatSessions(
     const choice = ownChoice ? team!.quota.choose(def!) : undefined;
     const startRunner = choice?.route.runner ?? picked?.runner;
     const target = def && startRunner && startRunner !== def.agent ? variantName(agentName, startRunner) : agentName;
+    // Back on the agent's own runner after time on another: its original session (it keeps its
+    // full context), told only the turns it missed. Leaving it for another runner records it.
+    let missed: StoredTurn[] = [];
+    const leaveHome = () => {
+      if (!chat.home && chat.agentName && chat.agentSessionId && baseOfInstance(chat.agentName) === agentName) {
+        chat.home = { agentName: chat.agentName, sessionId: chat.agentSessionId, turns: chat.turns.length };
+      }
+    };
+    if (chat.home && target === agentName && chat.agentName !== chat.home.agentName) {
+      missed = chat.turns.slice(chat.home.turns);
+      Object.assign(chat, { agentName: chat.home.agentName, agentSessionId: chat.home.sessionId, home: undefined });
+    } else if (target !== agentName) {
+      leaveHome();
+    } else if (chat.home && chat.agentName === chat.home.agentName) {
+      chat.home = undefined; // (already back)
+    }
     const previousSession = chat.agentSessionId;
     const ranAs = chat.agentName;
     // Which instance runs it: a chat keeps its own session (and context) even while that
@@ -664,9 +681,12 @@ export function registerRelayChatSessions(
     const extra: string[] = []; // copies claimed on other runners for a fallback, released at the end
     let onFallback = false;
     // A session new to this chat (another runner's) is given the conversation so far
-    const withCatchUp = (fresh: boolean) => (fresh && chat.turns.length
-      ? Object.create(request, { prompt: { value: catchUp(chat.turns, agentName) + request.prompt } }) as vscode.ChatRequest
-      : request);
+    const withCatchUp = (fresh: boolean, sessionId: string) => {
+      // A new session gets the conversation so far; the original one back from another runner, what it missed
+      const brief = fresh && chat.turns.length ? catchUp(chat.turns, agentName)
+        : missed.length && sessionId === previousSession ? catchUp(missed, agentName, 'missed') : '';
+      return brief ? Object.create(request, { prompt: { value: brief + request.prompt } }) as vscode.ChatRequest : request;
+    };
     try {
       // Explicit session: another chat may switch the active one meanwhile
       const result = await runOnRoutes({
@@ -679,6 +699,7 @@ export function registerRelayChatSessions(
           const as = claimInstance(next, n => sessionManager.isAgentBusy(n));
           extra.push(as);
           session = await sessionForChat(chat, as);
+          leaveHome();
           Object.assign(chat, { agentSessionId: session.sessionId, agentName: as });
           await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
           router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
@@ -689,7 +710,7 @@ export function registerRelayChatSessions(
         },
         run: (s, route) => {
           onFallback = !!route && !!choice && routes.indexOf(route) > 0;
-          return runTurn(s.sessionId, withCatchUp(s.fresh), stream, token);
+          return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token);
         },
       });
       // A turn with hand-offs ends with a summary card and one-click next steps

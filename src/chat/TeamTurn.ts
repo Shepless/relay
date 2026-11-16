@@ -60,14 +60,15 @@ export async function runOnRoutes(opts: {
 }
 
 /** What a fresh session on another runner is told first: the conversation so far (the latest turns). */
-export function catchUp(turns: Array<{ prompt: string; response: string }>, agentName: string): string {
+export function catchUp(turns: Array<{ prompt: string; response: string }>, agentName: string, kind: 'full' | 'missed' = 'full'): string {
   if (!turns.length) { return ''; }
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
   const recent = turns.slice(-8).map(t => `User: ${clip(t.prompt, 2000)}\n${agentName}: ${clip(t.response, 4000)}`);
-  return [
-    `You are continuing a conversation that ${agentName} had on another model (it ran out of usage or the user switched model).`,
-    `The conversation so far${turns.length > 8 ? ' (latest turns)' : ''}:`, '', recent.join('\n\n'), '', '---', 'The new message:', '',
-  ].join('\n');
+  const head = kind === 'missed'
+    ? [`While this conversation ran on another model (a usage limit or the user's choice), these turns happened${turns.length > 8 ? ' (the latest)' : ''}:`]
+    : [`You are continuing a conversation that ${agentName} had on another model (it ran out of usage or the user switched model).`,
+      `The conversation so far${turns.length > 8 ? ' (latest turns)' : ''}:`];
+  return [...head, '', recent.join('\n\n'), '', '---', 'The new message:', '',].join('\n');
 }
 
 /** The end-of-turn card for a turn with hand-offs: who did what, which files, each verdict. */

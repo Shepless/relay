@@ -81,13 +81,17 @@ suite('Teamwork', function () {
     assert.strictEqual(hop?.agentName, 'Hopper@Fake Two');
     assert.match(hop?.turns.at(-1)?.response ?? '', /Answered on fake-fast \(two\)/);
     // The next message tries the agent's own runner again (the picker's fallback model is not a
-    // pick), in a new session given the conversation so far
+    // pick), back in its original session, told only the turns it missed
+    const home = hop?.home;
+    console.log(`FALLBACK_HOME ${JSON.stringify(home)}`);
+    assert.ok(home?.sessionId, 'the original session is kept while away');
     await sendToChat('what do you know?');
     await sleep(8000);
     const again = api.relayChats().find(c => c.id === hop!.id);
     console.log(`FALLBACK_NEXT ${again?.agentName} :: ${again?.turns.at(-1)?.response}`);
     assert.strictEqual(again?.agentName, 'Hopper');
-    assert.strictEqual(again?.turns.at(-1)?.response, 'Caught up: yes.');
+    assert.strictEqual(again?.agentSessionId, home!.sessionId);
+    assert.strictEqual(again?.turns.at(-1)?.response, 'Caught up: missed turns.');
 
     // A hand-off to it: the same move to the other runner, inside the caller's turn
     agentFile('Router', ['handoffs: [Hopper]']);

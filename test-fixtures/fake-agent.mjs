@@ -162,8 +162,8 @@ class FakeAgent {
     }
     // Whether it was given the conversation so far (a session new to the chat, after a runner switch)
     if (/what do you know/i.test(text)) {
-      const caught = /The conversation so far/.test(text);
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Caught up: ${caught ? 'yes' : 'no'}${LABEL ? ` (${LABEL})` : ''}.` } });
+      const caught = /The conversation so far/.test(text) ? 'yes' : /While this conversation ran on another model/.test(text) ? 'missed turns' : 'no';
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Caught up: ${caught}${LABEL ? ` (${LABEL})` : ''}.` } });
       return { stopReason: 'end_turn' };
     }
     // A model out of quota: fails on fake-smart, answers on fake-fast (the fallback)
