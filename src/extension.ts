@@ -208,6 +208,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   warnIfUntestedVsCode(context);
   // Agent hand-offs: agents from *.agent.md files with `handoffs:` get a `handoff` tool
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
+  team.setUpdates(sessionUpdateHandler);
   context.subscriptions.push(team);
   // Every model the runners offer, for VS Code's model picker in Relay chats
   const modelDirectory = new ModelDirectory(context.globalState);

@@ -145,6 +145,17 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: line ? `Folders: ${line[1]} owned by ${line[2]}` : 'Folders: none' } });
       return { stopReason: 'end_turn' };
     }
+    // "progress first": ends with a progress note, its "subagent" result lands after the turn, and
+    // when asked for its final answer it gives it
+    if (/Your last reply was a progress note/.test(text)) {
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Final report: 3 findings${this.late?.has(sessionId) ? ' (cross-check included)' : ''}.` } });
+      return { stopReason: 'end_turn' };
+    }
+    if (/^progress first$/im.test(text.split('\n\n').pop() ?? '')) {
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting briefly for the two cross-check subagents to finish before compiling the report.' } });
+      setTimeout(() => { (this.late ??= new Set()).add(sessionId); void send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'cross-check finished' } }); }, 2000);
+      return { stopReason: 'end_turn' };
+    }
     // "magic number?": what its knowledge areas told it (they come with the first prompt)
     if (/magic number\?/i.test(text) && !/hand off to/i.test(text)) {
       const n = /The magic number is (\d+)/.exec(text)?.[1];

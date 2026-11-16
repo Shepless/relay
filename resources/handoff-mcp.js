@@ -34,7 +34,8 @@ function teamTools() {
     name: 'handoff',
     description: 'Hand a task to another agent on your team and wait for its report. '
       + 'The agent works in the same workspace and its work is shown to the user. '
-      + 'Calling the same agent again continues its earlier conversation, so follow-ups can be short. '
+      + 'Calling the same agent again continues its earlier conversation, so follow-ups can be short: if a report is '
+      + 'incomplete, ask that agent to finish from what it has ("send your final report; do not redo the work"), never send the whole task again. '
       + 'Give a complete, self-contained task: the agent has not seen your conversation.\n\nAgents:\n' + rosterText(),
     inputSchema: {
       type: 'object',

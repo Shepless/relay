@@ -20,6 +20,8 @@ import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
 import type { Reports } from '../reports/Reports';
+import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
+import { FINAL_NUDGE, HANDOFF_CONTRACT, looksLikeProgress, waitForQuiet } from './FinalReport';
 import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
 import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
@@ -85,6 +87,9 @@ export class TeamHub implements vscode.Disposable {
 
   private review: { inbox: ReviewInbox; directory: ModelDirectory; labelOf(sessionId: string): string } | undefined;
   private reports: Reports | undefined;
+  private updates: SessionUpdateHandler | undefined;
+  /** Session updates: a hand-off's late ones (work it left running) are waited for before asking for its answer. */
+  setUpdates(updates: SessionUpdateHandler): void { this.updates = updates; }
   private remotes: { tool: RemoteTool; rootOf(sessionId: string): string } | undefined;
   /** Servers agents can run commands on (remote_run); rootOf names the chat a session works for. */
   setRemotes(tool: RemoteTool, rootOf: (sessionId: string) => string): void { this.remotes = { tool, rootOf }; }
@@ -285,7 +290,8 @@ export class TeamHub implements vscode.Disposable {
     // Knowledge pinned for this work goes with every hand-off under it (and theirs)
     const pinned = this.pinned.get(from.sessionId) ?? '';
     if (pinned) { this.pinned.set(sessionId, pinned); }
-    const prompt = `${pinned}${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
+    // (the closing rule first: the task stays the message's last paragraph)
+    const prompt = `${pinned}${HANDOFF_CONTRACT}\n\n${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId} on ${firstAs})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
@@ -340,6 +346,20 @@ export class TeamHub implements vscode.Disposable {
           return result;
         },
       });
+      // A progress note instead of the answer: let what it left running settle, then ask the same
+      // session (which still has all its work) for the answer, once
+      if (!outcome.error && !cts.token.isCancellationRequested && looksLikeProgress(outcome.text)) {
+        const { lateUpdates } = await waitForQuiet({ sessionId, sessionManager: this.sessionManager, updates: this.updates, token: cts.token });
+        if (!cts.token.isCancellationRequested) {
+          log(`team: ${agent} replied with a progress note${lateUpdates ? ` (then ${lateUpdates} late update(s))` : ''}; asking for its final answer`);
+          stream.markdown(`\n\n_${shownName(agent)} replied with a progress note; Relay asked it for its final answer._\n\n`);
+          const before = outcome;
+          const nudge = { prompt: FINAL_NUDGE, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
+          const result = await this.runTurn(sessionId, nudge, stream, cts.token, { subagentId: blockId });
+          const again = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+          if (again) { outcome = { ...again, changedFiles: [...new Set([...before.changedFiles, ...again.changedFiles])] }; }
+        }
+      }
     } finally {
       extra.forEach(releaseInstance);
       this.router.events.off('end', onCallerEnd);

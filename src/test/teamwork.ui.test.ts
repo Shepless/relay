@@ -302,6 +302,13 @@ suite('Teamwork', function () {
     assert.match(featureChat?.turns.at(-1)?.response ?? '', /Did Do \(round 1\)/);
     fs.rmSync(wfDir, { recursive: true, force: true });
 
+    // A hand-off that ends with a progress note: Relay waits for what it left running, then asks the
+    // same session once for its final answer, which is what the caller gets
+    await ask('Boss', 'hand off to Helper: progress first', 35000);
+    const progressed = api.relayChats().filter(c => c.agentName === 'Boss').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`FINAL_REPORT ${progressed?.turns.at(-1)?.summary}`);
+    assert.match(progressed?.turns.at(-1)?.summary ?? '', /Final report: 3 findings \(cross-check included\)\./);
+
     // A hand-off its caller stops waiting for (a runner's tool call timed out) is stopped, not left running
     await ask('Boss', 'hand off and leave: Helper: think slowly', 14000);
     const logDir = path.resolve(path.dirname(fixtureTarget()), '..', '..', '.vscode-test', 'user-data', 'logs');
