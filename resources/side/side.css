@@ -1,0 +1,54 @@
+/* Relay side question pane; builds on team.css (theme colours). */
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; padding: 0; background: var(--vscode-editor-background); }
+
+.side-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--line);
+}
+.side-head > .codicon { font-size: 16px; color: var(--vscode-charts-orange, #d18616); }
+.side-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.side-title strong { font-size: 13px; }
+.side-title span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border: none; border-radius: 4px;
+  background: none; color: var(--muted); cursor: pointer;
+}
+.icon-btn:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
+.icon-btn:focus-visible, .send:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+#log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 16px; }
+.empty { color: var(--muted); font-size: 12px; margin: 8px 2px; }
+.exchange { display: flex; flex-direction: column; gap: 8px; }
+.question {
+  align-self: flex-start; max-width: 100%;
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--vscode-input-background); white-space: pre-wrap; word-break: break-word;
+}
+.answer { line-height: 1.5; word-break: break-word; }
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer ul, .answer ol { padding-left: 20px; }
+.answer pre { padding: 8px; border-radius: 4px; overflow-x: auto; background: var(--vscode-textCodeBlock-background); }
+.answer code { font-family: var(--vscode-editor-font-family); font-size: 0.92em; }
+.answer :not(pre) > code { padding: 1px 4px; border-radius: 3px; background: var(--vscode-textCodeBlock-background); }
+.answer.error { color: var(--vscode-errorForeground); }
+.thinking { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+.ask { position: relative; margin: 0 12px 12px; }
+.ask textarea {
+  display: block; width: 100%; resize: none; min-height: 72px;
+  padding: 8px 44px 8px 10px; border-radius: 6px;
+  border: 1px solid var(--vscode-charts-orange, #d18616);
+  font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+}
+.ask textarea:focus { outline: 1px solid var(--vscode-charts-orange, #d18616); outline-offset: -1px; }
+.send {
+  position: absolute; right: 8px; bottom: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border: none; border-radius: 5px; cursor: pointer;
+  background: var(--vscode-button-background); color: var(--vscode-button-foreground);
+}
+.send:hover { background: var(--vscode-button-hoverBackground); }
+@media (prefers-reduced-motion: reduce) { .codicon-modifier-spin { animation: none; } }

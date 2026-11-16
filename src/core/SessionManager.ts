@@ -210,6 +210,25 @@ export class SessionManager extends EventEmitter {
     return true;
   }
 
+  /**
+   * Put a session in the most cautious mode its agent offers, whatever the runner calls it:
+   * a planning / read-only mode, else one that asks before acting; never an auto-approving one.
+   * Returns the mode chosen, or undefined when the agent offers no such mode.
+   */
+  async setCautiousMode(sessionId: string): Promise<string | undefined> {
+    const session = this.sessions.get(sessionId);
+    if (!session) { return undefined; }
+    const opt = session.configOptions?.find(o => o.category === 'mode');
+    const values = opt ? optionValues(opt) : (session.modes?.availableModes ?? []).map(m => m.id);
+    const unsafe = /auto|bypass|yolo|accept|dangerous|full/i;
+    const pick = [/plan/i, /read|view|chat|ask/i, /default|normal|manual|confirm/i]
+      .map(re => values.find(v => re.test(v) && !unsafe.test(v)))
+      .find(Boolean);
+    if (!pick) { return undefined; }
+    if (opt) { await this.setConfigOption(sessionId, opt.id, pick); } else { await this.setMode(sessionId, pick); }
+    return pick;
+  }
+
   /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
   async applyAgentDefaults(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
@@ -1132,6 +1151,43 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Return true if a session is currently mid-replay via `session/load`. */
+  /**
+   * A copy of a session with its whole context so far, for side questions: the
+   * original goes on untouched. Undefined when the agent cannot fork sessions.
+   * The copy is a Relay session (never listed as external) and is not active.
+   */
+  async forkSession(agentName: string, sessionId: string, cwd?: string): Promise<SessionInfo | undefined> {
+    const conn = await this.ensureConnected(agentName);
+    if (!(conn.initResponse.agentCapabilities as any)?.sessionCapabilities?.fork) { return undefined; }
+    const agentId = this.findAgentIdForConnection(conn);
+    if (!agentId) { return undefined; }
+    const where = cwd ?? this.getWorkspaceCwd();
+    const response: any = await conn.connection.unstable_forkSession({ _meta: sessionMeta(agentName), sessionId, cwd: where, mcpServers: [] });
+    const info: SessionInfo = {
+      sessionId: response.sessionId,
+      agentId,
+      agentName,
+      agentDisplayName: conn.initResponse.agentInfo?.title || conn.initResponse.agentInfo?.name || agentName,
+      cwd: where,
+      createdAt: new Date().toISOString(),
+      initResponse: conn.initResponse,
+      modes: response.modes ?? null,
+      models: response.models ?? null,
+      configOptions: response.configOptions ?? null,
+      availableCommands: [],
+    };
+    this.sessions.set(info.sessionId, info);
+    this.drainPending(info);
+    this.instructed.add(info.sessionId); // it already has the agent's instructions
+    this.emit('session-created', agentName, info.sessionId);
+    return info;
+  }
+
+  /** Forget a session Relay no longer needs (a side question's copy). */
+  forgetSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+
   isLoading(sessionId: string): boolean {
     return this.loadingSessionIds.has(sessionId);
   }

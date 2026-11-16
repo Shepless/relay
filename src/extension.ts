@@ -40,6 +40,7 @@ import { fetchRegistry } from './config/RegistryClient';
 import { log, logError, disposeChannels, getOutputChannel, getTrafficChannel } from './utils/Logger';
 import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 import { exportDebugReport } from './utils/DebugReport';
+import { SideQuestions } from './chat/SideQuestion';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -83,11 +84,13 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const permissionTool = new PermissionTool();
   context.subscriptions.push(vscode.lm.registerTool(PERMISSION_TOOL, permissionTool));
   const turnRouter = new TurnRouter(changeTracker, permissionTool);
+  let sideQuestions: SideQuestions | undefined;
   const connectionManager = new ConnectionManager(sessionUpdateHandler, {
     changeTracker,
     turnRouter,
     // In a chat turn: native confirmation; otherwise PermissionHandler falls back to a QuickPick
-    permissionPrompter: params => turnRouter.requestPermission(params),
+    // Side questions may read but never change anything: their requests are refused
+    permissionPrompter: async params => sideQuestions?.refusePermission(params) ?? turnRouter.requestPermission(params),
   });
   const sessionManager = new SessionManager(
     agentManager,
@@ -306,6 +309,20 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       vscode.commands.registerCommand('relay.renameChat', (id: string, label: string) => chats.renameChat(id, label)),
       vscode.commands.registerCommand('relay.archiveChat', (id: string) => chats.setArchived(id, true)),
       vscode.commands.registerCommand('relay.restoreChat', (id: string) => chats.setArchived(id, false)));
+
+    // Side questions: a pane beside a chat for asking about the work without interrupting it
+    const side = new SideQuestions(context.extensionUri, {
+      sessionManager,
+      updates: sessionUpdateHandler,
+      chat: id => chats.store.get(id),
+      latestChat: () => chats.store.list().filter(c => !c.archived && !c.external && c.turns.length).sort((a, b) => b.updatedAt - a.updatedAt)[0],
+      lanes: () => teamTracker.snapshot().lanes,
+      scheme: RELAY_SESSION_TYPE,
+    });
+    sideQuestions = side;
+    context.subscriptions.push(side, vscode.commands.registerCommand('relay.sideQuestion', (arg?: { sessionResource?: vscode.Uri }) => side.open(arg)),
+      // For tests: ask in the open pane as if typed there
+      vscode.commands.registerCommand('relay.sideQuestion.ask', (text: string) => side.ask(text)));
   }
 
   const statusBarManager = new StatusBarManager(sessionManager);

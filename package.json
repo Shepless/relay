@@ -452,6 +452,17 @@
         "command": "relay.openSession",
         "title": "Open Session",
         "category": "Relay"
+      },
+      {
+        "command": "relay.sideQuestion",
+        "title": "Ask a Side Question",
+        "category": "Relay",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "relay.sideQuestion.ask",
+        "title": "Ask in the Side Question Pane",
+        "category": "Relay"
       }
     ],
     "menus": {
@@ -499,6 +510,10 @@
         {
           "command": "relay.openSession",
           "when": "false"
+        },
+        {
+          "command": "relay.sideQuestion.ask",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -531,6 +546,11 @@
         }
       ],
       "chat/input/status": [
+        {
+          "command": "relay.sideQuestion",
+          "when": "chatSessionType == relay",
+          "group": "navigation"
+        },
         {
           "command": "relay.toggleTeam",
           "when": "chatSessionType == relay && relay.teamState != working && relay.teamState != waiting",
@@ -572,6 +592,14 @@
         },
         "key": "enter",
         "when": "inChatInput && chatSessionType == relay && !suggestWidgetVisible"
+      },
+      {
+        "command": "relay.sideQuestion",
+        "key": "cmd+shift+'",
+        "mac": "cmd+shift+'",
+        "win": "ctrl+shift+'",
+        "linux": "ctrl+shift+'",
+        "when": "chatSessionType == relay"
       }
     ],
     "configuration": {

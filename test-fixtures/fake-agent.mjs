@@ -9,12 +9,21 @@ import * as nodePath from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import * as protocol from '../node_modules/@agentclientprotocol/sdk/dist/acp.js';
 
+// --no-fork: a runner without session/fork (side questions then start a fresh session)
+const NO_FORK = process.argv.includes('--no-fork');
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 class FakeAgent {
   constructor(conn) { this.conn = conn; this.cwds = new Map(); this.rawSdk = new Set(); this.calls = 0; }
   async initialize() {
-    return { protocolVersion: protocol.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {} } } };
+    return { protocolVersion: protocol.PROTOCOL_VERSION, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {}, ...(NO_FORK ? {} : { fork: {} }) } } };
+  }
+  // Like claude-agent-acp: a copy of a session with its context (side questions)
+  async unstable_forkSession(params) {
+    const sessionId = `fork-${params.sessionId}-${++this.calls}`;
+    this.cwds.set(sessionId, params.cwd || process.cwd());
+    (this.forkedFrom ??= new Map()).set(sessionId, params.sessionId);
+    return { sessionId, configOptions: this.configOptions() };
   }
   // Like a CLI's saved sessions, in any folder (Antigravity ignores the cwd filter, so this does too)
   async listSessions() {
@@ -72,6 +81,8 @@ class FakeAgent {
         options: [{ value: 'fake-fast', name: 'Fake Fast' }, { value: 'fake-smart', name: 'Fake Smart' }] },
       { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: this.config.effort,
         options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: this.config.mode ?? 'default',
+        options: [{ value: 'auto', name: 'Auto' }, { value: 'default', name: 'Ask first' }, { value: 'readonly', name: 'Read only' }] },
     ];
   }
   async setSessionConfigOption(params) {
@@ -88,6 +99,23 @@ class FakeAgent {
     const send = update => this.conn.sessionUpdate({ sessionId, update });
     // Like claude-agent-acp's structured /usage reply (answered locally, no model call)
     // Says which folder its session runs in (an external session continues in its own)
+    // A side question: says how it was set up, and tries a write (the client must refuse it)
+    if (text.includes('Side question:')) {
+      const perm = await this.conn.requestPermission({ sessionId,
+        toolCall: { toolCallId: `w${++this.calls}`, title: 'Edit hello.py', kind: 'edit', status: 'pending' },
+        options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }] });
+      const from = this.forkedFrom?.get(sessionId);
+      await send({ sessionUpdate: 'tool_call', toolCallId: `r${this.calls}`, title: 'Read hello.py', kind: 'read', status: 'completed' });
+      await delay(800);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: [
+        `**Status:** ${from ? `answering from a copy of \`${from}\`` : 'answering from a fresh session'}.`, '',
+        `- mode: \`${this.config.mode ?? 'default'}\``,
+        `- write attempt: ${perm.outcome.outcome === 'selected' ? perm.outcome.optionId : 'cancelled'}`,
+        `- chat turns in prompt: ${text.includes("The main chat's latest turns") ? 'yes' : 'no'}`,
+        `- team status in prompt: ${text.includes('Team status in Relay') ? 'yes' : 'no'}`,
+      ].join('\n') } });
+      return { stopReason: 'end_turn' };
+    }
     if (/where are you/i.test(text)) {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Working in ${this.cwds.get(sessionId)}` } });
       return { stopReason: 'end_turn' };

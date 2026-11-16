@@ -54,7 +54,7 @@ export async function connectFakeAgent(
 }
 
 /** Configure a fake agent (a script in test-fixtures) under `agentName` without connecting to it. */
-export async function addFakeAgent(agentName: string, script = 'fake-agent.mjs'): Promise<void> {
+export async function addFakeAgent(agentName: string, script = 'fake-agent.mjs', extraArgs: string[] = []): Promise<void> {
   const repo = path.resolve(path.dirname(fixtureTarget()), '..', '..');
   const config = vscode.workspace.getConfiguration('relay');
   // Add to the fake agents configured so far (an open agent session may still use them)
@@ -63,7 +63,7 @@ export async function addFakeAgent(agentName: string, script = 'fake-agent.mjs')
     ...existing,
     [agentName]: {
       command: process.env.RELAY_E2E_NODE || 'node',
-      args: [path.join(repo, 'test-fixtures', script)],
+      args: [path.join(repo, 'test-fixtures', script), ...extraArgs],
     },
   }, vscode.ConfigurationTarget.Global);
 }
