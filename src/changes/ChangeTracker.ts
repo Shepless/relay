@@ -22,7 +22,11 @@ export interface PendingChange {
   agentText: string;
   /** Bumped whenever the baseline is (re)set so diff URIs are not cached. */
   version: number;
+  /** The chat that made it (the Changes tab groups by it). */
+  owner?: { key: string; label: string; chatId?: string; folder?: string };
 }
+
+type Owner = PendingChange['owner'];
 
 export interface UndoResult {
   undone: boolean;
@@ -72,14 +76,15 @@ export class ChangeTracker {
   }
 
   /** Call right before the client writes `newContent` on behalf of an agent. */
-  beforeAgentWrite(path: string, newContent: string): Promise<void> {
+  beforeAgentWrite(path: string, newContent: string, owner?: Owner): Promise<void> {
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) {
         existing.agentText = newContent;
+        existing.owner ??= owner;
       } else {
         const baseline = await this.io.read(path);
-        this.entries.set(path, { baseline, agentText: newContent, version: ++this.versionCounter });
+        this.entries.set(path, { baseline, agentText: newContent, version: ++this.versionCounter, owner });
       }
       await this.persist();
     });
@@ -89,11 +94,12 @@ export class ChangeTracker {
    * Snapshot the current content as baseline before an agent edits a file it
    * writes itself. No-op when an entry already exists.
    */
-  captureBaseline(path: string): Promise<void> {
+  captureBaseline(path: string, owner?: Owner): Promise<void> {
     return this.serial(path, async () => {
-      if (this.entries.has(path)) { return; }
+      const existing = this.entries.get(path);
+      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
       const baseline = await this.readDisk(path);
-      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter });
+      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner });
       await this.persist();
     });
   }
@@ -124,10 +130,11 @@ export class ChangeTracker {
    * (e.g. a shell command edited the file). An existing entry keeps its
    * earlier baseline, so undo still restores the pre-agent content.
    */
-  noteTurnChange(path: string, before: string | null): Promise<void> {
+  noteTurnChange(path: string, before: string | null, owner?: Owner): Promise<void> {
     return this.serial(path, async () => {
-      if (this.entries.has(path)) { return; }
-      this.entries.set(path, { baseline: before, agentText: before ?? '', version: ++this.versionCounter });
+      const existing = this.entries.get(path);
+      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
+      this.entries.set(path, { baseline: before, agentText: before ?? '', version: ++this.versionCounter, owner });
       await this.persist();
     });
   }

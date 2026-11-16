@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as nodePath from 'node:path';
 import type { ChangeTracker } from './ChangeTracker';
+import type { PendingChange } from './ChangeTracker';
 import { countLineChanges } from './diffUtil';
 
 export const BASELINE_SCHEME = 'relay-baseline';
@@ -33,12 +34,26 @@ class ChangeItem extends vscode.TreeItem {
   }
 }
 
-/** Whether a file belongs to the open workspace; changes elsewhere are not shown or bulk-resolved. */
+/** Whether a file belongs to the open workspace. */
 export function inWorkspace(path: string): boolean {
   return !!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path));
 }
 
-export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangeItem> {
+/** A chat's pending changes (its agents' and its hand-offs'), as a group in the tree. */
+class ChatGroupItem extends vscode.TreeItem {
+  constructor(public readonly key: string, label: string, count: number, public readonly chatId?: string, folder?: string) {
+    super(label, vscode.TreeItemCollapsibleState.Expanded);
+    this.description = [`${count} file${count === 1 ? '' : 's'}`, folder].filter(Boolean).join(' · ');
+    this.iconPath = new vscode.ThemeIcon(chatId?.startsWith('task-') ? 'tasklist' : chatId ? 'comment-discussion' : 'files');
+    this.contextValue = chatId ? 'relayChangeGroupChat' : 'relayChangeGroup';
+    this.tooltip = chatId ? `${label}: changes made in this chat (including its hand-offs)` : label;
+  }
+}
+
+const OTHER = '__other__';
+const groupKey = (e: PendingChange) => e.owner?.key ?? OTHER;
+
+export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangeItem | ChatGroupItem> {
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.emitter.event;
   private readonly sub: { dispose(): void };
@@ -48,15 +63,36 @@ export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangeItem> 
     this.sub = { dispose: () => subs.forEach(s => s.dispose()) };
   }
 
-  getTreeItem(item: ChangeItem): vscode.TreeItem { return item; }
+  getTreeItem(item: ChangeItem | ChatGroupItem): vscode.TreeItem { return item; }
 
-  getChildren(): Promise<ChangeItem[]> {
+  /** Groups (one per chat), then each group's files. Every folder's changes, not only this workspace's. */
+  async getChildren(parent?: ChangeItem | ChatGroupItem): Promise<Array<ChangeItem | ChatGroupItem>> {
+    const all = this.tracker.list();
+    if (!parent) {
+      const groups = new Map<string, { label: string; chatId?: string; folder?: string; count: number }>();
+      for (const [, e] of all) {
+        const key = groupKey(e);
+        const g = groups.get(key) ?? { label: e.owner?.label ?? 'Other agent changes', chatId: e.owner?.chatId, folder: e.owner?.folder, count: 0 };
+        g.count++;
+        groups.set(key, g);
+      }
+      return [...groups.entries()].map(([key, g]) => new ChatGroupItem(key, g.label, g.count, g.chatId, g.folder ? tildify(g.folder) : undefined));
+    }
+    if (!(parent instanceof ChatGroupItem)) { return []; }
     // Counts reflect the current file, including the user's edits after the agent
-    return Promise.all(this.tracker.list().filter(([path]) => inWorkspace(path)).map(async ([path, entry]) => {
+    const items = await Promise.all(all.filter(([, e]) => groupKey(e) === parent.key).map(async ([path, entry]) => {
       const current = (await this.io.read(path)) ?? '';
+      // Back to how it was (undone in the chat, or by hand): no longer pending
+      if (current === (entry.baseline ?? '')) { void this.tracker.prune(p => p === path); return undefined; }
       const { added, removed } = countLineChanges(entry.baseline ?? '', current);
       return new ChangeItem(path, added, removed, entry.baseline === null);
     }));
+    return items.filter((i): i is ChangeItem => !!i);
+  }
+
+  /** The paths of a group (for Keep all / Undo all on it). */
+  pathsOf(key: string): string[] {
+    return this.tracker.list().filter(([, e]) => groupKey(e) === key).map(([p]) => p);
   }
 
   dispose(): void { this.sub.dispose(); this.emitter.dispose(); }
@@ -71,7 +107,7 @@ export function registerChangesView(
   const tree = new ChangesTreeProvider(tracker, io);
   const treeView = vscode.window.createTreeView('relay-changes', { treeDataProvider: tree });
 
-  const pending = () => tracker.list().filter(([path]) => inWorkspace(path)).length;
+  const pending = () => tracker.list().length;
   const syncBadge = () => {
     const count = pending();
     treeView.badge = count ? { value: count, tooltip: `${count} pending file(s)` } : undefined;
@@ -118,14 +154,33 @@ export function registerChangesView(
         await tracker.undo(path, true);
       }
     }),
-    reg('relay.changes.keepAll', async () => { await tracker.keepAll(inWorkspace); }),
+    reg('relay.changes.keepAll', async () => { await tracker.keepAll(); }),
+    // A chat's group: keep or undo everything it changed, or open the chat
+    reg('relay.changes.keepGroup', async (g?: ChatGroupItem) => {
+      if (g) { const paths = new Set(tree.pathsOf(g.key)); await tracker.keepAll(p => paths.has(p)); }
+    }),
+    reg('relay.changes.undoGroup', async (g?: ChatGroupItem) => {
+      if (!g) { return; }
+      const paths = new Set(tree.pathsOf(g.key));
+      const ok = await vscode.window.showWarningMessage(`Undo the ${paths.size} file(s) changed in "${g.label}"?`, { modal: true }, 'Undo All');
+      if (ok !== 'Undo All') { return; }
+      const skipped = await tracker.undoAll(false, p => paths.has(p));
+      if (skipped.length) {
+        const choice = await vscode.window.showWarningMessage(
+          `${skipped.length} file(s) were edited after the agent: ${skipped.map(p => nodePath.basename(p)).join(', ')}. Undo them anyway?`, { modal: true }, 'Undo Anyway');
+        if (choice === 'Undo Anyway') { for (const p of skipped) { await tracker.undo(p, true); } }
+      }
+    }),
+    reg('relay.changes.openChat', async (g?: ChatGroupItem) => {
+      if (g?.chatId) { await vscode.commands.executeCommand('relay.openSession', g.chatId); }
+    }),
     reg('relay.changes.undoAll', async () => {
       const count = pending();
       if (!count) { return; }
       const ok = await vscode.window.showWarningMessage(
         `Undo all ${count} pending file(s)?`, { modal: true }, 'Undo All');
       if (ok !== 'Undo All') { return; }
-      const skipped = await tracker.undoAll(false, inWorkspace);
+      const skipped = await tracker.undoAll(false);
       if (skipped.length) {
         const choice = await vscode.window.showWarningMessage(
           `${skipped.length} file(s) were edited after the agent: ${skipped.map(p => nodePath.basename(p)).join(', ')}. Undo them anyway?`,
@@ -136,4 +191,9 @@ export function registerChangesView(
       }
     }),
   );
+}
+
+function tildify(p: string): string {
+  const home = process.env.HOME ?? '';
+  return home && p.startsWith(home) ? `~${p.slice(home.length)}` : p;
 }

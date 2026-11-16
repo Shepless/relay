@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { log, logError } from '../utils/Logger';
 import type { ChangeTracker } from '../changes/ChangeTracker';
 import type { TurnRouter } from '../chat/TurnRouter';
+import { changeOwner } from '../changes/ChangeOwners';
 
 import type {
   ReadTextFileRequest,
@@ -83,7 +84,7 @@ export class FileSystemHandler {
       const encoded = Buffer.from(params.content, 'utf-8');
 
       // Record baseline so the change stays pending until the user keeps it
-      await this.tracker?.beforeAgentWrite(uri.fsPath, params.content);
+      await this.tracker?.beforeAgentWrite(uri.fsPath, params.content, changeOwner(params.sessionId));
 
       await vscode.workspace.fs.writeFile(uri, encoded);
 

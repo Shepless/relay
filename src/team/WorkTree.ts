@@ -109,6 +109,17 @@ export class WorkTree implements vscode.Disposable {
     });
   }
 
+  /** The session a piece of work started from (a hand-off's chat session), else the session itself. */
+  rootOf(sessionId: string): string {
+    let id = sessionId;
+    for (let i = 0; i < 50; i++) {
+      const parent = this.nodes.get(id)?.parent;
+      if (!parent) { return id; }
+      id = parent;
+    }
+    return id;
+  }
+
   /** Stop one node's work: what it runs and everything under it. */
   sessionsUnder(sessionId: string): string[] {
     const n = this.nodes.get(sessionId);

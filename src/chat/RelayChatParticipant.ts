@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as nodePath from 'node:path';
 
 import type { SessionManager } from '../core/SessionManager';
+import { changeOwner } from '../changes/ChangeOwners';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { TurnRouter, ActiveTurn } from './TurnRouter';
 import type { ChangeTracker } from '../changes/ChangeTracker';
@@ -413,7 +414,7 @@ function trackToolEdits(tool: ToolCallInfo, st: TurnState, router: TurnRouter, t
   const fresh = paths.filter(p => !known.has(p));
   for (const p of fresh) {
     known.add(p);
-    st.work.push(tracker.captureBaseline(p).catch(e => logError('captureBaseline failed', e)));
+    st.work.push(tracker.captureBaseline(p, changeOwner(st.sessionId)).catch(e => logError('captureBaseline failed', e)));
   }
   st.editPaths.set(tool.toolCallId, known);
   if (fresh.length) { log(`edit ${tool.toolCallId}: snapshot ${fresh.join(', ')}`); }
@@ -480,7 +481,9 @@ function finishToolEdits(toolCallId: string, st: TurnState, tracker: ChangeTrack
     }
     const rejected = (st.externalResults.get(toolCallId)?.length ?? 0) - batches.flat().length;
     if (rejected) { log(`[edits] ${toolCallId}: ${rejected} externalEdit(s) rejected by the chat session`); }
-    await Promise.all([...native].map(p => tracker.keep(p)));
+    // VS Code's chat shows them with its own Keep/Undo; Relay's Changes tab keeps them too
+    // (grouped by chat), with what the agent left on disk
+    await Promise.all([...native].map(p => tracker.noteAgentResult(p)));
     const rest = [...paths].filter(p => !native.has(p));
     if (rest.length) {
       (await reportEdits(rest, st.turn.stream, tracker)).forEach(p => st.reportedPaths.add(p));
@@ -538,13 +541,17 @@ async function reportUntrackedEdits(
   const native = turn.native && hasNativeEdits(turn.stream) ? await replayAsExternalEdit(changes, turn, replayedUndo) : new Set<string>();
   if (native.size) { log(`[edits] shown natively at the end of the turn: ${[...native].join(', ')}`); }
   native.forEach(p => st.reportedPaths.add(p));
-  // VS Code's own "files changed" owns their Keep/Undo now: drop snapshots taken
-  // earlier (e.g. at a permission request), or they would outlive the turn
-  await Promise.all([...native].map(p => tracker.keep(p)));
+  // Shown in VS Code's own "files changed" (its Keep/Undo), and kept in Relay's Changes tab
+  // too, grouped by the chat that made them
+  const owner = changeOwner(st.sessionId);
+  await Promise.all(changes.filter(c => native.has(c.path)).map(async c => {
+    await tracker.noteTurnChange(c.path, c.before, owner);
+    await tracker.noteAgentResult(c.path);
+  }));
   const rest = changes.filter(c => !native.has(c.path));
   if (!rest.length) { return; }
   log(`[edits] diff cards for: ${rest.map(c => `${c.path} (existing card baseline=${fingerprint(tracker.get(c.path)?.baseline ?? undefined)})`).join(', ')}`);
-  await Promise.all(rest.map(c => tracker.noteTurnChange(c.path, c.before)));
+  await Promise.all(rest.map(c => tracker.noteTurnChange(c.path, c.before, owner)));
   (await reportEdits(rest.map(c => c.path), turn.stream, tracker)).forEach(p => st.reportedPaths.add(p));
 }
 

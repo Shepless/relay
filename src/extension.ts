@@ -44,6 +44,7 @@ import { SideQuestions } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
 import { TaskQueue } from './team/TaskQueue';
 import { WorkTree } from './team/WorkTree';
+import { setChangeOwnerResolver } from './changes/ChangeOwners';
 import { registerAgentFileCompletion } from './team/AgentFileCompletion';
 import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
 
@@ -197,6 +198,14 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     isSideQuestion: id => !!sideQuestions?.owns(id),
   });
   context.subscriptions.push(workTree);
+  // Pending changes are grouped by the chat that made them (a hand-off's go to its chat)
+  setChangeOwnerResolver(id => {
+    const root = workTree.rootOf(id);
+    const chat = relaySessions?.store.list().find(c => c.agentSessionId === root);
+    if (!chat) { return sideQuestions?.owns(root) ? undefined : { key: `session:${root}`, label: 'Agent session' }; }
+    const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    return { key: chat.id, label: chat.label, chatId: chat.id, folder: chat.sessionCwd && chat.sessionCwd !== ws ? chat.sessionCwd : undefined };
+  });
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree);
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));

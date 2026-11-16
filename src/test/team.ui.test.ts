@@ -77,6 +77,10 @@ suite('Team panel', function () {
     await waitFor(edited, 20_000, 'the fake agent to write the file');
     await sleep(3000);
     await shot('t04-done');
+    // Relay Changes: the edit, grouped under the chat that made it
+    await vscode.commands.executeCommand('relay-changes.focus');
+    await sleep(1500);
+    await shot('t04b-changes');
 
     // Editing the agent file applies at once: the session's effort and the panel follow the file
     await vscode.commands.executeCommand('relay-team.focus');
