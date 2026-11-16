@@ -20,48 +20,63 @@ const caller = process.env.RELAY_TEAM_CALLER || '';
 let agents = [];
 try { agents = JSON.parse(process.env.RELAY_TEAM_AGENTS || '[]'); } catch { agents = []; }
 
-const roster = agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
-const TOOL = {
-  name: 'handoff',
-  description: 'Hand a task to another agent on your team and wait for its report. '
-    + 'The agent works in the same workspace and its work is shown to the user. '
-    + 'Calling the same agent again continues its earlier conversation, so follow-ups can be short. '
-    + 'Give a complete, self-contained task: the agent has not seen your conversation.\n\nAgents:\n' + roster,
-  inputSchema: {
-    type: 'object',
-    properties: {
-      agent: { type: 'string', enum: agents.map(a => a.name), description: 'Agent to hand the task to' },
-      task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
-    },
-    required: ['agent', 'task'],
-  },
-};
+// The team list is live: re-read from Relay (agent files can change while this session runs)
+const rosterText = () => agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
+const agentField = () => ({ type: 'string', description: `Agent to hand the task to. Currently: ${agents.map(a => a.name).join(', ') || 'none'}` });
 
-const PARALLEL = {
-  name: 'handoff_parallel',
-  description: 'Hand several independent tasks to agents on your team at the same time and wait for all their reports. '
-    + 'Each agent that may edit files works in its own git worktree (a separate checkout on its own branch), so they '
-    + 'cannot overwrite each other; each report names its branch, and you merge the branches you want afterwards. '
-    + 'Use it only for tasks that do not depend on each other. Give each a complete, self-contained task.\n\nAgents:\n' + roster,
-  inputSchema: {
-    type: 'object',
-    properties: {
-      handoffs: {
-        type: 'array',
-        minItems: 2,
-        items: {
-          type: 'object',
-          properties: {
-            agent: { type: 'string', enum: agents.map(a => a.name), description: 'Agent to hand the task to' },
-            task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
+function teamTools() {
+  const tool = {
+    name: 'handoff',
+    description: 'Hand a task to another agent on your team and wait for its report. '
+      + 'The agent works in the same workspace and its work is shown to the user. '
+      + 'Calling the same agent again continues its earlier conversation, so follow-ups can be short. '
+      + 'Give a complete, self-contained task: the agent has not seen your conversation.\n\nAgents:\n' + rosterText(),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: agentField(),
+        task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
+      },
+      required: ['agent', 'task'],
+    },
+  };
+  const parallel = {
+    name: 'handoff_parallel',
+    description: 'Hand several independent tasks to agents on your team at the same time and wait for all their reports. '
+      + 'Each agent that may edit files works in its own git worktree (a separate checkout on its own branch), so they '
+      + 'cannot overwrite each other; each report names its branch, and you merge the branches you want afterwards. '
+      + 'Use it only for tasks that do not depend on each other. Give each a complete, self-contained task.\n\nAgents:\n' + rosterText(),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handoffs: {
+          type: 'array',
+          minItems: 2,
+          items: {
+            type: 'object',
+            properties: {
+              agent: agentField(),
+              task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
+            },
+            required: ['agent', 'task'],
           },
-          required: ['agent', 'task'],
         },
       },
+      required: ['handoffs'],
     },
-    required: ['handoffs'],
-  },
-};
+  };
+  return [tool, parallel];
+}
+
+/** Fetch the caller's current team from Relay; tell the agent its tools changed when it did. */
+async function refreshRoster(notify) {
+  const result = await forward(null, new URL('/roster', url), { caller });
+  if (!Array.isArray(result.agents)) { return; }
+  const changed = JSON.stringify(result.agents) !== JSON.stringify(agents);
+  agents = result.agents;
+  if (changed && notify) { send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); }
+}
+setInterval(() => { refreshRoster(true).catch(() => {}); }, 5000).unref();
 
 const ASK = {
   name: 'ask_user',
@@ -133,13 +148,14 @@ async function handle(msg) {
     case 'initialize':
       return send({ jsonrpc: '2.0', id, result: {
         protocolVersion: params?.protocolVersion || '2025-06-18',
-        capabilities: { tools: {} },
+        capabilities: { tools: { listChanged: true } },
         serverInfo: { name: 'relay-team', version: '0.1.0' },
       } });
     case 'ping':
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
-      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL, PARALLEL, ASK] : [ASK] } });
+      await refreshRoster(false).catch(() => {});
+      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [...teamTools(), ASK] : [ASK] } });
     case 'tools/call': {
       if (params?.name === 'ask_user') {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });

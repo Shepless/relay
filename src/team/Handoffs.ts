@@ -77,6 +77,13 @@ export class TeamHub implements vscode.Disposable {
     this.quota = quota;
   }
 
+  /** Who an agent may hand work to now (its agent file's `handoffs`, read live), with descriptions. */
+  private rosterFor(agentName: string | undefined): Array<{ name: string; description?: string }> {
+    const configs = getAgentConfigs();
+    const def = agentName ? configs[agentName]?.definition : undefined;
+    return (def?.handoffs ?? []).filter(n => n !== def?.name && configs[n]).map(n => ({ name: n, description: configs[n].definition?.description }));
+  }
+
   /** The agent a hand-off session works for (undefined for any other session). */
   callerOf(sessionId: string): string | undefined {
     return this.handoffCallers.get(sessionId);
@@ -131,7 +138,7 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || (req.url !== '/handoff' && req.url !== '/ask') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
@@ -139,6 +146,11 @@ export class TeamHub implements vscode.Disposable {
     let body: HandoffRequest & AskRequest;
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
+      if (req.url === '/roster') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, report: '', agents: this.rosterFor(this.callers.get(body.caller)?.agentName) }));
+        return;
+      }
       reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.handoff(body));
     } catch (e: any) {
       logError('team: hand-off failed', e);
