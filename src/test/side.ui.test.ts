@@ -12,7 +12,8 @@ async function shot(name: string): Promise<void> {
   const dir = process.env.RELAY_UI_SIGNAL_DIR;
   if (!dir) { return; }
   fs.writeFileSync(path.join(dir, `${name}.req`), '');
-  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)), 15_000, `screenshot ${name}`).catch(() => undefined);
+  // (the script answers with the picture, or .skip when it cannot take one: no waiting out a timeout)
+  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)) || fs.existsSync(path.join(dir, `${name}.skip`)), 15_000, `screenshot ${name}`).catch(() => undefined);
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');

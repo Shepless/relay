@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { rulesFiles, rulesTemplate } from './HouseRules';
 import { adoptionPrompt, findAgentConfig } from './ProjectAdoption';
+import { openChatAndSend } from '../chat/OpenChatAndSend';
 
 /** `relay.newAgent` and `relay.editAgent`: the agent editor, for a new agent or an existing one. */
 export function registerAgentCommands(context: vscode.ExtensionContext, editor: AgentEditor): void {
@@ -49,9 +50,7 @@ async function newExpert(): Promise<void> {
   const defs = [...getAgentDefinitions().values()];
   const lead = defs.find(d => d.isDefault) ?? defs.find(d => d.handoffs.length) ?? defs[0];
   if (!lead) { void vscode.window.showInformationMessage('Relay: create an agent first (New Agent…), then it can make experts with you.'); return; }
-  await vscode.commands.executeCommand('relay.openChat', lead.name);
-  await new Promise(r => setTimeout(r, 1200)); // (the chat tab and its input appear first)
-  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: NEW_EXPERT_PROMPT });
+  await openChatAndSend(lead.name, NEW_EXPERT_PROMPT);
 }
 
 /** Open the house rules (this project's, or the shared ones), made from a template the first time. */
@@ -92,7 +91,5 @@ export async function adoptProject(): Promise<void> {
     { modal: true }, 'Adopt');
   if (go !== 'Adopt') { return; }
   const shared = defs.filter(d => d.scope === 'shared').map(d => d.name);
-  await vscode.commands.executeCommand('relay.openChat', lead.name);
-  await new Promise(r => setTimeout(r, 1200));
-  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: adoptionPrompt(ws.name, files, shared, ws.uri.fsPath) });
+  await openChatAndSend(lead.name, adoptionPrompt(ws.name, files, shared, ws.uri.fsPath));
 }

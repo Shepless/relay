@@ -1,7 +1,7 @@
 #!/bin/zsh
 # macOS only. Runs the `ui` test suite (or UI_LABEL=<label>) (real Chat view, fake agent) and
 # screenshots just the test window whenever the test requests a shot.
-# Output: .vscode-test/screenshots/*.png
+# Output: .vscode-test/screenshots/*.png (UI_SHOTS=0: none, faster; UI_GREP=<name>: one test)
 # Requires Screen Recording permission for your terminal app.
 # Prints test results live, a heartbeat every 30s, and kills the run after
 # UI_TIMEOUT seconds (default 600) so a hang is visible instead of silent.
@@ -15,7 +15,9 @@ mkdir -p $OUT && rm -f $OUT/*(N)
 cd $ROOT
 npm run compile >/dev/null && npm run compile-tests >/dev/null
 : > $OUT/ui.log
-RELAY_UI_SIGNAL_DIR=$OUT npx vscode-test --label ${UI_LABEL:-ui} > $OUT/ui.log 2>&1 &
+# UI_SHOTS=0: no screenshots (the tests then never wait for one)
+SIGNAL=$OUT; [ "${UI_SHOTS:-1}" = "0" ] && SIGNAL=
+RELAY_UI_SIGNAL_DIR=$SIGNAL npx vscode-test --label ${UI_LABEL:-ui} > $OUT/ui.log 2>&1 &
 pid=$!
 start=$SECONDS seen=0 beat=0 code=0
 timeout=${UI_TIMEOUT:-600}
@@ -39,8 +41,17 @@ while kill -0 $pid 2>/dev/null; do
   fi
   for r in $OUT/*.req(N); do
     n=${r:t:r}
-    id=$($WINID "${UI_WINDOW:-Extension Development Host] ws}" | head -1 | cut -f1)
-    [ -n "$id" ] && screencapture -x -o -l$id $OUT/$n.tmp.png && mv $OUT/$n.tmp.png $OUT/$n.png
+    # The test window: by UI_WINDOW, else the title some suites give it, else VS Code's own
+    id=
+    for title in ${UI_WINDOW:+"$UI_WINDOW"} RELAY-UI-TEST "Extension Development Host] ws"; do
+      id=$($WINID "$title" | head -1 | cut -f1)
+      [ -n "$id" ] && break
+    done
+    if [ -n "$id" ] && screencapture -x -o -l$id $OUT/$n.tmp.png 2>/dev/null; then
+      mv $OUT/$n.tmp.png $OUT/$n.png
+    else
+      : > $OUT/$n.skip # (no window or no permission: the test goes on at once)
+    fi
     rm -f $r
   done
   sleep 0.5

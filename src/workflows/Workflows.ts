@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { loadWorkflows, matchWorkflow, Workflow, workflowDirs } from './WorkflowDefinitions';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { log } from '../utils/Logger';
+import { openChatAndSend } from '../chat/OpenChatAndSend';
 
 const reported = new Set<string>();
 let shownCommands = '';
@@ -39,9 +40,7 @@ export async function pickAndRunWorkflow(command?: string): Promise<void> {
   if (!request?.trim()) { return; }
   const defs = [...getAgentDefinitions().values()];
   const lead = defs.find(d => d.isDefault) ?? defs[0];
-  await vscode.commands.executeCommand('relay.openChat', lead?.name);
-  await new Promise(r => setTimeout(r, 1200));
-  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: `/${picked.w.command} ${request.trim()}` });
+  await openChatAndSend(lead?.name, `/${picked.w.command} ${request.trim()}`);
 }
 
 /** `Relay: Edit Workflow…`: pick one (or New Workflow…) to open in the workflow editor. */

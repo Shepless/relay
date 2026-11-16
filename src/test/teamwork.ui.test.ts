@@ -19,7 +19,8 @@ async function shot(name: string): Promise<void> {
   if (!dir) { return; }
   const t0 = Date.now();
   fs.writeFileSync(path.join(dir, `${name}.req`), '');
-  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)), 15_000, `screenshot ${name}`).catch(() => undefined);
+  // (the script answers with the picture, or .skip when it cannot take one: no waiting out a timeout)
+  await waitFor(() => fs.existsSync(path.join(dir, `${name}.png`)) || fs.existsSync(path.join(dir, `${name}.skip`)), 15_000, `screenshot ${name}`).catch(() => undefined);
   console.log(`TIMING shot ${name}: ${Date.now() - t0} ms`);
 }
 

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 
 import type { RelayExtensionApi } from '../extension';
-import { Part, recordingStream } from './editSession';
+import { Part, permissionChoices, recordingStream } from './editSession';
 import { ORIGINAL, addFakeAgent, connectFakeAgent, fixtureTarget, resetFixture, waitFor } from './helpers';
 
 /** Send a prompt in an agent protocol chat session with the given agent picked (auto-approve). */
@@ -34,10 +34,8 @@ async function runTurn(api: RelayExtensionApi, target: string, optionId: string)
     stream, cts.token,
   ));
 
-  const isPermButton = (p: Part) => p.kind === 'button' && p.value?.command === 'relay.permission.answer';
-  await waitFor(() => parts.some(isPermButton), 30_000, 'permission buttons');
-  const button = parts.find(p => isPermButton(p) && p.value.arguments[1] === optionId)!;
-  await vscode.commands.executeCommand('relay.permission.answer', ...button.value.arguments);
+  const choice = await waitFor(() => permissionChoices(parts).find(a => a[1] === optionId), 30_000, 'permission choices');
+  await vscode.commands.executeCommand('relay.permission.answer', ...choice);
   await turn;
   console.log(`[e2e] ${optionId}:`, parts.map(p => p.kind + (p.kind === 'button' ? `(${p.value.title})` : '')).join(' | '));
   return parts;
@@ -176,7 +174,7 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(config.find(o => o.id === 'model')?.currentValue, 'fake-fast');
     assert.strictEqual(config.find(o => o.id === 'effort')?.currentValue, 'high');
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'edit applied without a prompt');
-    assert.ok(!parts.some(p => p.kind === 'button' && p.value?.command === 'relay.permission.answer'), 'no permission prompt');
+    assert.ok(!permissionChoices(parts).length, 'no permission prompt');
   });
 
   test('agent protocol chats: own agent session per chat, saved transcript', async () => {

@@ -9,6 +9,7 @@ import { projectAreas, areaOwners } from './AgentKnowledge';
 import { refreshContents } from './Knowledge';
 import { withVerified } from './KnowledgeHealth';
 import { getAgentDefinitions } from '../config/AgentConfig';
+import { openChatAndSend } from '../chat/OpenChatAndSend';
 
 /** A corrected knowledge file (or its removal), proposed by a refresh. */
 export interface KnowledgeUpdate { area: string; file: string; content?: string; delete?: boolean; why?: string }
@@ -118,7 +119,5 @@ export async function refreshKnowledge(health: KnowledgeHealthService, area?: st
   const defs = getAgentDefinitions();
   const agent = areaOwners().get(chosen)?.[0] ?? (defs.has('Researcher') ? 'Researcher' : [...defs.values()].find(d => d.isDefault)?.name);
   if (!agent) { void vscode.window.showInformationMessage('Relay: no agent to refresh it with.'); return; }
-  await vscode.commands.executeCommand('relay.openChat', agent);
-  await new Promise(r => setTimeout(r, 1200));
-  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: refreshPrompt(a, items) });
+  await openChatAndSend(agent, refreshPrompt(a, items));
 }

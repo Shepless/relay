@@ -199,3 +199,22 @@ export function assertAgentResultKept(file: string): void {
     .map(([p, content]) => `${nodePath.basename(p)}: holds ${JSON.stringify(readOrNull(p))}, the agent left ${JSON.stringify(content)}`);
   assert.deepStrictEqual(problems, [], problems.join('\n'));
 }
+
+/**
+ * The permission prompts' choices in a recorded turn, as `relay.permission.answer` arguments
+ * ([promptId, optionId]): real buttons (a background stream) or the command links of a
+ * card's action row (a chat).
+ */
+export function permissionChoices(parts: Part[]): unknown[][] {
+  const out: unknown[][] = [];
+  for (const p of parts) {
+    if (p.kind === 'button' && p.value?.command === 'relay.permission.answer') { out.push(p.value.arguments ?? []); }
+    if (p.kind === 'markdown') {
+      const text = typeof p.value === 'string' ? p.value : String(p.value?.value ?? '');
+      for (const m of text.matchAll(/\(command:relay\.permission\.answer\?([^\s)]+)/g)) {
+        try { out.push(JSON.parse(decodeURIComponent(m[1]))); } catch { /* not a choice */ }
+      }
+    }
+  }
+  return out;
+}
