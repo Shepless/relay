@@ -41,7 +41,8 @@
 
   /** @param {any} s */
   function flow(s) {
-    const lanes = s.lanes;
+    // Agents only: instances (`Lead#2`) are copies of an agent, not more of the structure
+    const lanes = s.lanes.filter(/** @param {any} l */ l => !l.instance);
     const byName = new Map(lanes.map(/** @param {any} l */ l => [l.name, l]));
     const targets = new Set(lanes.flatMap(/** @param {any} l */ l => l.handoffs));
     const leads = lanes.filter(/** @param {any} l */ l => l.handoffs.length && !targets.has(l.name));

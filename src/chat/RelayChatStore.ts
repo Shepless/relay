@@ -21,6 +21,8 @@ export interface StoredChat {
   agentSessionId?: string;
   /** An agent session found outside agent protocol chats (session/list or earlier use); history is loaded when opened. */
   imported?: boolean;
+  /** The prompt of a turn still running (the chat is listed, and can be reopened, before it ends). */
+  pendingPrompt?: string;
   /** Turns replayed from the agent's saved session when it was opened (not added in Relay). */
   replayedTurns?: number;
   /**

@@ -123,7 +123,7 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
     });
     const chats = this.source.list().sort((a, b) => b.updatedAt - a.updatedAt);
     const live = chats.filter(c => !c.archived);
-    const relay = live.filter(c => !c.external && (c.turns.length || c.imported)).slice(0, 100).map(row);
+    const relay = live.filter(c => !c.external && (c.turns.length || c.imported || c.pendingPrompt)).slice(0, 100).map(row);
     const external: Record<string, Row[]> = {};
     for (const c of live.filter(c => c.external)) { (external[c.agentName ?? 'Other'] ??= []).push(row(c)); }
     const archived = chats.filter(c => c.archived).map(row);

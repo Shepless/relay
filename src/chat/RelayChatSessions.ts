@@ -199,7 +199,7 @@ export function registerRelayChatSessions(
   context.subscriptions.push(chatsChanged);
 
   /** VS Code's own session list: Relay chats, not archived ones. */
-  const listItems = () => controller.items.replace(store.list().filter(c => !c.archived && (c.turns.length || c.imported)).map(toItem));
+  const listItems = () => controller.items.replace(store.list().filter(c => !c.archived && (c.turns.length || c.imported || c.pendingPrompt)).map(toItem));
 
   // Every session Relay ever created (chats, hand-offs), in any workspace: never external.
   // (The history store is per workspace and capped.)
@@ -211,6 +211,15 @@ export function registerRelayChatSessions(
   };
   sessionManager.on('session-created', onCreated);
   context.subscriptions.push({ dispose: () => sessionManager.off('session-created', onCreated) });
+  // Relay's internal sessions (hand-offs, parallel instances, side questions): never listed as chats
+  const INTERNAL_KEY = 'relay.internalSessionIds';
+  const internal = new Set(context.globalState.get<string[]>(INTERNAL_KEY) ?? []);
+  const onInternal = (_agent: string, sessionId: string) => {
+    internal.add(sessionId);
+    void context.globalState.update(INTERNAL_KEY, [...internal].slice(-5000));
+  };
+  sessionManager.on('session-internal', onInternal);
+  context.subscriptions.push({ dispose: () => sessionManager.off('session-internal', onInternal) });
 
   // A chat takes its agent's own session title (short, e.g. "Code Review For Math.ts")
   // instead of its first message, until the user renames it
@@ -237,6 +246,7 @@ export function registerRelayChatSessions(
     for (const agentName of getAgentNames()) {
       for (const e of sessionManager.getHistoryStore()?.list(agentName, cwd) ?? []) {
         if (!e.title && !e.firstPrompt) { continue; } // never used, e.g. opened just to list models
+        if (internal.has(e.sessionId)) { continue; } // a hand-off's or side question's session
         found.push({ agentName, sessionId: e.sessionId, title: e.title ?? e.firstPrompt, at: Date.parse(e.lastActiveAt), external: false });
       }
     }
@@ -279,7 +289,9 @@ export function registerRelayChatSessions(
     const listed = new Set(found.map(f => f.sessionId));
     // (never a chat the user renamed or archived, nor one of Relay's own sessions)
     for (const c of store.list()) {
-      if (shouldPrune(c, listed, listedRunners, relayIds)) { await store.delete(c.id); }
+      // (and earlier imports of internal sessions, never used as chats)
+      const strayInternal = c.imported && !c.turns.length && !c.renamed && !!c.agentSessionId && internal.has(c.agentSessionId);
+      if (strayInternal || shouldPrune(c, listed, listedRunners, relayIds)) { await store.delete(c.id); }
     }
     const owned = new Set(store.list().map(c => c.agentSessionId));
     for (const f of found) {
@@ -785,6 +797,12 @@ export function registerRelayChatSessions(
       // toolbar takes it meanwhile, and the Team panel can name it
       chat.agentSessionId = session.sessionId;
       chat.agentName = runAs;
+      // Saved and listed now, not only when the turn ends: closing its tab mid-turn loses nothing
+      chat.pendingPrompt = request.prompt;
+      chat.updatedAt = Date.now();
+      await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
+      controller.items.add(toItem(chat));
+      chatsChanged.fire();
       await applySelections(session, selected);
       if (picked) { await setOption(session, 'model', picked.value); }
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
@@ -821,6 +839,7 @@ export function registerRelayChatSessions(
         selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([, v]) => v)) as Record<string, string> : chat.selections,
       });
       chat.turns.push(recording.turn);
+      chat.pendingPrompt = undefined;
       await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
       controller.items.add(toItem(chat));
       chatsChanged.fire();
@@ -851,6 +870,14 @@ export function registerRelayChatSessions(
       if (t.tools.length) { parts.push(new vscode.ChatResponseMarkdownPart(stepsLine(t.tools))); }
       parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
       turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
+    }
+    // A turn still running (its tab was closed mid-turn), or cut off by a reload
+    if (chat?.pendingPrompt) {
+      const running = !!chat.agentSessionId && sessionManager.isBusy(chat.agentSessionId);
+      turns.push(requestTurn(chat.pendingPrompt, RELAY_SESSION_TYPE));
+      turns.push(responseTurn([new vscode.ChatResponseMarkdownPart(running
+        ? '_Still working in the background (its card in the Team panel shows what it is doing). Reopen this chat when it has finished to see the reply._'
+        : '_This turn was cut off (VS Code reloaded or the agent stopped). Send a message to carry on: the agent keeps its context._')], RELAY_SESSION_TYPE));
     }
     return turns;
   };

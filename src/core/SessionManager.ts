@@ -181,7 +181,10 @@ export class SessionManager extends EventEmitter {
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
-    return this.createAgentSession(agentName, agentId, conn, cwd ?? this.getWorkspaceCwd());
+    const session = await this.createAgentSession(agentName, agentId, conn, cwd ?? this.getWorkspaceCwd());
+    // Detached sessions are Relay's own working sessions (hand-offs, side questions): never chats to list
+    this.emit('session-internal', agentName, session.sessionId);
+    return session;
   }
 
   /**
@@ -1197,6 +1200,7 @@ export class SessionManager extends EventEmitter {
     this.drainPending(info);
     this.instructed.add(info.sessionId); // it already has the agent's instructions
     this.emit('session-created', agentName, info.sessionId);
+    this.emit('session-internal', agentName, info.sessionId);
     return info;
   }
 
