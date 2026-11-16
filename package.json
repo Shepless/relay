@@ -398,6 +398,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.editRules",
+        "title": "Edit House Rules",
+        "category": "Relay",
+        "icon": "$(law)"
+      },
+      {
         "command": "relay.newExpert",
         "title": "New Expert with Lead",
         "category": "Relay",

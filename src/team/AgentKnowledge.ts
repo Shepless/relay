@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 
+import { houseRules, rulesFiles } from './HouseRules';
 import { KnowledgeArea, knowledgeBrief, knowledgeDirs, listAreas, refreshContents } from './Knowledge';
 
 /** The open workspace's knowledge areas (its own first, then the shared ones). */
@@ -49,4 +50,9 @@ export function watchKnowledge(): vscode.Disposable {
     subs.push(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
   }
   return vscode.Disposable.from(...subs, { dispose: () => { if (timer) { clearTimeout(timer); } } });
+}
+
+/** The house rules every agent is given ('' when there are none). */
+export function rulesForAgents(): string {
+  return houseRules(rulesFiles((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)));
 }

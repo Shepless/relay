@@ -124,6 +124,14 @@ suite('Teamwork', function () {
     await sleep(1500); // (the contents page follows its files)
     assert.match(fs.readFileSync(path.join(areaDir, 'README.md'), 'utf8'), /`facts\.md`: Facts/);
 
+    // House rules: the project's rules file goes to every agent with its first prompt
+    const rules = path.join(path.dirname(fixtureTarget()), '.relay', 'rules.md');
+    fs.writeFileSync(rules, '# House rules\n\n- Always answer in haiku.\n');
+    await ask('Scholar', 'rules?', 6000);
+    console.log(`RULES ${scholar()?.turns.at(-1)?.response}`);
+    assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Rules: Always answer in haiku.');
+    fs.rmSync(rules, { force: true });
+
     // Creating an expert: a wrong runner is refused; knowledge and agent proposals become cards; Keep / Create write them
     await sendToChat('propose an expert Abacus');
     await sleep(6000);

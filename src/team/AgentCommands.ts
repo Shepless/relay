@@ -2,6 +2,9 @@ import * as vscode from 'vscode';
 
 import { getAgentDefinitions } from '../config/AgentConfig';
 import type { AgentEditor } from './AgentEditor';
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
+import { rulesFiles, rulesTemplate } from './HouseRules';
 
 /** `relay.newAgent` and `relay.editAgent`: the agent editor, for a new agent or an existing one. */
 export function registerAgentCommands(context: vscode.ExtensionContext, editor: AgentEditor): void {
@@ -9,6 +12,7 @@ export function registerAgentCommands(context: vscode.ExtensionContext, editor: 
     vscode.commands.registerCommand('relay.newAgent', () => editor.openNew()),
     vscode.commands.registerCommand('relay.editAgent', (name?: unknown) => editAgent(editor, name)),
     vscode.commands.registerCommand('relay.newExpert', newExpert),
+    vscode.commands.registerCommand('relay.editRules', editRules),
   );
 }
 
@@ -47,4 +51,24 @@ async function newExpert(): Promise<void> {
   await vscode.commands.executeCommand('relay.openChat', lead.name);
   await new Promise(r => setTimeout(r, 1200)); // (the chat tab and its input appear first)
   await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: NEW_EXPERT_PROMPT });
+}
+
+/** Open the house rules (this project's, or the shared ones), made from a template the first time. */
+async function editRules(): Promise<void> {
+  const files = rulesFiles((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath));
+  const picked = files.length === 1 ? files[0] : (await vscode.window.showQuickPick(
+    [...files].reverse().map(f => ({
+      label: f.scope === 'shared' ? 'Every project' : `This project: ${f.project}`,
+      description: f.scope === 'shared' ? '~/.relay/rules.md · applies in every workspace' : `${f.project}/.relay/rules.md · wins where it differs from the shared rules`,
+      file: f,
+    })),
+    { title: 'House rules', placeHolder: 'Rules every agent follows, on any runner. Which ones?' },
+  ))?.file;
+  if (!picked) { return; }
+  if (!fs.existsSync(picked.path)) {
+    fs.mkdirSync(nodePath.dirname(picked.path), { recursive: true });
+    fs.writeFileSync(picked.path, rulesTemplate(picked.scope, picked.project));
+  }
+  const doc = await vscode.window.showTextDocument(vscode.Uri.file(picked.path));
+  doc.selection = new vscode.Selection(doc.document.lineCount - 1, 0, doc.document.lineCount - 1, 0);
 }

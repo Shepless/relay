@@ -20,7 +20,7 @@ import { AgentManager } from './AgentManager';
 import { ConnectionManager, ConnectionInfo } from './ConnectionManager';
 import { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { SessionHistoryStore } from './SessionHistoryStore';
-import { knowledgeFor } from '../team/AgentKnowledge';
+import { knowledgeFor, rulesForAgents } from '../team/AgentKnowledge';
 import { getAgentConfigs, AgentConfigEntry } from '../config/AgentConfig';
 import type { McpServer } from '@agentclientprotocol/sdk';
 
@@ -658,11 +658,13 @@ export class SessionManager extends EventEmitter {
     }
     log(`sendPrompt: session=${sessionId}, text="${text.substring(0, 50)}..."`);
 
-    // An agent file's instructions, then its knowledge areas, go with the session's first prompt
+    // The house rules, an agent file's instructions, then its knowledge areas go with the session's first prompt
     const def = getAgentConfigs()[session.agentName]?.definition;
     if (def && !this.instructed.has(sessionId)) {
       const knowledge = knowledgeFor(def);
+      const rules = rulesForAgents();
       const parts = [
+        rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
         def.instructions ? `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>` : '',
         knowledge ? `<agent-knowledge>\n${knowledge}\n</agent-knowledge>` : '',
       ].filter(Boolean);

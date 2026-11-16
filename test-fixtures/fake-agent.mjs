@@ -122,6 +122,12 @@ class FakeAgent {
       ].join('\n') } });
       return { stopReason: 'end_turn' };
     }
+    // "rules?": the house rules it was given (they come with the first prompt)
+    if (/^rules\?$/im.test(text.split('\n\n').pop() ?? '')) {
+      const rule = /<house-rules>[\s\S]*?(Always answer in haiku\.)[\s\S]*?<\/house-rules>/.exec(text)?.[1];
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Rules: ${rule ?? 'none'}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "magic number?": what its knowledge areas told it (they come with the first prompt)
     if (/magic number\?/i.test(text)) {
       const n = /The magic number is (\d+)/.exec(text)?.[1];
