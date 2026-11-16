@@ -418,6 +418,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.openReport",
+        "title": "Open Report…",
+        "category": "Relay",
+        "icon": "$(book)"
+      },
+      {
         "command": "relay.editWorkflow",
         "title": "Edit Workflow…",
         "category": "Relay",
@@ -870,6 +876,7 @@
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.7.1",
     "eslint": "^9.0.0",
+    "mermaid": "^11.17.2",
     "ts-loader": "^9.5.0",
     "typescript": "^5.5.0",
     "typescript-eslint": "^8.0.0",

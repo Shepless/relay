@@ -107,6 +107,18 @@ suite('Agent editor', function () {
     fs.rmSync(path.dirname(file), { recursive: true, force: true });
   });
 
+  test('the report viewer draws a report and its diagram', async () => {
+    const dir = path.join(path.dirname(fixtureTarget()), '.relay', 'reports');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '2026-11-16-ui-report.md');
+    fs.writeFileSync(file, '---\ntitle: "UI report"\ndate: 2026-11-16\nkind: research\nagent: Writer\n---\n# UI report\n\n## Summary\n\nThe answer first.\n\n```mermaid\nsequenceDiagram\n  You->>Lead: request\n  Lead->>Coder: build\n  Coder-->>Lead: done\n```\n\n| Step | Result |\n|---|---|\n| Build | done |\n');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('relay.openReport', file);
+    await sleep(7000);
+    await shot('a08-report-viewer');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   test('saving: a new expert, then a project-only change to an agent (never the shared files)', async () => {
     const api = vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi;
     const empty: AgentForm = { name: '', description: '', icon: '', agent: '', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],

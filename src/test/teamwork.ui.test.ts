@@ -196,6 +196,19 @@ suite('Teamwork', function () {
     // (only what this step made: the fixture has skills of its own)
     for (const p of ['.relay/rules.md', '.relay/skills/ship', '.relay/knowledge']) { fs.rmSync(path.join(fx, p), { recursive: true, force: true }); }
 
+    // A report: saved in .relay/reports with its front matter, an Open report button, the viewer draws the diagram
+    await ask('Scholar', 'report it', 6000);
+    assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Report: saved');
+    const reportsDir = path.join(path.dirname(fixtureTarget()), '.relay', 'reports');
+    const reportFile = fs.readdirSync(reportsDir).find(f => f.endsWith('-delay-change.md'))!;
+    const reportText = fs.readFileSync(path.join(reportsDir, reportFile), 'utf8');
+    assert.match(reportText, /^---\ntitle: "Delay change"\ndate: \d{4}-\d\d-\d\d\nkind: feature\nagent: Scholar\n/);
+    await shot('w1e-report-button');
+    await vscode.commands.executeCommand('relay.openReport', path.join(reportsDir, reportFile));
+    await sleep(4000);
+    await shot('w1f-report-viewer');
+    fs.rmSync(reportsDir, { recursive: true, force: true });
+
     // A read-only agent's edit is refused, even with Auto-approve on
     await ask('Watcher', 'change the delay in hello.py to 10 seconds', 6000);
     await shot('w2-read-only');

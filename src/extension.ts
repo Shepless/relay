@@ -21,6 +21,7 @@ import { GateCards } from './workflows/WorkflowRunner';
 import { getWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflows/Workflows';
 import { installBuiltins } from './config/Builtins';
 import { WorkflowEditor } from './workflows/WorkflowEditor';
+import { Reports } from './reports/Reports';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
@@ -230,6 +231,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
   // Knowledge areas' contents pages follow their files
   context.subscriptions.push(watchKnowledge());
+  // Reports agents write (write_report): saved in .relay/reports, opened in the report viewer
+  const reports = new Reports(context.extensionUri);
+  team.setReports(reports);
+  context.subscriptions.push(reports, vscode.commands.registerCommand('relay.openReport', (file?: string) => reports.open(typeof file === 'string' ? file : undefined)));
   // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
   installBuiltins(context.extensionUri);
   getWorkflows(); // (shows the declared /feature, /bugfix, ... for the workflows that exist)
@@ -401,7 +406,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
   const quota = new QuotaRouter(subsTracker, modelDirectory);
   team.setQuotaRouter(quota);
-  relaySessions?.setTeam({ quota, review, gates, pin: (id, brief) => team.pin(id, brief), work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) }, recordsFor: stream => team.recordsFor(stream) });
+  relaySessions?.setTeam({ quota, review, reports, gates, pin: (id, brief) => team.pin(id, brief), work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) }, recordsFor: stream => team.recordsFor(stream) });
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {

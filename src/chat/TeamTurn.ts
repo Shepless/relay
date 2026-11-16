@@ -17,6 +17,8 @@ export interface TeamServices {
   pin(sessionId: string, brief: string | undefined): void;
   /** The Work view (a workflow's stage bar, its stages' sessions). */
   work?: WorkflowDeps['work'];
+  /** Reports written in a turn: an Open report button each when it ends. */
+  reports: { showButtons(stream: vscode.ChatResponseStream): void };
   /** Proposals made in a turn (notes, agents, knowledge): their cards are shown when it ends. */
   review: { showCards(stream: vscode.ChatResponseStream): void };
   recordsFor(stream: object): HandoffRecord[];

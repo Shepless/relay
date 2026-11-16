@@ -225,6 +225,22 @@ function creatorTools() {
     },
   }];
 }
+const REPORT = {
+  name: 'write_report',
+  description: 'Save a report as a document the user opens and shares: for a plan, a feature, a research question or a release. '
+    + 'Write it for the reader: the conclusion first (what was decided or found), then the details, evidence and sources; plain words; '
+    + 'diagrams as ```mermaid blocks (flowchart, sequenceDiagram) where a flow or structure is easier to see than to read. '
+    + 'Relay saves it in the project (.relay/reports) and shows an Open report button; mention it in one line rather than repeating it.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'The report title' },
+      kind: { type: 'string', enum: ['plan', 'feature', 'research', 'release', 'run', 'other'] },
+      markdown: { type: 'string', description: 'The report (Markdown, with mermaid blocks for diagrams)' },
+    },
+    required: ['title', 'markdown'],
+  },
+};
 const proposeUrl = new URL('/propose', url);
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
@@ -262,13 +278,13 @@ async function handle(msg) {
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
       await refreshRoster(false).catch(() => {});
-      return send({ jsonrpc: '2.0', id, result: { tools: [...(agents.length ? teamTools() : []), ASK, NOTE, ...creatorTools()] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: [...(agents.length ? teamTools() : []), ASK, NOTE, REPORT, ...creatorTools()] } });
     case 'tools/call': {
       if (params?.name === 'ask_user') {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
-      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup' }[params?.name];
+      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup', write_report: 'report' }[params?.name];
       if (proposal) {
         const result = await forward(null, proposeUrl, { caller, kind: proposal, args: params.arguments ?? {} });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });

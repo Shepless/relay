@@ -14,8 +14,8 @@ import { runnerNames } from './QuotaRouter';
 import { inProject, proposeAdoption } from './AdoptProposals';
 
 /** What agents can propose (`propose_<kind>`). */
-export type ProposalKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup';
-export const PROPOSAL_KINDS: ProposalKind[] = ['note', 'agent', 'knowledge', 'rules', 'skills', 'cleanup'];
+export type ProposalKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'report';
+export const PROPOSAL_KINDS: ProposalKind[] = ['note', 'agent', 'knowledge', 'rules', 'skills', 'cleanup', 'report'];
 
 /** A note for one of an agent's knowledge areas (`propose_note`). */
 export interface NoteProposal { area: string; text: string }
@@ -264,6 +264,7 @@ async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> 
 export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: ProposalKind, agent: string,
   ownAreas: string[], args: Record<string, unknown>, from: string, stream?: vscode.ChatResponseStream): { ok: boolean; report: string } {
   if (kind === 'rules' || kind === 'skills' || kind === 'cleanup') { return proposeAdoption(inbox, kind, agent, args, from, stream); }
+  if (kind === 'report') { return answer(false, 'Reports are saved by write_report.'); }
   if (kind === 'note') {
     const text = String(args.note ?? '').trim();
     if (!text) { return answer(false, 'The note is empty.'); }

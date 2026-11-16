@@ -14,6 +14,8 @@ export function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, p
   body: string;
   /** Extra CSP sources for images (e.g. `https: data:`). */
   img?: string;
+  /** Allow inline styles (diagrams drawn as SVG with style attributes: the report viewer). */
+  inlineStyles?: boolean;
 }): string {
   const nonce = crypto.randomBytes(16).toString('base64');
   const uri = (p: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', ...p));
@@ -22,7 +24,7 @@ export function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, p
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}${img}; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}${page.inlineStyles ? " 'unsafe-inline'" : ''}; font-src ${webview.cspSource}${img}; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${uri(['codicons', 'codicon.css'])}">
 <link rel="stylesheet" href="${uri(['common', 'base.css'])}">

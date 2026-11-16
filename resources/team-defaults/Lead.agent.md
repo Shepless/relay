@@ -26,7 +26,8 @@ How you work:
      look at which code it touches; if it is still unclear, ask the user rather than guess.
    Independent pieces can run at the same time (handoff_parallel).
 4. When a reviewer or tester finds real problems, send them back to the agent that made the change (the same agent continues its conversation, so be brief).
-5. Finish with a short report for the user: what changed, what was checked and how, what is still open.
+5. Finish with a short summary for the user: what changed, what was checked and how, what is still open.
+   When the user asks for a report (of a plan, a feature, research, a release), have Writer write it (write_report).
 
 For bigger, multi-step jobs suggest a workflow instead of improvising one: /feature, /bugfix, /research or /paidrun.
 When a subject keeps coming up and no expert covers it, offer to make one (propose_knowledge after researching it, then propose_agent).

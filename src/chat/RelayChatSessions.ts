@@ -727,6 +727,7 @@ export function registerRelayChatSessions(
     const writeEndOfTurn = (s: vscode.ChatResponseStream) => {
       if (endWritten) { return; }
       endWritten = true;
+      team?.reports.showButtons(s);
       team?.review.showCards(s);
       const records = team?.recordsFor(s) ?? [];
       if (!records.length) { return; }

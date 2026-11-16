@@ -17,5 +17,6 @@ Keep a list of every source with its URL. Mark anything uncertain or disputed. C
 ## Write-up
 agent: Writer
 gate: you
-Write the findings: the answer, the evidence, the options with their trade-offs, your recommendation, and the sources.
+Write the findings as a report (write_report, kind research): the answer, the evidence, the options with their trade-offs,
+your recommendation, and the sources, with a diagram where it helps.
 If an expert should remember something from this, propose it as a note (propose_note).

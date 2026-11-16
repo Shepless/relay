@@ -19,6 +19,7 @@ import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Workt
 import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
+import type { Reports } from '../reports/Reports';
 import type { ModelDirectory } from './ModelDirectory';
 import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
 import { agentOfName } from '../config/AgentNames';
@@ -82,6 +83,9 @@ export class TeamHub implements vscode.Disposable {
   }
 
   private review: { inbox: ReviewInbox; directory: ModelDirectory; labelOf(sessionId: string): string } | undefined;
+  private reports: Reports | undefined;
+  /** Where write_report saves reports. */
+  setReports(reports: Reports): void { this.reports = reports; }
   /** Where proposals go (`propose_note`, `propose_agent`, `propose_knowledge`), and how to name the chat one came from. */
   setReview(inbox: ReviewInbox, directory: ModelDirectory, labelOf: (sessionId: string) => string): void {
     this.review = { inbox, directory, labelOf };
@@ -94,6 +98,9 @@ export class TeamHub implements vscode.Disposable {
     const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
     const def = getAgentConfigs()[agent]?.definition;
     const stream = this.router.get(from.sessionId)?.stream;
+    if (kind === 'report') {
+      return this.reports ? this.reports.write(args, agent, this.review.labelOf(from.sessionId), stream) : { ok: false, report: 'Reports are not available here.' };
+    }
     return propose(this.review.inbox, this.review.directory, kind, agent, def?.knowledge ?? [], args ?? {}, this.review.labelOf(from.sessionId), stream);
   }
 
