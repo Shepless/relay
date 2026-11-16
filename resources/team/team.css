@@ -208,3 +208,15 @@ h2:first-child { margin-top: 2px; }
 .todo.completed > .codicon { color: var(--vscode-charts-green, #89d185); }
 .todo.in_progress span { font-weight: 600; }
 .todo.in_progress > .codicon { color: var(--working); }
+
+/* The Relay mark, animated while an agent works: the ring turns and each arc lights in turn
+   (orange, sky, violet), like a baton passed round the team */
+.relay-mark { display: inline-block; width: 12px; height: 12px; flex: none; }
+.relay-mark svg { display: block; width: 100%; height: 100%; overflow: visible; animation: relay-turn 1.6s linear infinite; }
+.relay-mark path { fill: none; stroke-width: 2.1; stroke-linecap: round; animation: relay-baton 1.2s ease-in-out infinite; }
+.relay-mark .a1 { stroke: #F5A524; }
+.relay-mark .a2 { stroke: #38BDF8; animation-delay: -0.8s; }
+.relay-mark .a3 { stroke: #A78BFA; animation-delay: -0.4s; }
+@keyframes relay-turn { to { transform: rotate(360deg); } }
+@keyframes relay-baton { 0%, 100% { opacity: 0.35; } 33% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .relay-mark svg, .relay-mark path { animation: none; } .relay-mark path { opacity: 1; } }

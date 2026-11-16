@@ -88,6 +88,18 @@ suite('Team panel', function () {
     await sleep(2500);
     await shot('t06-effort-edited');
 
+    // A turn in progress: VS Code's own logo is off; the lane shows the animated Relay mark
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+    await sleep(500);
+    await vscode.commands.executeCommand('type', { text: 'think slowly' });
+    await vscode.commands.executeCommand('workbench.action.chat.submit');
+    await sleep(3000);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(500);
+    await shot('t07-working');
+    await sleep(8000);
+
     // Subscriptions tab: Claude Code's usage is read with /usage (answered locally, no model call)
     await vscode.commands.executeCommand('relay-subscriptions.focus');
     await sleep(12000);

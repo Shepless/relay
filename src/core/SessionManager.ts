@@ -661,6 +661,14 @@ export class SessionManager extends EventEmitter {
       throw new Error(`No connection for agent: ${session.agentId}`);
     }
 
+    // UI tests (RELAY_E2E_NODE set) talk to the fake agents only: never prompt a real runner,
+    // whose turns use the user's subscription (starting one to read its models is fine)
+    if (process.env.RELAY_E2E_NODE) {
+      const cfg = getAgentConfigs()[session.agentName];
+      if (!cfg?.args?.some(a => a.includes('test-fixtures'))) {
+        throw new Error(`UI test tried to prompt ${session.agentName} (a real runner); only the fake agents may be prompted in tests`);
+      }
+    }
     log(`sendPrompt: session=${sessionId}, text="${text.substring(0, 50)}..."`);
 
     // An agent file's instructions go with the session's first prompt

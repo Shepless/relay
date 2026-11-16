@@ -10,6 +10,7 @@
   const send = /** @type {HTMLButtonElement} */ (document.getElementById('send'));
   let busy = false;
 
+  const MARK = '<span class="relay-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path class="a1" d="M11.02 3.52A5.4 5.4 0 0 1 13.39 7.62"/><path class="a2" d="M10.37 12.85A5.4 5.4 0 0 1 5.63 12.85"/><path class="a3" d="M2.61 7.62A5.4 5.4 0 0 1 4.98 3.52"/></svg></span>';
   /** @param {string} s */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
@@ -21,7 +22,7 @@
     log.innerHTML = s.exchanges.length ? s.exchanges.map(/** @param {any} x */ x => `
       <section class="exchange">
         <div class="question">${esc(x.question)}</div>
-        <div class="answer${x.error ? ' error' : ''}">${x.html || ''}${x.pending ? `<div class="thinking"><i class="codicon codicon-loading codicon-modifier-spin"></i>${esc(s.activity ?? (x.html ? '' : 'Thinking…'))}</div>` : ''}</div>
+        <div class="answer${x.error ? ' error' : ''}">${x.html || ''}${x.pending ? `<div class="thinking">${MARK}${esc(s.activity ?? (x.html ? '' : 'Thinking…'))}</div>` : ''}</div>
       </section>`).join('')
       : `<p class="empty">Ask about the work without interrupting it: "where are you up to?", "what's left?", "why did you change X?".<br><br>Each question goes to a copy of this chat's agent that can read but not change anything.</p>`;
     if (atBottom) { log.scrollTop = log.scrollHeight; }

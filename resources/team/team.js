@@ -16,6 +16,8 @@
     'handing-off': 'Handed off',
   };
 
+  /** The Relay mark, animated: its three arcs pass the baton round while an agent works. */
+  const MARK = '<span class="relay-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path class="a1" d="M11.02 3.52A5.4 5.4 0 0 1 13.39 7.62"/><path class="a2" d="M10.37 12.85A5.4 5.4 0 0 1 5.63 12.85"/><path class="a3" d="M2.61 7.62A5.4 5.4 0 0 1 4.98 3.52"/></svg></span>';
   /** @param {string} s */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
   /** @param {string} name */
@@ -33,7 +35,8 @@
   /** @param {any} lane */
   function pill(lane) {
     const time = lane.status !== 'idle' && lane.since ? ` · <span data-since="${lane.since}">${elapsed(Date.now() + skew - lane.since)}</span>` : '';
-    return `<span class="pill ${lane.status}"><span class="dot"></span>${STATUS[lane.status] ?? lane.status}${time}</span>`;
+    const busy = lane.status === 'working' || lane.status === 'handing-off';
+    return `<span class="pill ${lane.status}">${busy ? MARK : '<span class="dot"></span>'}${STATUS[lane.status] ?? lane.status}${time}</span>`;
   }
 
   /** @param {any} s */

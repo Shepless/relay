@@ -530,13 +530,17 @@ export function registerRelayChatSessions(
   /** Point VS Code's model picker at an agent file's model. */
   const showAgentModel = async (agentName: string | undefined) => {
     const def = agentName ? getAgentConfig(agentName)?.definition : undefined;
-    // Its own model, else its runner's newest listed one (never another runner's)
-    const entry = def ? directory.entryFor(def.agent, def.model) ?? directory.entries().find(e => e.runner === def.agent && e.latest) : undefined;
+    const entry = def ? agentModelEntry(def) : undefined;
     if (!entry) { log(`model picker: no listed model for ${agentName} (${def?.agent} ${def?.model ?? '-'})`); return; }
     await selectModel(entry).then(
       () => log(`model picker: ${agentName} → ${entry.lmId}`),
       e => logError(`Relay: showing ${entry.name} in the model picker failed`, e));
   };
+
+  /** The picker entry for an agent file's model: its own, else its runner's newest (never another runner's). */
+  function agentModelEntry(def: { agent: string; model?: string }) {
+    return directory.entryFor(def.agent, def.model) ?? directory.entries().find(e => e.runner === def.agent && e.latest);
+  }
 
   // Models that arrive after a chat opened (a runner's first report) can now be shown
   context.subscriptions.push(directory.onDidChange(() => {
@@ -731,7 +735,9 @@ export function registerRelayChatSessions(
     // the agent's own runner lacks runs the agent's hidden copy on the runner that has it
     const def = getAgentConfig(agentName)?.definition;
     // (an agent whose runner lists no models keeps its runner and own model)
-    const picked = def && directory.has(def.agent) && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
+    // Only when the picker could show the agent's own model: otherwise the picker holds whatever
+    // VS Code last remembered (another runner's model), which is not a choice made for this agent
+    const picked = def && agentModelEntry(def) && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
     const runAs = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
     const ranAs = chat.agentName;
     if (chat.turns.length && ranAs && ranAs !== runAs && (ranAs === agentName || ranAs.startsWith(`${agentName}@`))) {

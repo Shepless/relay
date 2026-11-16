@@ -116,6 +116,12 @@ class FakeAgent {
       ].join('\n') } });
       return { stopReason: 'end_turn' };
     }
+    // Silent for a while, like a model thinking before it answers
+    if (/think slowly/i.test(text)) {
+      await delay(9000);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done thinking.' } });
+      return { stopReason: 'end_turn' };
+    }
     if (/where are you/i.test(text)) {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Working in ${this.cwds.get(sessionId)}` } });
       return { stopReason: 'end_turn' };
