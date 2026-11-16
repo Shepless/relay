@@ -16,7 +16,7 @@ import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
-import { followupsFor, runOnBestModel, summaryCard, TeamServices } from './TeamTurn';
+import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
 
 import type { SessionConfigOption, SessionConfigSelectOption } from '@agentclientprotocol/sdk';
 import { agentOfName } from '../config/AgentNames';
@@ -603,8 +603,15 @@ export function registerRelayChatSessions(
     // (an agent whose runner lists no models keeps its runner and own model)
     // Only when the picker could show the agent's own model: otherwise the picker holds whatever
     // VS Code last remembered (another runner's model), which is not a choice made for this agent
-    const picked = def && agentModelEntry(def) && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
-    const target = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
+    // (after a turn on a fallback the picker shows the fallback's model: not a pick of the user's)
+    const picked = def && agentModelEntry(def) && !chat.onFallback && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
+    // The agent's own model (nothing else picked): quota-aware, from its model to its fallbacks on any runner
+    const ownChoice = !!def && !!team && (!picked || (picked.runner === def.agent && (!def.model || picked.value.toLowerCase() === def.model.toLowerCase())));
+    const routes = ownChoice ? team!.quota.routes(def!) : [];
+    const choice = ownChoice ? team!.quota.choose(def!) : undefined;
+    const startRunner = choice?.route.runner ?? picked?.runner;
+    const target = def && startRunner && startRunner !== def.agent ? variantName(agentName, startRunner) : agentName;
+    const previousSession = chat.agentSessionId;
     const ranAs = chat.agentName;
     // Which instance runs it: a chat keeps its own session (and context) even while that
     // process is busy elsewhere; otherwise the agent itself when free, else its next
@@ -620,7 +627,7 @@ export function registerRelayChatSessions(
     }
     const runAs = ownLive ? reserveInstance(ranAs!) : claimInstance(target, n => sessionManager.isAgentBusy(n), sameTarget ? ranAs : undefined);
     if (chat.turns.length && ranAs && baseOfInstance(ranAs) !== target && agentOfName(ranAs) === agentName) {
-      stream.markdown(`_${agentName} now runs through ${picked?.runner ?? def?.agent} for ${picked?.entry.name ?? 'its own model'}, in a fresh conversation._\n\n`);
+      stream.markdown(`_${agentName} now runs through ${startRunner ?? def?.agent}${picked ? ` for ${picked.entry.name}` : ''}, in a new session given the conversation so far._\n\n`);
     }
 
     let session: SessionInfo;
@@ -637,7 +644,7 @@ export function registerRelayChatSessions(
       controller.items.add(toItem(chat));
       chatsChanged.fire();
       await applySelections(session, selected);
-      if (picked) { await setOption(session, 'model', picked.value); }
+      if (picked && !ownChoice) { await setOption(session, 'model', picked.value); } // (its own model: set per route below)
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
       showCommandsOf(agentName);
       if (state) { refresh(state); }
@@ -652,14 +659,38 @@ export function registerRelayChatSessions(
       return {};
     }
 
-    const recording = recordTurn(sessionUpdateHandler, session.sessionId, request.prompt);
+    let recording = recordTurn(sessionUpdateHandler, session.sessionId, request.prompt);
+    let ranOn = runAs;
+    const extra: string[] = []; // copies claimed on other runners for a fallback, released at the end
+    let onFallback = false;
+    // A session new to this chat (another runner's) is given the conversation so far
+    const withCatchUp = (fresh: boolean) => (fresh && chat.turns.length
+      ? Object.create(request, { prompt: { value: catchUp(chat.turns, agentName) + request.prompt } }) as vscode.ChatRequest
+      : request);
     try {
-      // Explicit session: another chat may switch the active one meanwhile. On the agent's
-      // own model, quota-aware: a used-up model gives way to the file's fallbacks
-      const result = await runOnBestModel({
-        agentName, def, sessionId: session.sessionId, team, sessionManager, stream, token,
-        ownModel: baseOfInstance(runAs) === agentName && (!picked || !def?.model || picked.value.toLowerCase() === def.model.toLowerCase()),
-        run: () => runTurn(session.sessionId, request, stream, token),
+      // Explicit session: another chat may switch the active one meanwhile
+      const result = await runOnRoutes({
+        agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token,
+        current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
+        // A later fallback on another runner: the chat moves to the agent's copy there
+        sessionOn: async route => {
+          const next = route.runner === def?.agent ? agentName : variantName(agentName, route.runner);
+          if (baseOfInstance(ranOn) === next) { return { sessionId: session.sessionId, fresh: false }; }
+          const as = claimInstance(next, n => sessionManager.isAgentBusy(n));
+          extra.push(as);
+          session = await sessionForChat(chat, as);
+          Object.assign(chat, { agentSessionId: session.sessionId, agentName: as });
+          await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
+          router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
+          recording.stop();
+          recording = recordTurn(sessionUpdateHandler, session.sessionId, request.prompt);
+          ranOn = as;
+          return { sessionId: session.sessionId, fresh: true };
+        },
+        run: (s, route) => {
+          onFallback = !!route && !!choice && routes.indexOf(route) > 0;
+          return runTurn(s.sessionId, withCatchUp(s.fresh), stream, token);
+        },
       });
       // A turn with hand-offs ends with a summary card and one-click next steps
       const records = team?.recordsFor(stream) ?? [];
@@ -673,9 +704,11 @@ export function registerRelayChatSessions(
       return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
     } finally {
       releaseInstance(runAs);
+      extra.forEach(releaseInstance);
       recording.stop();
       Object.assign(chat, {
-        agentName: runAs,
+        agentName: ranOn,
+        onFallback,
         agentSessionId: session.sessionId,
         external: false, // continued in Relay: now one of Relay's sessions
         archived: false,

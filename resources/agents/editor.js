@@ -73,8 +73,7 @@
           ${field('effort', 'Effort', '', select('effort', (runner()?.efforts ?? []).map(/** @param {string} e */ e => [e, e]), b?.effort ? from(b.effort) : 'Runner default'))}
           ${field('mode', 'Mode', "The runner's own mode (default: its auto mode)", input('mode', from(b?.mode), 'auto'))}
         </div>
-        ${runner()?.models.length ? `<div class="field wide"><span class="label">Fallbacks</span><span class="hint">Tried in order when the model's usage limit is used up</span>
-          <div class="checks">${runner().models.filter(/** @param {any} m */ m => m.id !== (form.model || b?.model)).map(/** @param {any} m */ m => check('fallbacks', m.id, m.name)).join('')}</div></div>` : ''}
+        ${fallbacks()}
       </section>
       <section><h2>Team</h2>
         <div class="field wide"><span class="label">Hands off to</span>
@@ -95,6 +94,42 @@
       <footer class="foot"><span id="status"></span><span class="spacer"></span>
         <button class="btn primary" data-act="save">${icon('save')} ${isNew() ? 'Create agent' : 'Save'}</button></footer>`;
     renderStatus();
+  }
+
+  /** The agent's own runner (its file's, else its base's). */
+  const ownRunner = () => form.agent || base()?.agent || '';
+  /** A fallback entry as runner + model: `Runner/model` on another runner, a plain model on its own. @param {string} entry */
+  function route(entry) {
+    const r = state.runners.find(/** @param {any} x */ x => entry.startsWith(`${x.name}/`));
+    return r ? { runner: r.name, model: entry.slice(r.name.length + 1) } : { runner: ownRunner(), model: entry };
+  }
+  /** @param {{ runner: string, model: string }} r */
+  const entryOf = r => (r.runner === ownRunner() ? r.model : `${r.runner}/${r.model}`);
+
+  /** Fallbacks: rows of runner + model (any provider), tried in order when the one before is used up. */
+  function fallbacks() {
+    const list = /** @type {string[]} */ (form.fallbacks);
+    const inherited = base() && !list.length && base().fallbacks?.length ? base().fallbacks : undefined;
+    const rows = list.map((entry, i) => {
+      const r = route(entry);
+      const models = state.runners.find(/** @param {any} x */ x => x.name === r.runner)?.models ?? [];
+      const known = models.some(/** @param {any} m */ m => m.id === r.model);
+      return `<div class="fb-row" data-fb="${i}">
+        <span class="fb-num">${i + 1}</span>
+        <select data-fb-runner="${i}" aria-label="Fallback ${i + 1} runner">${state.runners.map(/** @param {any} x */ x => `<option value="${esc(x.name)}" ${x.name === r.runner ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+        <select data-fb-model="${i}" aria-label="Fallback ${i + 1} model"><option value="">${models.length ? 'Runner default' : 'Models show once the runner has connected'}</option>
+          ${!known && r.model ? `<option value="${esc(r.model)}" selected>${esc(r.model)}</option>` : ''}
+          ${models.map(/** @param {any} m */ m => `<option value="${esc(m.id)}" ${m.id === r.model ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+        <button class="icon-btn" data-fb-up="${i}" title="Earlier" ${i === 0 ? 'disabled' : ''}>${icon('arrow-up')}</button>
+        <button class="icon-btn" data-fb-down="${i}" title="Later" ${i === list.length - 1 ? 'disabled' : ''}>${icon('arrow-down')}</button>
+        <button class="icon-btn" data-fb-remove="${i}" title="Remove">${icon('close')}</button>
+      </div>`;
+    }).join('');
+    return `<div class="field wide"><span class="label">Fallbacks</span>
+      <span class="hint">Tried in order when the model before is used up (or a turn hits a usage limit). Any provider: on another runner the agent runs there, given the conversation so far.</span>
+      ${inherited ? `<span class="hint">${esc(base().name)}'s fallbacks apply while this list is empty: ${inherited.map(/** @param {string} f */ f => esc(f)).join(', ')}</span>` : ''}
+      <div class="fb-list">${rows}</div>
+      <button class="link fb-add" data-fb-add>${icon('add')} Add fallback</button></div>`;
   }
 
   function banners() {
@@ -166,12 +201,14 @@
   }
 
   function save() {
-    vscode.postMessage({ type: 'save', form, scope });
+    // (a fallback with no model on the agent's own runner says nothing: left out)
+    vscode.postMessage({ type: 'save', form: { ...form, fallbacks: form.fallbacks.filter(/** @param {string} f */ f => f && f !== `${ownRunner()}/`) }, scope });
   }
 
   app.addEventListener('input', e => {
     const el = /** @type {HTMLInputElement} */ (e.target);
-    if (el.dataset.k) { form[el.dataset.k] = el.value; }
+    // (the runner is taken on change: its fallbacks are re-read against the old one first)
+    if (el.dataset.k && el.dataset.k !== 'agent') { form[el.dataset.k] = el.value; }
     if (el.dataset.k === 'icon') {
       app.querySelectorAll('.icon-input .codicon, .head-icon .codicon').forEach(n => { n.className = `codicon codicon-${el.value || base()?.icon || 'hubot'}`; });
     }
@@ -190,13 +227,37 @@
       form[el.dataset.flag] = el.checked === def ? '' : String(el.checked);
     }
     if (el.dataset.k === 'agent') {
-      // Another runner: its models and effort levels differ
-      form.model = ''; form.effort = ''; form.fallbacks = [];
+      // Another runner: its models and effort levels differ (fallbacks keep their runners)
+      const old = /** @type {string[]} */ (form.fallbacks).map(f => route(f));
+      form.model = ''; form.effort = '';
+      form.agent = el.value;
+      form.fallbacks = old.map(entryOf);
       render();
+    }
+    if (el.dataset.fbRunner !== undefined) {
+      const i = Number(el.dataset.fbRunner);
+      form.fallbacks[i] = entryOf({ runner: el.value, model: '' });
+      render();
+    }
+    if (el.dataset.fbModel !== undefined) {
+      const i = Number(el.dataset.fbModel);
+      form.fallbacks[i] = entryOf({ runner: route(form.fallbacks[i]).runner, model: el.value });
     }
     dirty = true; message = ''; renderStatus();
   });
   app.addEventListener('click', e => {
+    const fb = /** @type {HTMLElement} */ (e.target).closest('[data-fb-add],[data-fb-up],[data-fb-down],[data-fb-remove]');
+    if (fb) {
+      const d = /** @type {HTMLElement} */ (fb).dataset;
+      const list = /** @type {string[]} */ (form.fallbacks);
+      if (d.fbAdd !== undefined) { list.push(entryOf({ runner: ownRunner() || state.runners[0]?.name || '', model: '' })); }
+      const swap = (/** @type {number} */ a, /** @type {number} */ b) => { [list[a], list[b]] = [list[b], list[a]]; };
+      if (d.fbUp) { swap(Number(d.fbUp), Number(d.fbUp) - 1); }
+      if (d.fbDown) { swap(Number(d.fbDown), Number(d.fbDown) + 1); }
+      if (d.fbRemove) { list.splice(Number(d.fbRemove), 1); }
+      dirty = true; message = ''; render();
+      return;
+    }
     const t = /** @type {HTMLElement} */ (e.target).closest('[data-act]');
     if (!t) { return; }
     const act = /** @type {HTMLElement} */ (t).dataset.act;

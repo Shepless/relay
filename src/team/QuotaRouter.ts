@@ -3,7 +3,8 @@ import * as vscode from 'vscode';
 import type { UsageLimit } from '../core/AgentStatus';
 import type { SubscriptionsTracker } from './SubscriptionsTracker';
 import type { ModelDirectory } from './ModelDirectory';
-import { blockingLimit, chooseModel, limitsFor, ModelChoice, modelOrder, words } from './ModelRouting';
+import { blockingLimit, chooseRoute, limitsFor, Route, RouteChoice, routeOrder, words } from './ModelRouting';
+import { getAgentConfigs } from '../config/AgentConfig';
 
 /**
  * Quota-aware model choice for any runner, from the usage limits the Subscriptions
@@ -26,8 +27,23 @@ export class QuotaRouter {
     return blockingLimit(limitsFor(limits, runnerWords, modelWords), atPercent);
   }
 
-  /** The model an agent's turn should run on, and the ones passed over. */
-  choose(def: { agent: string; model?: string; fallbacks?: string[] }): ModelChoice {
-    return chooseModel(modelOrder(def), m => this.blockedBy(def.agent, m));
+  /** The agent's routes in order: its own runner and model, then its fallbacks (any runner). */
+  routes(def: { agent: string; model?: string; fallbacks?: string[] }): Route[] {
+    return routeOrder(def, runnerNames());
   }
+
+  /** Where an agent's turn should run (the first route not used up), and the routes passed over. */
+  choose(def: { agent: string; model?: string; fallbacks?: string[] }): RouteChoice {
+    return chooseRoute(this.routes(def), r => (r.model ? this.blockedBy(r.runner, r.model) : this.runnerBlocked(r.runner)));
+  }
+
+  /** A runner's default model is ruled out only by a limit on the whole runner (one naming no model). */
+  private runnerBlocked(runner: string): UsageLimit | undefined {
+    return this.blockedBy(runner, '');
+  }
+}
+
+/** The configured runners (`relay.agents` entries, not agent files). */
+export function runnerNames(): string[] {
+  return Object.entries(getAgentConfigs()).filter(([, c]) => !c.definition).map(([n]) => n);
 }

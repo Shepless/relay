@@ -1,9 +1,11 @@
+import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { execFileSync } from 'node:child_process';
 
 import { getAgentConfigs } from '../config/AgentConfig';
+import type { RelayExtensionApi } from '../extension';
 import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sendToChat, sleep, waitFor } from './helpers';
 
 // Team features through the fake agent (no real runner is prompted):
@@ -19,7 +21,7 @@ async function shot(name: string): Promise<void> {
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');
-const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful'];
+const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router'];
 function agentFile(name: string, extra: string[]): void {
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, `${name}.agent.md`), ['---', `name: ${name}`, 'icon: beaker', 'agent: Fake Agent', ...extra, '---', 'You are a test agent.', ''].join('\n'));
@@ -64,6 +66,36 @@ suite('Teamwork', function () {
     // fake-smart fails on a usage limit: the turn is retried on fake-fast
     await ask('Limited', 'hit the limit', 6000);
     await shot('w1-fallback');
+    const limited = (vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi).relayChats().filter(c => c.agentName === 'Limited').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    assert.match(limited?.turns.at(-1)?.response ?? '', /Answered on fake-fast\./);
+
+    // A fallback on another runner: used up on Fake Agent, the turn moves to the agent's copy on Fake Two
+    await addFakeAgent('Fake Two', 'fake-agent.mjs', ['--label', 'two']);
+    agentFile('Hopper', ['model: fake-smart', 'fallbacks: [Fake Two/fake-fast]']);
+    await sleep(3000);
+    await ask('Hopper', 'hit the limit', 8000);
+    await shot('w1b-fallback-other-runner');
+    const api = vscode.extensions.getExtension(EXT_ID)!.exports as RelayExtensionApi;
+    const hop = api.relayChats().filter(c => c.agentName?.startsWith('Hopper')).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`FALLBACK_OTHER_RUNNER ${hop?.agentName} :: ${hop?.turns.at(-1)?.response}`);
+    assert.strictEqual(hop?.agentName, 'Hopper@Fake Two');
+    assert.match(hop?.turns.at(-1)?.response ?? '', /Answered on fake-fast \(two\)/);
+    // The next message tries the agent's own runner again (the picker's fallback model is not a
+    // pick), in a new session given the conversation so far
+    await sendToChat('what do you know?');
+    await sleep(8000);
+    const again = api.relayChats().find(c => c.id === hop!.id);
+    console.log(`FALLBACK_NEXT ${again?.agentName} :: ${again?.turns.at(-1)?.response}`);
+    assert.strictEqual(again?.agentName, 'Hopper');
+    assert.strictEqual(again?.turns.at(-1)?.response, 'Caught up: yes.');
+
+    // A hand-off to it: the same move to the other runner, inside the caller's turn
+    agentFile('Router', ['handoffs: [Hopper]']);
+    await sleep(3000);
+    await ask('Router', 'hand off to Hopper: hit the limit', 10000);
+    const routed = api.relayChats().filter(c => c.agentName?.startsWith('Router')).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`FALLBACK_HANDOFF :: ${routed?.turns.at(-1)?.summary}`);
+    assert.match(routed?.turns.at(-1)?.summary ?? '', /Answered on fake-fast \(two\)/);
 
     // A read-only agent's edit is refused, even with Auto-approve on
     await ask('Watcher', 'change the delay in hello.py to 10 seconds', 6000);

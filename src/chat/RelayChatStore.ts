@@ -26,6 +26,8 @@ export interface StoredChat {
   imported?: boolean;
   /** The prompt of a turn still running (the chat is listed, and can be reopened, before it ends). */
   pendingPrompt?: string;
+  /** Its last turn ran on one of its agent's fallbacks (the picker shows that model; it is not the user's pick). */
+  onFallback?: boolean;
   /** Turns replayed from the agent's saved session when it was opened (not added in Relay). */
   replayedTurns?: number;
   /**

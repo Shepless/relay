@@ -86,3 +86,9 @@ textarea { resize: vertical; font-family: var(--vscode-editor-font-family); font
 .foot .error { color: var(--vscode-errorForeground); }
 
 @media (max-width: 560px) { .scopes { grid-template-columns: 1fr; } }
+
+.fb-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.fb-row { display: grid; grid-template-columns: 18px minmax(120px, 1fr) minmax(140px, 1.4fr) 22px 22px 22px; gap: 6px; align-items: center; }
+.fb-num { font-size: 11px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.fb-add { align-self: flex-start; margin-top: 6px; }
+.icon-btn:disabled { opacity: 0.35; cursor: default; }

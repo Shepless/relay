@@ -8,11 +8,12 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { SessionManager } from '../core/SessionManager';
 import type { TurnRouter } from '../chat/TurnRouter';
 import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
-import { claimInstance, getAgentConfigs, releaseInstance } from '../config/AgentConfig';
+import { claimInstance, getAgentConfigs, releaseInstance, variantName } from '../config/AgentConfig';
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
-import { describeSkip, modelOrder, RATE_LIMIT } from './ModelRouting';
+import type { Route } from './ModelRouting';
+import { runOnRoutes } from '../chat/TeamTurn';
 import type { QuotaRouter } from './QuotaRouter';
 import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
 import { askUser, AskRequest } from './AskUser';
@@ -214,26 +215,28 @@ export class TeamHub implements vscode.Disposable {
         return { ok: false, report: `Agent: ${agent}\nStatus: not started\n\nCould not create a separate git worktree for ${agent} (${why}). A parallel hand-off that may edit files needs one. Hand this task off on its own with the handoff tool instead.` };
       }
     }
-    const sessionId = parallel
-      ? (await this.sessionManager.createDetachedSession(runAs, worktree?.cwd)).sessionId
+    // Where it runs: its own model, else the first fallback whose usage limit is not used up,
+    // on any runner (another runner runs the agent's copy there, `Reviewer@Antigravity`)
+    const routes = def && this.quota ? this.quota.routes(def) : [];
+    const choice = def && this.quota && routes.length ? this.quota.choose(def) : undefined;
+    const extra: string[] = []; // copies claimed for other runners, released at the end
+    const runnerOf = (route: Route | undefined) => (!def || !route || route.runner === def.agent ? runAs : (() => {
+      const copy = claimInstance(variantName(agent, route.runner), name => this.sessionManager.isAgentBusy(name));
+      extra.push(copy);
+      return copy;
+    })());
+    const firstAs = runnerOf(choice?.route);
+    let sessionId = parallel || firstAs !== runAs
+      ? (await this.sessionManager.createDetachedSession(firstAs, worktree?.cwd)).sessionId
       : await this.subSession(from.sessionId, agent, runAs);
     // Which session works for which (the Team panel's work tree)
-    this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: runAs, task, round });
+    this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round });
     // What the agent is sent (the block shows the task as given)
     const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
-    log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId})`);
+    log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId} on ${firstAs})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
     const { stream } = turn;
-    // Its model: the file's, else the first fallback whose usage limit is not used up
-    const order = modelOrder(def);
-    const choice = this.quota && def ? this.quota.choose(def) : { model: order[0], skipped: [] };
-    const start = Math.max(0, order.indexOf(choice.model));
-    const models = order.slice(start);
-    if (start > 0 && choice.model) {
-      await this.sessionManager.setModel(sessionId, choice.model).catch(e => logError(`team: model ${choice.model} not set`, e));
-      stream.markdown(`\n\n${describeSkip(agent, choice.skipped, choice.model)}\n\n`);
-    }
     // VS Code's subagent block when available (collapsible, tool calls nested), headings otherwise
     const blockId = hasSubagentParts() ? `handoff-${crypto.randomUUID()}` : undefined;
     const block: SubagentState = {
@@ -250,16 +253,30 @@ export class TeamHub implements vscode.Disposable {
     }
 
     let outcome: TurnOutcome = { text: '', changedFiles: [] };
-    for (let i = 0; i < models.length; i++) {
-      if (i > 0) {
-        stream.markdown(`\n\n_${agent} hit a usage limit; retrying on **${models[i]}**._\n\n`);
-        await this.sessionManager.setModel(sessionId, models[i]!).catch(e => logError(`team: model ${models[i]} not set`, e));
-        if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId) }, true); }
-      }
-      const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
-      const result = await this.runTurn(sessionId, request, stream, turn.token, { subagentId: blockId });
-      outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
-      if (!outcome.error || !RATE_LIMIT.test(outcome.error) || turn.token.isCancellationRequested) { break; }
+    try {
+      await runOnRoutes({
+        agentName: agent, ownRunner: def?.agent ?? '', routes, choice, sessionManager: this.sessionManager, stream, token: turn.token,
+        current: { sessionId, fresh: firstAs !== runAs },
+        // A later route on another runner: a session of the agent's copy there
+        sessionOn: async route => {
+          const as = runnerOf(route);
+          if (as === runAs && !parallel && route.runner === def?.agent) { return { sessionId, fresh: false }; }
+          const next = (await this.sessionManager.createDetachedSession(as, worktree?.cwd)).sessionId;
+          this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round });
+          if (turn.autoApprove) { this.router.setAutoApproveNextTurn(next, true); }
+          sessionId = next;
+          return { sessionId: next, fresh: true };
+        },
+        run: async session => {
+          if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, session.sessionId) }, true); }
+          const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
+          const result = await this.runTurn(session.sessionId, request, stream, turn.token, { subagentId: blockId });
+          outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
+          return result;
+        },
+      });
+    } finally {
+      extra.forEach(releaseInstance);
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
 

@@ -1,10 +1,9 @@
 import * as vscode from 'vscode';
 
 import type { SessionManager } from '../core/SessionManager';
-import type { AgentDefinition } from '../team/AgentDefinitions';
 import type { HandoffRecord } from '../team/Handoffs';
 import type { QuotaRouter } from '../team/QuotaRouter';
-import { describeSkip, modelOrder, RATE_LIMIT } from '../team/ModelRouting';
+import { describeSkip, RATE_LIMIT, Route, RouteChoice, routeLabel } from '../team/ModelRouting';
 import type { TurnOutcome } from './RelayChatParticipant';
 import { logError } from '../utils/Logger';
 
@@ -14,45 +13,61 @@ export interface TeamServices {
   recordsFor(stream: object): HandoffRecord[];
 }
 
-/**
- * Run the chat agent's turn on the right model: its file's model, else the first
- * fallback whose usage limit is not used up; a turn that still fails on a usage
- * limit is retried on the next fallback. `ownModel`: false when the user picked
- * another model in the picker (that choice is kept as it is).
- */
-export async function runOnBestModel(opts: {
-  agentName: string;
-  def: AgentDefinition | undefined;
+/** Where a turn runs: the route, and the session on that route's runner. */
+export interface RouteSession {
   sessionId: string;
-  ownModel: boolean;
-  team: TeamServices | undefined;
+  /** A session new to this conversation (another runner's): it gets the conversation so far. */
+  fresh: boolean;
+}
+
+/**
+ * Run a turn on the agent's routes: from the first whose usage limit is not used up
+ * (its own model, else the first fallback, on any runner), moving to the next route when
+ * the turn still fails on a usage limit. `sessionOn` gives the session for a route (the
+ * current one on the agent's own runner; another runner's copy of the agent otherwise).
+ * `routes` empty: just `run` on the current session (the user picked a model themselves).
+ */
+export async function runOnRoutes(opts: {
+  agentName: string;
+  ownRunner: string;
+  routes: Route[];
+  choice?: RouteChoice;
   sessionManager: SessionManager;
   stream: vscode.ChatResponseStream;
   token: vscode.CancellationToken;
-  run: () => Promise<vscode.ChatResult>;
+  sessionOn(route: Route, index: number): Promise<RouteSession>;
+  run(session: RouteSession, route: Route | undefined): Promise<vscode.ChatResult>;
+  current: RouteSession;
 }): Promise<vscode.ChatResult> {
-  const { agentName, def, sessionId, stream, token, sessionManager } = opts;
-  if (!def || !opts.ownModel) { return opts.run(); }
-  const order = modelOrder(def);
-  const choice = opts.team ? opts.team.quota.choose(def) : { model: order[0], skipped: [] };
-  const start = Math.max(0, order.indexOf(choice.model));
-  const models = order.slice(start);
-  const setModel = (m: string) => sessionManager.setModel(sessionId, m).catch(e => logError(`${agentName}: model ${m} not set`, e));
-  if (start > 0 && choice.model) {
-    await setModel(choice.model);
-    stream.markdown(`${describeSkip(agentName, choice.skipped, choice.model)}\n\n`);
-  }
+  const { agentName, ownRunner, stream, token, sessionManager } = opts;
+  if (!opts.routes.length) { return opts.run(opts.current, undefined); }
+  const start = opts.choice?.index ?? 0;
+  if (start > 0 && opts.choice) { stream.markdown(`${describeSkip(agentName, opts.choice, ownRunner)}\n\n`); }
   let result: vscode.ChatResult = {};
-  for (let i = 0; i < models.length; i++) {
-    if (i > 0) {
-      stream.markdown(`\n\n_${agentName} hit a usage limit; retrying on **${models[i]}**._\n\n`);
-      await setModel(models[i]!);
+  for (let i = start; i < opts.routes.length; i++) {
+    const route = opts.routes[i]!;
+    if (i > start) { stream.markdown(`\n\n_${agentName} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`); }
+    const session = i === start ? opts.current : await opts.sessionOn(route, i);
+    // (the start route's model too: a hand-off or an earlier fallback may have changed the session's)
+    if (route.model && (i > start || session.fresh || sessionModel(sessionManager, session.sessionId) !== route.model.toLowerCase())) {
+      await sessionManager.setModel(session.sessionId, route.model).catch(e => logError(`${agentName}: model ${route.model} not set`, e));
     }
-    result = await opts.run();
+    result = await opts.run(session, route);
     const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
     if (!outcome?.error || !RATE_LIMIT.test(outcome.error) || token.isCancellationRequested) { break; }
   }
   return result;
+}
+
+/** What a fresh session on another runner is told first: the conversation so far (the latest turns). */
+export function catchUp(turns: Array<{ prompt: string; response: string }>, agentName: string): string {
+  if (!turns.length) { return ''; }
+  const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const recent = turns.slice(-8).map(t => `User: ${clip(t.prompt, 2000)}\n${agentName}: ${clip(t.response, 4000)}`);
+  return [
+    `You are continuing a conversation that ${agentName} had on another model (it ran out of usage or the user switched model).`,
+    `The conversation so far${turns.length > 8 ? ' (latest turns)' : ''}:`, '', recent.join('\n\n'), '', '---', 'The new message:', '',
+  ].join('\n');
 }
 
 /** The end-of-turn card for a turn with hand-offs: who did what, which files, each verdict. */
@@ -88,4 +103,12 @@ export function followupsFor(records: HandoffRecord[]): vscode.ChatFollowup[] {
     }
   }
   return out.slice(0, 3);
+}
+
+/** The model a session is set to now (its config option, else its legacy model state), lower-cased. */
+function sessionModel(sessionManager: SessionManager, sessionId: string): string | undefined {
+  const s = sessionManager.getSession(sessionId);
+  const opt = s?.configOptions?.find(o => o.category === 'model');
+  const v = opt && 'currentValue' in opt ? opt.currentValue : s?.models?.currentModelId;
+  return v ? String(v).toLowerCase() : undefined;
 }

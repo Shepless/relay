@@ -11,6 +11,8 @@ import * as protocol from '../node_modules/@agentclientprotocol/sdk/dist/acp.js'
 
 // --no-fork: a runner without session/fork (side questions then start a fresh session)
 const NO_FORK = process.argv.includes('--no-fork');
+// `--label two`: named in its answers (tells which runner answered)
+const LABEL = process.argv.includes('--label') ? process.argv[process.argv.indexOf('--label') + 1] : '';
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 class FakeAgent {
@@ -158,10 +160,16 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Hand-offs: ${reports.join('; ')}` } });
       return { stopReason: 'end_turn' };
     }
+    // Whether it was given the conversation so far (a session new to the chat, after a runner switch)
+    if (/what do you know/i.test(text)) {
+      const caught = /The conversation so far/.test(text);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Caught up: ${caught ? 'yes' : 'no'}${LABEL ? ` (${LABEL})` : ''}.` } });
+      return { stopReason: 'end_turn' };
+    }
     // A model out of quota: fails on fake-smart, answers on fake-fast (the fallback)
     if (/hit the limit/i.test(text)) {
       if (this.config.model !== 'fake-fast') { throw new Error(`Usage limit reached for ${this.config.model}`); }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Answered on ${this.config.model}.` } });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Answered on ${this.config.model}${LABEL ? ` (${LABEL})` : ''}.` } });
       return { stopReason: 'end_turn' };
     }
     // "hang": stuck, ignores cancel (only killing the process ends it)

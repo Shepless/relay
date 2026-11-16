@@ -43,7 +43,7 @@ suite('Agent editor', function () {
     await sleep(4000);
     await shot('a01-new-agent');
 
-    write('UI-Expert', ['name: UI-Expert', 'description: Knows how LTX 2.5 works', 'icon: mortar-board', 'agent: Fake Agent', 'read-only: true']);
+    write('UI-Expert', ['name: UI-Expert', 'description: Knows how LTX 2.5 works', 'icon: mortar-board', 'agent: Fake Agent', 'read-only: true', 'fallbacks: [fake-fast, Claude Code/sonnet]']);
     await sleep(4000); // (agent configs are cached for 2 s)
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await vscode.commands.executeCommand('relay.editAgent', 'UI-Expert');

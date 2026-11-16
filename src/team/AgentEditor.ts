@@ -100,10 +100,12 @@ export class AgentEditor {
     };
     const post = async (extra: Record<string, unknown> = {}) => {
       panel.title = current.file ? `Agent: ${nodePath.basename(current.file).replace(/\.agent\.md$/i, '')}` : 'New Agent';
-      await panel.webview.postMessage({ type: 'state', state: await this.state(current), ...extra });
+      const started = Date.now();
+      const state = await this.state(current);
+      const delivered = await panel.webview.postMessage({ type: 'state', state, ...extra });
+      log(`agent editor: state ${delivered ? 'sent' : 'not delivered'} in ${Date.now() - started} ms`);
     };
     panel.webview.onDidReceiveMessage(async (m: { type: string; form?: AgentForm; scope?: Scope; message?: string }) => {
-      log(`agent editor: ${m.type}`);
       try {
         if (m.type === 'ready') { await post(); }
         if (m.type === 'pageError') { logError(`agent editor page: ${(m as { message?: string }).message}`, undefined); }
