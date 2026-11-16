@@ -669,6 +669,11 @@
           "type": "boolean",
           "default": true,
           "description": "Log all agent protocol traffic to the output channel."
+        },
+        "relay.connectOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start every agent (your `.agent.md` files) when Relay loads, so the first message doesn't wait for it to start. Agents left idle are stopped again after `#relay.chat.idleDisconnectMinutes#`."
         }
       }
     },

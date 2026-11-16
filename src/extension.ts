@@ -277,6 +277,18 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   for (const runner of runners.filter(r => !modelDirectory.has(r))) {
     sessionManager.probeSessionOptions(runner).catch(e => logError(`Relay: could not list ${runner}'s models`, e));
   }
+  // Start every agent (agent files) when Relay loads, so the first message doesn't wait for its
+  // process to start; after the window has settled. The idle timer may stop them later.
+  if (vscode.workspace.getConfiguration('relay').get<boolean>('connectOnStartup', true)) {
+    const startup = setTimeout(() => {
+      for (const def of getAgentDefinitions().values()) {
+        sessionManager.ensureConnected(def.name)
+          .then(() => subsTracker.refresh())
+          .catch(e => logError(`Relay: could not start ${def.name} (${def.agent})`, e));
+      }
+    }, 3000);
+    context.subscriptions.push({ dispose: () => clearTimeout(startup) });
+  }
   sessionManager.setSessionTools(team); // offers nothing until the server is listening
   team.start().catch(e => logError('agent hand-offs unavailable: the local hand-off server did not start', e));
   // "Relay" chat session type: agent / model / effort / permission pickers in the Chat input.
