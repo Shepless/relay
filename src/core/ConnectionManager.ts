@@ -17,6 +17,8 @@ import { version as extensionVersion } from '../../package.json';
 export interface ConnectionInfo {
   connection: ClientSideConnection;
   client: AgentClientImpl;
+  /** Commands the agent runs through the client: stopped with its connection. */
+  terminals?: TerminalHandler;
   initResponse: InitializeResponse;
 }
 
@@ -103,7 +105,7 @@ export class ConnectionManager {
 
     log(`ConnectionManager: initialized. Agent: ${initResponse.agentInfo?.name || 'unknown'} v${initResponse.agentInfo?.version || '?'}`);
 
-    const info: ConnectionInfo = { connection, client, initResponse };
+    const info: ConnectionInfo = { connection, client, initResponse, terminals: terminalHandler };
     this.connections.set(agentId, info);
 
     return info;
@@ -114,10 +116,13 @@ export class ConnectionManager {
   }
 
   removeConnection(agentId: string): void {
+    // Its commands (e.g. `npm test`) stop with it rather than outliving a killed agent
+    this.connections.get(agentId)?.terminals?.dispose();
     this.connections.delete(agentId);
   }
 
   dispose(): void {
+    for (const info of this.connections.values()) { info.terminals?.dispose(); }
     this.connections.clear();
   }
 

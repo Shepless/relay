@@ -11,7 +11,7 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName } from '../config/AgentConfig';
+import { baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName, invalidateAgentConfigs } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
@@ -626,10 +626,11 @@ export function registerRelayChatSessions(
   const agentDirs = agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath));
   for (const dir of agentDirs) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
-    watcher.onDidCreate(refreshAll); watcher.onDidChange(refreshAll); watcher.onDidDelete(refreshAll);
+    const changed = () => { invalidateAgentConfigs(); refreshAll(); };
+    watcher.onDidCreate(changed); watcher.onDidChange(changed); watcher.onDidDelete(changed);
     context.subscriptions.push(watcher);
   }
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { refreshAll(); } }));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { invalidateAgentConfigs(); refreshAll(); } }));
 
   // VS Code asks again when a request is sent (and VS Code then replaces the
   // chat's earlier state), so an open chat keeps what its toolbar shows; the
@@ -785,6 +786,12 @@ export function registerRelayChatSessions(
     // pick another one meanwhile.
     const sameTarget = !!ranAs && baseOfInstance(ranAs) === target;
     const ownLive = sameTarget && !!chat.agentSessionId && !!sessionManager.getSession(chat.agentSessionId);
+    // Its previous message is still running (its tab was closed and reopened mid-turn): one
+    // turn at a time per session, or the two would take over each other's prompts and hand-offs
+    if (ownLive && sessionManager.isBusy(chat.agentSessionId!)) {
+      stream.markdown(`_${agentName} is still working on your previous message in this chat (see the Team panel). Wait for it to finish, or press Stop there, then send this again._`);
+      return {};
+    }
     const runAs = ownLive ? reserveInstance(ranAs!) : claimInstance(target, n => sessionManager.isAgentBusy(n), sameTarget ? ranAs : undefined);
     if (chat.turns.length && ranAs && baseOfInstance(ranAs) !== target && (baseOfInstance(ranAs) === agentName || ranAs.startsWith(`${agentName}@`))) {
       stream.markdown(`_${agentName} now runs through ${picked?.runner ?? def?.agent} for ${picked?.entry.name ?? 'its own model'}, in a fresh conversation._\n\n`);
@@ -812,6 +819,10 @@ export function registerRelayChatSessions(
       logError('agent session: setup failed', e);
       stream.markdown(`**Could not start ${agentName}:** ${e?.message ?? e}`);
       releaseInstance(runAs);
+      if (chat.pendingPrompt === request.prompt) {
+        chat.pendingPrompt = undefined;
+        await store.save(chat).catch(err => logError('agent session: saving chat failed', err));
+      }
       return {};
     }
 

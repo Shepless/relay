@@ -95,6 +95,10 @@ export class AgentClientImpl implements Client {
   async createTerminal(
     params: CreateTerminalRequest,
   ): Promise<CreateTerminalResponse> {
+    // A read-only agent may not run commands through Relay either (a command can change files)
+    if (this.isReadOnly?.(params.sessionId)) {
+      throw new Error('This agent is read-only in Relay: it may not run commands.');
+    }
     return this.terminalHandler.createTerminal(params);
   }
 

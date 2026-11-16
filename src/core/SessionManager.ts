@@ -685,7 +685,6 @@ export class SessionManager extends EventEmitter {
     if (def?.instructions && !this.instructed.has(sessionId)) {
       text = `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>\n\n${text}`;
     }
-    this.instructed.add(sessionId);
 
     const prompt: ContentBlock[] = [
       { type: 'text', text },
@@ -708,6 +707,9 @@ export class SessionManager extends EventEmitter {
     }
 
     log(`Prompt response: stopReason=${response.stopReason}`);
+    // Instructions count as given once a prompt carrying them got through (a failed first prompt
+    // is retried with them)
+    this.instructed.add(sessionId);
     this.emit('prompt-response', agentName, response, sessionId);
     return response;
   }
@@ -1210,7 +1212,9 @@ export class SessionManager extends EventEmitter {
    * session/load on their next message. Returns how many processes were stopped.
    */
   forceStop(agentName: string): number {
-    const mine = this.agentManager.getRunningAgents().filter(a => a.name === agentName || a.name.startsWith(`${agentName}@`));
+    // Exactly this process name: an instance (`Reviewer#2`) or runner copy (`Reviewer@Claude Code`)
+    // is another process with its own sessions (stopped through forceStopSessions)
+    const mine = this.agentManager.getRunningAgents().filter(a => a.name === agentName);
     for (const a of mine) {
       log(`Force-stopping agent ${a.name} (${a.id})`);
       this.agentManager.killAgent(a.id);
@@ -1228,6 +1232,25 @@ export class SessionManager extends EventEmitter {
   /** Whether a session has a prompt running. */
   isBusy(sessionId: string): boolean {
     return this.busySessions.has(sessionId);
+  }
+
+  /**
+   * Kill the processes running these sessions (whatever the agent, instance or runner copy),
+   * when they do not answer a cancel. Returns how many processes were stopped.
+   */
+  forceStopSessions(sessionIds: string[]): number {
+    const targets = new Map<string, string>();
+    for (const id of sessionIds) {
+      const s = this.sessions.get(id);
+      if (s) { targets.set(s.agentId, s.agentName); }
+    }
+    for (const [agentId, name] of targets) {
+      log(`Force-stopping agent ${name} (${agentId})`);
+      this.agentManager.killAgent(agentId);
+      this.connectionManager.removeConnection(agentId);
+      this.forgetAgentProcess(name, agentId);
+    }
+    return targets.size;
   }
 
   /** Forget a session Relay no longer needs (a side question's copy). */

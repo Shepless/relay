@@ -20,8 +20,7 @@ export class SessionUpdateHandler {
   }
 
   handleUpdate(update: SessionNotification): void {
-    const updateType = (update.update as any)?.sessionUpdate || 'unknown';
-    log(`sessionUpdate: type=${updateType}, sessionId=${update.sessionId}`);
+    // (not logged per update: agents send many a second; the traffic log has them when enabled)
 
     for (const listener of this.listeners) {
       try {

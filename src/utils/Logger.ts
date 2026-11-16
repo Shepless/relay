@@ -24,17 +24,21 @@ export function getTrafficChannel(): vscode.OutputChannel {
  */
 class RecentLines {
   private lines: string[] = [];
+  /** Index of the oldest kept line (dropped lines are cut off in batches, not one by one). */
+  private start = 0;
   private size = 0;
   constructor(private readonly maxChars: number) {}
   push(line: string): void {
     this.lines.push(line);
     this.size += line.length + 1;
-    let drop = 0;
-    while (this.size > this.maxChars && drop < this.lines.length - 1) { this.size -= this.lines[drop++].length + 1; }
-    if (drop) { this.lines.splice(0, drop); }
+    while (this.size > this.maxChars && this.start < this.lines.length - 1) { this.size -= this.lines[this.start++].length + 1; }
+    if (this.start > 4096 && this.start * 2 > this.lines.length) {
+      this.lines = this.lines.slice(this.start);
+      this.start = 0;
+    }
   }
   text(): string {
-    return this.lines.join('\n');
+    return this.lines.slice(this.start).join('\n');
   }
 }
 
@@ -83,9 +87,25 @@ export function logError(message: string, error?: unknown): void {
   }
 }
 
+/** `relay.logTraffic`, read once and kept up to date (not per message). */
+let trafficOn: boolean | undefined;
+function trafficLogging(): boolean {
+  if (trafficOn === undefined) {
+    trafficOn = vscode.workspace.getConfiguration('relay').get<boolean>('logTraffic', false);
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration('relay.logTraffic')) { trafficOn = vscode.workspace.getConfiguration('relay').get<boolean>('logTraffic', false); }
+    });
+  }
+  return trafficOn;
+}
+
+/** Long strings (file contents, diffs, tool output) as their length and a short hash. */
+function compact(_key: string, value: unknown): unknown {
+  return typeof value === 'string' && value.length > 300 ? `«${fingerprint(value)}»` : value;
+}
+
 export function logTraffic(direction: 'send' | 'recv', data: unknown): void {
-  const config = vscode.workspace.getConfiguration('relay');
-  if (!config.get<boolean>('logTraffic', true)) {
+  if (!trafficLogging()) {
     return;
   }
   const arrow = direction === 'send' ? '>>> CLIENT → AGENT' : '<<< AGENT → CLIENT';
@@ -104,7 +124,7 @@ export function logTraffic(direction: 'send' | 'recv', data: unknown): void {
     }
   }
 
-  const entry = `[${timestamp}] ${arrow}${label}\n${JSON.stringify(data, null, 2)}\n`;
+  const entry = `[${timestamp}] ${arrow}${label} ${JSON.stringify(data, compact)}`;
   recentTraffic.push(entry);
   getTrafficChannel().appendLine(entry);
 }

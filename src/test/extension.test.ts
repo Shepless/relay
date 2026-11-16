@@ -97,6 +97,8 @@ suite('Extension Test Suite', () => {
 		const config = vscode.workspace.getConfiguration('relay');
 		const agents = config.inspect<Record<string, unknown>>('agents')?.globalValue;
 		await config.update('agents', { 'Report Agent': { command: 'npx', args: ['some-relay'], env: { SECRET_KEY: 'sk-do-not-leak' } } }, vscode.ConfigurationTarget.Global);
+		// Traffic logging is off by default: on for this test
+		await config.update('logTraffic', true, vscode.ConfigurationTarget.Global);
 		try {
 			log(`[edits] report test ${fingerprint('file body')}`);
 			logTraffic('recv', { jsonrpc: '2.0', method: 'session/update', params: { marker: 'traffic-marker' } });
@@ -111,6 +113,7 @@ suite('Extension Test Suite', () => {
 			assert.ok(buildDebugReport(sources, true).includes('traffic-marker'), 'traffic when asked');
 		} finally {
 			await config.update('agents', agents, vscode.ConfigurationTarget.Global);
+			await config.update('logTraffic', undefined, vscode.ConfigurationTarget.Global);
 		}
 	});
 });

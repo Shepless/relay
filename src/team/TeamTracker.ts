@@ -208,10 +208,12 @@ export class TeamTracker implements vscode.Disposable {
     ])));
     const deadline = Date.now() + graceMs;
     while (this.turns.get(agent)?.size && Date.now() < deadline) { await new Promise(r => setTimeout(r, 250)); }
-    if (this.turns.get(agent)?.size) {
-      const killed = this.sessionManager.forceStop(agent);
+    const left = [...this.turns.get(agent) ?? []];
+    if (left.length) {
+      const killed = this.sessionManager.forceStopSessions(left);
       log(`team: ${agent} did not stop within ${graceMs} ms; killed ${killed} process(es)`);
       this.turns.delete(agent);
+      left.forEach(id => this.sessionAgent.delete(id));
       for (const [id, w] of this.sessionWork) { if (w.agent === agent) { this.sessionWork.delete(id); } }
       this.patch(agent, { status: 'idle', activity: undefined, since: Date.now(), waitingOn: undefined, ownSubagents: undefined, message: 'Force-stopped' });
     }
@@ -229,10 +231,18 @@ export class TeamTracker implements vscode.Disposable {
     const deadline = Date.now() + graceMs;
     const busy = () => sessionIds.filter(id => this.sessionManager.isBusy(id));
     while (busy().length && Date.now() < deadline) { await new Promise(r => setTimeout(r, 250)); }
-    for (const name of new Set(busy().map(id => this.sessionManager.getSession(id)?.agentName).filter((n): n is string => !!n))) {
-      log(`team: ${name} did not stop within ${graceMs} ms; killing its process`);
-      this.sessionManager.forceStop(name);
-    }
+    const left = busy();
+    if (!left.length) { return; }
+    log(`team: ${left.length} session(s) did not stop within ${graceMs} ms; killing their processes`);
+    this.sessionManager.forceStopSessions(left);
+    // Their turns end without a word from the dead process: settle the lanes now
+    for (const id of left) { this.onTurn(id, false); }
+  }
+
+  /** The team as one state (the chat input's Team button): someone needs you, works, or all idle. */
+  overallState(): 'waiting' | 'working' | 'idle' {
+    const statuses = [...this.live.values()].map(l => l.status);
+    return statuses.includes('waiting') ? 'waiting' : statuses.some(s => s !== 'idle') ? 'working' : 'idle';
   }
 
   /** Stop every agent that is working (the kill switch). */
@@ -262,7 +272,12 @@ export class TeamTracker implements vscode.Disposable {
     return mine.map(([id, w], i) => ({ label: this.labeler?.(id) ?? `Session ${i + 1}`, activity: w.activity, since: w.since }));
   }
 
+  /** Lane of each session whose turn is running (kept: its process may be gone when the turn ends). */
+  private readonly sessionAgent = new Map<string, string>();
+
   private agentOf(sessionId: string): string | undefined {
+    const known = this.sessionAgent.get(sessionId);
+    if (known) { return known; }
     const name = this.sessionManager.getSession(sessionId)?.agentName;
     return name ? baseName(name) : undefined;
   }
@@ -270,6 +285,7 @@ export class TeamTracker implements vscode.Disposable {
   private onTurn(sessionId: string, started: boolean): void {
     const agent = this.agentOf(sessionId);
     if (!agent) { return; }
+    if (started) { this.sessionAgent.set(sessionId, agent); } else { this.sessionAgent.delete(sessionId); }
     const set = this.turns.get(agent) ?? new Set<string>();
     if (started) { set.add(sessionId); } else { set.delete(sessionId); }
     this.turns.set(agent, set);

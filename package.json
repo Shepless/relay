@@ -752,8 +752,8 @@
         },
         "relay.logTraffic": {
           "type": "boolean",
-          "default": true,
-          "description": "Log all agent protocol traffic to the output channel."
+          "default": false,
+          "description": "Log agent protocol traffic to the Relay Traffic output channel (compact: long texts as their length and a hash). For debugging; off by default."
         },
         "relay.connectOnStartup": {
           "type": "boolean",

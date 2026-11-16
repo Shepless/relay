@@ -25,11 +25,31 @@ function reportOnce(e: string): void {
   if (!reportedErrors.has(e)) { reportedErrors.add(e); logError(`agent file skipped: ${e}`, new Error(e)); }
 }
 
+/**
+ * Agent files and the configs built from them are read once and kept: lookups happen on
+ * hot paths (every panel redraw, permission, toolbar refresh). The agent-file watchers,
+ * `relay.agents` changes and new instances drop the copy; it is also re-read after
+ * MAX_AGE_MS at most, in case a change was missed.
+ */
+const MAX_AGE_MS = 2000;
+let defsCache: { key: string; at: number; defs: Map<string, AgentDefinition> } | undefined;
+let configsCache: { at: number; configs: Record<string, AgentConfigEntry> } | undefined;
+let watchingSettings = false;
+
+/** Drop the cached agent files and configs (an agent file or `relay.agents` changed). */
+export function invalidateAgentConfigs(): void {
+  defsCache = undefined;
+  configsCache = undefined;
+}
+
 /** Agent files of `~/.relay/agents` and each workspace's `.relay/agents`. */
 export function getAgentDefinitions(): Map<string, AgentDefinition> {
   const folders = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
+  const key = folders.join('\n');
+  if (defsCache && defsCache.key === key && Date.now() - defsCache.at < MAX_AGE_MS) { return defsCache.defs; }
   const { definitions, errors } = loadAgentDefinitions(agentDefinitionDirs(folders));
   errors.forEach(reportOnce);
+  defsCache = { key, at: Date.now(), defs: definitions };
   return definitions;
 }
 
@@ -39,9 +59,22 @@ export function getAgentDefinitions(): Map<string, AgentDefinition> {
  * Returns a map of agent name → config.
  */
 export function getAgentConfigs(): Record<string, AgentConfigEntry> {
+  if (!watchingSettings) {
+    watchingSettings = true;
+    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { invalidateAgentConfigs(); } });
+    vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateAgentConfigs());
+  }
+  const defs = getAgentDefinitions();
+  if (configsCache && defsCache && configsCache.at >= defsCache.at && Date.now() - configsCache.at < MAX_AGE_MS) { return { ...configsCache.configs }; }
+  const configs = buildAgentConfigs(defs);
+  configsCache = { at: Date.now(), configs };
+  return { ...configs };
+}
+
+function buildAgentConfigs(definitions: Map<string, AgentDefinition>): Record<string, AgentConfigEntry> {
   const config = vscode.workspace.getConfiguration('relay');
   const agents = { ...config.get<Record<string, AgentConfigEntry>>('agents', {}) };
-  for (const def of getAgentDefinitions().values()) {
+  for (const def of definitions.values()) {
     const base = agents[def.agent];
     if (!base || base.definition) {
       reportOnce(`${def.file}: agent "${def.agent}" is not in relay.agents (${Object.keys(agents).join(', ')})`);
@@ -85,7 +118,10 @@ export function baseOfInstance(name: string): string {
 
 /** Make an instance name known again (a chat that ran on it, after a reload). */
 export function registerInstance(name: string): void {
-  if (name !== baseOfInstance(name)) { instances.add(name); }
+  if (name !== baseOfInstance(name) && !instances.has(name)) {
+    instances.add(name);
+    configsCache = undefined; // the new instance is one more config
+  }
 }
 
 /**

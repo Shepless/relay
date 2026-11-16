@@ -24,7 +24,7 @@ import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsP
 import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
 import { focusChatGroup } from './team/ChatPlacement';
 import { Launcher, LAUNCHER_VIEW_ID } from './team/Launcher';
-import { getAgentConfigs, getAgentDefinitions } from './config/AgentConfig';
+import { getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
@@ -270,7 +270,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   };
   for (const dir of agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath))) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
-    context.subscriptions.push(watcher, watcher.onDidCreate(onAgentFiles), watcher.onDidChange(onAgentFiles), watcher.onDidDelete(onAgentFiles));
+    const changed = () => { invalidateAgentConfigs(); onAgentFiles(); };
+    context.subscriptions.push(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
   }
 
   // The Relay icon in the activity bar opens (toggles) the panels on the right
@@ -289,9 +290,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     await vscode.commands.executeCommand('workbench.action.focusAuxiliaryBar').then(undefined, () => undefined);
     await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`);
   };
+  let teamState = '';
   const syncTeamState = () => {
-    const lanes = teamTracker.snapshot().lanes;
-    const state = lanes.some(l => l.status === 'waiting') ? 'waiting' : lanes.some(l => l.status !== 'idle') ? 'working' : 'idle';
+    const state = teamTracker.overallState();
+    if (state === teamState) { return; }
+    teamState = state;
     void vscode.commands.executeCommand('setContext', 'relay.teamState', state);
   };
   syncTeamState();
