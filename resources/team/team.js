@@ -191,11 +191,11 @@
         ${(work?.running ?? []).length || state.lanes.some(/** @param {any} l */ l => l.status !== 'idle') ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon('debug-stop')}Stop all</button>` : ''}
         <button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button>
       </div>
+      ${flow(state)}
       <h2>Work</h2>
       ${(work?.running ?? []).map(workItem).join('') || '<p class="empty">Nothing running. Start a chat, or queue a task in Relay Tasks.</p>'}
       ${work?.finished?.length ? `<button class="link finished-toggle" data-finished>${icon(showFinished ? 'chevron-down' : 'chevron-right')} Finished <span class="count">${work.finished.length}</span></button>
         ${showFinished ? work.finished.map(workItem).join('') : ''}` : ''}
-      ${flow(state)}
       <h2>Agents</h2>
       <div class="roster">${state.lanes.filter(/** @param {any} l */ l => !l.instance).map(rosterRow).join('')}</div>
       <button class="link" data-new>${icon('add')} New Agent…</button>`;
