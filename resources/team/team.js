@@ -76,7 +76,13 @@
     // Agents in no flow (no hand-offs either way) as loose cards
     const inFlow = new Set([...leads.map(/** @param {any} l */ l => l.name), ...targets]);
     const loose = lanes.filter(/** @param {any} l */ l => !inFlow.has(l.name));
-    return `<h2>Team</h2><div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>
+    const head = `<button class="section-toggle link" data-team-toggle aria-expanded="${!teamCollapsed}">${icon(teamCollapsed ? 'chevron-right' : 'chevron-down')}<h2>Team</h2><span class="count">${lanes.length}</span></button>`;
+    if (teamCollapsed) {
+      // One line per lead: "Lead → Coder, Reviewer"
+      const line = leads.map(/** @param {any} l */ l => `<div class="fl-summary">${icon(l.icon)}<b>${esc(l.name)}</b> → ${l.handoffs.map(esc).join(', ')}</div>`).join('');
+      return `${head}${line}${loose.length ? `<div class="fl-summary">${loose.map(/** @param {any} l */ l => esc(l.name)).join(', ')}</div>` : ''}`;
+    }
+    return `${head}<div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>
       ${loose.length ? `<div class="fl-loose">${loose.map(/** @param {any} l */ l => card(l, l.name)).join('')}</div>` : ''}
       <button class="link" data-new>${icon('add')} New Agent…</button>`;
   }
@@ -89,7 +95,7 @@
   function card(l, name) {
     if (!l) { return `<div class="fl-card"><div class="fl-card-head"><span class="fl-card-name">${esc(name)}</span></div><div class="fl-card-meta">not configured</div></div>`; }
     const meta = [l.model, l.effort, l.runner].filter(Boolean).map(esc).join(' · ');
-    return `<div class="fl-card" tabindex="0" data-open="${esc(name)}" title="${esc(l.description || `Chat with ${name}`)}">
+    return `<div class="fl-card" tabindex="0" data-open="${esc(name)}" title="${esc([name, meta.replace(/&[^;]+;/g, ''), l.description].filter(Boolean).join('\n'))}">
       <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
         <button class="icon-btn fl-edit" data-edit="${esc(name)}" title="Edit ${esc(name)}" aria-label="Edit ${esc(name)}">${icon('edit')}</button></div>
       ${meta ? `<div class="fl-card-meta">${meta}</div>` : ''}
@@ -126,6 +132,8 @@
   const shown = a => String(a).replace(/#(\d+)$/, ' #$1');
   /** Finished work is shown when this is open. */
   let showFinished = false;
+  /** The Team chart folded to one line per lead (kept across reloads). */
+  let teamCollapsed = !!(vscode.getState() ?? {}).teamCollapsed;
 
   /**
    * One agent in a piece of work, and the agents it handed work to, as a tree.
@@ -201,10 +209,15 @@
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.finished !== undefined) { showFinished = !showFinished; render(); e.stopPropagation(); return; }
+    if (d.teamToggle !== undefined) {
+      teamCollapsed = !teamCollapsed;
+      vscode.setState({ ...(vscode.getState() ?? {}), teamCollapsed });
+      render(); e.stopPropagation(); return;
+    }
     if (d.stopNode) { vscode.postMessage({ type: 'stopNode', sessionId: d.stopNode }); e.stopPropagation(); return; }
     if (d.openChat) { vscode.postMessage({ type: 'openChat', chatId: d.openChat }); e.stopPropagation(); return; }
     if (d.planMore || d.planLess) {

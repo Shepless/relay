@@ -320,3 +320,26 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .fl-target::after, .fl-targets.single > .fl-target::after { width: 11px; }
 .fl-card { max-width: none; min-width: 0; }
 .fl-target > .fl-node > .fl-card::before { left: -7px; }
+
+/* Compact chart: the agents one hands work to sit side by side (wrapping) under one bracket */
+.fl-targets, .fl-targets.single {
+  flex-direction: row; flex-wrap: wrap; gap: 6px; margin-left: 12px; margin-top: 6px; padding: 0 0 0 14px;
+  border-left: 1.5px solid var(--line-strong); position: relative;
+}
+.fl-targets::before { content: ""; position: absolute; left: -1px; top: -6px; height: 6px; border-left: 1.5px solid var(--line-strong); }
+.fl-target, .fl-targets.single > .fl-target { padding-left: 0; }
+.fl-target::before, .fl-target::after, .fl-targets.single > .fl-target::before, .fl-targets.single > .fl-target::after { display: none; }
+.fl-target > .fl-node > .fl-card::before { display: none; }
+.fl-targets > .fl-target:first-child > .fl-node > .fl-card { position: relative; }
+.fl-targets::after {
+  content: ""; position: absolute; left: 0; top: 14px; width: 9px; border-top: 1.5px solid var(--line-strong);
+}
+.fl-target .fl-card { min-width: 0; max-width: 260px; }
+/* Collapsible Team heading */
+.section-toggle[data-team-toggle] { display: flex; align-items: center; gap: 4px; padding: 0; margin: 14px 0 6px; color: var(--muted); }
+.section-toggle[data-team-toggle] h2 { margin: 0; }
+.fl-summary { display: flex; align-items: center; gap: 5px; font-size: 12px; margin: 2px 0; flex-wrap: wrap; }
+.fl-summary b { font-weight: 600; }
+/* Two (or more) cards per row: each shrinks down to ~165px, details cut with … */
+.fl-target { flex: 1 1 165px; max-width: 260px; min-width: 0; }
+.fl-target .fl-card { max-width: none; width: 100%; }

@@ -135,7 +135,7 @@ suite('Teamwork', function () {
     await sendToChat('hand off to Helper: think slowly as well');
     await sleep(1500);
     await vscode.commands.executeCommand('relay-team.focus');
-    await sleep(500);
+    await sleep(1500);
     await shot('w8-two-instances');
     const t0 = Date.now();
     await vscode.commands.executeCommand('relay.stopAll');
