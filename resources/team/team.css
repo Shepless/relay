@@ -287,9 +287,36 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 /* The branch to the target, ending in an arrowhead */
 .fl-target::after { content: ""; position: absolute; left: 0; top: 50%; width: 16px; border-top: 1.5px solid var(--line-strong); }
 .fl-targets.single > .fl-target::after { width: 8px; }
-.fl-target > .fl-node > .chip { position: relative; }
-.fl-target > .fl-node > .chip::before {
+.fl-target > .fl-node > .fl-card { position: relative; }
+.fl-target > .fl-node > .fl-card::before {
   content: ""; position: absolute; left: -7px; top: 50%; transform: translateY(-50%);
   border-left: 6px solid var(--line-strong); border-top: 4px solid transparent; border-bottom: 4px solid transparent;
 }
 :root { --line-strong: color-mix(in srgb, var(--vscode-foreground) 35%, transparent); }
+
+/* Team chart cards */
+.fl-card {
+  display: flex; flex-direction: column; gap: 1px; min-width: 120px; max-width: 230px; padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); cursor: pointer; flex: none;
+}
+.fl-card:hover { background: var(--card-hover); }
+.fl-card:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.fl-card-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.fl-card-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-card-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-edit { margin-left: auto; width: 20px; height: 20px; visibility: hidden; }
+.fl-card:hover .fl-edit, .fl-card:focus-within .fl-edit { visibility: visible; }
+.fl-loose { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+/* The chart top-down (fits the narrow panel): an agent's card, and the agents it hands to
+   underneath, joined by a trunk with an arrow into each card */
+.fl-node { flex-direction: column; align-items: stretch; }
+.fl-stem { display: none; }
+.fl-targets, .fl-targets.single { margin-left: 12px; padding-top: 6px; gap: 6px; }
+.fl-target, .fl-targets.single > .fl-target { padding-left: 18px; }
+.fl-target::before, .fl-targets.single > .fl-target::before { display: block; left: 0; top: -7px; bottom: -7px; }
+.fl-target:last-child::before, .fl-targets.single > .fl-target:last-child::before { bottom: 50%; }
+.fl-target:first-child::before { top: -6px; }
+.fl-target::after, .fl-targets.single > .fl-target::after { width: 11px; }
+.fl-card { max-width: none; min-width: 0; }
+.fl-target > .fl-node > .fl-card::before { left: -7px; }

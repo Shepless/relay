@@ -268,12 +268,17 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(LAUNCHER_VIEW_ID, new Launcher(() => teamPanel.isVisible())));
 
   // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
+  // The chat input's Team button: hide the Team panel when it is on screen, else open the
+  // right-hand bar on it (also when the bar is closed or shows another Relay tab)
   const toggleTeam = async () => {
-    if (teamPanel.isVisible()) {
+    const shown = teamPanel.isVisible();
+    log(`team toggle: Team panel ${shown ? 'shown, hiding it' : 'not shown, opening it'}`);
+    if (shown) {
       await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
-    } else {
-      await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`);
+      return;
     }
+    await vscode.commands.executeCommand('workbench.action.focusAuxiliaryBar').then(undefined, () => undefined);
+    await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`);
   };
   const syncTeamState = () => {
     const lanes = teamTracker.snapshot().lanes;

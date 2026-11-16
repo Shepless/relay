@@ -64,10 +64,7 @@
     const targets = new Set(lanes.flatMap(/** @param {any} l */ l => l.handoffs));
     const leads = lanes.filter(/** @param {any} l */ l => l.handoffs.length && !targets.has(l.name));
     if (!leads.length) { return ''; }
-    const chip = /** @param {string} name */ name => {
-      const l = byName.get(name);
-      return `<span class="chip" title="${esc(l?.description ?? name)}">${l ? icon(l.icon) : ''}${esc(name)}</span>`;
-    };
+    const chip = /** @param {string} name */ name => card(byName.get(name), name);
     /** An agent and, branching to the right, the agents it hands work to (each once per chain). */
     const branch = (/** @type {string} */ name, /** @type {Set<string>} */ seen) => {
       const l = byName.get(name);
@@ -76,7 +73,27 @@
       return `<div class="fl-node">${chip(name)}${next.length ? `<span class="fl-stem"></span>
         <div class="fl-targets${next.length === 1 ? ' single' : ''}">${next.map(/** @param {string} t */ t => `<div class="fl-target">${branch(t, chain)}</div>`).join('')}</div>` : ''}</div>`;
     };
-    return `<h2>Flow</h2><div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>`;
+    // Agents in no flow (no hand-offs either way) as loose cards
+    const inFlow = new Set([...leads.map(/** @param {any} l */ l => l.name), ...targets]);
+    const loose = lanes.filter(/** @param {any} l */ l => !inFlow.has(l.name));
+    return `<h2>Team</h2><div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>
+      ${loose.length ? `<div class="fl-loose">${loose.map(/** @param {any} l */ l => card(l, l.name)).join('')}</div>` : ''}
+      <button class="link" data-new>${icon('add')} New Agent…</button>`;
+  }
+
+  /**
+   * An agent in the team chart: icon, name, read-only lock, model · effort · runner, and an
+   * edit button on hover. Clicking it starts a chat with the agent.
+   * @param {any} l @param {string} name
+   */
+  function card(l, name) {
+    if (!l) { return `<div class="fl-card"><div class="fl-card-head"><span class="fl-card-name">${esc(name)}</span></div><div class="fl-card-meta">not configured</div></div>`; }
+    const meta = [l.model, l.effort, l.runner].filter(Boolean).map(esc).join(' · ');
+    return `<div class="fl-card" tabindex="0" data-open="${esc(name)}" title="${esc(l.description || `Chat with ${name}`)}">
+      <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
+        <button class="icon-btn fl-edit" data-edit="${esc(name)}" title="Edit ${esc(name)}" aria-label="Edit ${esc(name)}">${icon('edit')}</button></div>
+      ${meta ? `<div class="fl-card-meta">${meta}</div>` : ''}
+    </div>`;
   }
 
   /**
@@ -158,26 +175,7 @@
     return n.children.some(/** @param {any} c */ c => c.status === 'working' || c.status === 'handing-off' || c.status === 'waiting' || hasBusy(c));
   }
 
-  /** The team as one line per agent: status (how many running), model, read-only, edit. @param {any} lane */
-  function rosterRow(lane) {
-    const running = (work?.running ?? []).reduce(/** @param {number} k @param {any} w */ (k, w) => k + count(w.root, lane.name), 0);
-    const status = lane.status === 'waiting' ? `<span class="pill waiting"><span class="dot"></span>Needs you</span>`
-      : running ? `<span class="pill working">${MARK}${running > 1 ? `${running} running` : 'Working'}</span>`
-      : `<span class="pill idle"><span class="dot"></span>Idle</span>`;
-    const meta = [lane.model, lane.effort, lane.runner].filter(Boolean).map(esc).join(' · ');
-    return `<div class="roster-row" tabindex="0" data-open="${esc(lane.name)}" title="${esc(lane.description || `Chat with ${lane.name}`)}">
-      ${icon(lane.icon)}<span class="roster-name">${esc(lane.name)}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
-      ${status}<span class="roster-meta">${meta}</span>
-      <span class="lane-spacer"></span>
-      <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
-    </div>`;
-  }
 
-  /** Busy nodes of an agent (and its instances) in a tree. @param {any} n @param {string} agent @returns {number} */
-  function count(n, agent) {
-    const busy = n.status === 'working' || n.status === 'handing-off' || n.status === 'waiting';
-    return (busy && String(n.agent).replace(/#\d+$/, '') === agent ? 1 : 0) + n.children.reduce(/** @param {number} k @param {any} c */ (k, c) => k + count(c, agent), 0);
-  }
 
   function render() {
     if (!state) { root.innerHTML = '<p class="empty">Loading…</p>'; return; }
@@ -196,9 +194,7 @@
       ${(work?.running ?? []).map(workItem).join('') || '<p class="empty">Nothing running. Start a chat, or queue a task in Relay Tasks.</p>'}
       ${work?.finished?.length ? `<button class="link finished-toggle" data-finished>${icon(showFinished ? 'chevron-down' : 'chevron-right')} Finished <span class="count">${work.finished.length}</span></button>
         ${showFinished ? work.finished.map(workItem).join('') : ''}` : ''}
-      <h2>Agents</h2>
-      <div class="roster">${state.lanes.filter(/** @param {any} l */ l => !l.instance).map(rosterRow).join('')}</div>
-      <button class="link" data-new>${icon('add')} New Agent…</button>`;
+`;
     // Bar widths through the CSSOM: the page's CSP blocks inline style attributes
     root.querySelectorAll('[data-pct]').forEach(el => { /** @type {HTMLElement} */ (el).style.width = `${/** @type {HTMLElement} */ (el).dataset.pct}%`; });
     syncMarks(root);
@@ -247,4 +243,6 @@
 
   render();
   vscode.postMessage({ type: 'ready' });
+  // Ask again until the first state arrives (a page rebuilt while the extension was busy)
+  const askAgain = setInterval(() => { if (state) { clearInterval(askAgain); } else { vscode.postMessage({ type: 'ready' }); } }, 1000);
 })();

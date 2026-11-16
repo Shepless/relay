@@ -33,7 +33,6 @@ export class SubscriptionsPanel implements vscode.WebviewViewProvider, vscode.Di
     this.view = view;
     const media = vscode.Uri.joinPath(this.extensionUri, 'resources');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    view.webview.html = this.html(view.webview, media);
     this.subs.push(
       view.webview.onDidReceiveMessage(async (m: { type: string; name?: string }) => {
         const name = m.name ?? '';
@@ -52,6 +51,8 @@ export class SubscriptionsPanel implements vscode.WebviewViewProvider, vscode.Di
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); this.refreshAll(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
     );
+    // Loaded after the listener is in place: the page's first message ("ready") is never missed
+    view.webview.html = this.html(view.webview, media);
   }
 
   private refreshAll(): void {
@@ -61,7 +62,8 @@ export class SubscriptionsPanel implements vscode.WebviewViewProvider, vscode.Di
   }
 
   private post(): void {
-    if (!this.view?.visible) { return; }
+    // (sent even while hidden: a retained page then shows the latest state at once)
+    if (!this.view) { return; }
     void this.view.webview.postMessage({ type: 'state', subscriptions: this.tracker.snapshot() });
   }
 

@@ -92,6 +92,18 @@ suite('Team panel', function () {
     await shot('t07-working');
     await sleep(8000);
 
+    // The chat input's Team button opens the Team panel from a closed bar, and from another Relay tab
+    await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+    await sleep(800);
+    await vscode.commands.executeCommand('relay.toggleTeam');
+    await sleep(1500);
+    await shot('t08-toggle-from-closed');
+    await vscode.commands.executeCommand('relay-changes.focus');
+    await sleep(800);
+    await vscode.commands.executeCommand('relay.toggleTeam');
+    await sleep(1500);
+    await shot('t09-toggle-from-changes');
+
     // Autocomplete in agent files: keys, and values from what Relay knows about the file's runner
     const probe = path.join(path.dirname(agentFile), 'Probe.agent.md');
     fs.writeFileSync(probe, ['---', 'name: Probe', 'agent: Fake Agent', 'model: ', 'fallbacks: [fake-', 'handoffs: [', 'icon: be', 're', '---', ''].join('\n'));

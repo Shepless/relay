@@ -19,7 +19,6 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
     this.view = view;
     const media = vscode.Uri.joinPath(this.extensionUri, 'resources');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    view.webview.html = this.html(view.webview, media);
     this.subs.push(
       view.webview.onDidReceiveMessage((m: { type: string; id?: string; text?: string; agent?: string; by?: -1 | 1 }) => {
         const q = this.queue;
@@ -36,10 +35,13 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(); } }),
       view.onDidDispose(() => { this.view = undefined; }),
     );
+    // Loaded after the listener is in place: the page's first message ("ready") is never missed
+    view.webview.html = this.html(view.webview, media);
   }
 
   private post(): void {
-    if (!this.view?.visible) { return; }
+    // (sent even while hidden: a retained page then shows the latest state at once)
+    if (!this.view) { return; }
     const defs = [...getAgentDefinitions().values()];
     const agents = defs.map(d => ({ name: d.name, icon: d.icon ?? 'person', isDefault: d.isDefault }));
     void this.view.webview.postMessage({ type: 'state', tasks: this.queue.list(), paused: this.queue.isPaused(), agents, now: Date.now() });

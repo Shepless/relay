@@ -132,4 +132,6 @@
 
   render();
   vscode.postMessage({ type: 'ready' });
+  // Ask again until the first state arrives (a page rebuilt while the extension was busy)
+  const askAgain = setInterval(() => { if (state) { clearInterval(askAgain); } else { vscode.postMessage({ type: 'ready' }); } }, 1000);
 })();
