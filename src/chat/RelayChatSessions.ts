@@ -11,7 +11,7 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName, invalidateAgentConfigs } from '../config/AgentConfig';
+import { isReserved, baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName, invalidateAgentConfigs } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
@@ -713,13 +713,19 @@ export function registerRelayChatSessions(
    */
   const disconnectIdleAgents = async (maxIdleMs: number): Promise<string[]> => {
     const used = new Set(store.list().map(c => c.agentName));
+    // (never one a chat or hand-off has just claimed for its next turn)
     const idle = sessionManager.getIdleAgentNames(maxIdleMs).filter(name => {
       const caps = sessionManager.getCachedCapabilities(name);
-      return used.has(name) && (caps?.resume || caps?.load);
+      return used.has(name) && (caps?.resume || caps?.load) && !isReserved(name);
     });
     for (const name of idle) {
       log(`agent session: disconnecting idle agent ${name}`);
       await sessionManager.disconnectAgent(name);
+    }
+    // Extra instances (Reviewer#2) go when idle too; a new one starts when needed
+    for (const name of sessionManager.idleInstances(maxIdleMs, isReserved)) {
+      log(`agent session: stopping idle instance ${name}`);
+      sessionManager.forceStop(name);
     }
     return idle;
   };

@@ -83,10 +83,13 @@ export class WorkTree implements vscode.Disposable {
     const listener = (n: SessionNotification) => this.onUpdate(n);
     updates.addListener(listener);
     this.disposers.push(() => updates.removeListener(listener));
+    const pruner = setInterval(() => this.prune(), 5 * 60_000);
+    this.disposers.push(() => clearInterval(pruner));
     on(router.events, 'begin', (id: string) => this.begin(id));
     on(router.events, 'end', (id: string) => this.end(id));
     on(router.events, 'permission', (id: string, title: string) => this.set(id, { status: 'waiting', activity: `Waiting for you: ${title}` }));
-    on(router.events, 'permission-done', (id: string) => this.set(id, { status: 'working', activity: undefined }));
+    // (only from waiting: an answer arriving after the turn was stopped changes nothing)
+    on(router.events, 'permission-done', (id: string) => { if (this.nodes.get(id)?.status === 'waiting') { this.set(id, { status: 'working', activity: undefined }); } });
     on(hub.events, 'handoff-session', (h: { fromSession: string; toSession: string; agent: string; task: string; round: number }) => {
       const child = this.node(h.toSession);
       // A later round reuses the session: it is that hand-off again, not a new branch
@@ -126,11 +129,16 @@ export class WorkTree implements vscode.Disposable {
     return n ? [sessionId, ...n.children.flatMap(c => this.sessionsUnder(c))] : [sessionId];
   }
 
-  snapshot(): { running: WorkItem[]; finished: WorkItem[] } {
+  /** Finished work older than 30 minutes goes (on a timer: the panel may never be opened). */
+  private prune(): void {
     const now = Date.now();
-    for (const [id, n] of this.nodes) {
+    for (const [id, n] of [...this.nodes]) {
       if (!n.parent && n.endedAt && now - n.endedAt > 30 * 60_000) { this.drop(id); }
     }
+  }
+
+  snapshot(): { running: WorkItem[]; finished: WorkItem[] } {
+    this.prune();
     const roots = [...this.nodes.entries()].filter(([, n]) => !n.parent || !this.nodes.has(n.parent));
     const items = roots.map(([id]) => this.item(id)).sort((a, b) => b.root.startedAt - a.root.startedAt);
     const busy = (n: WorkNode): boolean => n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off' || n.children.some(busy);
@@ -175,7 +183,11 @@ export class WorkTree implements vscode.Disposable {
 
   private begin(id: string): void {
     const n = this.node(id);
-    if (!n.parent) { Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: [], plan: undefined }); }
+    // A chat's new turn: its earlier turn's hand-off branches go (dropped, not just unlinked)
+    if (!n.parent) {
+      n.children.forEach(c => this.drop(c));
+      Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: [], plan: undefined });
+    }
     Object.assign(n, { status: 'working', activity: 'Starting…' });
     this.fire();
   }

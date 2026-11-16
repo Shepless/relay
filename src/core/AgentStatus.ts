@@ -109,6 +109,8 @@ export class AgentStatusStore extends EventEmitter {
     s.context = { used: u.used, size: u.size };
     if (u.cost) {
       this.sessionCost.set(n.sessionId, { agentName, amount: u.cost.amount, currency: u.cost.currency });
+      // Bounded: the oldest sessions' costs go first
+      while (this.sessionCost.size > 500) { this.sessionCost.delete(this.sessionCost.keys().next().value!); }
       const costs = [...this.sessionCost.values()].filter(c => c.agentName === agentName);
       s.cost = { amount: costs.reduce((sum, c) => sum + c.amount, 0), currency: u.cost.currency };
     }

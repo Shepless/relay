@@ -10,7 +10,7 @@ import type { Lane } from '../team/TeamTracker';
 import { focusChatGroup } from '../team/ChatPlacement';
 import { logError } from '../utils/Logger';
 
-interface Exchange { question: string; answer: string; error?: boolean }
+interface Exchange { question: string; answer: string; error?: boolean; /** Its answer as HTML, once finished. */ html?: string }
 
 /** What the side pane needs from the rest of Relay. */
 export interface SideQuestionDeps {
@@ -157,7 +157,14 @@ export class SideQuestions implements vscode.Disposable {
     } else {
       return;
     }
-    this.post();
+    this.schedulePost();
+  }
+
+  /** Streamed chunks come fast: post at most every 120 ms while an answer streams in. */
+  private postTimer: NodeJS.Timeout | undefined;
+  private schedulePost(): void {
+    if (this.postTimer) { return; }
+    this.postTimer = setTimeout(() => { this.postTimer = undefined; this.post(); }, 120);
   }
 
   private post(): void {
@@ -165,7 +172,10 @@ export class SideQuestions implements vscode.Disposable {
     const chat = this.deps.chat(this.chatId);
     const exchanges = (this.history.get(this.chatId) ?? []).map(x => ({
       question: x.question,
-      html: x.answer ? marked.parse(x.answer, { async: false }) as string : '',
+      // A finished answer is rendered once; only the one streaming in is re-rendered
+      // (never cached empty: the pane posts once before the answer starts)
+      html: !x.answer ? '' : this.current?.exchange === x ? marked.parse(x.answer, { async: false }) as string
+        : (x.html ??= marked.parse(x.answer, { async: false }) as string),
       error: !!x.error,
       pending: this.current?.exchange === x,
     }));

@@ -51,7 +51,7 @@
   function card(t, i, n) {
     const now = Date.now() + skew;
     const lead = t.status === 'running' ? MARK : t.status === 'needs-you' ? '<span class="dot"></span>' : '';
-    const time = t.status === 'running' || t.status === 'needs-you' ? took(now - t.startedAt)
+    const time = t.status === 'running' || t.status === 'needs-you' ? `<span data-since="${t.startedAt}">${took(now - t.startedAt)}</span>`
       : t.endedAt ? `${ago(now - t.endedAt)} · took ${took(t.endedAt - (t.startedAt ?? t.endedAt))}` : `added ${ago(now - t.createdAt)}`;
     const btn = (/** @type {string} */ act, /** @type {string} */ ic, /** @type {string} */ label, extra = '') => `<button class="icon-btn" data-act="${act}" data-id="${esc(t.id)}" ${extra} title="${esc(label)}" aria-label="${esc(label)}">${icon(ic)}</button>`;
     const actions = [
@@ -72,7 +72,7 @@
       <div class="task-text">${esc(t.text)}</div>
       ${t.waitingFor ? `<div class="task-note waiting">${icon('bell')} Waiting for you: ${esc(t.waitingFor)} (see the notification)</div>` : ''}
       ${t.result && t.status !== 'running' ? `<div class="task-note">${esc(t.result.split('\n')[0].slice(0, 200))}</div>` : ''}
-      <div class="task-time">${esc(time)}</div>
+      <div class="task-time">${time}</div>
     </article>`;
   }
 
@@ -119,7 +119,12 @@
   window.addEventListener('message', e => {
     if (e.data?.type === 'state') { state = e.data; skew = e.data.now - Date.now(); renderAgents(); render(); }
   });
-  setInterval(render, 1000);
+  // Running tasks' timers tick in place (a full redraw every second would swallow clicks)
+  setInterval(() => {
+    document.querySelectorAll('[data-since]').forEach(el => {
+      el.textContent = took(Date.now() + skew - Number(/** @type {HTMLElement} */ (el).dataset.since));
+    });
+  }, 1000);
   vscode.postMessage({ type: 'ready' });
   // Ask again until the first state arrives (a page rebuilt while the extension was busy)
   const askAgain = setInterval(() => { if (state) { clearInterval(askAgain); } else { vscode.postMessage({ type: 'ready' }); } }, 1000);

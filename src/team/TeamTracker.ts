@@ -116,7 +116,8 @@ export class TeamTracker implements vscode.Disposable {
     on(router.events, 'begin', (sessionId: string) => this.onTurn(sessionId, true));
     on(router.events, 'end', (sessionId: string) => this.onTurn(sessionId, false));
     on(router.events, 'permission', (sessionId: string, title: string) => this.set(sessionId, { status: 'waiting', activity: `Waiting for you: ${title}` }));
-    on(router.events, 'permission-done', (sessionId: string) => this.set(sessionId, { status: 'working', activity: undefined }));
+    // (only while its turn runs: an answer arriving after Stop must not mark it working again)
+    on(router.events, 'permission-done', (sessionId: string) => { if (this.sessionAgent.has(sessionId)) { this.set(sessionId, { status: 'working', activity: undefined }); } });
     on(hub.events, 'handoff-start', (h: { id: string; from: string; to: string; task: string }) => {
       this.handoffs.set(h.id, { from: baseName(h.from), to: baseName(h.to) });
       this.patch(baseName(h.from), { status: 'handing-off', waitingOn: baseName(h.to), activity: `Handed to ${shown(h.to)}`, since: Date.now() });

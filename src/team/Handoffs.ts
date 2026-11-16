@@ -108,7 +108,16 @@ export class TeamHub implements vscode.Disposable {
    * MCP servers for a new session of `agentName`, and a callback binding them
    * to the session id once the agent has created it.
    */
+  /** Forget sessions that no longer exist (closed, killed): these lists would only grow. */
+  private prune(): void {
+    const live = (id: string | undefined) => !!id && !!this.sessionManager.getSession(id);
+    for (const [id, c] of this.callers) { if (c.sessionId && !live(c.sessionId)) { this.callers.delete(id); } }
+    for (const [key, id] of this.subSessions) { if (!live(id) || !live(key.split('\n')[0])) { this.subSessions.delete(key); } }
+    for (const id of this.handoffCallers.keys()) { if (!live(id)) { this.handoffCallers.delete(id); } }
+  }
+
   mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void } {
+    this.prune();
     const def = getAgentConfigs()[agentName]?.definition;
     const configs = getAgentConfigs();
     const targets = (def?.handoffs ?? []).filter(n => n !== agentName && configs[n]);

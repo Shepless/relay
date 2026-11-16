@@ -51,8 +51,8 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     this.subs.push(
       view.webview.onDidReceiveMessage(async (m: { type: string; id?: string }) => {
-        if (m.type === 'ready') { this.post(); void this.refresh(); }
-        if (m.type === 'refresh') { await this.refresh(); }
+        if (m.type === 'ready') { this.post(); void this.refresh(false); }
+        if (m.type === 'refresh') { await this.refresh(true); }
         if (m.type === 'open' && m.id) { await vscode.commands.executeCommand('relay.openSession', m.id); }
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.newChat'); }
         if (m.type === 'rename' && m.id) { await this.rename(m.id); }
@@ -60,7 +60,7 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
         if (m.type === 'restore' && m.id) { await this.source.setArchived(m.id, false); }
         if (m.type === 'delete' && m.id) { await this.remove(m.id); }
       }),
-      view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(); } }),
+      view.onDidChangeVisibility(() => { if (view.visible) { this.post(); void this.refresh(false); } }),
       view.onDidDispose(() => { this.view = undefined; }),
     );
     // Loaded after the listener is in place: the page's first message ("ready") is never missed
@@ -95,12 +95,13 @@ export class SessionsPanel implements vscode.WebviewViewProvider, vscode.Disposa
   }
 
   /** Re-list sessions, starting runners that are not running to list theirs. */
-  private async refresh(): Promise<void> {
+  /** Re-list sessions; `connect` (the refresh button) starts runners that are not running to list theirs. */
+  private async refresh(connect: boolean): Promise<void> {
     if (this.refreshing) { return; }
     this.refreshing = true;
     void this.view?.webview.postMessage({ type: 'busy', busy: true });
     try {
-      await this.source.refreshChats(true);
+      await this.source.refreshChats(connect);
     } finally {
       this.refreshing = false;
       void this.view?.webview.postMessage({ type: 'busy', busy: false });

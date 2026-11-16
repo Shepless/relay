@@ -152,6 +152,11 @@ export function reserveInstance(name: string): string {
   return name;
 }
 
+/** Whether a chat turn or hand-off has claimed this agent or instance (it is about to run, or runs). */
+export function isReserved(name: string): boolean {
+  return !!reserved.get(name);
+}
+
 /** End a reservation made by `claimInstance`. */
 export function releaseInstance(name: string): void {
   const n = (reserved.get(name) ?? 1) - 1;

@@ -28,7 +28,7 @@ export async function askUser(router: TurnRouter, sessionId: string | undefined,
     const carousel = !!turn && typeof (turn.stream as { questionCarousel?: unknown }).questionCarousel === 'function';
     const answers = carousel && (vscode as any).ChatQuestion
       ? await askInChat(turn!.stream, qs)
-      : await askWithPickers(qs);
+      : await askWithPickers(qs, turn?.token);
     if (!answers) { return { ok: false, report: 'The user skipped the questions. Carry on with your best judgement, or ask in your reply.' }; }
     log(`ask_user: ${qs.length} question(s) answered`);
     return { ok: true, report: qs.map((q, i) => `Q: ${q.question}\nA: ${answers[i] || '(no answer)'}`).join('\n\n') };
@@ -64,17 +64,18 @@ function answerText(value: unknown, q: AskQuestion): string {
   return labelOf(value);
 }
 
-async function askWithPickers(qs: AskQuestion[]): Promise<string[] | undefined> {
+/** One picker per question; closed when the turn is stopped (`token`). */
+async function askWithPickers(qs: AskQuestion[], token?: vscode.CancellationToken): Promise<string[] | undefined> {
   const answers: string[] = [];
   for (const q of qs) {
     type Pick = vscode.QuickPickItem & { own?: boolean };
     const items: Pick[] = [...(q.options ?? []).map(o => ({ label: o.label, detail: o.description })), { label: '$(edit) Type my own answer…', own: true }];
     const picked = q.multiSelect
-      ? await vscode.window.showQuickPick(items, { title: `Agent question: ${q.question}`, canPickMany: true, ignoreFocusOut: true })
-      : await vscode.window.showQuickPick(items, { title: `Agent question: ${q.question}`, ignoreFocusOut: true });
-    if (!picked) { return undefined; }
+      ? await vscode.window.showQuickPick(items, { title: `Agent question: ${q.question}`, canPickMany: true, ignoreFocusOut: true }, token)
+      : await vscode.window.showQuickPick(items, { title: `Agent question: ${q.question}`, ignoreFocusOut: true }, token);
+    if (!picked || token?.isCancellationRequested) { return undefined; }
     const list = Array.isArray(picked) ? picked : [picked];
-    const own = list.some(p => p.own) ? await vscode.window.showInputBox({ title: q.question, ignoreFocusOut: true }) : undefined;
+    const own = list.some(p => p.own) ? await vscode.window.showInputBox({ title: q.question, ignoreFocusOut: true }, token) : undefined;
     answers.push([...list.filter(p => !p.own).map(p => p.label), own].filter(Boolean).join(', '));
   }
   return answers;

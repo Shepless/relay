@@ -64,6 +64,8 @@ interface TurnState {
   savedByUser: Set<string>;
   work: Promise<unknown>[];
   thoughtN: number;
+  /** The last update was a thought chunk: the next one continues the same thinking part. */
+  thinking?: boolean;
   /** Elapsed time on running tool calls and agent silences. */
   activity: TurnActivity;
   /** The agent's messages this turn. */
@@ -207,7 +209,8 @@ export function registerChatParticipant(
     // tooling) are found by comparing the git working tree after the turn.
     // Only inside a workspace folder: snapshotting a home directory or "/" takes minutes.
     const cwd = session?.cwd;
-    const snapshot = cwd && vscode.workspace.getWorkspaceFolder(vscode.Uri.file(cwd)) ? await snapshots.take(cwd) : undefined;
+    // A hand-off's turn runs inside its caller's, whose snapshot already covers it: none of its own
+    const snapshot = !options.subagentId && cwd && vscode.workspace.getWorkspaceFolder(vscode.Uri.file(cwd)) ? await snapshots.take(cwd) : undefined;
     log(`[edits] turn ${requestCount} start: agent=${session?.agentName ?? '?'} native=${turn.native} nativeEdits=${hasNativeEdits(stream)} `
       + `clientFs=${router.usesClientFs(sessionId)} snapshot=${snapshot ? 'yes' : 'no'} cwd=${cwd ?? '?'}`);
     // Files saved in the editor meanwhile were changed by the user, not the agent
@@ -286,6 +289,7 @@ async function readInstructions(picked: PickedSkill[], stream: vscode.ChatRespon
 
 function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, tracker: ChangeTracker): void {
   const { stream } = st.turn;
+  if (u.sessionUpdate !== 'agent_thought_chunk') { st.thinking = false; }
   switch (u.sessionUpdate) {
     case 'agent_message_chunk':
       if (u.content.type !== 'text') { break; }
@@ -298,7 +302,12 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       st.lastText += u.content.text;
       break;
     case 'agent_thought_chunk':
-      if (u.content.type === 'text' && !st.subagentId) { pushThinking(stream, `thought-${++st.thoughtN}`, u.content.text); }
+      // One thinking part per run of thought chunks (not one per chunk)
+      if (u.content.type === 'text' && !st.subagentId) {
+        if (!st.thinking) { st.thoughtN++; }
+        pushThinking(stream, `thought-${st.thoughtN}`, u.content.text);
+      }
+      st.thinking = true;
       break;
     case 'tool_call':
     case 'tool_call_update': {
@@ -327,7 +336,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       const tool: ToolCallInfo = { ...u, kind: u.kind ?? st.kinds.get(u.toolCallId) };
       if (tool.kind && EDIT_KINDS.has(tool.kind)) {
         const diffs = (u.content ?? []).flatMap(c => c.type === 'diff'
-          ? [`${c.path} (${String(c._meta?.kind ?? '-')}, old=${fingerprint(c.oldText)}, new=${fingerprint(c.newText)})`] : []);
+          ? [`${c.path} (${String(c._meta?.kind ?? '-')}, old=${c.oldText?.length ?? '-'}c, new=${c.newText?.length ?? '-'}c)`] : []);
         log(`[edits] ${u.sessionUpdate} ${u.toolCallId}: kind=${tool.kind} status=${status} writesFirst=${st.writesFirst.has(u.toolCallId)} `
           + `diffs=[${diffs.join('; ')}] locations=[${(u.locations ?? []).map(l => l.path).join(', ')}]`);
       }

@@ -1229,6 +1229,16 @@ export class SessionManager extends EventEmitter {
     return !!this.busy.get(agentName);
   }
 
+  /**
+   * Running extra instances (`Reviewer#2`) with nothing to do for `maxIdleMs`: they serve
+   * hand-offs and chats only while their agent is busy elsewhere, so they are stopped when idle.
+   */
+  idleInstances(maxIdleMs: number, isReserved: (name: string) => boolean): string[] {
+    const now = Date.now();
+    const names = new Set(this.agentManager.getRunningAgents().map(a => a.name).filter(n => /#\d+$/.test(n)));
+    return [...names].filter(n => !this.busy.get(n) && !isReserved(n) && now - (this.lastActivity.get(n) ?? 0) >= maxIdleMs);
+  }
+
   /** Whether a session has a prompt running. */
   isBusy(sessionId: string): boolean {
     return this.busySessions.has(sessionId);

@@ -167,11 +167,12 @@ export class WorkspaceSnapshots {
       throw new Error(`${files.length} files to snapshot (limit ${MAX_NEW_FILES})`);
     }
     const large: string[] = [];
-    await Promise.all(files.map(async rel => {
+    // (a few at a time: thousands of stats at once can run out of file handles)
+    await mapLimit(files, 32, async rel => {
       try {
         if ((await fs.stat(nodePath.join(root, rel))).size > MAX_FILE_BYTES) { large.push(rel); }
       } catch { /* vanished */ }
-    }));
+    });
     if (large.length) {
       await fs.appendFile(nodePath.join(gitDir, 'info', 'exclude'), large.map(exactPattern).join('\n') + '\n');
     }
@@ -200,13 +201,14 @@ export class WorkspaceSnapshot {
     });
 
     const changes: TurnFileChange[] = [];
-    await Promise.all(entries.map(async ({ status, rel }) => {
+    // (16 git processes at most at a time, whatever the number of changed files)
+    await mapLimit(entries, 16, async ({ status, rel }) => {
       const path = nodePath.join(root, ...rel.split('/'));
       const before = status === 'A' ? null : await this.blobText(rel);
       const after = await readText(path);
       if (before === undefined || after === undefined || before === after) { return; }
       changes.push({ path, before, after });
-    }));
+    });
     return changes.sort((a, b) => a.path.localeCompare(b.path));
   }
 
@@ -217,4 +219,11 @@ export class WorkspaceSnapshot {
       return undefined; // e.g. a submodule entry
     }
   }
+}
+
+/** Run `fn` over `items`, at most `limit` at a time. */
+async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => { while (next < items.length) { const item = items[next++]; await fn(item); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }

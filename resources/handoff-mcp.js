@@ -76,7 +76,7 @@ async function refreshRoster(notify) {
   agents = result.agents;
   if (changed && notify) { send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); }
 }
-setInterval(() => { refreshRoster(true).catch(() => {}); }, 5000).unref();
+setInterval(() => { refreshRoster(true).catch(() => {}); }, 15000).unref();
 
 const ASK = {
   name: 'ask_user',
