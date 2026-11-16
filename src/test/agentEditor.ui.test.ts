@@ -56,9 +56,14 @@ suite('Agent editor', function () {
     await sleep(4000);
     await shot('a02-expert');
 
-    // A shared agent, if the user has one: the warning (nothing is saved)
-    const home = path.join(process.env.HOME ?? '', '.relay', 'agents');
-    const shared = fs.existsSync(home) ? fs.readdirSync(home).find(f => f.endsWith('.agent.md'))?.replace(/\.agent\.md$/, '') : undefined;
+    // A shared agent: the warning (nothing is saved). The test run's own Relay folder (RELAY_HOME),
+    // never the real ~/.relay; the agent is made here and removed at the end
+    const home = path.join(process.env.RELAY_HOME ?? path.join(process.env.HOME ?? '', '.relay'), 'agents');
+    fs.mkdirSync(home, { recursive: true });
+    const sharedFile = path.join(home, 'UI-Shared.agent.md');
+    fs.writeFileSync(sharedFile, '---\nname: UI-Shared\ndescription: A shared test agent\nagent: Fake Agent\n---\nYou are shared.\n');
+    const shared = 'UI-Shared';
+    await sleep(2500); // (agent configs are cached for 2 s)
     if (shared) {
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
       await vscode.commands.executeCommand('relay.editAgent', shared);
@@ -85,6 +90,7 @@ suite('Agent editor', function () {
       await sleep(4000);
       await shot('a05-project-changes');
     }
+    fs.rmSync(sharedFile, { force: true });
   });
 
   test('the workflow editor: a shared workflow (with its warning) and a new one', async () => {
