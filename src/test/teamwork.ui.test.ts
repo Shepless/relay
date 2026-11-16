@@ -180,7 +180,8 @@ suite('Teamwork', function () {
     assert.match(fs.readFileSync(path.join(fx, '.relay', 'knowledge', 'backend', 'backend-guide.md'), 'utf8'), /under 300 lines/);
     for (const gone of ['CLAUDE.md', 'AGENTS.md', 'backend', '.agents']) { assert.ok(!fs.existsSync(path.join(fx, gone)), `${gone} deleted`); }
     assert.ok(fs.existsSync(fixtureTarget()), 'hello.py is never deleted');
-    for (const p of ['.relay/rules.md', '.relay/skills', '.relay/knowledge']) { fs.rmSync(path.join(fx, p), { recursive: true, force: true }); }
+    // (only what this step made: the fixture has skills of its own)
+    for (const p of ['.relay/rules.md', '.relay/skills/ship', '.relay/knowledge']) { fs.rmSync(path.join(fx, p), { recursive: true, force: true }); }
 
     // A read-only agent's edit is refused, even with Auto-approve on
     await ask('Watcher', 'change the delay in hello.py to 10 seconds', 6000);
