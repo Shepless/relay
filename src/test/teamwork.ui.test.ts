@@ -21,7 +21,7 @@ async function shot(name: string): Promise<void> {
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');
-const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router', 'Scholar'];
+const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful', 'Hopper', 'Router', 'Scholar', 'Abacus'];
 function agentFile(name: string, extra: string[]): void {
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, `${name}.agent.md`), ['---', `name: ${name}`, 'icon: beaker', 'agent: Fake Agent', ...extra, '---', 'You are a test agent.', ''].join('\n'));
@@ -114,15 +114,39 @@ suite('Teamwork', function () {
     await sendToChat('note: run 2 plateaued at step 600');
     await sleep(6000);
     await shot('w1c-note-card');
-    const pending = api.notes.list().find(n => n.agent === 'Scholar');
+    const pending = api.review.list().find(n => n.agent === 'Scholar' && n.kind === 'note');
     console.log(`NOTE ${JSON.stringify(pending)}`);
-    assert.strictEqual(pending?.area, 'test-area');
-    await vscode.commands.executeCommand('relay.note.keep', pending!.id);
+    assert.strictEqual((pending?.payload as { area?: string } | undefined)?.area, 'test-area');
+    await vscode.commands.executeCommand('relay.review.keep', pending!.id);
     const kept = fs.readFileSync(path.join(areaDir, 'notes.md'), 'utf8');
     assert.match(kept, /run 2 plateaued at step 600 _\(Scholar, /);
-    assert.ok(!api.notes.list().some(n => n.id === pending!.id));
+    assert.ok(!api.review.list().some(n => n.id === pending!.id));
     await sleep(1500); // (the contents page follows its files)
     assert.match(fs.readFileSync(path.join(areaDir, 'README.md'), 'utf8'), /`facts\.md`: Facts/);
+
+    // Creating an expert: a wrong runner is refused; knowledge and agent proposals become cards; Keep / Create write them
+    await sendToChat('propose an expert Abacus');
+    await sleep(6000);
+    await shot('w1d-proposals');
+    const last = () => scholar()?.turns.at(-1)?.response ?? '';
+    console.log(`PROPOSALS ${last()}`);
+    assert.match(last(), /Bad runner: refused/);
+    const kn = api.review.list().find(i => i.kind === 'knowledge');
+    const ag = api.review.list().find(i => i.kind === 'agent');
+    assert.ok(kn && ag, 'both proposals wait for review');
+    await vscode.commands.executeCommand('relay.review.keep', kn!.id);
+    const maths = path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge', 'sandbox-maths');
+    assert.match(fs.readFileSync(path.join(maths, 'rounding.md'), 'utf8'), /magic number is 7/);
+    assert.match(fs.readFileSync(path.join(maths, 'sources.md'), 'utf8'), /\[Spec\]\(https:\/\/example\.com\/spec\) \(read \d{4}-\d\d-\d\d\)/);
+    await vscode.commands.executeCommand('relay.review.keep', ag!.id);
+    const abacus = fs.readFileSync(path.join(agents, 'Abacus.agent.md'), 'utf8');
+    assert.match(abacus, /knowledge: \[sandbox-maths\]/);
+    assert.match(abacus, /read-only: true/);
+    await sleep(3000);
+    // The new expert answers from its new knowledge
+    await ask('Abacus', 'magic number?', 6000);
+    const abacusChat = api.relayChats().filter(c => c.agentName === 'Abacus').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    assert.strictEqual(abacusChat?.turns.at(-1)?.response, 'Knows: 7.');
     fs.rmSync(path.join(path.dirname(fixtureTarget()), '.relay', 'knowledge'), { recursive: true, force: true });
 
     // A read-only agent's edit is refused, even with Auto-approve on

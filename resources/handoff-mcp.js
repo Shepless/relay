@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // MCP server (stdio) that gives an agent Relay's tools: `ask_user` (multiple-choice
-// questions shown in the chat) and `propose_note` (a note for its knowledge, kept once the
-// user approves) always, `handoff` / `handoff_parallel` when it has a team.
+// questions shown in the chat) and `propose_note` / `propose_agent` / `propose_knowledge`
+// (a note, a new expert, starter knowledge: each kept once the user approves) always, `handoff` / `handoff_parallel` when it has a team.
 // Was: the `handoff` tool only. Each call is
 // forwarded to the Relay extension, which runs the target agent in the
 // caller's chat and answers with that agent's report.
@@ -20,6 +20,8 @@ const token = process.env.RELAY_TEAM_TOKEN || '';
 const caller = process.env.RELAY_TEAM_CALLER || '';
 let agents = [];
 try { agents = JSON.parse(process.env.RELAY_TEAM_AGENTS || '[]'); } catch { agents = []; }
+/** The user's runners and what each offers (from Relay's roster): [{ name, models, efforts }]. */
+let runners = [];
 
 // The team list is live: re-read from Relay (agent files can change while this session runs)
 const rosterText = () => agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
@@ -73,8 +75,9 @@ function teamTools() {
 async function refreshRoster(notify) {
   const result = await forward(null, new URL('/roster', url), { caller });
   if (!Array.isArray(result.agents)) { return; }
-  const changed = JSON.stringify(result.agents) !== JSON.stringify(agents);
+  const changed = JSON.stringify(result.agents) !== JSON.stringify(agents) || JSON.stringify(result.runners ?? []) !== JSON.stringify(runners);
   agents = result.agents;
+  runners = Array.isArray(result.runners) ? result.runners : runners;
   if (changed && notify) { send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); }
 }
 setInterval(() => { refreshRoster(true).catch(() => {}); }, 15000).unref();
@@ -135,7 +138,62 @@ const NOTE = {
     required: ['note'],
   },
 };
-const noteUrl = new URL('/note', url);
+
+const runnersText = () => runners.map(r => `- ${r.name}${r.models?.length ? `: models ${r.models.join(', ')}` : ''}${r.efforts?.length ? `; effort ${r.efforts.join(', ')}` : ''}`).join('\n') || '(Relay has not listed them yet: call the tool and it says which exist)';
+
+/** Proposing a new agent (an expert), and starter knowledge for it: the user approves each. */
+function creatorTools() {
+  return [{
+    name: 'propose_agent',
+    description: 'Propose a new agent for the user\'s team, usually an expert in one subject for this project. Relay checks it and shows '
+      + 'the user a card (Create / Open in editor / Drop); it is only created when they approve. Before proposing: ask the user what '
+      + 'they need (ask_user), and give it knowledge (propose_knowledge) unless the project already has it. Write instructions that '
+      + 'say its job, how to do it well, its limits (e.g. never launch paid jobs) and what to report back. Only use runners and '
+      + `models the user has:\n${runnersText()}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Short name, e.g. LTX-Trainer (letters, digits, -)' },
+        description: { type: 'string', description: 'One specific line: other agents read it to decide when to ask this one' },
+        icon: { type: 'string', description: 'A codicon name, e.g. mortar-board, beaker, graph, book' },
+        runner: { type: 'string', description: 'Which runner it runs on (one listed above)' },
+        model: { type: 'string', description: 'A model id that runner offers (optional: the runner\'s default)' },
+        effort: { type: 'string', description: 'An effort level that runner offers (optional)' },
+        fallbacks: { type: 'array', items: { type: 'string' }, description: 'Models to try when its model is used up: a model id of its runner, or Runner/model for another runner' },
+        readOnly: { type: 'boolean', description: 'true for an adviser that must never edit files or run commands' },
+        handoffs: { type: 'array', items: { type: 'string' }, description: 'Agents it may hand work to (usually none for an expert)' },
+        knowledge: { type: 'array', items: { type: 'string' }, description: 'Knowledge areas it is given (names of areas, existing or proposed with propose_knowledge)' },
+        instructions: { type: 'string', description: 'Its instructions (markdown): role, method, limits, what to report' },
+        scope: { type: 'string', enum: ['project', 'shared'], description: 'project (default): this project only; shared: every project (only if the user asked)' },
+      },
+      required: ['name', 'description', 'runner', 'instructions'],
+    },
+  }, {
+    name: 'propose_knowledge',
+    description: 'Propose starter knowledge for a knowledge area (a folder of topic files an expert is given). Research first: read the '
+      + 'project\'s own docs, and use your web search and fetch tools, starting from primary sources (official docs, model cards, papers, '
+      + 'the official repository, release notes), then practical ones. Write focused topic files (architecture, how-to, known issues, ...), '
+      + 'facts not padding, with versions and dates where they matter; mark anything uncertain or disputed instead of choosing silently. '
+      + 'List every source you used. The user reviews the files before they are kept.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        area: { type: 'string', description: 'The area\'s title, e.g. "LTX 2.5" (its folder name is made from it)' },
+        description: { type: 'string', description: 'One line on what the area covers' },
+        files: {
+          type: 'array', minItems: 1,
+          items: { type: 'object', properties: { name: { type: 'string', description: 'File name, e.g. architecture.md' }, content: { type: 'string', description: 'Markdown, starting with a # heading' } }, required: ['name', 'content'] },
+        },
+        sources: {
+          type: 'array',
+          items: { type: 'object', properties: { title: { type: 'string' }, url: { type: 'string' }, read: { type: 'string', description: 'Date read, YYYY-MM-DD' } }, required: ['title', 'url'] },
+        },
+      },
+      required: ['area', 'files'],
+    },
+  }];
+}
+const proposeUrl = new URL('/propose', url);
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 
@@ -172,14 +230,15 @@ async function handle(msg) {
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
       await refreshRoster(false).catch(() => {});
-      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [...teamTools(), ASK, NOTE] : [ASK, NOTE] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: [...(agents.length ? teamTools() : []), ASK, NOTE, ...creatorTools()] } });
     case 'tools/call': {
       if (params?.name === 'ask_user') {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
-      if (params?.name === 'propose_note') {
-        const result = await forward(null, noteUrl, { caller, note: params.arguments?.note ?? '', area: params.arguments?.area });
+      const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge' }[params?.name];
+      if (proposal) {
+        const result = await forward(null, proposeUrl, { caller, kind: proposal, args: params.arguments ?? {} });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
       if (params?.name === 'handoff_parallel') {

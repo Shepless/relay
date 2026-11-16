@@ -67,3 +67,4 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .note-area { margin-left: auto; font-size: 11px; color: var(--muted); }
 .note-text { margin: 4px 0 6px; font-size: 12px; white-space: pre-wrap; }
 .note-actions { display: flex; gap: 6px; }
+.new-agent-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }

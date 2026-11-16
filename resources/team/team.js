@@ -8,7 +8,7 @@
   const root = /** @type {HTMLElement} */ (document.getElementById('root'));
   /** @type {any} */ let state;
   /** @type {any} */ let work;
-  /** @type {any[]} */ let notes = [];
+  /** @type {any[]} */ let review = [];
   /** Lanes whose whole plan is shown (else the items around the current one). */
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
@@ -50,7 +50,8 @@
     }
     return `${head}<div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>
       ${loose.length ? `<div class="fl-loose">${loose.map(/** @param {any} l */ l => card(l, l.name)).join('')}</div>` : ''}
-      <button class="link" data-new>${icon('add')} New Agent…</button>`;
+      <div class="new-agent-links"><button class="link" data-new>${icon('add')} New Agent…</button>
+        <button class="link" data-new-expert title="Lead asks what you need, researches it and proposes the expert and its knowledge for you to approve">${icon('sparkle')} New expert with Lead…</button></div>`;
   }
 
   /**
@@ -157,17 +158,18 @@
 
 
 
-  /** Notes agents proposed for their knowledge, waiting for Keep / Edit / Drop. */
-  function notesToReview() {
-    if (!notes.length) { return ''; }
-    return `<h2>Notes to review <span class="count">${notes.length}</span></h2>
-      ${notes.map(n => `<div class="note">
-        <div class="note-head">${icon('lightbulb')}<b>${esc(n.agent)}</b><span class="note-area">${esc(n.area)}</span></div>
-        <div class="note-text">${esc(n.text)}</div>
+  /** What agents proposed (notes, new experts, knowledge), waiting for the user. */
+  function toReview() {
+    if (!review.length) { return ''; }
+    const kindIcon = /** @type {Record<string, string>} */ ({ note: 'lightbulb', agent: 'person-add', knowledge: 'book' });
+    return `<h2>To review <span class="count">${review.length}</span></h2>
+      ${review.map(n => `<div class="note">
+        <div class="note-head">${icon(kindIcon[n.kind] ?? 'inbox')}<b>${esc(n.title)}</b></div>
+        <div class="note-text">${esc(n.summary)}</div>
         <div class="note-actions">
-          <button class="btn primary" data-note="keep" data-id="${esc(n.id)}">Keep</button>
-          <button class="btn" data-note="edit" data-id="${esc(n.id)}">Edit…</button>
-          <button class="btn" data-note="drop" data-id="${esc(n.id)}">Drop</button>
+          <button class="btn primary" data-review="keep" data-id="${esc(n.id)}">${esc(n.labels[0])}</button>
+          <button class="btn" data-review="edit" data-id="${esc(n.id)}">${esc(n.labels[1])}</button>
+          <button class="btn" data-review="drop" data-id="${esc(n.id)}">Drop</button>
         </div></div>`).join('')}`;
   }
 
@@ -183,7 +185,7 @@
         ${(work?.running ?? []).length || state.lanes.some(/** @param {any} l */ l => l.status !== 'idle') ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon('debug-stop')}Stop all</button>` : ''}
         <button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button>
       </div>
-      ${notesToReview()}
+      ${toReview()}
       ${flow(state)}
       <h2>Work</h2>
       ${(work?.running ?? []).map(workItem).join('') || '<p class="empty">Nothing running. Start a chat, or queue a task in Relay Tasks.</p>'}
@@ -196,14 +198,14 @@
   }
 
   root.addEventListener('click', e => {
-    const note = /** @type {HTMLElement} */ (e.target).closest('[data-note]');
-    if (note) {
-      const d = /** @type {HTMLElement} */ (note).dataset;
-      vscode.postMessage({ type: 'note', action: d.note, id: d.id });
+    const pick = /** @type {HTMLElement} */ (e.target).closest('[data-review]');
+    if (pick) {
+      const d = /** @type {HTMLElement} */ (pick).dataset;
+      vscode.postMessage({ type: 'review', action: d.review, id: d.id });
       e.stopPropagation();
       return;
     }
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop-all],[data-stop-node],[data-open-chat],[data-finished],[data-team-toggle],[data-edit],[data-new],[data-new-expert],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.finished !== undefined) { showFinished = !showFinished; render(); e.stopPropagation(); return; }
@@ -223,6 +225,7 @@
     if (d.stopAll !== undefined) { vscode.postMessage({ type: 'stopAll' }); }
     else if (d.edit) { vscode.postMessage({ type: 'edit', agent: d.edit }); }
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }
+    else if (d.newExpert !== undefined) { vscode.postMessage({ type: 'newExpert' }); }
     else if (d.chat !== undefined) { vscode.postMessage({ type: 'chat' }); }
     else if (d.open) { vscode.postMessage({ type: 'open', agent: d.open }); }
     e.stopPropagation();
@@ -236,7 +239,7 @@
     if (e.data?.type !== 'state') { return; }
     state = e.data.state;
     work = e.data.work;
-    notes = e.data.notes ?? [];
+    review = e.data.review ?? [];
     skew = (e.data.now ?? Date.now()) - Date.now();
     render();
   });

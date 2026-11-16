@@ -40,6 +40,9 @@ export interface Target {
   scope: Scope;
   /** `extends:` a shared agent for this project. */
   base?: string;
+  /** A new agent's form filled in (a proposed agent), and what to do once it is saved. */
+  prefill?: AgentForm;
+  onSaved?: () => void;
 }
 
 const EMPTY: AgentForm = {
@@ -73,9 +76,9 @@ export class AgentEditor {
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly directory: ModelDirectory) {}
 
-  /** A new agent: this project's expert when a folder is open, else a shared one. */
-  openNew(): void {
-    this.open({ scope: project() ? 'project' : 'shared' });
+  /** A new agent: this project's expert when a folder is open, else a shared one (filled in: a proposed agent). */
+  openNew(prefill?: AgentForm, scope?: Scope, onSaved?: () => void): void {
+    this.open({ scope: scope ?? (project() ? 'project' : 'shared'), prefill, onSaved });
   }
 
   /** Edit an agent by name (its last file: a project's `extends:` file wins over the shared one). */
@@ -115,6 +118,7 @@ export class AgentEditor {
         if (m.type === 'save' && m.form) {
           const saved = await this.save(current, m.form, m.scope ?? current.scope);
           if (typeof saved === 'string') { await panel.webview.postMessage({ type: 'error', message: saved }); return; }
+          current.onSaved?.();
           current = saved;
           rekey(current);
           await post({ saved: true });
@@ -177,7 +181,7 @@ export class AgentEditor {
 
   /** What the page shows: the file's own values, its base's (an extension), and the choices. */
   private async state(t: Target) {
-    let form: AgentForm = { ...EMPTY };
+    let form: AgentForm = { ...EMPTY, ...t.prefill };
     let unsaved = !t.file;
     if (t.file) {
       const text = await fs.readFile(t.file, 'utf8').catch(() => undefined);

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 
 import type { TeamTracker } from './TeamTracker';
-import type { NoteInbox } from './NoteInbox';
+import type { ReviewInbox } from './ReviewInbox';
 import type { WorkTree } from './WorkTree';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
@@ -17,8 +17,8 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private view: vscode.WebviewView | undefined;
   private readonly subs: vscode.Disposable[] = [];
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree, private readonly notes: NoteInbox) {
-    this.subs.push(tracker.onDidChange(() => this.schedule()), work.onDidChange(() => this.schedule()), notes.onDidChange(() => this.schedule()));
+  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree, private readonly review: ReviewInbox) {
+    this.subs.push(tracker.onDidChange(() => this.schedule()), work.onDidChange(() => this.schedule()), review.onDidChange(() => this.schedule()));
   }
 
   /** Updates come in bursts while agents work: at most one post per THROTTLE_MS. */
@@ -43,7 +43,8 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         if (m.type === 'open' && m.agent) { await vscode.commands.executeCommand('relay.openChat', m.agent); }
         if (m.type === 'edit' && m.agent) { await vscode.commands.executeCommand('relay.editAgent', m.agent); }
         if (m.type === 'new') { await vscode.commands.executeCommand('relay.newAgent'); }
-        if (m.type === 'note' && m.id && m.action) { await vscode.commands.executeCommand(`relay.note.${m.action}`, m.id); }
+        if (m.type === 'newExpert') { await vscode.commands.executeCommand('relay.newExpert'); }
+        if (m.type === 'review' && m.id && m.action) { await vscode.commands.executeCommand(`relay.review.${m.action}`, m.id); }
         if (m.type === 'chat') { await vscode.commands.executeCommand('relay.newChat'); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(true); } }),
@@ -66,7 +67,7 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     if (!this.view || (!force && !this.view.visible)) { return; }
     let work: ReturnType<WorkTree['snapshot']> = { running: [], finished: [] };
     try { work = this.work.snapshot(); } catch (e) { logError('team panel: work view failed', e); }
-    const body = JSON.stringify({ state: this.tracker.snapshot(), work, notes: this.notes.list() });
+    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review: this.review.list() });
     if (!force && body === this.lastSent) { return; }
     this.lastSent = body;
     void this.view.webview.postMessage({ type: 'state', ...JSON.parse(body), now: Date.now() });

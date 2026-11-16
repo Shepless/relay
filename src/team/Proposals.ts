@@ -1,0 +1,236 @@
+import * as vscode from 'vscode';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+
+import type { ReviewHandler, ReviewInbox, ReviewItem } from './ReviewInbox';
+import type { ModelDirectory } from './ModelDirectory';
+import type { AgentForm } from './AgentEditor';
+import { appendNote, areaSlug, createArea, refreshContents } from './Knowledge';
+import { projectAreas } from './AgentKnowledge';
+import { getAgentDefinitions } from '../config/AgentConfig';
+import { parseRoute } from './ModelRouting';
+import { runnerNames } from './QuotaRouter';
+
+/** A note for one of an agent's knowledge areas (`propose_note`). */
+export interface NoteProposal { area: string; text: string }
+
+/** A new agent (`propose_agent`): what the agent editor's form holds. */
+export interface AgentProposal {
+  name: string;
+  description: string;
+  icon?: string;
+  runner: string;
+  model?: string;
+  effort?: string;
+  fallbacks?: string[];
+  readOnly?: boolean;
+  handoffs?: string[];
+  /** Knowledge areas (names or titles; made on Create when missing). */
+  knowledge?: string[];
+  instructions: string;
+  /** `project` (default): this project's expert; `shared`: every project's team. */
+  scope?: 'project' | 'shared';
+}
+
+/** Starter knowledge for an area (`propose_knowledge`), from research. */
+export interface KnowledgeProposal {
+  area: string;
+  description?: string;
+  files: Array<{ name: string; content: string }>;
+  sources?: Array<{ title: string; url: string; read?: string }>;
+}
+
+const answer = (ok: boolean, report: string) => ({ ok, report });
+/** Text as a quote, cut after ~700 characters (the editor shows all of it). */
+const quote = (s: string) => {
+  const text = s.trim();
+  const cut = text.length > 700 ? `${text.slice(0, 700).replace(/\s+\S*$/, '')}… _(Open in editor shows all of it)_` : text;
+  return cut.split('\n').map(l => `> ${l}`).join('\n');
+};
+const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const tokens = (s: string) => Math.ceil(s.length / 4);
+const fileName = (name: string) => {
+  const base = nodePath.basename(name.trim()).replace(/[^\w.-]+/g, '-');
+  return /\.(md|markdown|txt)$/i.test(base) ? base : `${base || 'notes'}.md`;
+};
+const project = () => vscode.workspace.workspaceFolders?.[0];
+const knowledgeParent = () => {
+  const ws = project();
+  return ws ? { dir: nodePath.join(ws.uri.fsPath, '.relay', 'knowledge'), scope: 'project' as const, root: ws.uri.fsPath }
+    : { dir: nodePath.join(os.homedir(), '.relay', 'knowledge'), scope: 'shared' as const, root: undefined };
+};
+
+/** The runners and what each offers, for the tools' descriptions and their checks. */
+export function runnerChoices(directory: ModelDirectory): Array<{ name: string; models: string[]; efforts: string[] }> {
+  return runnerNames().map(name => ({ name, models: directory.catalogOf(name).map(e => e.id), efforts: directory.effortsOf(name) }));
+}
+
+/**
+ * What is wrong with a proposed agent (undefined: nothing). Runners, models and effort
+ * levels must be ones the user has; the name must be new; hand-offs must be agents (or
+ * agents proposed too).
+ */
+export function checkAgent(p: AgentProposal, directory: ModelDirectory, pendingNames: string[]): string | undefined {
+  const choices = runnerChoices(directory);
+  const list = choices.map(c => `${c.name}${c.models.length ? ` (models: ${c.models.join(', ')}${c.efforts.length ? `; effort: ${c.efforts.join(', ')}` : ''})` : ''}`).join('; ');
+  if (!p.name?.trim() || /[\\/:*?"<>|]/.test(p.name)) { return 'Give it a name without / \\ : * ? " < > |.'; }
+  if (getAgentDefinitions().has(p.name.trim())) { return `There is already an agent called ${p.name}.`; }
+  if (!p.description?.trim()) { return 'Give it a one-line description: agents that hand off read it to decide when to ask it.'; }
+  if (!p.instructions?.trim()) { return 'Give it instructions: its job, how to do it well, what to report back.'; }
+  const runner = choices.find(c => c.name === p.runner);
+  if (!runner) { return `"${p.runner}" is not one of the user's runners. Runners: ${list}.`; }
+  const known = (r: typeof runner, m?: string) => !m || !r.models.length || r.models.some(x => x.toLowerCase() === m.toLowerCase());
+  if (!known(runner, p.model)) { return `${p.runner} does not offer "${p.model}". Runners: ${list}.`; }
+  if (p.effort && runner.efforts.length && !runner.efforts.includes(p.effort)) { return `${p.runner}'s effort levels are ${runner.efforts.join(', ')}.`; }
+  for (const f of p.fallbacks ?? []) {
+    const route = parseRoute(f, p.runner, choices.map(c => c.name));
+    const r = choices.find(c => c.name === route.runner);
+    if (!r || !known(r, route.model)) { return `Fallback "${f}" is not a model the user has (write Runner/model for another runner). Runners: ${list}.`; }
+  }
+  const agents = new Set([...getAgentDefinitions().keys(), ...pendingNames]);
+  const unknown = (p.handoffs ?? []).filter(h => !agents.has(h));
+  if (unknown.length) { return `Unknown agents to hand off to: ${unknown.join(', ')}. Agents: ${[...agents].join(', ')}.`; }
+  return undefined;
+}
+
+/** A proposed agent as the agent editor's form. */
+export function formOf(p: AgentProposal): AgentForm {
+  return {
+    name: p.name.trim(), description: p.description.trim(), icon: p.icon ?? '', agent: p.runner, model: p.model ?? '', effort: p.effort ?? '', mode: '',
+    fallbacks: p.fallbacks ?? [], handoffs: p.handoffs ?? [], knowledge: (p.knowledge ?? []).map(areaSlug),
+    maxRounds: '', readOnly: p.readOnly ? 'true' : '', isDefault: '', nativeSubagents: '', instructions: p.instructions.trim(),
+  };
+}
+
+/** Areas an agent names that do not exist yet: made (empty) when it is created. */
+function ensureAreas(names: string[]): void {
+  const have = new Set(projectAreas().map(a => a.name));
+  const parent = knowledgeParent();
+  for (const n of names.map(areaSlug).filter(n => !have.has(n))) { createArea(parent.dir, n, '', parent.scope, parent.root); }
+}
+
+/** The review handlers for notes, agents and knowledge. */
+export function registerProposalHandlers(inbox: ReviewInbox, deps: {
+  createAgent(form: AgentForm, scope: 'project' | 'shared'): Promise<string | undefined>;
+  openAgentForm(form: AgentForm, scope: 'project' | 'shared', reviewId: string): void;
+}): void {
+  inbox.register('note', {
+    labels: ['Keep', 'Edit…'],
+    card: i => (i.payload as NoteProposal).text.split('\n').map(l => `> ${l}`).join('\n') + `\n\nFor knowledge area \`${(i.payload as NoteProposal).area}\`.`,
+    keep: async i => keepNote(i),
+    edit: async i => {
+      const p = i.payload as NoteProposal;
+      const text = await vscode.window.showInputBox({ title: `Edit ${i.agent}'s note for ${p.area}`, value: p.text, prompt: 'Enter keeps it as edited; Escape leaves it waiting' });
+      return !!text?.trim() && !(await keepNote(i, text));
+    },
+  } satisfies ReviewHandler);
+
+  inbox.register('agent', {
+    labels: ['Create', 'Open in editor'],
+    card: i => {
+      const p = i.payload as AgentProposal;
+      return [
+        `*${p.description}*`, '',
+        `- Runs on **${[p.runner, p.model, p.effort].filter(Boolean).join(' · ')}**${p.fallbacks?.length ? `, falling back to ${p.fallbacks.join(', ')}` : ''}`,
+        p.knowledge?.length ? `- Knowledge: ${p.knowledge.map(a => `\`${areaSlug(a)}\``).join(', ')}` : '',
+        p.handoffs?.length ? `- Hands off to: ${p.handoffs.join(', ')}` : '',
+        p.readOnly ? '- Read-only: advises, never edits' : '',
+        p.scope === 'shared' ? '- ⚠ **Every project**: it joins the shared team in every workspace' : `- This project only${project() ? ` (${project()!.name})` : ''}: agents that hand off here can ask it`,
+      ].filter(l => l !== '').join('\n') + `\n\nInstructions:\n\n${quote(p.instructions)}`;
+    },
+    keep: async i => {
+      const p = i.payload as AgentProposal;
+      ensureAreas(p.knowledge ?? []);
+      return deps.createAgent(formOf(p), p.scope ?? 'project');
+    },
+    edit: async i => {
+      const p = i.payload as AgentProposal;
+      ensureAreas(p.knowledge ?? []);
+      deps.openAgentForm(formOf(p), p.scope ?? 'project', i.id);
+      return false; // kept when the editor saves it
+    },
+  } satisfies ReviewHandler);
+
+  inbox.register('knowledge', {
+    labels: ['Keep', 'Preview'],
+    card: i => {
+      const p = i.payload as KnowledgeProposal;
+      const exists = projectAreas().some(a => a.name === areaSlug(p.area));
+      const size = p.files.reduce((n, f) => n + tokens(f.content), 0);
+      return [
+        `Area **${p.area}** (\`${areaSlug(p.area)}\`, ${exists ? 'adds to it' : 'new'}) · ${p.files.length} file${p.files.length === 1 ? '' : 's'} · ~${k(size)} tokens · ${p.sources?.length ?? 0} source${p.sources?.length === 1 ? '' : 's'}`,
+        '', ...p.files.map(f => `- \`${fileName(f.name)}\`: ${(/^#{1,3}\s+(.+)$/m.exec(f.content)?.[1] ?? f.content.split('\n')[0] ?? '').trim().slice(0, 100)}`),
+        ...(p.sources?.length ? ['', 'Sources:', ...p.sources.slice(0, 8).map(s => `- [${s.title}](${s.url})`), p.sources.length > 8 ? `- and ${p.sources.length - 8} more` : ''] : []),
+      ].join('\n');
+    },
+    keep: async i => keepKnowledge(i.payload as KnowledgeProposal),
+    edit: async i => {
+      const p = i.payload as KnowledgeProposal;
+      const text = [`# ${p.area} (proposed by ${i.agent})`, p.description ?? '', ...p.files.map(f => `\n---\n\n<!-- ${fileName(f.name)} -->\n\n${f.content.trim()}`),
+        ...(p.sources?.length ? ['\n---\n\n## Sources', ...p.sources.map(s => `- [${s.title}](${s.url})${s.read ? ` (read ${s.read})` : ''}`)] : [])].join('\n');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'markdown', content: text }), { preview: true });
+      return false; // still waiting: Keep or Drop from the card or the Team panel
+    },
+  } satisfies ReviewHandler);
+}
+
+async function keepNote(i: ReviewItem, text?: string): Promise<string | undefined> {
+  const p = i.payload as NoteProposal;
+  const area = projectAreas().find(a => a.name === p.area);
+  if (!area) { return `the knowledge area "${p.area}" no longer exists.`; }
+  appendNote(area, text ?? p.text, `${i.agent}, ${i.from}`);
+  void vscode.window.setStatusBarMessage(`Relay: note kept in ${p.area}/notes.md`, 4000);
+  return undefined;
+}
+
+/** Write proposed knowledge: the area (made if new), its files (never over an existing one), and its sources. */
+async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> {
+  const parent = knowledgeParent();
+  const slug = areaSlug(p.area);
+  const area = projectAreas().find(a => a.name === slug) ?? createArea(parent.dir, p.area, p.description ?? '', parent.scope, parent.root);
+  const skipped: string[] = [];
+  for (const f of p.files) {
+    const path = nodePath.join(area.dir, fileName(f.name));
+    if (['README.md', 'notes.md'].includes(fileName(f.name)) || fs.existsSync(path)) { skipped.push(fileName(f.name)); continue; }
+    fs.writeFileSync(path, `${f.content.trim()}\n`);
+  }
+  if (p.sources?.length) {
+    const sources = nodePath.join(area.dir, 'sources.md');
+    if (!fs.existsSync(sources)) { fs.writeFileSync(sources, '# Sources\n\nWhere this area\'s knowledge came from, with the date each was read.\n'); }
+    const today = new Date().toISOString().slice(0, 10);
+    fs.appendFileSync(sources, `\n${p.sources.map(s => `- [${s.title}](${s.url}) (read ${s.read ?? today})`).join('\n')}\n`);
+  }
+  refreshContents(area.dir, area.scope, area.root);
+  void vscode.window.setStatusBarMessage(`Relay: knowledge kept in ${area.name}${skipped.length ? ` (kept the existing ${skipped.join(', ')})` : ''}`, 5000);
+  return undefined;
+}
+
+/** `propose_*` from an agent: check it, then add it to the inbox (its card shows when the turn ends). */
+export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: 'note' | 'agent' | 'knowledge', agent: string,
+  ownAreas: string[], args: Record<string, unknown>, from: string, stream?: vscode.ChatResponseStream): { ok: boolean; report: string } {
+  if (kind === 'note') {
+    const text = String(args.note ?? '').trim();
+    if (!text) { return answer(false, 'The note is empty.'); }
+    if (!ownAreas.length) { return answer(false, `${agent} has no knowledge areas, so there is nowhere to keep notes. Tell the user what you would note instead.`); }
+    const area = args.area ? ownAreas.find(a => a.toLowerCase() === String(args.area).toLowerCase()) : ownAreas[0];
+    if (!area) { return answer(false, `"${args.area}" is not one of your knowledge areas (${ownAreas.join(', ')}).`); }
+    inbox.add({ kind, agent, title: `${agent} wants to remember`, summary: text, from, payload: { area, text } satisfies NoteProposal }, stream);
+    return answer(true, `Proposed for ${area}. The user decides whether to keep it; carry on with your work.`);
+  }
+  if (kind === 'agent') {
+    const p = args as unknown as AgentProposal;
+    const pendingNames = inbox.list().filter(i => i.kind === 'agent').map(i => (i.payload as AgentProposal).name);
+    const wrong = checkAgent(p, directory, pendingNames);
+    if (wrong) { return answer(false, `Not proposed: ${wrong}`); }
+    inbox.add({ kind, agent, title: `New ${p.scope === 'shared' ? 'shared agent' : 'expert'}: ${p.name}`, summary: p.description, from, payload: p }, stream);
+    return answer(true, `Proposed ${p.name}. The user creates it from the card (or edits it first); do not write its file yourself.`);
+  }
+  const p = args as unknown as KnowledgeProposal;
+  if (!p.area?.trim()) { return answer(false, 'Name the knowledge area.'); }
+  const files = (Array.isArray(p.files) ? p.files : []).filter(f => f?.name && f?.content?.trim());
+  if (!files.length) { return answer(false, 'Give at least one file with content.'); }
+  const payload: KnowledgeProposal = { area: p.area.trim(), description: p.description, files, sources: Array.isArray(p.sources) ? p.sources.filter(s => s?.url) : [] };
+  inbox.add({ kind, agent, title: `Knowledge for ${payload.area}`, summary: `${files.length} file(s), ${payload.sources?.length ?? 0} source(s)`, from, payload }, stream);
+  return answer(true, `Proposed ${files.length} file(s) for the area "${payload.area}" (folder ${areaSlug(payload.area)}). The user keeps or drops them; do not write them yourself.`);
+}

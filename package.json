@@ -398,6 +398,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "relay.newExpert",
+        "title": "New Expert with Lead",
+        "category": "Relay",
+        "icon": "$(sparkle)"
+      },
+      {
         "command": "relay.editAgent",
         "title": "Edit Agent",
         "category": "Relay",

@@ -128,12 +128,24 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Knows: ${n ?? 'nothing'}.` } });
       return { stopReason: 'end_turn' };
     }
+    // "propose an expert NAME": propose_knowledge then propose_agent (as Lead would after its research)
+    const expert = /propose an expert (\S+)/i.exec(text.split('\n\n').pop() ?? '')?.[1];
+    if (expert) {
+      const team = this.teams?.get(sessionId);
+      const post = (kind, args) => fetch(new URL('/propose', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, kind, args }) }).then(r => r.json());
+      const bad = await post('agent', { name: expert, description: 'x', runner: 'No Such Runner', instructions: 'x' });
+      const knowledge = await post('knowledge', { area: 'Sandbox Maths', description: 'Rules for this project', files: [{ name: 'rounding.md', content: '# Rounding\n\nThe magic number is 7.' }], sources: [{ title: 'Spec', url: 'https://example.com/spec' }] });
+      const agent = await post('agent', { name: expert, description: 'Knows the sandbox maths rules', runner: 'Fake Agent', model: 'fake-fast', readOnly: true, knowledge: ['Sandbox Maths'], instructions: 'You advise on maths rules.' });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Bad runner: ${bad.ok ? 'accepted' : 'refused'}. Knowledge: ${knowledge.report} Agent: ${agent.report}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "note: text": the propose_note tool (Relay shows a Keep / Edit / Drop card)
     const noteText = /^note: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
     if (noteText) {
       const team = this.teams?.get(sessionId);
-      const res = await fetch(new URL('/note', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, note: noteText }) });
+      const res = await fetch(new URL('/propose', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, kind: 'note', args: { note: noteText } }) });
       const answer = await res.json();
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Note: ${answer.report}` } });
       return { stopReason: 'end_turn' };
