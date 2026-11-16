@@ -1,3 +1,10 @@
+import * as nodeFs from 'node:fs';
+import * as nodePath from 'node:path';
+import { createHash } from 'node:crypto';
+
+/** Saved form of a file's text: inline (no blob folder), or the name of its blob file. */
+type SavedText = string | null | { blob: string };
+
 export interface FileIO {
   /** Returns file text, or null when the file does not exist. */
   read(path: string): Promise<string | null>;
@@ -46,16 +53,61 @@ export class ChangeTracker {
   private listeners = new Set<() => void>();
   private versionCounter = 0;
 
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+
   constructor(
     private readonly io: FileIO,
     private readonly store: Store,
     private readonly log: (msg: string) => void = () => {},
+    /**
+     * `blobDir`: file texts are kept there (one file per distinct text, named by its hash),
+     * so the store holds a small index, not every pending file's full text. `saveDelayMs`:
+     * saves of the index are batched (agents write in bursts); `flush()` saves at once.
+     */
+    private readonly options: { blobDir?: string; saveDelayMs?: number } = {},
   ) {
-    const saved = store.get<Record<string, PendingChange>>(STORE_KEY) ?? {};
+    const saved = store.get<Record<string, Omit<PendingChange, 'baseline' | 'agentText'> & { baseline: SavedText; agentText: SavedText }>>(STORE_KEY) ?? {};
     for (const [path, entry] of Object.entries(saved)) {
-      this.entries.set(path, entry);
-      this.versionCounter = Math.max(this.versionCounter, entry.version);
+      try {
+        const baseline = this.loadText(entry.baseline);
+        this.entries.set(path, { ...entry, baseline, agentText: this.loadText(entry.agentText) ?? '' });
+        this.versionCounter = Math.max(this.versionCounter, entry.version);
+      } catch (e) {
+        this.log(`ChangeTracker: dropped ${path}: its saved text is missing (${e})`);
+      }
     }
+  }
+
+  private loadText(saved: SavedText): string | null {
+    if (saved === null || typeof saved === 'string') { return saved; }
+    return nodeFs.readFileSync(nodePath.join(this.options.blobDir ?? '', saved.blob), 'utf8');
+  }
+
+  /** A text as saved: inline, or written once to the blob folder under its hash. */
+  private saveText(text: string | null): SavedText {
+    if (text === null || !this.options.blobDir || text.length < 1024) { return text; }
+    const blob = `${createHash('sha1').update(text).digest('hex')}.txt`;
+    const file = nodePath.join(this.options.blobDir, blob);
+    if (!nodeFs.existsSync(file)) {
+      nodeFs.mkdirSync(this.options.blobDir, { recursive: true });
+      nodeFs.writeFileSync(file, text);
+    }
+    return { blob };
+  }
+
+  /** Save the index now (e.g. on shutdown) and drop blobs no entry uses. */
+  async flush(): Promise<void> {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = undefined; }
+    await this.writeIndex();
+    if (this.options.blobDir && nodeFs.existsSync(this.options.blobDir)) {
+      const used = new Set(JSON.stringify(this.store.get(STORE_KEY) ?? {}).match(/[0-9a-f]{40}\.txt/g) ?? []);
+      for (const f of nodeFs.readdirSync(this.options.blobDir)) { if (!used.has(f)) { nodeFs.rmSync(nodePath.join(this.options.blobDir, f), { force: true }); } }
+    }
+  }
+
+  private async writeIndex(): Promise<void> {
+    const index = Object.fromEntries([...this.entries].map(([p, e]) => [p, { ...e, baseline: this.saveText(e.baseline), agentText: this.saveText(e.agentText) }]));
+    await this.store.update(STORE_KEY, index);
   }
 
   onDidChange(listener: () => void): { dispose(): void } {
@@ -244,7 +296,14 @@ export class ChangeTracker {
   }
 
   private async persist(): Promise<void> {
-    await this.store.update(STORE_KEY, Object.fromEntries(this.entries));
     for (const l of this.listeners) { try { l(); } catch { /* ignore */ } }
+    const delay = this.options.saveDelayMs ?? 0;
+    if (!delay) { await this.writeIndex(); return; }
+    if (!this.saveTimer) {
+      this.saveTimer = setTimeout(() => {
+        this.saveTimer = undefined;
+        this.writeIndex().catch(e => this.log(`ChangeTracker: saving pending changes failed: ${e}`));
+      }, delay);
+    }
   }
 }

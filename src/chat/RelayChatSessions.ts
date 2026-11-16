@@ -224,7 +224,7 @@ export function registerRelayChatSessions(
   // A chat takes its agent's own session title (short, e.g. "Code Review For Math.ts")
   // instead of its first message, until the user renames it
   const onSessionInfo = (sessionId: string, update: { title?: string | null }) => {
-    const chat = update.title ? store.list().find(c => c.agentSessionId === sessionId) : undefined;
+    const chat = update.title ? store.findBySession(sessionId) : undefined;
     if (!chat || chat.renamed || chat.label === update.title) { return; }
     chat.label = update.title!;
     void store.save(chat).then(() => { listItems(); chatsChanged.fire(); }, e => logError('Relay: saving a chat title failed', e));
@@ -666,7 +666,7 @@ export function registerRelayChatSessions(
   };
 
   /** agent sessions already bound to a chat; a fresh chat must not reuse them. */
-  const isClaimed = (sessionId: string) => store.list().some(c => c.agentSessionId === sessionId);
+  const isClaimed = (sessionId: string) => !!store.findBySession(sessionId);
 
   /**
    * Reattach a chat to its agent session after the agent was disconnected

@@ -104,6 +104,12 @@ export class TurnRouter {
   }
 
   /** Set the permission policy for the session's next turn (consumed by `begin`). */
+  /** Whether a turn of another session is running too (two chats, or a hand-off and its caller). */
+  hasOtherTurns(sessionId: string): boolean {
+    for (const id of this.turns.keys()) { if (id !== sessionId) { return true; } }
+    return false;
+  }
+
   setAutoApproveNextTurn(sessionId: string, enabled: boolean): void {
     if (enabled) { this.autoApproveNext.add(sessionId); } else { this.autoApproveNext.delete(sessionId); }
   }

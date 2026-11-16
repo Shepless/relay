@@ -204,8 +204,13 @@ export class TeamHub implements vscode.Disposable {
     // In parallel: a session of its own, and an agent that may edit works in its own git worktree
     let worktree: Worktree | undefined;
     if (parallel && !def?.readOnly) {
+      let why = 'this folder is not in a git repository';
       worktree = await createWorktree(this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', agent)
-        .catch(e => { logError('team: worktree not created', e); return undefined; });
+        .catch(e => { logError('team: worktree not created', e); why = String(e?.message ?? e); return undefined; });
+      // Without its own checkout it would edit alongside its siblings: refuse rather than risk that
+      if (!worktree) {
+        return { ok: false, report: `Agent: ${agent}\nStatus: not started\n\nCould not create a separate git worktree for ${agent} (${why}). A parallel hand-off that may edit files needs one. Hand this task off on its own with the handoff tool instead.` };
+      }
     }
     const sessionId = parallel
       ? (await this.sessionManager.createDetachedSession(runAs, worktree?.cwd)).sessionId

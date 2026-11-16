@@ -26,9 +26,19 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
  * `~/.relay/worktrees/<repo>-<hash>/` (outside the repo, so it never shows as
  * untracked files there). Undefined when `cwd` is not in a git repo.
  */
+/** Worktree creation per repo runs one at a time (concurrent `git worktree add` can hit git's locks). */
+const queues = new Map<string, Promise<unknown>>();
+
 export async function createWorktree(cwd: string, agent: string): Promise<Worktree | undefined> {
   let root: string;
   try { root = await git(cwd, 'rev-parse', '--show-toplevel'); } catch { return undefined; }
+  const prev = queues.get(root) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => addWorktree(root, cwd, agent));
+  queues.set(root, next);
+  return next;
+}
+
+async function addWorktree(root: string, cwd: string, agent: string): Promise<Worktree> {
   const base = await git(root, 'rev-parse', 'HEAD');
   const id = crypto.randomBytes(3).toString('hex');
   const branch = `relay/${slug(agent)}-${id}`;

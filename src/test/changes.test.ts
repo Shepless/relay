@@ -11,7 +11,7 @@ import { PermissionHandler } from '../handlers/PermissionHandler';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 
 /** ChangeTracker over in-memory files and storage, as the extension drives it turn after turn. */
-function memoryTracker(initial: Record<string, string> = {}) {
+function memoryTracker(initial: Record<string, string> = {}, options: ConstructorParameters<typeof ChangeTracker>[3] = {}) {
   const files = new Map(Object.entries(initial));
   const values = new Map<string, unknown>();
   const io = {
@@ -24,7 +24,7 @@ function memoryTracker(initial: Record<string, string> = {}) {
     get: <T>(key: string) => values.get(key) as T | undefined,
     update: async (key: string, value: unknown) => { values.set(key, value); },
   };
-  return { files, tracker: new ChangeTracker(io, store), reopen: () => new ChangeTracker(io, store) };
+  return { files, values, tracker: new ChangeTracker(io, store, undefined, options), reopen: () => new ChangeTracker(io, store, undefined, options) };
 }
 
 const update = (oldText: string, newText: string): FileDiff => ({ oldText, newText, _meta: { kind: 'update' } });
@@ -136,6 +136,21 @@ suite('Pending changes across turns (ChangeTracker)', () => {
     await tracker.keep('a');
     await tracker.captureBaseline('a');
     assert.ok(tracker.get('a')!.version > first);
+  });
+
+  test('large texts are kept as blobs, saves are batched, and a flushed tracker restores them', async () => {
+    const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
+    const blobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-blobs-'));
+    const big = 'x'.repeat(5000);
+    const { files, values, tracker, reopen } = memoryTracker({ a: big }, { blobDir, saveDelayMs: 50 });
+    await tracker.captureBaseline('a'); files.set('a', big + 'y'); await tracker.noteAgentResult('a');
+    assert.strictEqual(values.get('relay.pendingChanges'), undefined, 'not saved yet (batched)');
+    await tracker.flush();
+    assert.ok(!JSON.stringify(values.get('relay.pendingChanges')).includes(big), 'the index holds no full text');
+    const again = reopen();
+    assert.strictEqual(again.get('a')?.baseline, big);
+    assert.strictEqual(again.get('a')?.agentText, big + 'y');
+    fs.rmSync(blobDir, { recursive: true, force: true });
   });
 
   test('pending changes survive a restart; keepAll can be limited to some files', async () => {

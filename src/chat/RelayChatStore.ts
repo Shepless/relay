@@ -53,6 +53,10 @@ export interface StoredChat {
 export class RelayChatStore {
   private chats = new Map<string, StoredChat>();
   private loaded?: Promise<void>;
+  /** Deleted chats: a turn still running in one must not bring it back when it saves. */
+  private readonly deleted = new Set<string>();
+  /** Per chat, its last save: saves of one chat run one after another. */
+  private readonly saving = new Map<string, Promise<void>>();
 
   constructor(private readonly dir: string) {}
 
@@ -85,10 +89,17 @@ export class RelayChatStore {
     return this.chats.get(id);
   }
 
+  /** The chat whose agent session this is, if any (no sorting: used on hot paths). */
+  findBySession(agentSessionId: string): StoredChat | undefined {
+    for (const c of this.chats.values()) { if (c.agentSessionId === agentSessionId) { return c; } }
+    return undefined;
+  }
+
   /** Get the chat, creating an empty one when it does not exist yet. */
   ensure(id: string, label: string): StoredChat {
     let chat = this.chats.get(id);
     if (!chat) {
+      this.deleted.delete(id);
       const now = Date.now();
       chat = { id, label, selections: {}, createdAt: now, updatedAt: now, turns: [] };
       this.chats.set(id, chat);
@@ -96,15 +107,32 @@ export class RelayChatStore {
     return chat;
   }
 
-  async save(chat: StoredChat): Promise<void> {
+  /**
+   * Save a chat: one save of a chat at a time, written to a temporary file and renamed into
+   * place (a save is never half-written), and never for a chat that was deleted meanwhile.
+   */
+  save(chat: StoredChat): Promise<void> {
+    if (this.deleted.has(chat.id)) { return Promise.resolve(); }
     chat.updatedAt = Date.now();
     this.chats.set(chat.id, chat);
-    await fs.mkdir(this.dir, { recursive: true });
-    await fs.writeFile(this.file(chat.id), JSON.stringify(chat, null, 1));
+    const prev = this.saving.get(chat.id) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(async () => {
+      if (this.deleted.has(chat.id)) { return; }
+      await fs.mkdir(this.dir, { recursive: true });
+      const file = this.file(chat.id);
+      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(chat));
+      await fs.rename(tmp, file);
+    });
+    this.saving.set(chat.id, next);
+    void next.finally(() => { if (this.saving.get(chat.id) === next) { this.saving.delete(chat.id); } }).catch(() => undefined);
+    return next;
   }
 
   async delete(id: string): Promise<void> {
+    this.deleted.add(id);
     this.chats.delete(id);
+    await (this.saving.get(id) ?? Promise.resolve()).catch(() => undefined);
     await fs.rm(this.file(id), { force: true });
   }
 

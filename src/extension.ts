@@ -86,7 +86,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const sessionUpdateHandler = new SessionUpdateHandler();
   const agentManager = new AgentManager();
   const fileIO = new VsCodeFileIO();
-  const changeTracker = new ChangeTracker(fileIO, context.workspaceState, log);
+  // Pending changes: an index in workspace state, file texts as blobs in storage, saves batched
+  const changeTracker = new ChangeTracker(fileIO, context.workspaceState, log, {
+    blobDir: vscode.Uri.joinPath(context.storageUri ?? context.globalStorageUri, 'change-blobs').fsPath,
+    saveDelayMs: 500,
+  });
+  context.subscriptions.push({ dispose: () => { void changeTracker.flush(); } });
   const permissionTool = new PermissionTool();
   context.subscriptions.push(vscode.lm.registerTool(PERMISSION_TOOL, permissionTool));
   const turnRouter = new TurnRouter(changeTracker, permissionTool);
@@ -194,14 +199,14 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   let relaySessions: ReturnType<typeof registerRelayChatSessions> | undefined;
   // The work view: each running chat or task as a tree of who works on it
   const workTree = new WorkTree(sessionManager, sessionUpdateHandler, turnRouter, team, modelDirectory, {
-    chatOf: id => { const c = relaySessions?.store.list().find(x => x.agentSessionId === id); return c ? { id: c.id, label: c.label } : undefined; },
+    chatOf: id => { const c = relaySessions?.store.findBySession(id); return c ? { id: c.id, label: c.label } : undefined; },
     isSideQuestion: id => !!sideQuestions?.owns(id),
   });
   context.subscriptions.push(workTree);
   // Pending changes are grouped by the chat that made them (a hand-off's go to its chat)
   setChangeOwnerResolver(id => {
     const root = workTree.rootOf(id);
-    const chat = relaySessions?.store.list().find(c => c.agentSessionId === root);
+    const chat = relaySessions?.store.findBySession(root);
     if (!chat) { return sideQuestions?.owns(root) ? undefined : { key: `session:${root}`, label: 'Agent session' }; }
     const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     return { key: chat.id, label: chat.label, chatId: chat.id, folder: chat.sessionCwd && chat.sessionCwd !== ws ? chat.sessionCwd : undefined };
@@ -382,7 +387,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     // Team lanes name an agent's parallel sessions: the chat's title, the agent it works for, or a side question
     teamTracker.setLabeler(id => side.owns(id) ? 'Side question'
       : team.callerOf(id) ? `for ${team.callerOf(id)!.replace(/@.*$/, '')}`
-      : chats.store.list().find(c => c.agentSessionId === id)?.label);
+      : chats.store.findBySession(id)?.label);
 
     // Task inbox: tasks queued for the team, run in the background in their own chats
     const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token) => chats.runInBackground(id, label, agent, prompt, stream, token));

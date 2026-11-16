@@ -245,7 +245,7 @@ export function registerChatParticipant(
       // externalEdit must settle before the response completes
       await Promise.allSettled([...state.work, ...[...state.externalResults.values()].flat().map(b => b.accepted)]);
       savedSub.dispose();
-      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo).catch(e => logError('workspace diff failed', e));
+      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId)).catch(e => logError('workspace diff failed', e));
       // Files a permission request named but the agent left unchanged (rejected, or never written)
       await tracker.prune(p => turn.permissionPaths.has(p)).catch(e => logError('prune failed', e));
       log(`[edits] turn ${requestCount} end: shown during the turn=${[...state.reportedPaths].join(', ') || 'none'} `
@@ -514,6 +514,8 @@ async function preTurnFromDiffs(st: TurnState): Promise<Map<string, string | nul
 /** Show files the turn changed that are not shown yet. */
 async function reportUntrackedEdits(
   snapshot: WorkspaceSnapshot | undefined, st: TurnState, tracker: ChangeTracker, replayedUndo: ReplayedEditUndo,
+  /** Another turn runs in this window: the workspace diff may hold its edits too. */
+  concurrent = false,
 ): Promise<void> {
   const { turn } = st;
   // Files wrapped in externalEdit are judged by reportedPaths: a late snapshot shows nothing
@@ -533,12 +535,17 @@ async function reportUntrackedEdits(
       : st.savedByUser.has(c.path) ? 'saved in the editor during the turn' : 'to show';
     log(`[edits]   ${c.path}: before=${fingerprint(c.before)} after=${fingerprint(c.after)} → ${why}`);
   }
-  const changes = all.filter(c => !skip(c.path));
+  // With another turn running, only files this turn's agent touched are its own (its edit tools,
+  // permission requests, client writes, reported diffs): the rest may be the other turn's work
+  const diffPaths = new Set((await preTurnFromDiffs(st)).keys());
+  const mine = (p: string) => [...st.editPaths.values()].some(s => s.has(p)) || turn.permissionPaths.has(p) || turn.written.has(p) || diffPaths.has(p);
+  const changes = all.filter(c => !skip(c.path) && (!concurrent || mine(c.path)));
   if (!changes.length) { return; }
-  log(`workspace diff: ${changes.map(c => c.path).join(', ')}`);
+  log(`workspace diff: ${changes.map(c => c.path).join(', ')}${concurrent ? ' (another turn is running: only this turn\'s own files)' : ''}`);
 
-  // Native "files changed" (per-hunk Keep/Undo) where the chat session supports it
-  const native = turn.native && hasNativeEdits(turn.stream) ? await replayAsExternalEdit(changes, turn, replayedUndo) : new Set<string>();
+  // Native "files changed" (per-hunk Keep/Undo) where the chat session supports it. Not while
+  // another turn runs: replaying rewrites the file for a moment, which could undo that turn's edit
+  const native = turn.native && hasNativeEdits(turn.stream) && !concurrent ? await replayAsExternalEdit(changes, turn, replayedUndo) : new Set<string>();
   if (native.size) { log(`[edits] shown natively at the end of the turn: ${[...native].join(', ')}`); }
   native.forEach(p => st.reportedPaths.add(p));
   // Shown in VS Code's own "files changed" (its Keep/Undo), and kept in Relay's Changes tab
