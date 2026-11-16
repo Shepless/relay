@@ -197,7 +197,8 @@
             "when": "relay.agentCommands =~ /,doctor,/"
           }
         ],
-        "requiresCustomModels": true
+        "requiresCustomModels": true,
+        "supportsDelegation": false
       }
     ],
     "chatParticipants": [
