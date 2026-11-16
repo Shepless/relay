@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { DEFAULT_SKILL_PATHS, resolveSkillPaths, WORKSPACE_SKILLS_DIR } from './SkillLibrary';
+import { relayDir } from '../utils/RelayHome';
 
 const workspacePaths = () => (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
 
@@ -50,7 +50,7 @@ export function registerSkillCommands(context: vscode.ExtensionContext): void {
       if (!name) { return; }
 
       // `entry` is the setting that offers the folder: the relative one resolves in every workspace folder
-      const folders = [{ label: 'Every project', description: DEFAULT_SKILL_PATHS[0], entry: DEFAULT_SKILL_PATHS[0], dir: nodePath.join(os.homedir(), '.relay', 'skills') }];
+      const folders = [{ label: 'Every project', description: DEFAULT_SKILL_PATHS[0], entry: DEFAULT_SKILL_PATHS[0], dir: nodePath.join(relayDir(), 'skills') }];
       const ws = vscode.workspace.workspaceFolders?.[0];
       if (ws) { folders.push({ label: 'This workspace', description: `${ws.name}/.relay/skills`, entry: DEFAULT_SKILL_PATHS[1], dir: nodePath.join(ws.uri.fsPath, WORKSPACE_SKILLS_DIR) }); }
       const where = folders.length > 1 ? await vscode.window.showQuickPick(folders, { title: `Save skill "${name}" for` }) : folders[0];

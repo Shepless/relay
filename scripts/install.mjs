@@ -102,12 +102,13 @@ function editArgv(add) {
   const after = updateArgv(before, add);
   if (after === null) {
     ok(`${file} already ${add ? 'enables' : 'does not list'} ${EXT_ID}`);
-    return;
+    return false;
   }
   if (exists) { fs.copyFileSync(file, `${file}.bak`); }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, after);
   ok(`${add ? 'Enabled' : 'Removed'} proposed APIs for ${EXT_ID} in ${file}${exists ? ' (backup: argv.json.bak)' : ''}`);
+  return true;
 }
 
 function listExtensions(code) {
@@ -172,7 +173,12 @@ function main() {
   ok(`Installed ${path.basename(vsix)}`);
 
   step('Enabling proposed APIs');
-  editArgv(true);
+  const firstTime = editArgv(true);
+  if (!firstTime) {
+    // An update: argv.json already allows Relay, so no quit is needed
+    console.log('\nDone. In each VS Code window: Developer: Restart Extensions (or reload the window) to use the new version.');
+    return;
+  }
 
   console.log(`
 Done! Next steps:

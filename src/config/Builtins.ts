@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { log } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * Relay's built-in team (Lead, Architect, Coder, Reviewer, Tester, Researcher, Writer,
@@ -13,8 +14,8 @@ import { log } from '../utils/Logger';
  */
 export function installBuiltins(extensionUri: vscode.Uri, home = os.homedir()): void {
   const resources = vscode.Uri.joinPath(extensionUri, 'resources').fsPath;
-  copyOnce(nodePath.join(resources, 'team-defaults'), nodePath.join(home, '.relay', 'agents'), '.agent.md', 'agents');
-  copyOnce(nodePath.join(resources, 'workflows'), nodePath.join(home, '.relay', 'workflows'), '.md', 'workflows');
+  copyOnce(nodePath.join(resources, 'team-defaults'), nodePath.join(relayDir(home), 'agents'), '.agent.md', 'agents');
+  copyOnce(nodePath.join(resources, 'workflows'), nodePath.join(relayDir(home), 'workflows'), '.md', 'workflows');
 }
 
 /** Copy the built-in files when the folder has none of that kind yet. */

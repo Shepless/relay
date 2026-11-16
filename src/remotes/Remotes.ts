@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { execFile } from 'node:child_process';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * Servers agents can run commands on over SSH (`remote_run`): your home server, a staging
@@ -21,7 +22,7 @@ export type RemotePolicy = 'read-only' | 'ask' | 'trusted';
 export interface Remote { name: string; ssh: string; root?: string; notes?: string; policy: RemotePolicy; file: string }
 
 export function remotesFiles(workspaceFolders: string[], home = os.homedir()): string[] {
-  return [nodePath.join(home, '.relay', 'remotes.json'), ...workspaceFolders.map(ws => nodePath.join(ws, '.relay', 'remotes.json'))];
+  return [nodePath.join(relayDir(home), 'remotes.json'), ...workspaceFolders.map(ws => nodePath.join(ws, '.relay', 'remotes.json'))];
 }
 
 const STRICTNESS: Record<RemotePolicy, number> = { trusted: 0, 'read-only': 1, ask: 2 };
@@ -35,7 +36,7 @@ export const isSshHost = (ssh: string) => SSH_HOST.test(ssh) && !ssh.startsWith(
  * keeps the stricter of the two policies. `sharedFiles`: the files that are the user's own
  * (default: ~/.relay/remotes.json).
  */
-export function loadRemotes(files: string[], sharedFiles = [nodePath.join(os.homedir(), '.relay', 'remotes.json')]): { remotes: Map<string, Remote>; errors: string[] } {
+export function loadRemotes(files: string[], sharedFiles = [nodePath.join(relayDir(), 'remotes.json')]): { remotes: Map<string, Remote>; errors: string[] } {
   const remotes = new Map<string, Remote>();
   const errors: string[] = [];
   for (const file of files) {

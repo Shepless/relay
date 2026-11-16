@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { listItem, unquote, yamlValue } from '../utils/FrontMatter';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * An agent defined in a `*.agent.md` file: a named role that runs on one of the
@@ -85,7 +86,7 @@ export interface AgentDefinitionLayer {
 /** `~/.relay/agents` (the shared team), then `.relay/agents` in each workspace folder (the project's). */
 export function agentDefinitionLayers(workspaceFolders: string[], home = os.homedir()): AgentDefinitionLayer[] {
   return [
-    { dir: nodePath.join(home, '.relay', 'agents'), scope: 'shared' },
+    { dir: nodePath.join(relayDir(home), 'agents'), scope: 'shared' },
     ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'agents'), scope: 'project' as const })),
   ];
 }

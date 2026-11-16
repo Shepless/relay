@@ -61,6 +61,7 @@ import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
 import { isRunnerCopy } from './config/AgentNames';
 import { runnerKind, signInCli } from './config/RunnerKind';
 import { registerRunnerCommands } from './commands/RunnerCommands';
+import { registerUpdateCheck } from './core/UpdateCheck';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -210,6 +211,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   registerSkillCommands(context);
   const chatParticipant = registerChatParticipant(context, sessionManager, sessionUpdateHandler, turnRouter, changeTracker, skillSelection);
   warnIfUntestedVsCode(context);
+  registerUpdateCheck(context);
   // Agent hand-offs: agents from *.agent.md files with `handoffs:` get a `handoff` tool
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
   team.setUpdates(sessionUpdateHandler);

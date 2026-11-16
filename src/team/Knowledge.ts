@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import { unquote, yamlValue } from '../utils/FrontMatter';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * Knowledge areas: what an expert knows, kept apart from its instructions. One folder
@@ -58,7 +59,7 @@ const TEXT = /\.(md|markdown|txt)$/i;
 export function knowledgeDirs(workspaceFolders: string[], home = os.homedir()): Array<{ dir: string; scope: KnowledgeArea['scope']; root?: string }> {
   return [
     ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'knowledge'), scope: 'project' as const, root: ws })),
-    { dir: nodePath.join(home, '.relay', 'knowledge'), scope: 'shared' },
+    { dir: nodePath.join(relayDir(home), 'knowledge'), scope: 'shared' },
   ];
 }
 

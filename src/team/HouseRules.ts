@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * House rules: what every agent must follow, on any runner. `~/.relay/rules.md` holds the
@@ -18,7 +19,7 @@ export interface RulesFile {
 /** The shared rules file, then each project's. */
 export function rulesFiles(workspaceFolders: string[], home = os.homedir()): RulesFile[] {
   return [
-    { path: nodePath.join(home, '.relay', 'rules.md'), scope: 'shared' },
+    { path: nodePath.join(relayDir(home), 'rules.md'), scope: 'shared' },
     ...workspaceFolders.map(ws => ({ path: nodePath.join(ws, '.relay', 'rules.md'), scope: 'project' as const, project: nodePath.basename(ws) })),
   ];
 }

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
+import { relayDir } from '../utils/RelayHome';
 
 /**
  * Markdown skills offered to every agent. Unlike an agent's own slash
@@ -25,7 +26,9 @@ export const WORKSPACE_SKILLS_DIR = nodePath.join('.relay', 'skills');
 export function resolveSkillPaths(entries: string[], workspaceFolders: string[], home = os.homedir()): string[] {
   const out = new Set<string>();
   for (const entry of entries.map(e => e.trim()).filter(Boolean)) {
-    if (/^~(?=$|[\\/])/.test(entry)) {
+    if (/^~[\\/]\.relay(?=$|[\\/])/.test(entry)) {
+      out.add(nodePath.join(relayDir(home), entry.slice(8)));
+    } else if (/^~(?=$|[\\/])/.test(entry)) {
       out.add(nodePath.join(home, entry.slice(1)));
     } else if (nodePath.isAbsolute(entry)) {
       out.add(nodePath.normalize(entry));

@@ -11,6 +11,7 @@ import { createArea, FULL_LOAD_TOKENS, setEveryone } from './Knowledge';
 import { MANY_FOLDERS, projectAreas } from './AgentKnowledge';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { log, logError } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
 
 type Scope = 'shared' | 'project';
 type Flag = '' | 'true' | 'false';
@@ -50,7 +51,7 @@ const EMPTY: AgentForm = {
   maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '', instructions: '',
 };
 
-const sharedDir = () => nodePath.join(os.homedir(), '.relay', 'agents');
+const sharedDir = () => nodePath.join(relayDir(), 'agents');
 const project = () => vscode.workspace.workspaceFolders?.[0];
 const projectDir = () => { const ws = project(); return ws ? nodePath.join(ws.uri.fsPath, '.relay', 'agents') : undefined; };
 const flag = (v: string | undefined): Flag => (!v ? '' : /^(true|yes|on)$/i.test(unquote(v)) ? 'true' : 'false');
@@ -154,8 +155,8 @@ export class AgentEditor {
           const description = await vscode.window.showInputBox({ title: `New knowledge area: ${title}`, prompt: 'One line on what it holds (optional)' }) ?? '';
           // A shared agent's areas are shared too; otherwise the project's
           const ws = project();
-          const parent = current.scope === 'shared' && !current.base || !ws ? nodePath.join(os.homedir(), '.relay', 'knowledge') : nodePath.join(ws.uri.fsPath, '.relay', 'knowledge');
-          const area = createArea(parent, title.trim(), description.trim(), parent.startsWith(os.homedir() + nodePath.sep + '.relay') ? 'shared' : 'project', ws?.uri.fsPath);
+          const parent = current.scope === 'shared' && !current.base || !ws ? nodePath.join(relayDir(), 'knowledge') : nodePath.join(ws.uri.fsPath, '.relay', 'knowledge');
+          const area = createArea(parent, title.trim(), description.trim(), parent.startsWith(relayDir()) ? 'shared' : 'project', ws?.uri.fsPath);
           await post({ areaCreated: area.name });
         }
         if (m.type === 'setEveryone' && m.message) {

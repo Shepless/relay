@@ -10,6 +10,7 @@ import { getWorkflows } from './Workflows';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { logError } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
 
 type Scope = 'shared' | 'project';
 type GateKind = 'none' | 'you' | 'verdict' | 'check' | 'confirm' | 'paid';
@@ -20,7 +21,7 @@ export interface WorkflowForm { name: string; command: string; description: stri
 
 export interface Target { file?: string; scope: Scope }
 
-const sharedDir = () => nodePath.join(os.homedir(), '.relay', 'workflows');
+const sharedDir = () => nodePath.join(relayDir(), 'workflows');
 const project = () => vscode.workspace.workspaceFolders?.[0];
 const projectDir = () => { const ws = project(); return ws ? nodePath.join(ws.uri.fsPath, '.relay', 'workflows') : undefined; };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');

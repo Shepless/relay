@@ -5,6 +5,8 @@ import * as nodePath from 'node:path';
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { agentFileText, readRaw } from '../team/AgentDefinitions';
 import { loadWorkflows } from '../workflows/WorkflowDefinitions';
+import { newer } from '../core/UpdateCheck';
+import { relayDir } from '../utils/RelayHome';
 
 suite('Front matter values', () => {
   test('a value is written on one line and reads back unchanged, however often it is saved', () => {
@@ -33,5 +35,25 @@ suite('Front matter values', () => {
     const { workflows, errors } = loadWorkflows([{ dir, scope: 'project' }]);
     assert.deepStrictEqual(errors, []);
     assert.deepStrictEqual(workflows.get('mine')?.stages.map(s => s.name), ['One', 'Two']);
+  });
+});
+
+suite('Release helpers', () => {
+  test('a newer release is told apart by its numbers, not its text', () => {
+    assert.ok(newer('v0.2.10', '0.2.9'));
+    assert.ok(newer('v1.0.0', '0.9.9'));
+    assert.ok(!newer('v0.2.0', '0.2.0'));
+    assert.ok(!newer('v0.1.9', '0.2.0'));
+  });
+
+  test("the dev window's RELAY_HOME moves Relay's folder; other homes keep theirs", () => {
+    const before = process.env.RELAY_HOME;
+    try {
+      process.env.RELAY_HOME = '/tmp/relay-dev';
+      assert.strictEqual(relayDir(), '/tmp/relay-dev');
+      assert.strictEqual(relayDir('/tmp/other-home'), nodePath.join('/tmp/other-home', '.relay'));
+      delete process.env.RELAY_HOME;
+      assert.strictEqual(relayDir(), nodePath.join(os.homedir(), '.relay'));
+    } finally { if (before === undefined) { delete process.env.RELAY_HOME; } else { process.env.RELAY_HOME = before; } }
   });
 });

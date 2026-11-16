@@ -1,8 +1,8 @@
 import * as crypto from 'node:crypto';
-import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { relayDir } from '../utils/RelayHome';
 
 const run = promisify(execFile);
 const git = async (cwd: string, ...args: string[]) => (await run('git', ['-C', cwd, ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
@@ -43,7 +43,7 @@ async function addWorktree(root: string, cwd: string, agent: string): Promise<Wo
   const id = crypto.randomBytes(3).toString('hex');
   const branch = `relay/${slug(agent)}-${id}`;
   const repoKey = `${nodePath.basename(root)}-${crypto.createHash('sha1').update(root).digest('hex').slice(0, 8)}`;
-  const path = nodePath.join(os.homedir(), '.relay', 'worktrees', repoKey, `${slug(agent)}-${id}`);
+  const path = nodePath.join(relayDir(), 'worktrees', repoKey, `${slug(agent)}-${id}`);
   await git(root, 'worktree', 'add', '-b', branch, path, base);
   const real = await git(cwd, 'rev-parse', '--show-prefix').catch(() => '');
   return { root, path, branch, base, cwd: nodePath.join(path, real) };

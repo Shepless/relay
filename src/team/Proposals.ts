@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import type { ReviewHandler, ReviewInbox, ReviewItem } from './ReviewInbox';
@@ -12,6 +11,7 @@ import { getAgentDefinitions } from '../config/AgentConfig';
 import { parseRoute } from './ModelRouting';
 import { runnerNames } from './QuotaRouter';
 import { inProject, proposeAdoption } from './AdoptProposals';
+import { relayDir } from '../utils/RelayHome';
 
 /** What agents can propose (`propose_<kind>`). */
 export type ProposalKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'report' | 'knowledge-update' | 'verified';
@@ -69,7 +69,7 @@ const project = () => vscode.workspace.workspaceFolders?.[0];
 const knowledgeParent = () => {
   const ws = project();
   return ws ? { dir: nodePath.join(ws.uri.fsPath, '.relay', 'knowledge'), scope: 'project' as const, root: ws.uri.fsPath }
-    : { dir: nodePath.join(os.homedir(), '.relay', 'knowledge'), scope: 'shared' as const, root: undefined };
+    : { dir: nodePath.join(relayDir(), 'knowledge'), scope: 'shared' as const, root: undefined };
 };
 
 /** The runners and what each offers, for the tools' descriptions and their checks. */
