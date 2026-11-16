@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import * as crypto from 'node:crypto';
 
 import type { SubscriptionsTracker } from './SubscriptionsTracker';
+import { webviewHtml } from '../ui/WebviewHtml';
 
 export const SUBSCRIPTIONS_VIEW_ID = 'relay-subscriptions';
 
@@ -52,7 +52,7 @@ export class SubscriptionsPanel implements vscode.WebviewViewProvider, vscode.Di
       view.onDidDispose(() => { this.view = undefined; }),
     );
     // Loaded after the listener is in place: the page's first message ("ready") is never missed
-    view.webview.html = this.html(view.webview, media);
+    view.webview.html = this.html(view.webview);
   }
 
   private refreshAll(): void {
@@ -67,25 +67,13 @@ export class SubscriptionsPanel implements vscode.WebviewViewProvider, vscode.Di
     void this.view.webview.postMessage({ type: 'state', subscriptions: this.tracker.snapshot() });
   }
 
-  private html(webview: vscode.Webview, media: vscode.Uri): string {
-    const nonce = crypto.randomBytes(16).toString('base64');
-    const uri = (...p: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(media, ...p));
-    return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${uri('codicons', 'codicon.css')}">
-<link rel="stylesheet" href="${uri('common', 'base.css')}">
-<link rel="stylesheet" href="${uri('team', 'subs.css')}">
-<title>Subscriptions</title>
-</head>
-<body>
-<main id="root" aria-live="polite"></main>
-<script nonce="${nonce}" src="${uri('team', 'subs.js')}"></script>
-</body>
-</html>`;
+  private html(webview: vscode.Webview): string {
+    return webviewHtml(webview, this.extensionUri, {
+      title: 'Subscriptions',
+      styles: [['team', 'subs.css']],
+      scripts: [['team', 'subs.js']],
+      body: `<main id="root" aria-live="polite"></main>`,
+    });
   }
 
   dispose(): void {

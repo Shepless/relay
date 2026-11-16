@@ -3,13 +3,11 @@
 (function () {
   // @ts-ignore acquireVsCodeApi is provided by VS Code
   const vscode = acquireVsCodeApi();
+  const { esc, icon } = /** @type {any} */ (window).RelayUI;
   const root = /** @type {HTMLElement} */ (document.getElementById('root'));
   /** @type {any[] | undefined} */ let subs;
 
   /** @param {any} s */
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-  /** @param {string} name */
-  const icon = name => `<i class="codicon codicon-${esc(name)}" aria-hidden="true"></i>`;
   /** @param {string} type @param {string} name @param {string} label @param {string} ic @param {string} [cls] */
   const btn = (type, name, label, ic, cls = '') => `<button class="btn ${cls}" data-action="${type}" data-name="${esc(name)}">${icon(ic)}${esc(label)}</button>`;
 
@@ -87,7 +85,5 @@
   });
 
   render();
-  vscode.postMessage({ type: 'ready' });
-  // Ask again until the first state arrives (a page rebuilt while the extension was busy)
-  const askAgain = setInterval(() => { if (subs) { clearInterval(askAgain); } else { vscode.postMessage({ type: 'ready' }); } }, 1000);
+  /** @type {any} */ (window).RelayUI.askUntil(vscode, () => !!subs);
 })();

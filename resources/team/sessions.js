@@ -3,6 +3,7 @@
 (function () {
   // @ts-ignore acquireVsCodeApi is provided by VS Code
   const vscode = acquireVsCodeApi();
+  const { esc, icon } = /** @type {any} */ (window).RelayUI;
   const root = /** @type {HTMLElement} */ (document.getElementById('root'));
   /** @type {any} */ let state;
   let busy = false;
@@ -25,9 +26,6 @@
   }
 
   /** @param {any} s */
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-  /** @param {string} name */
-  const icon = name => `<i class="codicon codicon-${esc(name)}" aria-hidden="true"></i>`;
   /** @param {string} name */
   const runnerIcon = name => /claude/i.test(name) ? 'claude' : /gemini|antigravity|agy/i.test(name) ? 'google-gemini' : /codex|openai/i.test(name) ? 'openai' : 'plug';
 
@@ -131,7 +129,5 @@
   });
 
   render();
-  vscode.postMessage({ type: 'ready' });
-  // Ask again until the first state arrives (a page rebuilt while the extension was busy)
-  const askAgain = setInterval(() => { if (state) { clearInterval(askAgain); } else { vscode.postMessage({ type: 'ready' }); } }, 1000);
+  /** @type {any} */ (window).RelayUI.askUntil(vscode, () => !!state);
 })();

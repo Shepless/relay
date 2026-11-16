@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import * as crypto from 'node:crypto';
 import { marked } from 'marked';
 import type { SessionNotification } from '@agentclientprotocol/sdk';
 
@@ -9,6 +8,7 @@ import type { StoredChat } from './RelayChatStore';
 import type { Lane } from '../team/TeamTracker';
 import { focusChatGroup } from '../team/ChatPlacement';
 import { logError } from '../utils/Logger';
+import { webviewHtml } from '../ui/WebviewHtml';
 
 interface Exchange { question: string; answer: string; error?: boolean; /** Its answer as HTML, once finished. */ html?: string }
 
@@ -187,21 +187,12 @@ export class SideQuestions implements vscode.Disposable {
   }
 
   private html(webview: vscode.Webview): string {
-    const nonce = crypto.randomBytes(16).toString('base64');
-    const uri = (...p: string[]) => webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'resources', ...p));
-    return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource}; img-src ${webview.cspSource} https: data:; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${uri('codicons', 'codicon.css')}">
-<link rel="stylesheet" href="${uri('common', 'base.css')}">
-<link rel="stylesheet" href="${uri('side', 'side.css')}">
-<title>Side question</title>
-</head>
-<body>
-<header class="side-head">
+    return webviewHtml(webview, this.extensionUri, {
+      title: 'Side question',
+      styles: [['side', 'side.css']],
+      scripts: [['side', 'side.js']],
+      img: 'https: data:',
+      body: `<header class="side-head">
   <i class="codicon codicon-comment-discussion" aria-hidden="true"></i>
   <div class="side-title"><strong>Side question</strong><span id="about"></span></div>
   <button class="icon-btn" id="clear" title="Clear side questions" aria-label="Clear side questions"><i class="codicon codicon-trash"></i></button>
@@ -211,10 +202,8 @@ export class SideQuestions implements vscode.Disposable {
 <form id="form" class="ask">
   <textarea id="input" rows="3" placeholder="Ask a side question (⌘⏎ to send)" aria-label="Side question"></textarea>
   <button id="send" class="send" type="submit" title="Send (⌘⏎)" aria-label="Send"><i class="codicon codicon-arrow-up"></i></button>
-</form>
-<script nonce="${nonce}" src="${uri('side', 'side.js')}"></script>
-</body>
-</html>`;
+</form>`,
+    });
   }
 
   dispose(): void {
