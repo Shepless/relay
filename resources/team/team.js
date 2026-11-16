@@ -98,12 +98,16 @@
 
   /** @param {any} lane */
   function laneCard(lane) {
+    // An instance (`Reviewer#2`: the same agent in a process of its own) is shown as the agent with its number
+    const agent = String(lane.name).replace(/#\d+$/, '');
+    const title = lane.instance ? `${esc(agent)} <span class="instance-no">#${lane.instance}</span>` : esc(agent);
     const meta = [lane.model, lane.effort, lane.runner].filter(Boolean).map(esc).join(' · ');
     const busy = lane.status !== 'idle';
     const activity = busy && lane.activity
       ? `<div class="lane-activity">${icon(lane.status === 'waiting' ? 'bell' : lane.status === 'handing-off' ? 'arrow-right' : 'loading~spin')}<span title="${esc(lane.activity)}">${esc(lane.activity)}</span></div>`
       : '';
-    const handed = lane.handedBy ? `<div class="handed">${icon('reply')} from ${esc(lane.handedBy)}</div>` : '';
+    // (an instance's card already says who it works for)
+    const handed = lane.handedBy && !lane.instance ? `<div class="handed">${icon('reply')} from ${esc(lane.handedBy)}</div>` : '';
     const message = busy && lane.message ? `<div class="lane-message">${esc(lane.message.trim())}</div>` : '';
     // Subagents the agent's runner started itself (not team members)
     const own = (lane.ownSubagents ?? []).map(/** @param {any} s */ s => `
@@ -112,17 +116,19 @@
         ${s.description ? `<span class="own-desc">${esc(s.description)}</span>` : ''}
         ${s.activity ? `<div class="own-activity">${icon('loading~spin')}<span>${esc(s.activity)}</span></div>` : ''}
       </div>`).join('');
-    const stop = busy ? `<button class="icon-btn stop" data-stop="${esc(lane.name)}" title="Stop ${esc(lane.name)}" aria-label="Stop ${esc(lane.name)}">${icon('debug-stop')}</button>` : '';
+    const stop = busy ? `<button class="icon-btn stop" data-stop="${esc(lane.name)}" title="Stop ${esc(agent)}${lane.instance ? ` #${lane.instance}` : ''}" aria-label="Stop ${esc(lane.name)}">${icon('debug-stop')}</button>` : '';
+    const workingOn = lane.instanceLabel ? `<div class="instance-for">${esc(lane.instanceLabel)}</div>` : '';
     return `
-      <article class="lane ${lane.status}" tabindex="0" data-open="${esc(lane.name)}" title="${esc(lane.description || `Chat with ${lane.name}`)}">
+      <article class="lane ${lane.status}${lane.instance ? ' instance-lane' : ''}" tabindex="0" data-open="${esc(agent)}" title="${esc(lane.description || `Chat with ${agent}`)}">
         <div class="lane-head">
-          ${icon(lane.icon)}<span class="lane-name">${esc(lane.name)}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
+          ${icon(lane.icon)}<span class="lane-name">${title}</span>${lane.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}
           ${pill(lane)}
           <span class="lane-spacer"></span>
           ${stop}
-          <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
+          <button class="icon-btn" data-edit="${esc(agent)}" title="Edit ${esc(agent)}" aria-label="Edit ${esc(agent)}">${icon('edit')}</button>
         </div>
         <div class="lane-meta">${meta}</div>
+        ${workingOn}
         ${instances(lane) || `${handed}${activity}`}${own}${plan(lane)}${message}
       </article>`;
   }

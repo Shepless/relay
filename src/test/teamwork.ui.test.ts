@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { execFileSync } from 'node:child_process';
 
+import { getAgentConfigs } from '../config/AgentConfig';
 import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sendToChat, sleep, waitFor } from './helpers';
 
 // Team features through the fake agent (no real runner is prompted):
@@ -109,20 +110,22 @@ suite('Teamwork', function () {
     await sleep(1500);
   });
 
-  test('one agent in two sessions at once shows as two instances; Stop all stops them, killing a hung one', async () => {
+  test('an agent busy in a chat gets a second instance for a hand-off (two cards); Stop all stops them, killing a hung one', async () => {
     resetFixture();
     await ask('Helper', 'think slowly', 800);
     // Another chat (the first stays open and working): Boss hands Helper work at the same time
     await vscode.commands.executeCommand('relay.openChat', 'Boss');
     await sleep(3000);
-    await sendToChat('hand off to Helper: think slowly as well');
-    await sleep(2500);
     await vscode.commands.executeCommand('relay-team.focus');
-    await sleep(800);
+    await sendToChat('hand off to Helper: think slowly as well');
+    await sleep(1500);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(500);
     await shot('w8-two-instances');
     const t0 = Date.now();
     await vscode.commands.executeCommand('relay.stopAll');
     console.log(`STOPALL took=${Date.now() - t0}ms`);
+    console.log(`INSTANCES ${getAgentConfigs()['Helper#2'] ? 'Helper#2 exists' : 'no Helper#2'}`);
     await sleep(1500);
     await shot('w9-stopped');
 

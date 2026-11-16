@@ -232,3 +232,7 @@ h2:first-child { margin-top: 2px; }
 .instance { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
 .instance-label { font-weight: 600; white-space: nowrap; }
 .instance-activity { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.instance-no { font-weight: 400; color: var(--muted); }
+.instance-for { margin-top: 3px; font-size: 12px; color: var(--handing); }
+.instance-lane { border-style: dashed; }

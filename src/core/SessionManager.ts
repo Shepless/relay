@@ -1216,6 +1216,11 @@ export class SessionManager extends EventEmitter {
     return mine.length;
   }
 
+  /** Whether a process of this name (an agent, or an instance `Reviewer#2`) has a prompt running. */
+  isAgentBusy(agentName: string): boolean {
+    return !!this.busy.get(agentName);
+  }
+
   /** Whether a session has a prompt running. */
   isBusy(sessionId: string): boolean {
     return this.busySessions.has(sessionId);

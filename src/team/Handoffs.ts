@@ -8,7 +8,7 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { SessionManager } from '../core/SessionManager';
 import type { TurnRouter } from '../chat/TurnRouter';
 import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
-import { getAgentConfigs } from '../config/AgentConfig';
+import { claimInstance, getAgentConfigs, releaseInstance } from '../config/AgentConfig';
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
@@ -165,18 +165,24 @@ export class TeamHub implements vscode.Disposable {
     counts.set(agent, round);
 
     const def = configs[agent].definition;
+    // The agent itself, or its next instance (`Reviewer#2`) while it is busy elsewhere (a chat,
+    // another hand-off): its own process, so the two never share a session. A repeat hand-off
+    // keeps the instance (and conversation) it had, when that one is free.
+    const previous = parallel ? undefined : this.sessionManager.getSession(this.subSessions.get(`${from.sessionId}\n${agent}`) ?? '')?.agentName;
+    const runAs = claimInstance(agent, name => this.sessionManager.isAgentBusy(name), previous);
     const handoffId = crypto.randomUUID();
-    this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: agent, task });
+    this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: runAs, task });
     try {
-      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel);
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs);
     } finally {
-      this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: agent });
+      releaseInstance(runAs);
+      this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: runAs });
     }
   }
 
   private async runHandoff(
     from: { agentName: string; sessionId: string }, agent: string, task: string,
-    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean,
+    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean, runAs: string,
   ): Promise<HandoffAnswer> {
     // In parallel: a session of its own, and an agent that may edit works in its own git worktree
     let worktree: Worktree | undefined;
@@ -185,8 +191,8 @@ export class TeamHub implements vscode.Disposable {
         .catch(e => { logError('team: worktree not created', e); return undefined; });
     }
     const sessionId = parallel
-      ? (await this.sessionManager.createDetachedSession(agent, worktree?.cwd)).sessionId
-      : await this.subSession(from.sessionId, agent);
+      ? (await this.sessionManager.createDetachedSession(runAs, worktree?.cwd)).sessionId
+      : await this.subSession(from.sessionId, agent, runAs);
     this.handoffCallers.set(sessionId, from.agentName);
     // What the agent is sent (the block shows the task as given)
     const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
@@ -262,12 +268,12 @@ export class TeamHub implements vscode.Disposable {
     };
   }
 
-  /** The caller's session with `agent`, created on the first hand-off. */
-  private async subSession(callerSessionId: string, agent: string): Promise<string> {
+  /** The caller's session with `agent` (on instance `runAs`), created on the first hand-off. */
+  private async subSession(callerSessionId: string, agent: string, runAs: string): Promise<string> {
     const key = `${callerSessionId}\n${agent}`;
     const existing = this.subSessions.get(key);
-    if (existing && this.sessionManager.getSession(existing)) { return existing; }
-    const session = await this.sessionManager.createDetachedSession(agent);
+    if (existing && this.sessionManager.getSession(existing)?.agentName === runAs) { return existing; }
+    const session = await this.sessionManager.createDetachedSession(runAs);
     this.subSessions.set(key, session.sessionId);
     return session.sessionId;
   }

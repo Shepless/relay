@@ -63,7 +63,63 @@ export function getAgentConfigs(): Record<string, AgentConfigEntry> {
       };
     }
   }
+  // Extra instances of busy agents (`Reviewer#2`): the same agent in a process of its own
+  for (const name of instances) {
+    const base = agents[baseOfInstance(name)];
+    if (base?.definition) {
+      agents[name] = { ...base, definition: { ...base.definition, isDefault: false, variantOf: base.definition.variantOf ?? base.definition.name } };
+    }
+  }
   return agents;
+}
+
+/** Extra instances in use (`Reviewer#2`, `Reviewer@Claude Code#2`). */
+const instances = new Set<string>();
+/** Instances (and agents) reserved by a chat turn or hand-off that is about to start or running. */
+const reserved = new Map<string, number>();
+
+/** The agent an instance name belongs to (`Reviewer#2` → `Reviewer`); other names unchanged. */
+export function baseOfInstance(name: string): string {
+  return name.replace(/#\d+$/, '');
+}
+
+/** Make an instance name known again (a chat that ran on it, after a reload). */
+export function registerInstance(name: string): void {
+  if (name !== baseOfInstance(name)) { instances.add(name); }
+}
+
+/**
+ * The agent itself when it is free, else its first free instance (`Reviewer#2`, `#3`...):
+ * the same agent in a process of its own, so two uses at once never share a session or
+ * process. The name stays reserved until `release` (busy: whether a process is working).
+ */
+export function claimInstance(agent: string, busy: (name: string) => boolean, preferred?: string): string {
+  if (preferred && !busy(preferred) && !reserved.get(preferred)) {
+    reserved.set(preferred, 1);
+    registerInstance(preferred);
+    return preferred;
+  }
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? agent : `${agent}#${n}`;
+    if (!busy(name) && !reserved.get(name)) {
+      reserved.set(name, (reserved.get(name) ?? 0) + 1);
+      registerInstance(name);
+      return name;
+    }
+  }
+}
+
+/** Reserve a given name (a chat continuing on its own instance), even when it is busy. */
+export function reserveInstance(name: string): string {
+  reserved.set(name, (reserved.get(name) ?? 0) + 1);
+  registerInstance(name);
+  return name;
+}
+
+/** End a reservation made by `claimInstance`. */
+export function releaseInstance(name: string): void {
+  const n = (reserved.get(name) ?? 1) - 1;
+  if (n > 0) { reserved.set(name, n); } else { reserved.delete(name); }
 }
 
 /** Name of an agent's hidden copy on another runner. */

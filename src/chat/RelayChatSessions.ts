@@ -11,7 +11,7 @@ import { loadSkills } from './SkillLibrary';
 import { configuredSkillPaths } from './SkillCommands';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { requestTurn, responseTurn } from './proposed';
-import { getAgentConfig, getAgentConfigs, getAgentNames, variantName } from '../config/AgentConfig';
+import { baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
@@ -495,7 +495,7 @@ export function registerRelayChatSessions(
    */
   const sessionForPicks = (state: vscode.ChatSessionInputState, agentName: string): SessionInfo | undefined => {
     const chat = state.sessionResource ? store.get(chatId(state.sessionResource)) : undefined;
-    const own = chat?.agentName === agentName && chat.agentSessionId ? sessionManager.getSession(chat.agentSessionId) : undefined;
+    const own = chat?.agentName && baseOfInstance(chat.agentName) === agentName && chat.agentSessionId ? sessionManager.getSession(chat.agentSessionId) : undefined;
     if (own) { return own; }
     const current = sessionManager.getAgentSession(agentName);
     return current && !isClaimed(current.sessionId) && !sessionManager.isBusy(current.sessionId) ? current : undefined;
@@ -765,9 +765,16 @@ export function registerRelayChatSessions(
     // Only when the picker could show the agent's own model: otherwise the picker holds whatever
     // VS Code last remembered (another runner's model), which is not a choice made for this agent
     const picked = def && agentModelEntry(def) && request.model?.vendor === RELAY_MODEL_VENDOR ? directory.resolve(request.model.id, def.agent) : undefined;
-    const runAs = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
+    const target = picked && def && picked.runner !== def.agent ? variantName(agentName, picked.runner) : agentName;
     const ranAs = chat.agentName;
-    if (chat.turns.length && ranAs && ranAs !== runAs && (ranAs === agentName || ranAs.startsWith(`${agentName}@`))) {
+    // Which instance runs it: a chat keeps its own session (and context) even while that
+    // process is busy elsewhere; otherwise the agent itself when free, else its next
+    // instance (`Reviewer#2`, a process of its own). Reserved for the turn, so hand-offs
+    // pick another one meanwhile.
+    const sameTarget = !!ranAs && baseOfInstance(ranAs) === target;
+    const ownLive = sameTarget && !!chat.agentSessionId && !!sessionManager.getSession(chat.agentSessionId);
+    const runAs = ownLive ? reserveInstance(ranAs!) : claimInstance(target, n => sessionManager.isAgentBusy(n), sameTarget ? ranAs : undefined);
+    if (chat.turns.length && ranAs && baseOfInstance(ranAs) !== target && (baseOfInstance(ranAs) === agentName || ranAs.startsWith(`${agentName}@`))) {
       stream.markdown(`_${agentName} now runs through ${picked?.runner ?? def?.agent} for ${picked?.entry.name ?? 'its own model'}, in a fresh conversation._\n\n`);
     }
 
@@ -786,6 +793,7 @@ export function registerRelayChatSessions(
     } catch (e: any) {
       logError('agent session: setup failed', e);
       stream.markdown(`**Could not start ${agentName}:** ${e?.message ?? e}`);
+      releaseInstance(runAs);
       return {};
     }
 
@@ -795,7 +803,7 @@ export function registerRelayChatSessions(
       // own model, quota-aware: a used-up model gives way to the file's fallbacks
       const result = await runOnBestModel({
         agentName, def, sessionId: session.sessionId, team, sessionManager, stream, token,
-        ownModel: runAs === agentName && (!picked || !def?.model || picked.value.toLowerCase() === def.model.toLowerCase()),
+        ownModel: baseOfInstance(runAs) === agentName && (!picked || !def?.model || picked.value.toLowerCase() === def.model.toLowerCase()),
         run: () => runTurn(session.sessionId, request, stream, token),
       });
       // A turn with hand-offs ends with a summary card and one-click next steps
@@ -803,6 +811,7 @@ export function registerRelayChatSessions(
       if (records.length) { stream.markdown(summaryCard(records)); }
       return records.length ? { ...result, metadata: { ...(result.metadata ?? {}), followups: followupsFor(records) } } : result;
     } finally {
+      releaseInstance(runAs);
       recording.stop();
       Object.assign(chat, {
         agentName: runAs,

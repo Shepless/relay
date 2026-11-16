@@ -39,6 +39,10 @@ export interface Lane {
   readOnly?: boolean;
   /** Subagents its runner started itself (Claude Code's Agent tool), while they work. */
   ownSubagents?: OwnSubagent[];
+  /** Set on an extra instance of the agent (`Reviewer#2`: 2), which has a process of its own. */
+  instance?: number;
+  /** What the instance works on ("for Lead", a chat's title). */
+  instanceLabel?: string;
   /** Its sessions working at the same time (a chat, a hand-off...), when there are two or more. */
   instances?: Array<{ label: string; activity?: string; since: number }>;
   /** Its latest plan (todo list), from agent protocol `plan` updates. */
@@ -68,9 +72,14 @@ export interface TeamSnapshot {
   active: Array<{ from: string; to: string }>;
 }
 
-/** "Reviewer@Claude Code" → "Reviewer". */
+/** How an agent or instance is named in text: "Reviewer#2" → "Reviewer #2". */
+function shown(agentName: string): string {
+  return baseName(agentName).replace(/#(\d+)$/, ' #$1');
+}
+
+/** A lane's name: "Reviewer@Claude Code" → "Reviewer"; an instance keeps its number ("Reviewer#2"). */
 function baseName(agentName: string): string {
-  return agentName.replace(/@.*$/, '');
+  return agentName.replace(/@[^#]*/, '');
 }
 
 /**
@@ -110,7 +119,7 @@ export class TeamTracker implements vscode.Disposable {
     on(router.events, 'permission-done', (sessionId: string) => this.set(sessionId, { status: 'working', activity: undefined }));
     on(hub.events, 'handoff-start', (h: { id: string; from: string; to: string; task: string }) => {
       this.handoffs.set(h.id, { from: baseName(h.from), to: baseName(h.to) });
-      this.patch(baseName(h.from), { status: 'handing-off', waitingOn: baseName(h.to), activity: `Handed to ${baseName(h.to)}`, since: Date.now() });
+      this.patch(baseName(h.from), { status: 'handing-off', waitingOn: baseName(h.to), activity: `Handed to ${shown(h.to)}`, since: Date.now() });
       this.patch(baseName(h.to), { handedBy: baseName(h.from), message: undefined });
     });
     on(hub.events, 'handoff-end', (h: { id: string; from: string; to: string }) => {
@@ -118,7 +127,7 @@ export class TeamTracker implements vscode.Disposable {
       // Back to working only while the caller's turn still runs (not after it was stopped)
       const from = baseName(h.from);
       this.patch(from, this.turns.get(from)?.size
-        ? { status: 'working', waitingOn: undefined, activity: `${baseName(h.to)} reported back`, since: Date.now() }
+        ? { status: 'working', waitingOn: undefined, activity: `${shown(h.to)} reported back`, since: Date.now() }
         : { status: 'idle', waitingOn: undefined, activity: undefined });
       this.patch(baseName(h.to), { handedBy: undefined });
     });
@@ -130,17 +139,24 @@ export class TeamTracker implements vscode.Disposable {
 
   snapshot(): TeamSnapshot {
     const defs = [...getAgentDefinitions().values()];
-    const lanes: Lane[] = defs.map(def => {
-      const live = this.live.get(def.name) ?? { status: 'idle' as LaneStatus };
-      const session = this.sessionManager.getAgentSession(def.name);
+    // An agent's extra instances (`Reviewer#2`, its own process) get a card while they work
+    const extra = [...this.live.entries()]
+      .filter(([key, live]) => /#\d+$/.test(key) && (live.status !== 'idle' || this.turns.get(key)?.size))
+      .flatMap(([key]) => { const def = defs.find(d => d.name === key.replace(/#\d+$/, '')); return def ? [{ key, def }] : []; });
+    const lanes: Lane[] = [...defs.map(def => ({ key: def.name, def })), ...extra].map(({ key, def }) => {
+      const live = this.live.get(key) ?? { status: 'idle' as LaneStatus };
+      const session = this.sessionManager.getAgentSession(key);
       const opt = (category: string) => {
         const o = session?.configOptions?.find(c => c.category === category);
         return o && 'currentValue' in o ? String(o.currentValue) : undefined;
       };
       const modelValue = opt('model') ?? def.model;
       const entry = this.directory.entryFor(def.agent, modelValue);
+      const n = /#(\d+)$/.exec(key)?.[1];
       return {
-        name: def.name,
+        name: key,
+        instance: n ? Number(n) : undefined,
+        instanceLabel: n || extra.some(e => e.def === def) ? this.instanceLabel(key) : undefined,
         icon: def.icon ?? 'hubot',
         description: def.description,
         runner: def.agent,
@@ -148,7 +164,7 @@ export class TeamTracker implements vscode.Disposable {
         effort: opt('thought_level') ?? def.effort,
         handoffs: def.handoffs,
         isDefault: def.isDefault,
-        instances: this.instancesOf(def.name),
+        instances: this.instancesOf(key),
         readOnly: def.readOnly,
         ...live,
       };
@@ -156,8 +172,12 @@ export class TeamTracker implements vscode.Disposable {
     // Agents that need you first, then busy ones, then the rest: lead-like (default,
     // those that hand off) before the others, by name
     const rank: Record<LaneStatus, number> = { waiting: 0, working: 1, 'handing-off': 1, idle: 2 };
-    lanes.sort((a, b) => rank[a.status] - rank[b.status] || +b.isDefault - +a.isDefault
-      || b.handoffs.length - a.handoffs.length || a.name.localeCompare(b.name));
+    const byRank = (a: Lane, b: Lane) => rank[a.status] - rank[b.status] || +b.isDefault - +a.isDefault
+      || b.handoffs.length - a.handoffs.length || a.name.localeCompare(b.name);
+    // Instances right under their agent's card
+    const mains = lanes.filter(l => !l.instance).sort(byRank);
+    const ordered = mains.flatMap(m => [m, ...lanes.filter(l => l.instance && l.name.replace(/#\d+$/, '') === m.name).sort((a, b) => a.instance! - b.instance!)]);
+    lanes.splice(0, lanes.length, ...ordered);
 
     const quotas: RunnerQuota[] = [];
     for (const runner of [...new Set(defs.map(d => d.agent))]) {
@@ -165,7 +185,9 @@ export class TeamTracker implements vscode.Disposable {
       const limits = defs.filter(d => d.agent === runner).map(d => this.status.get(d.name)?.limits).find(l => l && Object.keys(l).length);
       quotas.push({ runner, limits: limits ? Object.values(limits) : [] });
     }
-    return { lanes, quotas, active: [...this.handoffs.values()] };
+    // The flow shows agents, not instances
+    const active = [...this.handoffs.values()].map(h => ({ from: h.from.replace(/#\d+$/, ''), to: h.to.replace(/#\d+$/, '') }));
+    return { lanes, quotas, active };
   }
 
   /** Redraw after a change this tracker cannot observe (an agent file was edited). */
@@ -207,6 +229,12 @@ export class TeamTracker implements vscode.Disposable {
   /** How to name a session in a lane ("for Lead", a chat's title). */
   setLabeler(labeler: (sessionId: string) => string | undefined): void {
     this.labeler = labeler;
+  }
+
+  /** What an instance works on: the label of its working session ("for Lead", a chat's title). */
+  private instanceLabel(key: string): string | undefined {
+    const id = [...this.sessionWork.entries()].find(([, w]) => w.agent === key)?.[0];
+    return id ? this.labeler?.(id) : undefined;
   }
 
   /** The working sessions of an agent, when it has two or more. */
