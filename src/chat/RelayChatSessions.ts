@@ -826,8 +826,14 @@ export function registerRelayChatSessions(
       });
       // A turn with hand-offs ends with a summary card and one-click next steps
       const records = team?.recordsFor(stream) ?? [];
-      if (records.length) { stream.markdown(summaryCard(records)); }
-      return records.length ? { ...result, metadata: { ...(result.metadata ?? {}), followups: followupsFor(records) } } : result;
+      if (!records.length) { return result; }
+      const card = summaryCard(records);
+      const followups = followupsFor(records);
+      stream.markdown(card);
+      // Kept with the turn: a reopened chat shows the card, and its last turn the next steps
+      recording.turn.summary = card;
+      recording.turn.followups = followups.map(f => ({ label: f.label ?? f.prompt, prompt: f.prompt }));
+      return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
     } finally {
       releaseInstance(runAs);
       recording.stop();
@@ -864,11 +870,19 @@ export function registerRelayChatSessions(
 
   const historyOf = (chat: StoredChat | undefined): Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> => {
     const turns: Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> = [];
-    for (const t of chat?.turns ?? []) {
+    const all = chat?.turns ?? [];
+    for (const [i, t] of all.entries()) {
       turns.push(requestTurn(t.prompt, RELAY_SESSION_TYPE));
-      const parts: vscode.ChatResponseMarkdownPart[] = [];
+      const parts: Array<vscode.ChatResponseMarkdownPart | vscode.ChatResponseCommandButtonPart> = [];
       if (t.tools.length) { parts.push(new vscode.ChatResponseMarkdownPart(stepsLine(t.tools))); }
       parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
+      if (t.summary) { parts.push(new vscode.ChatResponseMarkdownPart(t.summary)); }
+      // The last turn's next steps, as buttons that send their prompt in this chat
+      if (i === all.length - 1 && !chat?.pendingPrompt) {
+        for (const f of t.followups ?? []) {
+          parts.push(new vscode.ChatResponseCommandButtonPart({ title: f.label, command: 'relay.followUp', arguments: [f.prompt] }));
+        }
+      }
       turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
     }
     // A turn still running (its tab was closed mid-turn), or cut off by a reload

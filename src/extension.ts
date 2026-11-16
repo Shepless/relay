@@ -281,6 +281,9 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(
     teamTracker.onDidChange(syncTeamState),
     vscode.commands.registerCommand('relay.toggleTeam', toggleTeam),
+    // A next-step button in a reopened chat: send its prompt in that chat (the one clicked in)
+    vscode.commands.registerCommand('relay.followUp', (prompt: string) =>
+      vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: prompt })),
     // Kill switch: cancel every agent's turns; any still running after 5 s has its process killed
     vscode.commands.registerCommand('relay.stopAll', async () => {
       await teamTracker.stopAll();

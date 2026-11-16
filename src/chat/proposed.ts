@@ -43,7 +43,7 @@ export function requestTurn(prompt: string, participant: string): vscode.ChatReq
 }
 
 /** An agent turn of a restored chat's history. */
-export function responseTurn(parts: vscode.ChatResponseMarkdownPart[], participant: string): vscode.ChatResponseTurn2 {
+export function responseTurn(parts: Array<vscode.ChatResponseMarkdownPart | vscode.ChatResponseCommandButtonPart>, participant: string): vscode.ChatResponseTurn2 {
   return new vscode.ChatResponseTurn2(parts, {}, participant);
 }
 

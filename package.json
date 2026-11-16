@@ -491,6 +491,11 @@
         "title": "Stop All Agents",
         "category": "Relay",
         "icon": "$(debug-stop)"
+      },
+      {
+        "command": "relay.followUp",
+        "title": "Send a Next Step",
+        "category": "Relay"
       }
     ],
     "menus": {
@@ -541,6 +546,10 @@
         },
         {
           "command": "relay.sideQuestion.ask",
+          "when": "false"
+        },
+        {
+          "command": "relay.followUp",
           "when": "false"
         }
       ],

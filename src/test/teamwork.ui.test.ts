@@ -85,6 +85,21 @@ suite('Teamwork', function () {
     await sleep(2000);
     await shot('w3-summary');
 
+    // Reopened (as from Sessions, or after a reload): the card and the next-step buttons are still there
+    const ws = path.resolve(path.dirname(fixtureTarget()), '..', '..', '.vscode-test', 'user-data', 'User', 'workspaceStorage');
+    const files = fs.readdirSync(ws).flatMap(d => { const dir = path.join(ws, d, 'shepless.relay', 'relay-chats'); return fs.existsSync(dir) ? fs.readdirSync(dir).map(f => path.join(dir, f)) : []; });
+    const withSummary = files.filter(f => fs.readFileSync(f, 'utf8').includes('"summary"')).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    console.log(`REOPEN ${withSummary ? 'found' : 'no saved summary'}`);
+    if (withSummary) {
+      const all = () => vscode.window.tabGroups.all.flatMap(g => g.tabs);
+      await vscode.window.tabGroups.close(all(), true);
+      await sleep(1500);
+      console.log(`REOPEN tabs left after closing: ${all().length}`);
+      await vscode.commands.executeCommand('relay.openSession', JSON.parse(fs.readFileSync(withSummary, 'utf8')).id);
+      await sleep(4000);
+      await shot('w3b-reopened');
+    }
+
     // In parallel: two Helpers each in their own worktree (same file, no clash), Watcher alongside
     resetFixture();
     const before = new Set(relayBranches());

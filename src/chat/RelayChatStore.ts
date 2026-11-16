@@ -10,6 +10,9 @@ export interface StoredTurn {
   /** Titles of the tool calls made during the turn. */
   tools: string[];
   at: number;
+  /** The Team summary card of a turn with hand-offs, and its one-click next steps. */
+  summary?: string;
+  followups?: Array<{ label: string; prompt: string }>;
 }
 
 export interface StoredChat {
