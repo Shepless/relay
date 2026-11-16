@@ -109,6 +109,34 @@ suite('Teamwork', function () {
     await sleep(1500);
   });
 
+  test('one agent in two sessions at once shows as two instances; Stop all stops them, killing a hung one', async () => {
+    resetFixture();
+    await ask('Helper', 'think slowly', 800);
+    // Another chat (the first stays open and working): Boss hands Helper work at the same time
+    await vscode.commands.executeCommand('relay.openChat', 'Boss');
+    await sleep(3000);
+    await sendToChat('hand off to Helper: think slowly as well');
+    await sleep(2500);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(800);
+    await shot('w8-two-instances');
+    const t0 = Date.now();
+    await vscode.commands.executeCommand('relay.stopAll');
+    console.log(`STOPALL took=${Date.now() - t0}ms`);
+    await sleep(1500);
+    await shot('w9-stopped');
+
+    // A hung agent ignores cancel: Stop all kills its process within about 5 s
+    await ask('Helper', 'hang', 2000);
+    const t1 = Date.now();
+    await vscode.commands.executeCommand('relay.stopAll');
+    console.log(`HUNG stopped after=${Date.now() - t1}ms`);
+    await sleep(1500);
+    await vscode.commands.executeCommand('relay-team.focus');
+    await sleep(800);
+    await shot('w10-hung-killed');
+  });
+
   test('task inbox: queued tasks run in the background, one after another', async () => {
     resetFixture();
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');

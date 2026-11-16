@@ -86,6 +86,16 @@
     </div>`;
   }
 
+  /**
+   * An agent working in two or more sessions at once (a chat and a hand-off...): one row each.
+   * @param {any} lane
+   */
+  function instances(lane) {
+    if (!lane.instances?.length) { return ''; }
+    return `<div class="instances">${lane.instances.map(/** @param {any} i */ i => `
+      <div class="instance">${MARK}<span class="instance-label">${esc(i.label)}</span><span class="instance-activity">${esc(i.activity ?? '')}</span></div>`).join('')}</div>`;
+  }
+
   /** @param {any} lane */
   function laneCard(lane) {
     const meta = [lane.model, lane.effort, lane.runner].filter(Boolean).map(esc).join(' · ');
@@ -113,7 +123,7 @@
           <button class="icon-btn" data-edit="${esc(lane.name)}" title="Edit ${esc(lane.name)}" aria-label="Edit ${esc(lane.name)}">${icon('edit')}</button>
         </div>
         <div class="lane-meta">${meta}</div>
-        ${handed}${activity}${own}${plan(lane)}${message}
+        ${instances(lane) || `${handed}${activity}`}${own}${plan(lane)}${message}
       </article>`;
   }
 
@@ -125,7 +135,10 @@
       return;
     }
     root.innerHTML = `
-      <div class="top-actions"><button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button></div>
+      <div class="top-actions">
+        ${state.lanes.some(/** @param {any} l */ l => l.status !== 'idle') ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon('debug-stop')}Stop all</button>` : ''}
+        <button class="btn primary" data-chat>${icon('comment-discussion')}New chat</button>
+      </div>
       ${flow(state)}
       <h2>Agents</h2>
       <div class="lanes">${state.lanes.map(laneCard).join('')}</div>
@@ -135,7 +148,7 @@
   }
 
   root.addEventListener('click', e => {
-    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
+    const t = /** @type {HTMLElement} */ (e.target).closest('[data-stop],[data-stop-all],[data-edit],[data-new],[data-open],[data-chat],[data-plan-more],[data-plan-less]');
     if (!t) { return; }
     const d = /** @type {HTMLElement} */ (t).dataset;
     if (d.planMore || d.planLess) {
@@ -144,7 +157,8 @@
       e.stopPropagation();
       return;
     }
-    if (d.stop) { vscode.postMessage({ type: 'stop', agent: d.stop }); }
+    if (d.stopAll !== undefined) { vscode.postMessage({ type: 'stopAll' }); }
+    else if (d.stop) { vscode.postMessage({ type: 'stop', agent: d.stop }); }
     else if (d.edit) { vscode.postMessage({ type: 'edit', agent: d.edit }); }
     else if (d.new !== undefined) { vscode.postMessage({ type: 'new' }); }
     else if (d.chat !== undefined) { vscode.postMessage({ type: 'chat' }); }

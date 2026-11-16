@@ -462,10 +462,21 @@ export function registerRelayChatSessions(
   };
 
   /** Push the picked model / effort / mode to the agent when they differ from its current values. */
+  /** Recent sets per session option: a loop breaker (two pickers fighting over one session). */
+  const recentSets = new Map<string, number[]>();
   const applySelections = async (session: SessionInfo, selected: Selections): Promise<void> => {
     for (const choice of agentChoices(session)) {
       const value = selected[choice.id];
       if (!value || value === choice.current || !choice.items.some(i => i.id === value)) { continue; }
+      const key = `${session.sessionId}\n${choice.id}`;
+      const now = Date.now();
+      const times = (recentSets.get(key) ?? []).filter(at => now - at < 3000);
+      if (times.length >= 4) {
+        if (times.length === 4) { logError(`agent session: ${choice.id} keeps changing on ${session.agentName}; left at ${choice.current}`, new Error('option loop')); }
+        recentSets.set(key, [...times, now]);
+        continue;
+      }
+      recentSets.set(key, [...times, now]);
       log(`agent session: set ${choice.id}=${value}`);
       if (choice.configId) {
         await sessionManager.setConfigOption(session.sessionId, choice.configId, value);
@@ -477,11 +488,17 @@ export function registerRelayChatSessions(
     }
   };
 
-  /** The agent session a chat's picker changes apply to: the chat's own one, else the agent's current one. */
+  /**
+   * The agent session a chat's picker changes apply to: the chat's own one, else the agent's
+   * current one only while no chat owns it (the one a new chat will take). Never another
+   * chat's, a hand-off's or a side question's: each use of an agent is its own instance.
+   */
   const sessionForPicks = (state: vscode.ChatSessionInputState, agentName: string): SessionInfo | undefined => {
     const chat = state.sessionResource ? store.get(chatId(state.sessionResource)) : undefined;
     const own = chat?.agentName === agentName && chat.agentSessionId ? sessionManager.getSession(chat.agentSessionId) : undefined;
-    return own ?? sessionManager.getAgentSession(agentName);
+    if (own) { return own; }
+    const current = sessionManager.getAgentSession(agentName);
+    return current && !isClaimed(current.sessionId) && !sessionManager.isBusy(current.sessionId) ? current : undefined;
   };
 
   /** A user picked new values in a chat's toolbar: show them, connect the agent or apply them to it. */
@@ -757,6 +774,10 @@ export function registerRelayChatSessions(
     let session: SessionInfo;
     try {
       session = await sessionForChat(chat, runAs);
+      // The chat owns its session from now (not only once the turn ends): no other chat or
+      // toolbar takes it meanwhile, and the Team panel can name it
+      chat.agentSessionId = session.sessionId;
+      chat.agentName = runAs;
       await applySelections(session, selected);
       if (picked) { await setOption(session, 'model', picked.value); }
       router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');

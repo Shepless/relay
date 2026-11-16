@@ -58,6 +58,8 @@ export class TeamHub implements vscode.Disposable {
   /** Per chat turn (by its response stream, shared by nested hand-offs): what each hand-off did. */
   private readonly records = new WeakMap<object, HandoffRecord[]>();
   private quota: QuotaRouter | undefined;
+  /** Hand-off sessions → the agent that handed the work over. */
+  private readonly handoffCallers = new Map<string, string>();
 
   constructor(
     private readonly extensionPath: string,
@@ -69,6 +71,11 @@ export class TeamHub implements vscode.Disposable {
   /** Quota-aware model choice (Subscriptions' usage limits) for hand-off turns. */
   setQuotaRouter(quota: QuotaRouter): void {
     this.quota = quota;
+  }
+
+  /** The agent a hand-off session works for (undefined for any other session). */
+  callerOf(sessionId: string): string | undefined {
+    return this.handoffCallers.get(sessionId);
   }
 
   /** The hand-offs a chat turn made (by its response stream), for its summary card. */
@@ -180,6 +187,7 @@ export class TeamHub implements vscode.Disposable {
     const sessionId = parallel
       ? (await this.sessionManager.createDetachedSession(agent, worktree?.cwd)).sessionId
       : await this.subSession(from.sessionId, agent);
+    this.handoffCallers.set(sessionId, from.agentName);
     // What the agent is sent (the block shows the task as given)
     const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId})`);

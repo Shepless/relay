@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { log } from '../utils/Logger';
 import type { SessionNotification } from '@agentclientprotocol/sdk';
 
 import type { SessionManager } from '../core/SessionManager';
@@ -38,6 +39,8 @@ export interface Lane {
   readOnly?: boolean;
   /** Subagents its runner started itself (Claude Code's Agent tool), while they work. */
   ownSubagents?: OwnSubagent[];
+  /** Its sessions working at the same time (a chat, a hand-off...), when there are two or more. */
+  instances?: Array<{ label: string; activity?: string; since: number }>;
   /** Its latest plan (todo list), from agent protocol `plan` updates. */
   plan?: Array<{ content: string; status: string }>;
 }
@@ -112,7 +115,11 @@ export class TeamTracker implements vscode.Disposable {
     });
     on(hub.events, 'handoff-end', (h: { id: string; from: string; to: string }) => {
       this.handoffs.delete(h.id);
-      this.patch(baseName(h.from), { status: 'working', waitingOn: undefined, activity: `${baseName(h.to)} reported back`, since: Date.now() });
+      // Back to working only while the caller's turn still runs (not after it was stopped)
+      const from = baseName(h.from);
+      this.patch(from, this.turns.get(from)?.size
+        ? { status: 'working', waitingOn: undefined, activity: `${baseName(h.to)} reported back`, since: Date.now() }
+        : { status: 'idle', waitingOn: undefined, activity: undefined });
       this.patch(baseName(h.to), { handedBy: undefined });
     });
     on(status, 'changed', () => this.fire());
@@ -141,6 +148,7 @@ export class TeamTracker implements vscode.Disposable {
         effort: opt('thought_level') ?? def.effort,
         handoffs: def.handoffs,
         isDefault: def.isDefault,
+        instances: this.instancesOf(def.name),
         readOnly: def.readOnly,
         ...live,
       };
@@ -165,11 +173,47 @@ export class TeamTracker implements vscode.Disposable {
     this.fire();
   }
 
-  /** Stop what an agent is doing: cancel its running turns (a hand-off's caller then hears it was stopped). */
-  async stop(agent: string): Promise<void> {
-    for (const sessionId of this.turns.get(agent) ?? []) {
-      await this.sessionManager.cancelTurn(sessionId).catch(() => undefined);
+  /**
+   * Stop what an agent is doing: cancel its running turns (a hand-off's caller then hears
+   * it was stopped); an agent still working after `graceMs` (or not answering at all) has
+   * its process killed. Its chats keep their history and reattach on their next message.
+   */
+  async stop(agent: string, graceMs = 5000): Promise<void> {
+    const sessions = [...this.turns.get(agent) ?? []];
+    await Promise.all(sessions.map(id => Promise.race([
+      this.sessionManager.cancelTurn(id).catch(() => undefined),
+      new Promise(r => setTimeout(r, 1000)),
+    ])));
+    const deadline = Date.now() + graceMs;
+    while (this.turns.get(agent)?.size && Date.now() < deadline) { await new Promise(r => setTimeout(r, 250)); }
+    if (this.turns.get(agent)?.size) {
+      const killed = this.sessionManager.forceStop(agent);
+      log(`team: ${agent} did not stop within ${graceMs} ms; killed ${killed} process(es)`);
+      this.turns.delete(agent);
+      for (const [id, w] of this.sessionWork) { if (w.agent === agent) { this.sessionWork.delete(id); } }
+      this.patch(agent, { status: 'idle', activity: undefined, since: Date.now(), waitingOn: undefined, ownSubagents: undefined, message: 'Force-stopped' });
     }
+  }
+
+  /** Stop every agent that is working (the kill switch). */
+  async stopAll(): Promise<void> {
+    await Promise.all([...this.turns.entries()].filter(([, s]) => s.size).map(([agent]) => this.stop(agent)));
+  }
+
+  /** Per working session: what it is doing (a lane shows them apart when an agent has several). */
+  private readonly sessionWork = new Map<string, { agent: string; activity?: string; since: number }>();
+  private labeler: ((sessionId: string) => string | undefined) | undefined;
+
+  /** How to name a session in a lane ("for Lead", a chat's title). */
+  setLabeler(labeler: (sessionId: string) => string | undefined): void {
+    this.labeler = labeler;
+  }
+
+  /** The working sessions of an agent, when it has two or more. */
+  private instancesOf(agent: string): Lane['instances'] {
+    const mine = [...this.sessionWork.entries()].filter(([, w]) => w.agent === agent);
+    if (mine.length < 2) { return undefined; }
+    return mine.map(([id, w], i) => ({ label: this.labeler?.(id) ?? `Session ${i + 1}`, activity: w.activity, since: w.since }));
   }
 
   private agentOf(sessionId: string): string | undefined {
@@ -183,6 +227,7 @@ export class TeamTracker implements vscode.Disposable {
     const set = this.turns.get(agent) ?? new Set<string>();
     if (started) { set.add(sessionId); } else { set.delete(sessionId); }
     this.turns.set(agent, set);
+    if (started) { this.sessionWork.set(sessionId, { agent, activity: 'Starting…', since: Date.now() }); } else { this.sessionWork.delete(sessionId); }
     if (started) {
       this.patch(agent, { status: 'working', activity: 'Starting…', since: Date.now(), message: undefined });
     } else if (!set.size) {
@@ -204,9 +249,13 @@ export class TeamTracker implements vscode.Disposable {
       if (this.onOwnSubagent(agent, u)) { return; }
       const title = u.title ?? undefined;
       if (!/(^|[_/.])(handoff|handoff_parallel|ask_user)$/.test(title ?? '') && title && u.status !== 'completed' && u.status !== 'failed') {
+        const w = this.sessionWork.get(n.sessionId);
+        if (w) { w.activity = title; }
         this.patch(agent, { activity: title });
       }
     } else if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+      const w = this.sessionWork.get(n.sessionId);
+      if (w) { w.activity = 'Writing…'; }
       const prev = this.live.get(agent)?.message ?? '';
       this.patch(agent, { message: (prev + u.content.text).slice(-400), activity: this.live.get(agent)?.status === 'handing-off' ? this.live.get(agent)?.activity : 'Writing…' });
     }

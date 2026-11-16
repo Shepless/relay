@@ -223,3 +223,12 @@ h2:first-child { margin-top: 2px; }
 
 .read-only { display: inline-flex; color: var(--muted); }
 .read-only .codicon { font-size: 12px; }
+
+.top-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.btn.danger { color: var(--vscode-errorForeground); background: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-errorForeground) 40%, transparent); }
+.btn.danger:hover { background: color-mix(in srgb, var(--vscode-errorForeground) 22%, transparent); }
+
+.instances { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+.instance { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.instance-label { font-weight: 600; white-space: nowrap; }
+.instance-activity { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -134,6 +134,8 @@ export class SessionManager extends EventEmitter {
 
   /** Prompts in flight per agent. */
   private busy: Map<string, number> = new Map();
+  /** Sessions with a prompt running. */
+  private readonly busySessions = new Set<string>();
   /** Last connect / prompt time per agent (ms epoch), for idle disconnects. */
   private lastActivity: Map<string, number> = new Map();
 
@@ -688,14 +690,17 @@ export class SessionManager extends EventEmitter {
 
     const agentName = session.agentName;
     this.busy.set(agentName, (this.busy.get(agentName) ?? 0) + 1);
+    this.busySessions.add(sessionId);
     let response: PromptResponse;
     try {
-      response = await connInfo.connection.prompt({
-        sessionId,
-        prompt,
-      });
+      // A killed or crashed agent never answers: its connection closing ends the turn
+      response = await Promise.race([
+        connInfo.connection.prompt({ sessionId, prompt }),
+        connInfo.connection.closed.then(() => { throw new Error(`${agentName} stopped: its process ended.`); }),
+      ]);
     } finally {
       this.busy.set(agentName, (this.busy.get(agentName) ?? 1) - 1);
+      this.busySessions.delete(sessionId);
       this.markActivity(agentName);
     }
 
@@ -1193,6 +1198,27 @@ export class SessionManager extends EventEmitter {
     this.instructed.add(info.sessionId); // it already has the agent's instructions
     this.emit('session-created', agentName, info.sessionId);
     return info;
+  }
+
+  /**
+   * Kill an agent's processes (its own and its runner copies, `Name@Runner`) when it does
+   * not answer a cancel. Its sessions go; chats reattach with session/resume or
+   * session/load on their next message. Returns how many processes were stopped.
+   */
+  forceStop(agentName: string): number {
+    const mine = this.agentManager.getRunningAgents().filter(a => a.name === agentName || a.name.startsWith(`${agentName}@`));
+    for (const a of mine) {
+      log(`Force-stopping agent ${a.name} (${a.id})`);
+      this.agentManager.killAgent(a.id);
+      this.connectionManager.removeConnection(a.id);
+      this.forgetAgentProcess(a.name, a.id);
+    }
+    return mine.length;
+  }
+
+  /** Whether a session has a prompt running. */
+  isBusy(sessionId: string): boolean {
+    return this.busySessions.has(sessionId);
   }
 
   /** Forget a session Relay no longer needs (a side question's copy). */

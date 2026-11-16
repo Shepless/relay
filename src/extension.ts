@@ -273,6 +273,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(
     teamTracker.onDidChange(syncTeamState),
     vscode.commands.registerCommand('relay.toggleTeam', toggleTeam),
+    // Kill switch: cancel every agent's turns; any still running after 5 s has its process killed
+    vscode.commands.registerCommand('relay.stopAll', async () => {
+      await teamTracker.stopAll();
+      void vscode.window.setStatusBarMessage('Relay: all agents stopped', 4000);
+    }),
     vscode.commands.registerCommand('relay.toggleTeam.working', toggleTeam),
     vscode.commands.registerCommand('relay.toggleTeam.waiting', toggleTeam),
   );
@@ -344,6 +349,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       scheme: RELAY_SESSION_TYPE,
     });
     sideQuestions = side;
+    // Team lanes name an agent's parallel sessions: the chat's title, the agent it works for, or a side question
+    teamTracker.setLabeler(id => side.owns(id) ? 'Side question'
+      : team.callerOf(id) ? `for ${team.callerOf(id)!.replace(/@.*$/, '')}`
+      : chats.store.list().find(c => c.agentSessionId === id)?.label);
 
     // Task inbox: tasks queued for the team, run in the background in their own chats
     const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token) => chats.runInBackground(id, label, agent, prompt, stream, token));

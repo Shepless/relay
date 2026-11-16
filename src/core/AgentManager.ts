@@ -72,6 +72,12 @@ export class AgentManager extends EventEmitter {
   private agents: Map<string, AgentInstance> = new Map();
   private nextId = 1;
 
+  constructor() {
+    super();
+    // Two listeners per running agent process (removed when it closes); a team runs many
+    this.setMaxListeners(100);
+  }
+
   /**
    * Spawn an agent as a child process with stdin/stdout piped.
    */
@@ -104,6 +110,8 @@ export class AgentManager extends EventEmitter {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, ...(config.env || {}) },
         cwd: cwd || undefined,
+        // Its own process group: stopping it stops the shell, npx and the agent under them
+        detached: true,
       });
     })();
 
@@ -145,13 +153,20 @@ export class AgentManager extends EventEmitter {
 
     log(`Killing agent "${instance.name}" (${agentId})`);
 
+    // The whole process group (shell → npx → agent) on macOS/Linux, else the process
+    const signal = (sig: NodeJS.Signals) => {
+      const pid = instance.process.pid;
+      try {
+        if (pid && process.platform !== 'win32') { process.kill(-pid, sig); } else { instance.process.kill(sig); }
+      } catch {
+        instance.process.kill(sig);
+      }
+    };
     try {
-      instance.process.kill('SIGTERM');
+      signal('SIGTERM');
       // Force kill after 5s if still running
       setTimeout(() => {
-        if (instance.process.exitCode === null) {
-          instance.process.kill('SIGKILL');
-        }
+        if (instance.process.exitCode === null && instance.process.signalCode === null) { signal('SIGKILL'); }
       }, 5000);
     } catch (e) {
       logError(`Failed to kill agent ${agentId}`, e);

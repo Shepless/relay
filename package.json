@@ -485,6 +485,12 @@
         "command": "relay.addTask",
         "title": "Add Task to Queue",
         "category": "Relay"
+      },
+      {
+        "command": "relay.stopAll",
+        "title": "Stop All Agents",
+        "category": "Relay",
+        "icon": "$(debug-stop)"
       }
     ],
     "menus": {
@@ -622,6 +628,13 @@
         "win": "ctrl+shift+'",
         "linux": "ctrl+shift+'",
         "when": "chatSessionType == relay"
+      },
+      {
+        "command": "relay.stopAll",
+        "key": "ctrl+alt+cmd+escape",
+        "mac": "ctrl+alt+cmd+escape",
+        "win": "ctrl+alt+shift+escape",
+        "linux": "ctrl+alt+shift+escape"
       }
     ],
     "configuration": {

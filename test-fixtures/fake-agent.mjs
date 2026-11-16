@@ -164,6 +164,8 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Answered on ${this.config.model}.` } });
       return { stopReason: 'end_turn' };
     }
+    // "hang": stuck, ignores cancel (only killing the process ends it)
+    if (/^hang\b/i.test(text.split('\n\n').pop())) { await new Promise(() => {}); }
     // Silent for a while, like a model thinking before it answers
     if (/think slowly/i.test(text)) {
       await delay(9000);
