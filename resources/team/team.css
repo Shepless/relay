@@ -26,8 +26,6 @@
 .fl-card-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .fl-card-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fl-card-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fl-edit { margin-left: auto; width: 20px; height: 20px; visibility: hidden; }
-.fl-card:hover .fl-edit, .fl-card:focus-within .fl-edit { visibility: visible; }
 
 /* ── Work: each chat or task as a tree of the agents on it ── */
 .work { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 8px 10px; margin-bottom: var(--gap); min-width: 0; }

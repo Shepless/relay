@@ -52,7 +52,8 @@
           <div class="file">${state.file ? esc(state.file) : 'Not saved yet'}</div>
         </div>
         <span class="spacer"></span>
-        ${state.file && !state.unsaved ? `<button class="btn" data-act="openFile">${icon('go-to-file')} Open file</button>
+        ${state.file && !state.unsaved ? `<button class="btn" data-act="chat">${icon('comment-discussion')} Chat</button>
+          <button class="btn" data-act="openFile">${icon('go-to-file')} Open file</button>
           <button class="btn danger" data-act="delete">${icon('trash')} ${changesBase() ? 'Remove project changes' : 'Delete'}</button>` : ''}
       </header>
       ${banners()}

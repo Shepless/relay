@@ -22,7 +22,9 @@
   function flow(s) {
     // The team's structure (who may hand work to whom), as a flow chart. Live work is in
     // Work above; instances (`Lead#2`) are copies of an agent, not more structure.
-    const lanes = s.lanes;
+    // (a hand-off to an agent whose file is gone is left out: there is nothing to show or ask)
+    const known = new Set(s.lanes.map(/** @param {any} l */ l => l.name));
+    const lanes = s.lanes.map(/** @param {any} l */ l => ({ ...l, handoffs: l.handoffs.filter(/** @param {string} h */ h => known.has(h)) }));
     const byName = new Map(lanes.map(/** @param {any} l */ l => [l.name, l]));
     const targets = new Set(lanes.flatMap(/** @param {any} l */ l => l.handoffs));
     const leads = lanes.filter(/** @param {any} l */ l => l.handoffs.length && !targets.has(l.name));
@@ -39,7 +41,7 @@
     // Agents in no flow (no hand-offs either way) as loose cards
     const inFlow = new Set([...leads.map(/** @param {any} l */ l => l.name), ...targets]);
     const loose = lanes.filter(/** @param {any} l */ l => !inFlow.has(l.name));
-    const head = `<button class="section-toggle link" data-team-toggle aria-expanded="${!teamCollapsed}">${icon(teamCollapsed ? 'chevron-right' : 'chevron-down')}<h2>Team</h2><span class="count">${lanes.length}</span></button>`;
+    const head = `<button class="section-toggle link" data-team-toggle aria-expanded="${!teamCollapsed}">${icon(teamCollapsed ? 'chevron-right' : 'chevron-down')}<h2>Team</h2><span class="count">${lanes.length} agent${lanes.length === 1 ? '' : 's'}</span></button>`;
     if (teamCollapsed) {
       // One line per lead: "Lead → Coder, Reviewer"
       const line = leads.map(/** @param {any} l */ l => `<div class="fl-summary">${icon(l.icon)}<b>${esc(l.name)}</b> → ${l.handoffs.map(esc).join(', ')}</div>`).join('');
@@ -51,16 +53,15 @@
   }
 
   /**
-   * An agent in the team chart: icon, name, read-only lock, model · effort · runner, and an
-   * edit button on hover. Clicking it starts a chat with the agent.
+   * An agent in the team chart: icon, name, read-only lock, model · effort · runner. Clicking
+   * it opens the agent editor.
    * @param {any} l @param {string} name
    */
   function card(l, name) {
     if (!l) { return `<div class="fl-card"><div class="fl-card-head"><span class="fl-card-name">${esc(name)}</span></div><div class="fl-card-meta">not configured</div></div>`; }
     const meta = [l.model, l.effort, l.runner].filter(Boolean).map(esc).join(' · ');
-    return `<div class="fl-card" tabindex="0" data-open="${esc(name)}" title="${esc([name, meta.replace(/&[^;]+;/g, ''), l.description].filter(Boolean).join('\n'))}">
-      <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}${scopeMark(l)}
-        <button class="icon-btn fl-edit" data-edit="${esc(name)}" title="Edit ${esc(name)}" aria-label="Edit ${esc(name)}">${icon('edit')}</button></div>
+    return `<div class="fl-card" tabindex="0" role="button" data-edit="${esc(name)}" title="${esc([name, meta.replace(/&[^;]+;/g, ''), l.description, 'Click to edit'].filter(Boolean).join('\n'))}">
+      <div class="fl-card-head">${icon(l.icon)}<span class="fl-card-name">${esc(name)}</span>${l.readOnly ? `<span class="read-only" title="Read-only: Relay refuses its edits">${icon('lock')}</span>` : ''}${scopeMark(l)}</div>
       ${meta ? `<div class="fl-card-meta">${meta}</div>` : ''}
     </div>`;
   }
@@ -205,7 +206,7 @@
   });
   root.addEventListener('keydown', e => {
     const t = /** @type {HTMLElement} */ (e.target);
-    if ((e.key === 'Enter' || e.key === ' ') && t.dataset.open) { e.preventDefault(); vscode.postMessage({ type: 'open', agent: t.dataset.open }); }
+    if ((e.key === 'Enter' || e.key === ' ') && t.dataset.edit) { e.preventDefault(); vscode.postMessage({ type: 'edit', agent: t.dataset.edit }); }
   });
 
   window.addEventListener('message', e => {

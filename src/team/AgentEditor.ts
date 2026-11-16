@@ -132,6 +132,10 @@ export class AgentEditor {
           rekey(current);
           await post();
         }
+        if (m.type === 'chat' && current.file) {
+          const name = (await this.state(current)).form.name || current.base;
+          if (name) { await vscode.commands.executeCommand('relay.openChat', name); }
+        }
         if (m.type === 'openFile' && current.file) { await vscode.window.showTextDocument(vscode.Uri.file(current.file)); }
         if (m.type === 'delete' && current.file) {
           const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
