@@ -458,7 +458,10 @@
         "command": "relay.sideQuestion",
         "title": "Ask a Side Question",
         "category": "Relay",
-        "icon": "$(comment-discussion)"
+        "icon": {
+          "light": "resources/side-light.svg",
+          "dark": "resources/side-dark.svg"
+        }
       },
       {
         "command": "relay.sideQuestion.ask",
