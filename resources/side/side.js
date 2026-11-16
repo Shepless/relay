@@ -14,6 +14,20 @@
   /** @param {string} s */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 
+  /**
+   * Keep the Relay marks turning smoothly: a redraw makes new marks, whose animation would
+   * restart at zero. Each one starts where a never-redrawn mark would be (page time).
+   * @param {ParentNode} el
+   */
+  function syncMarks(el) {
+    const now = performance.now();
+    el.querySelectorAll('.relay-mark svg').forEach(s => { /** @type {SVGElement} */ (s).style.animationDelay = `-${now % 1600}ms`; });
+    el.querySelectorAll('.relay-mark path').forEach(p => {
+      const offset = p.classList.contains('a2') ? 800 : p.classList.contains('a3') ? 400 : 0;
+      /** @type {SVGElement} */ (p).style.animationDelay = `-${(now + offset) % 1200}ms`;
+    });
+  }
+
   /** @param {any} s */
   function render(s) {
     busy = s.busy;
@@ -25,6 +39,7 @@
         <div class="answer${x.error ? ' error' : ''}">${x.html || ''}${x.pending ? `<div class="thinking">${MARK}${esc(s.activity ?? (x.html ? '' : 'Thinking…'))}</div>` : ''}</div>
       </section>`).join('')
       : `<p class="empty">Ask about the work without interrupting it: "where are you up to?", "what's left?", "why did you change X?".<br><br>Each question goes to a copy of this chat's agent that can read but not change anything.</p>`;
+    syncMarks(log);
     if (atBottom) { log.scrollTop = log.scrollHeight; }
     send.innerHTML = busy ? '<i class="codicon codicon-debug-stop"></i>' : '<i class="codicon codicon-arrow-up"></i>';
     send.title = busy ? 'Stop' : 'Send (⌘⏎)';

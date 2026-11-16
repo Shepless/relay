@@ -22,6 +22,20 @@
   const MARK = '<span class="relay-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path class="a1" d="M11.02 3.52A5.4 5.4 0 0 1 13.39 7.62"/><path class="a2" d="M10.37 12.85A5.4 5.4 0 0 1 5.63 12.85"/><path class="a3" d="M2.61 7.62A5.4 5.4 0 0 1 4.98 3.52"/></svg></span>';
   /** @param {string} s */
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+  /**
+   * Keep the Relay marks turning smoothly: a redraw makes new marks, whose animation would
+   * restart at zero. Each one starts where a never-redrawn mark would be (page time).
+   * @param {ParentNode} el
+   */
+  function syncMarks(el) {
+    const now = performance.now();
+    el.querySelectorAll('.relay-mark svg').forEach(s => { /** @type {SVGElement} */ (s).style.animationDelay = `-${now % 1600}ms`; });
+    el.querySelectorAll('.relay-mark path').forEach(p => {
+      const offset = p.classList.contains('a2') ? 800 : p.classList.contains('a3') ? 400 : 0;
+      /** @type {SVGElement} */ (p).style.animationDelay = `-${(now + offset) % 1200}ms`;
+    });
+  }
+
   /** @param {string} name */
   const icon = name => `<i class="codicon codicon-${esc(name)}" aria-hidden="true"></i>`;
 
@@ -43,25 +57,26 @@
 
   /** @param {any} s */
   function flow(s) {
-    // Agents only: instances (`Lead#2`) are copies of an agent, not more of the structure
+    // The team's structure (who may hand work to whom), as a flow chart. Live work is in
+    // Work above; instances (`Lead#2`) are copies of an agent, not more structure.
     const lanes = s.lanes.filter(/** @param {any} l */ l => !l.instance);
     const byName = new Map(lanes.map(/** @param {any} l */ l => [l.name, l]));
     const targets = new Set(lanes.flatMap(/** @param {any} l */ l => l.handoffs));
     const leads = lanes.filter(/** @param {any} l */ l => l.handoffs.length && !targets.has(l.name));
     if (!leads.length) { return ''; }
-    const active = new Set(s.active.map(/** @param {any} a */ a => `${a.from}>${a.to}`));
     const chip = /** @param {string} name */ name => {
       const l = byName.get(name);
-      return l ? `<span class="chip ${l.status}" title="${esc(STATUS[l.status])}">${icon(l.icon)}${esc(name)}</span>` : `<span class="chip">${esc(name)}</span>`;
+      return `<span class="chip" title="${esc(l?.description ?? name)}">${l ? icon(l.icon) : ''}${esc(name)}</span>`;
     };
-    const rows = leads.map(/** @param {any} lead */ lead => `
-      <div class="flow-row">
-        ${chip(lead.name)}
-        <div class="flow-targets">
-          ${lead.handoffs.map(/** @param {string} t */ t => `<div class="flow-row"><span class="arrow ${active.has(`${lead.name}>${t}`) ? 'active' : ''}">${icon('arrow-right')}</span>${chip(t)}</div>`).join('')}
-        </div>
-      </div>`).join('');
-    return `<h2>Flow</h2><div class="flow">${rows}</div>`;
+    /** An agent and, branching to the right, the agents it hands work to (each once per chain). */
+    const branch = (/** @type {string} */ name, /** @type {Set<string>} */ seen) => {
+      const l = byName.get(name);
+      const next = seen.has(name) ? [] : (l?.handoffs ?? []).filter(/** @param {string} t */ t => !seen.has(t));
+      const chain = new Set([...seen, name]);
+      return `<div class="fl-node">${chip(name)}${next.length ? `<span class="fl-stem"></span>
+        <div class="fl-targets${next.length === 1 ? ' single' : ''}">${next.map(/** @param {string} t */ t => `<div class="fl-target">${branch(t, chain)}</div>`).join('')}</div>` : ''}</div>`;
+    };
+    return `<h2>Flow</h2><div class="flow">${leads.map(/** @param {any} l */ l => branch(l.name, new Set())).join('')}</div>`;
   }
 
   /**
@@ -186,6 +201,7 @@
       <button class="link" data-new>${icon('add')} New Agent…</button>`;
     // Bar widths through the CSSOM: the page's CSP blocks inline style attributes
     root.querySelectorAll('[data-pct]').forEach(el => { /** @type {HTMLElement} */ (el).style.width = `${/** @type {HTMLElement} */ (el).dataset.pct}%`; });
+    syncMarks(root);
   }
 
   root.addEventListener('click', e => {
