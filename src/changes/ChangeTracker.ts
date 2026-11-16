@@ -30,10 +30,21 @@ export interface PendingChange {
   /** Bumped whenever the baseline is (re)set so diff URIs are not cached. */
   version: number;
   /** The chat that made it (the Changes tab groups by it). */
-  owner?: { key: string; label: string; chatId?: string; folder?: string };
+  owner?: ChangeOwner;
 }
 
-type Owner = PendingChange['owner'];
+/** Which chat made a change: shown as the group a pending change sits under. */
+export interface ChangeOwner {
+  /** Stable group key (a chat id, else the agent session's root). */
+  key: string;
+  label: string;
+  /** The Relay chat, to open it from the group. */
+  chatId?: string;
+  /** The folder the chat works in, when not the open workspace. */
+  folder?: string;
+}
+
+type Owner = ChangeOwner | undefined;
 
 export interface UndoResult {
   undone: boolean;
@@ -54,6 +65,7 @@ export class ChangeTracker {
   private versionCounter = 0;
 
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private ownerResolver: ((sessionId: string) => ChangeOwner | undefined) | undefined;
 
   constructor(
     private readonly io: FileIO,
@@ -76,6 +88,16 @@ export class ChangeTracker {
         this.log(`ChangeTracker: dropped ${path}: its saved text is missing (${e})`);
       }
     }
+  }
+
+  /** Set how an agent session maps to its chat (hand-offs map to the chat that started the work). */
+  setOwnerResolver(fn: (sessionId: string) => ChangeOwner | undefined): void {
+    this.ownerResolver = fn;
+  }
+
+  /** The chat behind an agent session, if known. */
+  ownerOf(sessionId: string | undefined): ChangeOwner | undefined {
+    return sessionId && this.ownerResolver ? this.ownerResolver(sessionId) : undefined;
   }
 
   private loadText(saved: SavedText): string | null {

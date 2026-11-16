@@ -9,7 +9,6 @@ import type { ChangeTracker } from '../changes/ChangeTracker';
 import { diffRows } from '../changes/diffUtil';
 import { pickOption } from '../handlers/PermissionHandler';
 import { log } from '../utils/Logger';
-import { changeOwner } from '../changes/ChangeOwners';
 
 export interface ActiveTurn {
   stream: vscode.ChatResponseStream;
@@ -165,7 +164,7 @@ export class TurnRouter {
       + `locations=[${paths.join(', ')}] diffs=${(params.toolCall?.content ?? []).filter(c => c.type === 'diff').length}`);
     paths.forEach(p => turn.permissionPaths.add(p));
     // Before the answer: the agent writes right after it
-    await Promise.all(paths.map(p => this.tracker.captureBaseline(p, changeOwner(params.sessionId)).catch(() => undefined)));
+    await Promise.all(paths.map(p => this.tracker.captureBaseline(p, this.tracker.ownerOf(params.sessionId)).catch(() => undefined)));
     const starts = paths.flatMap(p => turn.editStarts.get(p) ?? []);
     if (!starts.length) { return; }
     let timer: ReturnType<typeof setTimeout> | undefined;

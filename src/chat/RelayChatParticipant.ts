@@ -3,7 +3,6 @@ import * as fs from 'node:fs/promises';
 import * as nodePath from 'node:path';
 
 import type { SessionManager } from '../core/SessionManager';
-import { changeOwner } from '../changes/ChangeOwners';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { TurnRouter, ActiveTurn } from './TurnRouter';
 import type { ChangeTracker } from '../changes/ChangeTracker';
@@ -424,7 +423,7 @@ function trackToolEdits(tool: ToolCallInfo, st: TurnState, router: TurnRouter, t
   const fresh = paths.filter(p => !known.has(p));
   for (const p of fresh) {
     known.add(p);
-    st.work.push(tracker.captureBaseline(p, changeOwner(st.sessionId)).catch(e => logError('captureBaseline failed', e)));
+    st.work.push(tracker.captureBaseline(p, tracker.ownerOf(st.sessionId)).catch(e => logError('captureBaseline failed', e)));
   }
   st.editPaths.set(tool.toolCallId, known);
   if (fresh.length) { log(`edit ${tool.toolCallId}: snapshot ${fresh.join(', ')}`); }
@@ -560,7 +559,7 @@ async function reportUntrackedEdits(
   native.forEach(p => st.reportedPaths.add(p));
   // Shown in VS Code's own "files changed" (its Keep/Undo), and kept in Relay's Changes tab
   // too, grouped by the chat that made them
-  const owner = changeOwner(st.sessionId);
+  const owner = tracker.ownerOf(st.sessionId);
   await Promise.all(changes.filter(c => native.has(c.path)).map(async c => {
     await tracker.noteTurnChange(c.path, c.before, owner);
     await tracker.noteAgentResult(c.path);

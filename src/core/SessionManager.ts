@@ -88,8 +88,6 @@ function sessionMeta(agentName: string) {
 }
 
 export interface ConnectOptions {
-  /** Disconnect other agents first (single-agent sidebar model). Defaults to true. */
-  exclusive?: boolean;
   /** Folder to load / resume the session in (a session started elsewhere); defaults to the workspace. */
   cwd?: string;
 }
@@ -298,16 +296,14 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Connect to an agent and start chatting.
-   * With `exclusive` (the default) any other connected agent is disconnected
-   * first; pass `exclusive: false` to keep them connected (one per Relay chat).
-   * Internally creates a session via agent protocol protocol.
+   * Connect to an agent and start chatting (other agents stay connected: one per Relay
+   * chat). Reuses the agent's live session, else creates one.
    */
-  async connectToAgent(agentName: string, options: ConnectOptions = {}): Promise<SessionInfo> {
+  async connectToAgent(agentName: string, _options: ConnectOptions = {}): Promise<SessionInfo> {
     // Concurrent callers (e.g. several chat pickers) share one connect instead of spawning several processes
     const pending = this.connecting.get(agentName);
     if (pending) { return pending; }
-    const connect = this.connectToAgentOnce(agentName, options);
+    const connect = this.connectToAgentOnce(agentName);
     this.connecting.set(agentName, connect);
     try {
       return await connect;
@@ -316,19 +312,13 @@ export class SessionManager extends EventEmitter {
     }
   }
 
-  private async connectToAgentOnce(agentName: string, { exclusive = true }: ConnectOptions): Promise<SessionInfo> {
+  private async connectToAgentOnce(agentName: string): Promise<SessionInfo> {
     // If we already have a live session with this agent, reuse it
     const existingSessionId = this.agentSessions.get(agentName);
     if (existingSessionId && this.sessions.has(existingSessionId)) {
       this.activeSessionId = existingSessionId;
       this.emit('active-session-changed', existingSessionId);
       return this.sessions.get(existingSessionId)!;
-    }
-
-    // Disconnect any currently connected agent first (single-agent model)
-    const currentAgent = this.getActiveAgentName();
-    if (exclusive && currentAgent) {
-      await this.disconnectAgent(currentAgent);
     }
 
     const configs = getAgentConfigs();
@@ -435,7 +425,7 @@ export class SessionManager extends EventEmitter {
    */
   async startNewSession(agentName: string): Promise<SessionInfo> {
     if (!this.agentSessions.has(agentName) && !this.findRunningConnection(agentName)) {
-      return this.connectToAgent(agentName, { exclusive: false });
+      return this.connectToAgent(agentName);
     }
     const conn = await this.ensureConnected(agentName);
     const agentId = this.findAgentIdForConnection(conn);
@@ -530,21 +520,7 @@ export class SessionManager extends EventEmitter {
       }
     }
 
-    const sessionInfo: SessionInfo = {
-      sessionId: sessionResponse.sessionId,
-      agentId,
-      agentName,
-      agentDisplayName: connInfo.initResponse.agentInfo?.title ||
-        connInfo.initResponse.agentInfo?.name ||
-        agentName,
-      cwd,
-      createdAt: new Date().toISOString(),
-      initResponse: connInfo.initResponse,
-      modes: sessionResponse.modes ?? null,
-      models: (sessionResponse as any).models ?? null,
-      configOptions: (sessionResponse as any).configOptions ?? null,
-      availableCommands: [],
-    };
+    const sessionInfo = this.newSessionInfo(connInfo, agentId, agentName, sessionResponse.sessionId, cwd, sessionResponse);
 
     // Register the session into the map *synchronously* with newSession's
     // resolution so that any session/update notifications dispatched by the
@@ -730,68 +706,36 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Set the session mode (e.g., plan mode, code mode).
-   *
-   * If the active session uses `configOptions`, this is transparently
-   * routed to `setConfigOption` against the first option whose category is
-   * `mode` — this keeps user keybindings working across agents that have
-   * migrated to the new API.
+   * Set the session mode (plan, code…). A session with `configOptions` sets its `mode`
+   * option instead (agent protocol: clients that support config options use them
+   * when both are present).
    */
   async setMode(sessionId: string, modeId: string): Promise<void> {
-    const session = this.sessions.get(sessionId);
-    if (!session) { return; }
-
-    // Prefer configOptions if available (spec: clients that support
-    // configOptions MUST use it exclusively when both are present)
-    if (session.configOptions && session.configOptions.length > 0) {
-      const modeOpt = session.configOptions.find(o => o.category === 'mode');
-      if (modeOpt) {
-        await this.setConfigOption(sessionId, modeOpt.id, modeId);
-        return;
-      }
-    }
-
-    const connInfo = this.connectionManager.getConnection(session.agentId);
-    if (!connInfo) { return; }
-
-    await connInfo.connection.setSessionMode({ sessionId, modeId });
-
-    // Update local state
-    if (session.modes) {
-      session.modes.currentModeId = modeId;
-    }
-    this.emit('mode-changed', sessionId, modeId);
+    await this.setSessionChoice(sessionId, 'mode', modeId, async (conn, session) => {
+      await conn.setSessionMode({ sessionId, modeId });
+      if (session.modes) { session.modes.currentModeId = modeId; }
+      this.emit('mode-changed', sessionId, modeId);
+    });
   }
 
-  /**
-   * Set the session model (experimental).
-   *
-   * If the active session uses `configOptions`, this is transparently
-   * routed to `setConfigOption` against the first option whose category is
-   * `model`.
-   */
+  /** Set the session model (experimental); through its `model` config option when it has one. */
   async setModel(sessionId: string, modelId: string): Promise<void> {
+    await this.setSessionChoice(sessionId, 'model', modelId, async (conn, session) => {
+      await (conn as any).unstable_setSessionModel({ sessionId, modelId });
+      if (session.models) { session.models.currentModelId = modelId; }
+      this.emit('model-changed', sessionId, modelId);
+    });
+  }
+
+  /** A mode or model: through the session's config option of that category, else the legacy call. */
+  private async setSessionChoice(sessionId: string, category: 'mode' | 'model', value: string,
+    legacy: (conn: ConnectionInfo['connection'], session: SessionInfo) => Promise<void>): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) { return; }
-
-    if (session.configOptions && session.configOptions.length > 0) {
-      const modelOpt = session.configOptions.find(o => o.category === 'model');
-      if (modelOpt) {
-        await this.setConfigOption(sessionId, modelOpt.id, modelId);
-        return;
-      }
-    }
-
+    const opt = session.configOptions?.find(o => o.category === category);
+    if (opt) { await this.setConfigOption(sessionId, opt.id, value); return; }
     const connInfo = this.connectionManager.getConnection(session.agentId);
-    if (!connInfo) { return; }
-
-    await (connInfo.connection as any).unstable_setSessionModel({ sessionId, modelId });
-
-    // Update local state
-    if (session.models) {
-      session.models.currentModelId = modelId;
-    }
-    this.emit('model-changed', sessionId, modelId);
+    if (connInfo) { await legacy(connInfo.connection, session); }
   }
 
   /**
@@ -991,169 +935,88 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Load an existing session, replaying the entire conversation history via
-   * `session/update` notifications. Heavyweight. Active session is switched
-   * to the loaded session on success.
+   * Reopen a saved session with its history replayed as session/update notifications
+   * (session/load). The session becomes its agent's active one.
    */
-  async loadSession(agentName: string, sessionId: string, { exclusive = true, cwd: sessionCwd }: ConnectOptions = {}): Promise<SessionInfo> {
-    // Honor the single-active-session model: if a different agent currently
-    // owns the active session, disconnect it before opening this one.
-    const currentAgent = this.getActiveAgentName();
-    if (exclusive && currentAgent && currentAgent !== agentName) {
-      await this.disconnectAgent(currentAgent);
-    }
-
-    const conn = await this.ensureConnected(agentName);
-    const caps = this.capabilities.get(agentName);
-    if (!caps?.load) {
-      throw new Error(`Agent "${agentName}" does not support session/load.`);
-    }
-
-    // If the same agent has a different active session, clear it so the
-    // load can take over as the new active session. Non-exclusive callers
-    // keep it: it belongs to another chat.
-    const previouslyActive = this.activeSessionId;
-    if (exclusive && previouslyActive && previouslyActive !== sessionId) {
-      const prevSession = this.sessions.get(previouslyActive);
-      if (prevSession) {
-        this.agentSessions.delete(prevSession.agentName);
-      }
-      this.sessions.delete(previouslyActive);
-      this.activeSessionId = null;
-    }
-
-    const cwd = sessionCwd ?? this.getWorkspaceCwd();
-    const agentId = this.findAgentIdForConnection(conn);
-    if (!agentId) {
-      throw new Error(`Unable to locate agent process for "${agentName}".`);
-    }
-
-    // Pre-register a placeholder so notifications that arrive during the
-    // replay can be associated with the session (closing the same race the
-    // pending* buffers handle for session/new).
-    const placeholder: SessionInfo = {
-      sessionId,
-      agentId,
-      agentName,
-      agentDisplayName: conn.initResponse.agentInfo?.title
-        || conn.initResponse.agentInfo?.name
-        || agentName,
-      cwd,
-      createdAt: new Date().toISOString(),
-      initResponse: conn.initResponse,
-      modes: null,
-      models: null,
-      configOptions: null,
-      availableCommands: [],
-    };
-    this.sessions.set(sessionId, placeholder);
-    this.drainPending(placeholder);
-    this.loadingSessionIds.add(sessionId);
-    // Mark this session as active up front, before replayed chunks arrive.
-    this.agentSessions.set(agentName, sessionId);
-    this.activeSessionId = sessionId;
-    this.emit('agent-connected', agentName);
-    this.emit('active-session-changed', sessionId);
-    this.emit('session-load-start', sessionId, agentName);
-
-    try {
-      const tools = this.mcpServersFor(agentName);
-      tools.bind(sessionId);
-      this.instructed.add(sessionId);
-      const response = await conn.connection.loadSession({
-        _meta: sessionMeta(agentName),
-        sessionId,
-        cwd,
-        mcpServers: tools.servers,
-      });
-      // The response carries the latest mode/model/configOptions snapshot.
-      placeholder.modes = (response as any).modes ?? null;
-      placeholder.models = (response as any).models ?? null;
-      placeholder.configOptions = (response as any).configOptions ?? null;
-    } catch (e: any) {
-      this.loadingSessionIds.delete(sessionId);
-      this.sessions.delete(sessionId);
-      this.agentSessions.delete(agentName);
-      if (this.activeSessionId === sessionId) { this.activeSessionId = null; }
-      this.emit('session-load-end', sessionId, agentName, /*ok=*/false);
-      this.emit('active-session-changed', null);
-
-      // If the agent says the session is gone, prune from local history so
-      // it doesn't reappear on next refresh.
-      const msg = String(e?.message || '');
-      if (/not found|no such|unknown session/i.test(msg)) {
-        this.historyStore?.forget(agentName, sessionId);
-      }
-      throw e;
-    }
-
-    this.loadingSessionIds.delete(sessionId);
-    this.emit('session-load-end', sessionId, agentName, /*ok=*/true);
-
-    // Touch history-store activity timestamp.
-    this.historyStore?.touch(agentName, sessionId);
-    return placeholder;
+  loadSession(agentName: string, sessionId: string, { cwd }: ConnectOptions = {}): Promise<SessionInfo> {
+    return this.attach('load', agentName, sessionId, cwd);
   }
 
-  /**
-   * Resume an existing session without replaying history (light path).
-   */
-  async resumeSession(agentName: string, sessionId: string, { exclusive = true, cwd: sessionCwd }: ConnectOptions = {}): Promise<SessionInfo> {
-    const currentAgent = this.getActiveAgentName();
-    if (exclusive && currentAgent && currentAgent !== agentName) {
-      await this.disconnectAgent(currentAgent);
-    }
+  /** Reopen a saved session without replaying its history (session/resume, the light path). */
+  resumeSession(agentName: string, sessionId: string, { cwd }: ConnectOptions = {}): Promise<SessionInfo> {
+    return this.attach('resume', agentName, sessionId, cwd);
+  }
 
+  /** session/load or session/resume: the same steps, except that a load replays history while it runs. */
+  private async attach(kind: 'load' | 'resume', agentName: string, sessionId: string, sessionCwd?: string): Promise<SessionInfo> {
     const conn = await this.ensureConnected(agentName);
-    const caps = this.capabilities.get(agentName);
-    if (!caps?.resume) {
-      throw new Error(`Agent "${agentName}" does not support session/resume.`);
+    if (!this.capabilities.get(agentName)?.[kind]) {
+      throw new Error(`Agent "${agentName}" does not support session/${kind}.`);
     }
-
-    // If the same agent has a different active session, clear it (unless
-    // non-exclusive: it belongs to another chat).
-    const previouslyActive = this.activeSessionId;
-    if (exclusive && previouslyActive && previouslyActive !== sessionId) {
-      const prevSession = this.sessions.get(previouslyActive);
-      if (prevSession) {
-        this.agentSessions.delete(prevSession.agentName);
-      }
-      this.sessions.delete(previouslyActive);
-      this.activeSessionId = null;
-    }
-
     const cwd = sessionCwd ?? this.getWorkspaceCwd();
     const agentId = this.findAgentIdForConnection(conn);
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
-
-    let response: any;
+    const info = this.newSessionInfo(conn, agentId, agentName, sessionId, cwd);
+    const activate = () => {
+      this.agentSessions.set(agentName, sessionId);
+      this.activeSessionId = sessionId;
+      this.emit('agent-connected', agentName);
+      this.emit('active-session-changed', sessionId);
+    };
+    if (kind === 'load') {
+      // Registered before the replayed notifications arrive, so they find their session
+      this.sessions.set(sessionId, info);
+      this.drainPending(info);
+      this.loadingSessionIds.add(sessionId);
+      activate();
+      this.emit('session-load-start', sessionId, agentName);
+    }
     try {
       const tools = this.mcpServersFor(agentName);
       tools.bind(sessionId);
-      this.instructed.add(sessionId);
-      response = await conn.connection.resumeSession({
-        _meta: sessionMeta(agentName),
-        sessionId,
-        cwd,
-        mcpServers: tools.servers,
-      });
+      this.instructed.add(sessionId); // the session already had its instructions
+      const params = { _meta: sessionMeta(agentName), sessionId, cwd, mcpServers: tools.servers };
+      const response: any = kind === 'load' ? await conn.connection.loadSession(params) : await conn.connection.resumeSession(params);
+      // The response carries the latest mode / model / config options
+      info.modes = response?.modes ?? null;
+      info.models = response?.models ?? null;
+      info.configOptions = response?.configOptions ?? null;
     } catch (e: any) {
-      const msg = String(e?.message || '');
-      if (/not found|no such|unknown session/i.test(msg)) {
+      if (kind === 'load') {
+        this.loadingSessionIds.delete(sessionId);
+        this.sessions.delete(sessionId);
+        this.agentSessions.delete(agentName);
+        if (this.activeSessionId === sessionId) { this.activeSessionId = null; }
+        this.emit('session-load-end', sessionId, agentName, false);
+        this.emit('active-session-changed', null);
+      }
+      // A session its agent no longer has leaves the local history
+      if (/not found|no such|unknown session/i.test(String(e?.message || ''))) {
         this.historyStore?.forget(agentName, sessionId);
       }
       throw e;
     }
+    if (kind === 'load') {
+      this.loadingSessionIds.delete(sessionId);
+      this.emit('session-load-end', sessionId, agentName, true);
+    } else {
+      this.sessions.set(sessionId, info);
+      this.drainPending(info);
+      activate();
+    }
+    this.historyStore?.touch(agentName, sessionId);
+    return info;
+  }
 
-    const sessionInfo: SessionInfo = {
+  /** The record of a session on an agent's connection (options filled from the agent's response). */
+  private newSessionInfo(conn: ConnectionInfo, agentId: string, agentName: string, sessionId: string, cwd: string, response?: any): SessionInfo {
+    return {
       sessionId,
       agentId,
       agentName,
-      agentDisplayName: conn.initResponse.agentInfo?.title
-        || conn.initResponse.agentInfo?.name
-        || agentName,
+      agentDisplayName: conn.initResponse.agentInfo?.title || conn.initResponse.agentInfo?.name || agentName,
       cwd,
       createdAt: new Date().toISOString(),
       initResponse: conn.initResponse,
@@ -1162,18 +1025,8 @@ export class SessionManager extends EventEmitter {
       configOptions: response?.configOptions ?? null,
       availableCommands: [],
     };
-    this.sessions.set(sessionId, sessionInfo);
-    this.drainPending(sessionInfo);
-    this.agentSessions.set(agentName, sessionId);
-    this.activeSessionId = sessionId;
-    this.emit('agent-connected', agentName);
-    this.emit('active-session-changed', sessionId);
-
-    this.historyStore?.touch(agentName, sessionId);
-    return sessionInfo;
   }
 
-  /** Return true if a session is currently mid-replay via `session/load`. */
   /**
    * A copy of a session with its whole context so far, for side questions: the
    * original goes on untouched. Undefined when the agent cannot fork sessions.
@@ -1186,19 +1039,7 @@ export class SessionManager extends EventEmitter {
     if (!agentId) { return undefined; }
     const where = cwd ?? this.getWorkspaceCwd();
     const response: any = await conn.connection.unstable_forkSession({ _meta: sessionMeta(agentName), sessionId, cwd: where, mcpServers: [] });
-    const info: SessionInfo = {
-      sessionId: response.sessionId,
-      agentId,
-      agentName,
-      agentDisplayName: conn.initResponse.agentInfo?.title || conn.initResponse.agentInfo?.name || agentName,
-      cwd: where,
-      createdAt: new Date().toISOString(),
-      initResponse: conn.initResponse,
-      modes: response.modes ?? null,
-      models: response.models ?? null,
-      configOptions: response.configOptions ?? null,
-      availableCommands: [],
-    };
+    const info = this.newSessionInfo(conn, agentId, agentName, response.sessionId, where, response);
     this.sessions.set(info.sessionId, info);
     this.drainPending(info);
     this.instructed.add(info.sessionId); // it already has the agent's instructions

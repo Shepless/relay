@@ -1,41 +1,30 @@
 import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
-import * as os from 'node:os';
 
 import type { SessionInfo, SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { ChatTurnRunner } from './RelayChatParticipant';
 import type { TurnRouter } from './TurnRouter';
-import { PickedSkill, SkillSelection, skillsLabel } from './SkillSelection';
-import { loadSkills } from './SkillLibrary';
-import { configuredSkillPaths } from './SkillCommands';
-import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
-import { requestTurn, responseTurn } from './proposed';
-import { isReserved, baseOfInstance, claimInstance, getAgentConfig, getAgentConfigs, getAgentNames, releaseInstance, reserveInstance, variantName, invalidateAgentConfigs } from '../config/AgentConfig';
+import { SkillSelection, skillsLabel } from './SkillSelection';
+import { RelayChatStore, StoredChat } from './RelayChatStore';
+import { ChatImporter } from './ChatImporter';
+import { GROUP } from './ChatGroups';
+import { historyOf, recordTurn, RELAY_SESSION_TYPE } from './ChatTranscript';
+import { chooseSkills } from './SkillPicker';
+import { isReserved, baseOfInstance, claimInstance, getAgentConfig, getAgentNames, releaseInstance, reserveInstance, variantName, invalidateAgentConfigs } from '../config/AgentConfig';
 import { agentDefinitionDirs } from '../team/AgentDefinitions';
-import { shouldPrune } from './ChatPruning';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 import { followupsFor, runOnBestModel, summaryCard, TeamServices } from './TeamTurn';
 
-import type { SessionConfigOption, SessionConfigSelectOption, SessionNotification } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption, SessionConfigSelectOption } from '@agentclientprotocol/sdk';
 import { agentOfName } from '../config/AgentNames';
 
-/** Chat session type contributed in package.json (`chatSessions`). */
-export const RELAY_SESSION_TYPE = 'relay';
+export { RELAY_SESSION_TYPE } from './ChatTranscript';
 
 type Item = vscode.ChatSessionProviderOptionItem;
 type Group = vscode.ChatSessionProviderOptionGroup;
-
-const GROUP = {
-  agent: 'agent',
-  model: 'model',
-  effort: 'effort',
-  mode: 'mode',
-  permissions: 'permissions',
-  skills: 'skills',
-} as const;
 
 // The picker shows an item's icon instead of its name, so only agents with a logo get one
 const PERMISSION_ITEMS: Item[] = [
@@ -188,6 +177,10 @@ export function registerRelayChatSessions(
   let team: TeamServices | undefined;
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
   const store = new RelayChatStore(`${storageDir}/relay-chats`);
+  const importer = new ChatImporter(context.globalState, sessionManager, sessionUpdateHandler, store);
+  context.subscriptions.push(importer);
+  const importAgentSessions = (connect = false) => importer.importAgentSessions(connect);
+  const importHistory = (chat: StoredChat) => importer.importHistory(chat);
 
   const toItem = (chat: StoredChat): vscode.ChatSessionItem => {
     const item = controller.createChatSessionItem(chatResource(chat.id), chat.label);
@@ -202,26 +195,6 @@ export function registerRelayChatSessions(
   /** VS Code's own session list: Relay chats, not archived ones. */
   const listItems = () => controller.items.replace(store.list().filter(c => !c.archived && (c.turns.length || c.imported || c.pendingPrompt)).map(toItem));
 
-  // Every session Relay ever created (chats, hand-offs), in any workspace: never external.
-  // (The history store is per workspace and capped.)
-  const CREATED_KEY = 'relay.createdSessionIds';
-  const createdByRelay = new Set(context.globalState.get<string[]>(CREATED_KEY) ?? []);
-  const onCreated = (_agent: string, sessionId: string) => {
-    createdByRelay.add(sessionId);
-    void context.globalState.update(CREATED_KEY, [...createdByRelay].slice(-5000));
-  };
-  sessionManager.on('session-created', onCreated);
-  context.subscriptions.push({ dispose: () => sessionManager.off('session-created', onCreated) });
-  // Relay's internal sessions (hand-offs, parallel instances, side questions): never listed as chats
-  const INTERNAL_KEY = 'relay.internalSessionIds';
-  const internal = new Set(context.globalState.get<string[]>(INTERNAL_KEY) ?? []);
-  const onInternal = (_agent: string, sessionId: string) => {
-    internal.add(sessionId);
-    void context.globalState.update(INTERNAL_KEY, [...internal].slice(-5000));
-  };
-  sessionManager.on('session-internal', onInternal);
-  context.subscriptions.push({ dispose: () => sessionManager.off('session-internal', onInternal) });
-
   // A chat takes its agent's own session title (short, e.g. "Code Review For Math.ts")
   // instead of its first message, until the user renames it
   const onSessionInfo = (sessionId: string, update: { title?: string | null }) => {
@@ -232,136 +205,6 @@ export function registerRelayChatSessions(
   };
   sessionManager.on('session-info-changed', onSessionInfo);
   context.subscriptions.push({ dispose: () => sessionManager.off('session-info-changed', onSessionInfo) });
-
-  /**
-   * Add sessions no Relay chat owns yet: Relay's own earlier sessions in this workspace,
-   * and each runner's saved sessions (session/list), which include ones started outside
-   * Relay in the runner's CLI, in any folder: those become *external* chats, run on the
-   * runner itself and reopened in their own folder. `connect` starts runners that are not
-   * running, to list theirs.
-   */
-  const importAgentSessions = async (connect = false) => {
-    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    type Found = { agentName: string; sessionId: string; title?: string; at: number; cwd?: string; external: boolean };
-    const found: Found[] = [];
-    for (const agentName of getAgentNames()) {
-      for (const e of sessionManager.getHistoryStore()?.list(agentName, cwd) ?? []) {
-        if (!e.title && !e.firstPrompt) { continue; } // never used, e.g. opened just to list models
-        if (internal.has(e.sessionId)) { continue; } // a hand-off's or side question's session
-        found.push({ agentName, sessionId: e.sessionId, title: e.title ?? e.firstPrompt, at: Date.parse(e.lastActiveAt), external: false });
-      }
-    }
-    // Sessions Relay created (chats, hand-offs) are not external; nor are its usage reads
-    const relayIds = new Set([...(sessionManager.getHistoryStore()?.allSessionIds() ?? []), ...createdByRelay]);
-    // (Relay's usage reads run in `<global storage>/shepless.relay/usage-probe`, in any VS Code instance)
-    const isProbe = (dir?: string) => !!dir && /[\\/]shepless\.relay[\\/]usage-probe([\\/]|$)/.test(dir);
-    const configs = getAgentConfigs();
-    const listedRunners = new Set<string>();
-    for (const [runner, config] of Object.entries(configs)) {
-      if (config.definition) { continue; }
-      // Its saved sessions are the runner's: list them through any of its running processes
-      const names = [runner, ...Object.keys(configs).filter(n => configs[n].definition?.agent === runner)];
-      let via = names.find(n => sessionManager.isAgentConnected(n) && sessionManager.getCachedCapabilities(n)?.list);
-      if (!via && connect) {
-        try {
-          await sessionManager.ensureConnected(runner);
-          if (sessionManager.getCachedCapabilities(runner)?.list) { via = runner; }
-        } catch (e) {
-          logError(`agent session: could not start ${runner} to list its sessions`, e);
-        }
-      }
-      if (!via) { continue; }
-      try {
-        const { sessions } = await sessionManager.listSessions(via, {});
-        listedRunners.add(runner);
-        const recent = sessions
-          .filter(s => s.title && !relayIds.has(s.sessionId) && !isProbe(s.cwd ?? undefined))
-          .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-          .slice(0, 50);
-        for (const s of recent) {
-          found.push({ agentName: runner, sessionId: s.sessionId, title: s.title ?? undefined, at: Date.parse(s.updatedAt ?? ''), cwd: s.cwd ?? undefined, external: true });
-        }
-      } catch (e) {
-        logError(`agent session: listing ${runner}'s sessions failed`, e);
-      }
-    }
-    // Imports never used in Relay that their runner no longer lists (deleted in its CLI) go,
-    // and so do chats from the earlier import, which filed a runner's sessions under an agent
-    const listed = new Set(found.map(f => f.sessionId));
-    // (never a chat the user renamed or archived, nor one of Relay's own sessions)
-    for (const c of store.list()) {
-      // (and earlier imports of internal sessions, never used as chats)
-      const strayInternal = c.imported && !c.turns.length && !c.renamed && !!c.agentSessionId && internal.has(c.agentSessionId);
-      if (strayInternal || shouldPrune(c, listed, listedRunners, relayIds)) { await store.delete(c.id); }
-    }
-    const owned = new Set(store.list().map(c => c.agentSessionId));
-    for (const f of found) {
-      if (owned.has(f.sessionId)) { continue; }
-      owned.add(f.sessionId);
-      const chat = store.ensure(`${f.external ? 'ext' : 'agent'}-${f.sessionId.replace(/[^\w-]/g, '_')}`, f.title || `${f.agentName} session`);
-      Object.assign(chat, {
-        agentName: f.agentName, agentSessionId: f.sessionId, imported: true,
-        ...(f.external ? { external: true, sessionCwd: f.cwd } : {}),
-        selections: { [GROUP.agent]: f.agentName },
-        updatedAt: Number.isNaN(f.at) ? chat.updatedAt : f.at,
-      });
-    }
-  };
-
-  /** Replay an imported session (session/load) into the chat's transcript. */
-  const importHistory = async (chat: StoredChat) => {
-    const { agentName, agentSessionId } = chat;
-    if (!agentName || !agentSessionId) { return; }
-    const turns: StoredTurn[] = [];
-    let tools = new Map<string, string>();
-    let lastUser = false;
-    const listener = (n: SessionNotification) => {
-      if (n.sessionId !== agentSessionId) { return; }
-      const u = n.update;
-      if (u.sessionUpdate === 'user_message_chunk' && u.content.type === 'text') {
-        if (!lastUser) {
-          tools = new Map();
-          turns.push({ prompt: '', response: '', tools: [], at: Date.now() });
-        }
-        turns[turns.length - 1].prompt += u.content.text;
-        lastUser = true;
-        return;
-      }
-      lastUser = false;
-      const turn = turns[turns.length - 1];
-      if (!turn) { return; }
-      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-        turn.response += u.content.text;
-      } else if ((u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') && u.title) {
-        tools.set(u.toolCallId, u.title);
-        turn.tools = [...tools.values()];
-      }
-    };
-    sessionUpdateHandler.addListener(listener);
-    try {
-      await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Window, title: `Loading ${agentName} session…` },
-        async () => {
-          await sessionManager.ensureConnected(agentName);
-          if (sessionManager.getConnectionForSession(agentSessionId)) { return; } // already open
-          const caps = sessionManager.getCachedCapabilities(agentName);
-          if (caps?.load) {
-            await sessionManager.loadSession(agentName, agentSessionId, { exclusive: false, cwd: chat.sessionCwd });
-          } else if (caps?.resume) {
-            await sessionManager.resumeSession(agentName, agentSessionId, { exclusive: false, cwd: chat.sessionCwd }); // no history to show
-          }
-        },
-      );
-      chat.turns = turns;
-      chat.replayedTurns = turns.length;
-      chat.imported = false;
-      await store.save(chat);
-    } catch (e) {
-      logError(`agent session: loading ${agentSessionId} failed`, e);
-    } finally {
-      sessionUpdateHandler.removeListener(listener);
-    }
-  };
 
   const controller = vscode.chat.createChatSessionItemController(RELAY_SESSION_TYPE, async () => {
     await store.load();
@@ -470,7 +313,7 @@ export function registerRelayChatSessions(
     if (existing) { return existing; }
     return vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: `Connecting to ${agentName}…` },
-      () => sessionManager.connectToAgent(agentName, { exclusive: false }),
+      () => sessionManager.connectToAgent(agentName),
     );
   };
 
@@ -681,8 +524,8 @@ export function registerRelayChatSessions(
         () => sessionManager.ensureConnected(agentName),
       );
       const caps = sessionManager.getCachedCapabilities(agentName);
-      if (caps?.resume) { return await sessionManager.resumeSession(agentName, sessionId, { exclusive: false, cwd }); }
-      if (caps?.load) { return await sessionManager.loadSession(agentName, sessionId, { exclusive: false, cwd }); }
+      if (caps?.resume) { return await sessionManager.resumeSession(agentName, sessionId, { cwd }); }
+      if (caps?.load) { return await sessionManager.loadSession(agentName, sessionId, { cwd }); }
     } catch (e) {
       logError(`agent session: could not restore ${sessionId}, starting a new one`, e);
     }
@@ -737,30 +580,6 @@ export function registerRelayChatSessions(
     }
   }, 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(idleTimer) });
-
-  /** Collect the agent's reply and tool calls for the transcript while a turn runs. */
-  const recordTurn = (sessionId: string, prompt: string) => {
-    const turn: StoredTurn = { prompt, response: '', tools: [], at: Date.now() };
-    // Latest title per tool call: agents often rename a call once its input is known
-    const tools = new Map<string, string>();
-    const listener = (n: SessionNotification) => {
-      if (n.sessionId !== sessionId) { return; }
-      const u = n.update;
-      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-        turn.response += u.content.text;
-      } else if ((u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') && u.title) {
-        tools.set(u.toolCallId, u.title);
-      }
-    };
-    sessionUpdateHandler.addListener(listener);
-    return {
-      turn,
-      stop: () => {
-        sessionUpdateHandler.removeListener(listener);
-        turn.tools = [...tools.values()];
-      },
-    };
-  };
 
   // Bind the chat to its agent session, apply the toolbar selections, then
   // hand over to the regular agent protocol handler and save the turn
@@ -833,7 +652,7 @@ export function registerRelayChatSessions(
       return {};
     }
 
-    const recording = recordTurn(session.sessionId, request.prompt);
+    const recording = recordTurn(sessionUpdateHandler, session.sessionId, request.prompt);
     try {
       // Explicit session: another chat may switch the active one meanwhile. On the agent's
       // own model, quota-aware: a used-up model gives way to the file's fallbacks
@@ -871,49 +690,6 @@ export function registerRelayChatSessions(
   };
 
   /** Rebuild the chat history shown when a saved chat is opened. */
-  /**
-   * A turn's tool calls as one line: "_12 steps:_ `Read math.ts` · `npm test` · +10 more".
-   * Only each title's first line, shortened: a multi-line command (a heredoc full of code)
-   * would otherwise spill into the transcript and break its formatting.
-   */
-  const stepsLine = (tools: string[]): string => {
-    const short = (s: string) => {
-      const line = s.split('\n')[0].replace(/`/g, "'").trim();
-      return line.length > 60 ? `${line.slice(0, 57)}…` : line;
-    };
-    const shown = tools.slice(0, 4).map(x => `\`${short(x)}\``).join(' · ');
-    const more = tools.length > 4 ? ` · +${tools.length - 4} more` : '';
-    return `_${tools.length} step${tools.length === 1 ? '' : 's'}:_ ${shown}${more}\n\n`;
-  };
-
-  const historyOf = (chat: StoredChat | undefined): Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> => {
-    const turns: Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> = [];
-    const all = chat?.turns ?? [];
-    for (const [i, t] of all.entries()) {
-      turns.push(requestTurn(t.prompt, RELAY_SESSION_TYPE));
-      const parts: Array<vscode.ChatResponseMarkdownPart | vscode.ChatResponseCommandButtonPart> = [];
-      if (t.tools.length) { parts.push(new vscode.ChatResponseMarkdownPart(stepsLine(t.tools))); }
-      parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
-      if (t.summary) { parts.push(new vscode.ChatResponseMarkdownPart(t.summary)); }
-      // The last turn's next steps, as buttons that send their prompt in this chat
-      if (i === all.length - 1 && !chat?.pendingPrompt) {
-        for (const f of t.followups ?? []) {
-          parts.push(new vscode.ChatResponseCommandButtonPart({ title: f.label, command: 'relay.followUp', arguments: [f.prompt] }));
-        }
-      }
-      turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
-    }
-    // A turn still running (its tab was closed mid-turn), or cut off by a reload
-    if (chat?.pendingPrompt) {
-      const running = !!chat.agentSessionId && sessionManager.isBusy(chat.agentSessionId);
-      turns.push(requestTurn(chat.pendingPrompt, RELAY_SESSION_TYPE));
-      turns.push(responseTurn([new vscode.ChatResponseMarkdownPart(running
-        ? '_Still working in the background (its card in the Team panel shows what it is doing). Reopen this chat when it has finished to see the reply._'
-        : '_This turn was cut off (VS Code reloaded or the agent stopped). Send a message to carry on: the agent keeps its context._')], RELAY_SESSION_TYPE));
-    }
-    return turns;
-  };
-
   const participant = vscode.chat.createChatParticipant(RELAY_SESSION_TYPE, sessionHandler);
   participant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
   participant.followupProvider = {
@@ -930,7 +706,7 @@ export function registerRelayChatSessions(
         if (chat?.imported && !chat.turns.length) { await importHistory(chat); }
         // VS Code only shows pickers that have a value for existing sessions
         const options = selectionsOf(inputState?.groups ?? buildGroups(chat?.selections ?? {})) as Record<string, string>;
-        return { title: chat?.label, history: historyOf(chat), options, requestHandler: sessionHandler };
+        return { title: chat?.label, history: historyOf(chat, id => sessionManager.isBusy(id)), options, requestHandler: sessionHandler };
       },
       // Tells us which chat a toolbar change came from; without it VS Code
       // applies the change to the input state of every open agent protocol chat
@@ -961,7 +737,6 @@ export function registerRelayChatSessions(
     skills.off('changed', onOptionsChanged);
   } });
 
-  // Multi-select for the agent's next prompt: markdown skills (any agent) and the agent's own commands
   // From the picker VS Code passes `{ inputState, sessionResource }` instead of our arguments
   context.subscriptions.push(vscode.commands.registerCommand('relay.skills.choose', async (arg?: string | { inputState?: vscode.ChatSessionInputState }) => {
     const fromPicker = typeof arg === 'object' ? selectionsOf(arg.inputState?.groups)[GROUP.agent] : arg;
@@ -970,34 +745,7 @@ export function registerRelayChatSessions(
       vscode.window.showInformationMessage('Relay: pick an agent first.');
       return;
     }
-    const fileSkills = await loadSkills(configuredSkillPaths());
-    const commands = sessionManager.getAgentSession(agentName)?.availableCommands ?? [];
-    const current = skills.get(agentName);
-    const isPicked = (s: PickedSkill) => current.some(c => c.name === s.name && c.path === s.path);
-
-    type SkillItem = vscode.QuickPickItem & { skill?: PickedSkill };
-    const item = (skill: PickedSkill, description?: string, detail?: string): SkillItem =>
-      ({ label: skill.name, description, detail, picked: isPicked(skill), skill });
-    const items: SkillItem[] = [];
-    if (fileSkills.length) {
-      items.push({ label: 'Skills · every agent', kind: vscode.QuickPickItemKind.Separator });
-      items.push(...fileSkills.map(s => item({ name: s.name, path: s.path }, s.description, s.path.replace(os.homedir(), '~'))));
-    }
-    if (commands.length) {
-      items.push({ label: `${agentName} commands`, kind: vscode.QuickPickItemKind.Separator });
-      items.push(...commands.map(c => item({ name: c.name }, c.description)));
-    }
-    if (!items.length) {
-      const action = await vscode.window.showInformationMessage(
-        `Relay: no skills yet. Create one, or add markdown files you already have.`, 'New Skill…', 'Add Skill Files…',
-      );
-      if (action) { await vscode.commands.executeCommand(action === 'New Skill…' ? 'relay.skills.new' : 'relay.skills.addPath'); }
-      return;
-    }
-    const picks = await vscode.window.showQuickPick(items, {
-      canPickMany: true, matchOnDescription: true, title: `Skills for the next prompt to ${agentName}`, placeHolder: 'Pick one or more skills',
-    });
-    if (picks) { skills.set(agentName, picks.flatMap(p => p.skill ? [p.skill] : [])); }
+    await chooseSkills(agentName, sessionManager, skills);
   }));
   return {
     handler: sessionHandler, store, disconnectIdleAgents,
