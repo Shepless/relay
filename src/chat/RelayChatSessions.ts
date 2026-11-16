@@ -17,7 +17,8 @@ import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
-import { workflowOf } from '../workflows/Workflows';
+import { getWorkflows, workflowOf } from '../workflows/Workflows';
+import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
 
 import type { SessionConfigOption, SessionConfigSelectOption } from '@agentclientprotocol/sdk';
@@ -274,6 +275,24 @@ export function registerRelayChatSessions(
       });
     }
 
+    // A workflow for the next prompt: each is also a slash command (/feature), so typing /
+    // lists them; picking one runs the next message through its stages
+    const workflows = [...getWorkflows().values()];
+    if (workflows.length) {
+      const none: Item = { id: 'none', name: 'Workflow', description: 'No workflow: the agent answers directly' };
+      const items: Item[] = [none, ...workflows.map(w => ({
+        // (no slashCommand: VS Code would take "/feature <request>" as picking this and drop the request;
+        // no icon: the picker would show it instead of the name)
+        id: w.command, name: w.name,
+        description: w.stages.map(s => s.name).join(' → '),
+        tooltip: `**/${w.command}**${w.description ? `: ${w.description}` : ''}\n\n${w.stages.map(s => `${s.name} (${s.agent}${s.gate.kind !== 'none' ? `, ${s.gate.kind}` : ''})`).join(' → ')}`,
+      }))];
+      groups.push({
+        id: GROUP.workflow, name: 'Workflow', icon: new vscode.ThemeIcon('run-all'), items, selected: pick(items, previous[GROUP.workflow]) ?? none,
+        commands: [{ title: 'Edit Workflows…', command: 'relay.editWorkflow' }, { title: 'New Workflow…', command: 'relay.newWorkflow' }],
+      });
+    }
+
     // Skills for the next prompt: picked (several at once) in a quick pick, shown as one item.
     // Markdown skills work with any agent, so the picker shows even without agent commands
     if (agent) {
@@ -479,6 +498,12 @@ export function registerRelayChatSessions(
     context.subscriptions.push(watcher);
   }
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('relay.agents')) { invalidateAgentConfigs(); refreshAll(); } }));
+  // New or edited workflows show in the Workflow picker (and as slash commands) at once
+  for (const { dir } of workflowDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath))) {
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.md'));
+    watcher.onDidCreate(refreshAll); watcher.onDidChange(refreshAll); watcher.onDidDelete(refreshAll);
+    context.subscriptions.push(watcher);
+  }
 
   // VS Code asks again when a request is sent (and VS Code then replaces the
   // chat's earlier state), so an open chat keeps what its toolbar shows; the
@@ -705,12 +730,20 @@ export function registerRelayChatSessions(
       recording.turn.summary = card;
     };
     try {
-      // `/feature …`: a workflow, its stages run one after another in this turn
-      const wf = team ? workflowOf(request.prompt) : undefined;
+      // `/feature …` typed, or a workflow picked in the toolbar: its stages run one after another in this turn
+      const workflowPick = selected[GROUP.workflow];
+      const pickedWorkflow = workflowPick && workflowPick !== 'none' ? getWorkflows().get(workflowPick) : undefined;
+      // (a declared one, /feature, comes as the request's command; others are typed into the prompt)
+      const commanded = request.command ? getWorkflows().get(request.command) : undefined;
+      const wf = !team ? undefined : commanded ? { workflow: commanded, request: request.prompt }
+        : workflowOf(request.prompt) ?? (pickedWorkflow ? { workflow: pickedWorkflow, request: request.prompt } : undefined);
+      // (one message: the picker goes back to no workflow)
+      if (wf && state && pickedWorkflow) { refresh(state, { ...selectionsOf(state.groups), [GROUP.workflow]: 'none' }); }
       const result = wf ? await runWorkflow(wf.workflow, wf.request, {
         sessionManager, runTurn, gates: team!.gates, chatAgent: agentName, chatSessionId: session.sessionId, stream, token,
         cwd: chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto'),
+        work: team!.work,
       }) : await runOnRoutes({
         agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token,
         current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
@@ -751,7 +784,8 @@ export function registerRelayChatSessions(
         agentSessionId: session.sessionId,
         external: false, // continued in Relay: now one of Relay's sessions
         archived: false,
-        selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([, v]) => v)) as Record<string, string> : chat.selections,
+        // (a workflow is for one message: never kept with the chat)
+        selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([k, v]) => v && k !== GROUP.workflow)) as Record<string, string> : chat.selections,
       });
       chat.turns.push(recording.turn);
       chat.pendingPrompt = undefined;

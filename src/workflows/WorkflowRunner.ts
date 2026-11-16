@@ -5,6 +5,7 @@ import { exec } from 'node:child_process';
 import type { SessionManager } from '../core/SessionManager';
 import type { ChatTurnRunner, TurnOutcome } from '../chat/RelayChatParticipant';
 import type { Stage, Workflow } from './WorkflowDefinitions';
+import type { WorkflowProgress } from '../team/WorkTree';
 import { claimInstance, getAgentConfigs, releaseInstance } from '../config/AgentConfig';
 import { log, logError } from '../utils/Logger';
 
@@ -61,6 +62,11 @@ export interface WorkflowDeps {
   cwd?: string;
   /** Auto-approve the stages' permission requests (the chat's choice). */
   autoApprove(sessionId: string): void;
+  /** The Work view: the workflow's stages and the sessions of other agents' stages. */
+  work?: {
+    progress(rootSession: string, progress: WorkflowProgress | undefined): void;
+    link(rootSession: string, sessionId: string, agent: string, task: string, round: number): void;
+  };
 }
 
 interface StageOutput { stage: string; agent: string; round: number; text: string }
@@ -122,6 +128,13 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
   };
   const outputs: StageOutput[] = [];
   const rounds = new Map<string, number>();
+  // The Work view's stage bar
+  const statuses = new Map<string, WorkflowProgress['stages'][number]['status']>(wf.stages.map(s => [s.name, 'todo']));
+  const show = (name?: string, status?: WorkflowProgress['stages'][number]['status']) => {
+    if (name && status) { statuses.set(name, status); }
+    deps.work?.progress(deps.chatSessionId, { name: wf.name, stages: wf.stages.map(s => ({ name: s.name, agent: s.agent, status: statuses.get(s.name)!, rounds: rounds.get(s.name) ?? 0 })) });
+  };
+  show();
   const failures = new Map<string, number>();
   const done: string[] = [];
   const index = (name: string) => wf.stages.findIndex(s => s.name.toLowerCase() === name.toLowerCase());
@@ -134,6 +147,7 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       const stage = wf.stages[i];
       // A paid stage starts only on your yes, every time
       if (stage.gate.kind === 'paid') {
+        show(stage.name, 'waiting');
         const d = await deps.gates.ask(stream, token, `**${stage.name} starts paid work** (it costs money: ${stage.agent} runs it). Start it only if you mean to.`, 'Start paid stage');
         if (d.action === 'stop') { status = 'stopped'; break; }
         if (d.action === 'back') { feedback = d.note; i = index(stage.onFail ?? wf.stages[Math.max(0, i - 1)].name); continue; }
@@ -143,6 +157,8 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       stream.markdown(`\n\n### ${i + 1}. ${stage.name} · ${stage.agent}${round > 1 ? ` · round ${round}` : ''}\n\n`);
       const sessionId = await sessionFor(stage.agent);
       deps.autoApprove(sessionId);
+      show(stage.name, 'running');
+      if (sessionId !== deps.chatSessionId) { deps.work?.link(deps.chatSessionId, sessionId, stage.agent, `${stage.name}: ${stage.instructions || request}`, round); }
       const prompt = stagePrompt(wf, stage, round, request, outputs, feedback);
       feedback = undefined;
       log(`workflow ${wf.command}: ${stage.name} (round ${round}) on ${stage.agent}`);
@@ -150,7 +166,7 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       const result = await deps.runTurn(sessionId, req, stream, token);
       const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
       if (token.isCancellationRequested) { status = 'stopped'; break; }
-      if (outcome?.error) { stream.markdown(`\n\n**${stage.name} failed:** ${outcome.error}`); status = `failed at ${stage.name}`; break; }
+      if (outcome?.error) { show(stage.name, 'failed'); stream.markdown(`\n\n**${stage.name} failed:** ${outcome.error}`); status = `failed at ${stage.name}`; break; }
       const text = outcome?.text ?? '';
       outputs.push({ stage: stage.name, agent: stage.agent, round, text });
 
@@ -168,24 +184,27 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
         why = `\`${stage.gate.command}\` failed:\n\n${check.output}`;
         stream.markdown(`${passed ? '_Check passed._' : `_Check failed:_\n\n\`\`\`\n${check.output}\n\`\`\``}\n\n`);
       } else if (stage.gate.kind === 'you') {
+        show(stage.name, 'waiting');
         const d = await deps.gates.ask(stream, token, `**${stage.name} is done.** Approve to go on to ${wf.stages[i + 1]?.name ?? 'the end'}, or send it back with a note.`);
         if (d.action === 'stop') { status = 'stopped'; break; }
-        if (d.action === 'back') { feedback = d.note; i = index(stage.onFail ?? stage.name); continue; }
+        if (d.action === 'back') { show(stage.name, 'todo'); feedback = d.note; i = index(stage.onFail ?? stage.name); continue; }
       }
-      if (passed) { done.push(stage.name); i++; continue; }
+      if (passed) { done.push(stage.name); show(stage.name, 'done'); i++; continue; }
 
       // A failed gate: back to on-fail, until max-rounds; then you are asked
       const fails = (failures.get(stage.name) ?? 0) + 1;
       failures.set(stage.name, fails);
       if (fails >= stage.maxRounds) {
+        show(stage.name, 'waiting');
         const d = await deps.gates.ask(stream, token, `**Stuck at ${stage.name}** after ${fails} round${fails === 1 ? '' : 's'}. Approve it anyway, send it back with a note, or stop.`, 'Approve anyway');
         if (d.action === 'stop') { status = `stopped at ${stage.name}`; break; }
-        if (d.action === 'approve') { done.push(stage.name); i++; continue; }
+        if (d.action === 'approve') { done.push(stage.name); show(stage.name, 'done'); i++; continue; }
         failures.set(stage.name, 0);
         feedback = `${d.note}\n\n${why}`;
       } else {
         feedback = why;
       }
+      show(stage.name, 'todo');
       i = index(stage.onFail ?? stage.name);
     }
   } catch (e: any) {
@@ -193,6 +212,9 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     status = `failed: ${e?.message ?? e}`;
   } finally {
     claimed.forEach(releaseInstance);
+    // Stages still running or waiting when it ended were stopped there
+    for (const [name, s] of statuses) { if (s === 'running' || s === 'waiting') { statuses.set(name, status === 'done' ? 'done' : 'stopped'); } }
+    show();
   }
   const line = wf.stages.map(s => `${done.includes(s.name) ? '✓' : '·'} ${s.name}${(rounds.get(s.name) ?? 0) > 1 ? ` (${rounds.get(s.name)} rounds)` : ''}`).join('  ');
   stream.markdown(`\n\n---\n\n**${wf.name}: ${status}**  ${line}\n`);

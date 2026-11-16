@@ -68,3 +68,17 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .note-text { margin: 4px 0 6px; font-size: 12px; white-space: pre-wrap; }
 .note-actions { display: flex; gap: 6px; }
 .new-agent-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+
+/* A workflow's stages on its Work card */
+.stages { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 4px 0 6px; font-size: 11px; }
+.stages-name { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; margin-right: 4px; }
+.stage { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 9px; color: var(--muted); background: color-mix(in srgb, var(--vscode-foreground) 7%, transparent); }
+.stage .codicon { font-size: 11px; }
+.stage.done { color: var(--done); }
+.stage.running { color: var(--working); background: color-mix(in srgb, var(--working) 14%, transparent); }
+.stage.running .codicon { animation: codicon-spin 1.5s steps(30) infinite; }
+.stage.waiting { color: var(--waiting); background: color-mix(in srgb, var(--waiting) 16%, transparent); }
+.stage.failed { color: var(--vscode-errorForeground); }
+.stage-rounds { opacity: 0.8; }
+.stage-arrow { color: var(--muted); display: inline-flex; }
+.stage-arrow .codicon { font-size: 10px; }

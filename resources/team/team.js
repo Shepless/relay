@@ -148,8 +148,22 @@
         <span class="lane-spacer"></span>
         ${busy ? `<button class="icon-btn stop" data-stop-node="${esc(w.root.sessionId)}" title="Stop this work (every agent on it)" aria-label="Stop this work">${icon('debug-stop')}</button>` : ''}
       </div>
+      ${w.workflow ? stageBar(w.workflow) : ''}
       ${node(w.root, true)}
     </section>`;
+  }
+
+  /**
+   * A workflow's stages in order: done ✓, the current one (running, or waiting for you), the rest to come.
+   * @param {any} wf
+   */
+  function stageBar(wf) {
+    const mark = /** @type {Record<string, string>} */ ({ done: 'pass-filled', running: 'loading', waiting: 'bell-dot', failed: 'error', stopped: 'circle-slash', todo: 'circle-large-outline' });
+    const title = /** @type {Record<string, string>} */ ({ done: 'done', running: 'running', waiting: 'waiting for you', failed: 'failed', stopped: 'stopped', todo: 'to come' });
+    return `<div class="stages" title="${esc(wf.name)} workflow">
+      <span class="stages-name">${icon('run-all')}${esc(wf.name)}</span>
+      ${wf.stages.map(/** @param {any} s */ s => `<span class="stage ${s.status}" title="${esc(`${s.name}: ${s.agent}, ${title[s.status]}${s.rounds > 1 ? `, ${s.rounds} rounds` : ''}`)}">${icon(mark[s.status] ?? 'circle-large-outline')}${esc(s.name)}${s.rounds > 1 ? `<span class="stage-rounds">×${s.rounds}</span>` : ''}</span>`).join(`<span class="stage-arrow">${icon('chevron-right')}</span>`)}
+    </div>`;
   }
 
   /** @param {any} n @returns {boolean} */

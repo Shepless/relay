@@ -87,6 +87,26 @@
         },
         "commands": [
           {
+            "name": "feature",
+            "description": "Workflow: plan, build, review, test, then the PR",
+            "when": "relay.workflows =~ /,feature,/"
+          },
+          {
+            "name": "bugfix",
+            "description": "Workflow: reproduce, fix, check, review, then the PR",
+            "when": "relay.workflows =~ /,bugfix,/"
+          },
+          {
+            "name": "research",
+            "description": "Workflow: investigate with the experts and the web; a write-up with sources",
+            "when": "relay.workflows =~ /,research,/"
+          },
+          {
+            "name": "paidrun",
+            "description": "Workflow: spec, review, your yes, run, check, learnings",
+            "when": "relay.workflows =~ /,paidrun,/"
+          },
+          {
             "name": "compact",
             "description": "Summarize the conversation to free up context",
             "when": "relay.agentCommands =~ /,compact,/"

@@ -18,7 +18,7 @@ import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
 import { ReviewInbox } from './team/ReviewInbox';
 import { GateCards } from './workflows/WorkflowRunner';
-import { installBuiltinWorkflows, pickAndRunWorkflow } from './workflows/Workflows';
+import { getWorkflows, installBuiltinWorkflows, pickAndRunWorkflow } from './workflows/Workflows';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
@@ -228,6 +228,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(watchKnowledge());
   // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
   installBuiltinWorkflows(context.extensionUri);
+  getWorkflows(); // (shows the declared /feature, /bugfix, ... for the workflows that exist)
   const gates = new GateCards();
   context.subscriptions.push(
     vscode.commands.registerCommand('relay.workflow.gate', (id: string, action: 'approve' | 'back' | 'stop') => gates.answer(id, action)),
@@ -392,7 +393,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
   const quota = new QuotaRouter(subsTracker, modelDirectory);
   team.setQuotaRouter(quota);
-  relaySessions?.setTeam({ quota, review, gates, recordsFor: stream => team.recordsFor(stream) });
+  relaySessions?.setTeam({ quota, review, gates, work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) }, recordsFor: stream => team.recordsFor(stream) });
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {

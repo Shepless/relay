@@ -183,12 +183,13 @@ function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Comma
   const impl: Record<string, unknown> = {
     markdown: (value: string | vscode.MarkdownString) => {
       const text = typeof value === 'string' ? value : value.value;
-      const title = /\*\*([^*]+)\*\*\s*$/.exec(text.trim())?.[1];
+      // (a permission prompt ends with its bold title; a workflow's gate card starts with one)
+      const title = [...text.matchAll(/\*\*([^*]+)\*\*/g)].at(-1)?.[1];
       if (title) { lastTitle = title; }
     },
     button: (command: vscode.Command) => {
-      // Only a permission prompt's choices (Keep / Undo buttons after edits are not questions)
-      if (command.command !== 'relay.permission.answer') { return; }
+      // Only a permission prompt's or a workflow gate's choices (Keep / Undo buttons after edits are not questions)
+      if (command.command !== 'relay.permission.answer' && command.command !== 'relay.workflow.gate') { return; }
       pending.push(command);
       // A prompt's buttons arrive together: show them once the last one is in
       if (timer) { clearTimeout(timer); }

@@ -8,6 +8,7 @@
   const form = /** @type {HTMLFormElement} */ (document.getElementById('add'));
   const text = /** @type {HTMLTextAreaElement} */ (document.getElementById('text'));
   const agent = /** @type {HTMLSelectElement} */ (document.getElementById('agent'));
+  const workflow = /** @type {HTMLSelectElement} */ (document.getElementById('workflow'));
   /** @type {any} */ let state;
   let skew = 0;
 
@@ -64,6 +65,10 @@
     const chosen = agent.value;
     agent.innerHTML = state.agents.map(/** @param {any} a */ a => `<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
     agent.value = state.agents.some(/** @param {any} a */ a => a.name === chosen) ? chosen : (state.agents.find(/** @param {any} a */ a => a.isDefault) ?? state.agents[0])?.name ?? '';
+    const flow = workflow.value;
+    workflow.innerHTML = `<option value="">None</option>${(state.workflows ?? []).map(/** @param {any} w */ w => `<option value="${esc(w.command)}" title="${esc(w.stages)}">${esc(w.name)}</option>`).join('')}`;
+    workflow.value = (state.workflows ?? []).some(/** @param {any} w */ w => w.command === flow) ? flow : '';
+    /** @type {HTMLElement} */ (workflow.closest('label')).hidden = !(state.workflows ?? []).length;
   }
 
   function render() {
@@ -88,7 +93,7 @@
   function submit() {
     const value = text.value.trim();
     if (!value || !agent.value) { return; }
-    vscode.postMessage({ type: 'add', text: value, agent: agent.value });
+    vscode.postMessage({ type: 'add', text: value, agent: agent.value, workflow: workflow.value || undefined });
     text.value = '';
   }
   form.addEventListener('submit', e => { e.preventDefault(); submit(); });

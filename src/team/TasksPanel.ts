@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { getWorkflows } from '../workflows/Workflows';
 
 import type { TaskQueue } from './TaskQueue';
 import { getAgentDefinitions } from '../config/AgentConfig';
@@ -20,10 +21,11 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
     const media = vscode.Uri.joinPath(this.extensionUri, 'resources');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     this.subs.push(
-      view.webview.onDidReceiveMessage((m: { type: string; id?: string; text?: string; agent?: string; by?: -1 | 1 }) => {
+      view.webview.onDidReceiveMessage((m: { type: string; id?: string; text?: string; agent?: string; workflow?: string; by?: -1 | 1 }) => {
         const q = this.queue;
         if (m.type === 'ready') { this.post(); }
-        if (m.type === 'add' && m.text?.trim() && m.agent) { q.add(m.text, m.agent); }
+        // (a workflow task is its /command and the text: the chat it runs in starts the workflow)
+        if (m.type === 'add' && m.text?.trim() && m.agent) { q.add(m.workflow ? `/${m.workflow} ${m.text.trim()}` : m.text, m.agent); }
         if (m.type === 'open' && m.id) { void vscode.commands.executeCommand('relay.openSession', q.list().find(t => t.id === m.id)?.chatId); }
         if (m.type === 'stop' && m.id) { q.stop(m.id); }
         if (m.type === 'retry' && m.id) { q.retry(m.id); }
@@ -44,7 +46,8 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
     if (!this.view) { return; }
     const defs = [...getAgentDefinitions().values()];
     const agents = defs.map(d => ({ name: d.name, icon: d.icon ?? 'person', isDefault: d.isDefault }));
-    void this.view.webview.postMessage({ type: 'state', tasks: this.queue.list(), paused: this.queue.isPaused(), agents, now: Date.now() });
+    const workflows = [...getWorkflows().values()].map(w => ({ command: w.command, name: w.name, stages: w.stages.map(s => s.name).join(' → ') }));
+    void this.view.webview.postMessage({ type: 'state', tasks: this.queue.list(), paused: this.queue.isPaused(), agents, workflows, now: Date.now() });
   }
 
   private html(webview: vscode.Webview): string {
@@ -56,6 +59,7 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
   <textarea id="text" rows="3" placeholder="Describe a task for the team (⌘⏎ to add)" aria-label="New task"></textarea>
   <div class="add-row">
     <label class="agent-pick"><span>Agent</span><select id="agent" aria-label="Agent"></select></label>
+    <label class="agent-pick"><span>Workflow</span><select id="workflow" aria-label="Workflow"></select></label>
     <button class="primary" type="submit">Add task</button>
   </div>
 </form>

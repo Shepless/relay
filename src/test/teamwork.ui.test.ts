@@ -241,6 +241,14 @@ suite('Teamwork', function () {
     console.log(`WORKFLOW ${wfChat?.turns.at(-1)?.response}`);
     // Boss's own stage is recorded in the chat; the run went Build → Review (changes) → Build → Review (approved) → Check
     assert.match(wfChat?.turns.at(-1)?.response ?? '', /Did Plan \(round 1\)/);
+
+    // A declared slash command (/feature): here the project's feature.md replaces the shared one
+    fs.writeFileSync(path.join(wfDir, 'feature.md'), ['---', 'name: Feature', 'command: feature', '---', '## Do', 'agent: Boss', 'Do it.', ''].join('\n'));
+    await sleep(2500);
+    await ask('Boss', '/feature tidy hello.py', 6000);
+    const featureChat = api.relayChats().filter(c => c.agentName === 'Boss').sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    console.log(`WORKFLOW_SLASH ${featureChat?.turns.at(-1)?.prompt} :: ${featureChat?.turns.at(-1)?.response}`);
+    assert.match(featureChat?.turns.at(-1)?.response ?? '', /Did Do \(round 1\)/);
     fs.rmSync(wfDir, { recursive: true, force: true });
 
     // A lead that also edits a file itself: its answer stays in view above the summary (the turn's

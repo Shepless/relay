@@ -34,8 +34,16 @@ export interface WorkNode {
   children: WorkNode[];
 }
 
+/** A workflow running in a chat: its stages and how far each got. */
+export interface WorkflowProgress {
+  name: string;
+  stages: Array<{ name: string; agent: string; status: 'todo' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; rounds: number }>;
+}
+
 /** A piece of work: a chat or task, with the tree of agents working on it. */
 export interface WorkItem {
+  /** The workflow it runs, stage by stage. */
+  workflow?: WorkflowProgress;
   /** Its chat (open it from the panel), when it has one. */
   chatId?: string;
   label: string;
@@ -64,6 +72,8 @@ interface NodeState extends Omit<WorkNode, 'children' | 'icon' | 'model'> {
  */
 export class WorkTree implements vscode.Disposable {
   private readonly nodes = new Map<string, NodeState>();
+  /** Workflows by the chat session that runs them. */
+  private readonly workflows = new Map<string, WorkflowProgress>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
   private readonly disposers: Array<() => void> = [];
@@ -113,6 +123,22 @@ export class WorkTree implements vscode.Disposable {
     });
   }
 
+  /** A workflow's progress in a chat (its stages' status); undefined clears it. */
+  setWorkflow(rootSession: string, progress: WorkflowProgress | undefined): void {
+    if (progress) { this.workflows.set(rootSession, progress); } else { this.workflows.delete(rootSession); }
+    this.node(rootSession);
+    this.fire();
+  }
+
+  /** A workflow stage run by another agent: its session works under the chat's, like a hand-off. */
+  linkStage(rootSession: string, sessionId: string, agent: string, task: string, round: number): void {
+    const child = this.node(sessionId);
+    Object.assign(child, { parent: rootSession, task: firstLine(task), round, agent: laneName(agent), status: 'working', startedAt: Date.now(), endedAt: undefined });
+    const root = this.node(rootSession);
+    if (!root.children.includes(sessionId)) { root.children.push(sessionId); }
+    this.fire();
+  }
+
   /** The session a piece of work started from (a hand-off's chat session), else the session itself. */
   rootOf(sessionId: string): string {
     let id = sessionId;
@@ -143,7 +169,8 @@ export class WorkTree implements vscode.Disposable {
     const roots = [...this.nodes.entries()].filter(([, n]) => !n.parent || !this.nodes.has(n.parent));
     const items = roots.map(([id]) => this.item(id)).sort((a, b) => b.root.startedAt - a.root.startedAt);
     const busy = (n: WorkNode): boolean => n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off' || n.children.some(busy);
-    return { running: items.filter(i => busy(i.root)), finished: items.filter(i => !busy(i.root)).slice(0, 8) };
+    const live = (i: WorkItem) => busy(i.root) || !!i.workflow?.stages.some(s => s.status === 'running' || s.status === 'waiting');
+    return { running: items.filter(live), finished: items.filter(i => !live(i)).slice(0, 8) };
   }
 
   private item(id: string): WorkItem {
@@ -154,6 +181,7 @@ export class WorkTree implements vscode.Disposable {
       label: side ? 'Side question' : chat?.label ?? 'Agent session',
       kind: side ? 'side' : chat?.id.startsWith('task-') ? 'task' : 'chat',
       root: this.tree(id),
+      workflow: this.workflows.get(id),
     };
   }
 
@@ -184,13 +212,18 @@ export class WorkTree implements vscode.Disposable {
 
   private begin(id: string): void {
     const n = this.node(id);
-    // A chat's new turn: its earlier turn's hand-off branches go (dropped, not just unlinked)
-    if (!n.parent) {
+    // A chat's new turn: its earlier turn's hand-off branches go (dropped, not just unlinked);
+    // not while a workflow runs there (its stages are the same piece of work)
+    if (!n.parent && !this.workflowRunning(id)) {
       n.children.forEach(c => this.drop(c));
       Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: [], plan: undefined });
     }
     Object.assign(n, { status: 'working', activity: 'Starting…' });
     this.fire();
+  }
+
+  private workflowRunning(id: string): boolean {
+    return !!this.workflows.get(id)?.stages.some(s => s.status === 'running' || s.status === 'waiting');
   }
 
   private end(id: string): void {

@@ -8,10 +8,14 @@ import { getAgentDefinitions } from '../config/AgentConfig';
 import { log } from '../utils/Logger';
 
 const reported = new Set<string>();
+let shownCommands = '';
 
 /** The open workspace's workflows (shared ones, then the project's), by command. */
 export function getWorkflows(): Map<string, Workflow> {
   const { workflows, errors } = loadWorkflows(workflowDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath)));
+  // The declared slash commands (/feature, /bugfix, ...) show only for workflows that exist
+  const names = `,${[...workflows.keys()].join(',')},`;
+  if (names !== shownCommands) { shownCommands = names; void vscode.commands.executeCommand('setContext', 'relay.workflows', names); }
   for (const e of errors.filter(e => !reported.has(e))) {
     reported.add(e);
     log(`workflows: ${e}`);
