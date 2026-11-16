@@ -44,6 +44,7 @@ import { SideQuestions } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
 import { TaskQueue } from './team/TaskQueue';
 import { WorkTree } from './team/WorkTree';
+import { registerAgentFileCompletion } from './team/AgentFileCompletion';
 import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
 
 /** Exposed for integration tests. */
@@ -197,6 +198,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
   context.subscriptions.push(workTree);
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree);
+  // Autocomplete in agent files (front matter keys and values)
+  context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
   context.subscriptions.push(teamTracker, teamPanel,
     vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
   // Subscriptions panel: a card per runner (state, account, usage, models, agents, sign in / stop / edit)

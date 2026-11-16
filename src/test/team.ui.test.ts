@@ -92,6 +92,19 @@ suite('Team panel', function () {
     await shot('t07-working');
     await sleep(8000);
 
+    // Autocomplete in agent files: keys, and values from what Relay knows about the file's runner
+    const probe = path.join(path.dirname(agentFile), 'Probe.agent.md');
+    fs.writeFileSync(probe, ['---', 'name: Probe', 'agent: Fake Agent', 'model: ', 'fallbacks: [fake-', 'handoffs: [', 'icon: be', 're', '---', ''].join('\n'));
+    const doc = await vscode.workspace.openTextDocument(probe);
+    const labels = async (line: number) => {
+      const list = await vscode.commands.executeCommand<vscode.CompletionList>('vscode.executeCompletionItemProvider', doc.uri, doc.lineAt(line).range.end);
+      return list.items.map(i => (typeof i.label === 'string' ? i.label : i.label.label)).slice(0, 8).join(',');
+    };
+    for (const [line, what] of [[3, 'model'], [4, 'fallbacks'], [5, 'handoffs'], [6, 'icon'], [7, 'keys']] as const) {
+      console.log(`COMPLETE ${what}: ${await labels(line)}`);
+    }
+    fs.rmSync(probe, { force: true });
+
     // Subscriptions tab: Claude Code's usage is read with /usage (answered locally, no model call)
     await vscode.commands.executeCommand('relay-subscriptions.focus');
     await sleep(12000);

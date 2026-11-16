@@ -71,6 +71,11 @@ export class ModelDirectory implements vscode.Disposable {
     return this.runners.has(runner);
   }
 
+  /** A runner's effort levels (its `thought_level` values). */
+  effortsOf(runner: string): string[] {
+    return this.runners.get(runner)?.efforts ?? [];
+  }
+
   /** Every model a runner offers (not deduplicated against other runners). */
   catalogOf(runner: string): CatalogEntry[] {
     const rm = this.runners.get(runner);
