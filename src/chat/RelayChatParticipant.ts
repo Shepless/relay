@@ -59,6 +59,8 @@ interface TurnState {
   writesFirst: Set<string>;
   /** Every file an edit tool call reported this turn (already shown, natively or as a card). */
   reportedPaths: Set<string>;
+  /** Files of the turn's edit tool calls that completed (a hand-off's own changes: it takes no snapshot). */
+  touchedPaths: Set<string>;
   /** Latest diff blocks of each edit tool call that did not fail, in the order the calls started. */
   diffs: Map<string, ToolCallContent[]>;
   /** Files saved in the editor during the turn. */
@@ -122,6 +124,12 @@ export interface TurnOutcome {
 export interface TurnOptions {
   /** Run as a hand-off inside this subagent block (see pushSubagent). */
   subagentId?: string;
+  /**
+   * Written just before the turn's end-of-turn edit rows: what follows the agent's reply
+   * (the team summary, proposal cards). There it stays next to the reply, which VS Code then
+   * keeps in view instead of folding it into "Completed N steps".
+   */
+  beforeEdits?: (stream: vscode.ChatResponseStream) => void;
 }
 
 /** Run a chat request against a given agent session. */
@@ -183,7 +191,7 @@ export function registerChatParticipant(
     const session = sessionManager.getSession(sessionId);
     const state: TurnState = {
       turn, sessionId,
-      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
+      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), touchedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
       nativeBlocks: new Map(), planId: ++planCounter, planShown: false,
       runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
       // Rows name the Relay agent ("Reviewer", "Reviewer #2"), not its runner ("Antigravity ACP Server")
@@ -248,6 +256,7 @@ export function registerChatParticipant(
       // externalEdit must settle before the response completes
       await Promise.allSettled([...state.work, ...[...state.externalResults.values()].flat().map(b => b.accepted)]);
       savedSub.dispose();
+      try { options.beforeEdits?.(stream); } catch (e) { logError('before-edits writer failed', e); }
       await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId)).catch(e => logError('workspace diff failed', e));
       // Files a permission request named but the agent left unchanged (rejected, or never written)
       await tracker.prune(p => turn.permissionPaths.has(p)).catch(e => logError('prune failed', e));
@@ -258,7 +267,10 @@ export function registerChatParticipant(
       router.end(sessionId);
       requestsDone++;
     }
-    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...state.reportedPaths] };
+    // A hand-off's changes: what it showed, and the files its edit tools wrote (an agent that
+    // writes files itself shows nothing until its caller's turn ends)
+    const changed = options.subagentId ? new Set([...state.reportedPaths, ...state.touchedPaths]) : state.reportedPaths;
+    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed] };
     return { metadata: { outcome } };
   };
 
@@ -345,6 +357,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
         st.externals.get(u.toolCallId)?.end();
         st.externals.delete(u.toolCallId);
         if (status === 'failed') { st.diffs.delete(u.toolCallId); }
+        if (status === 'completed') { st.editPaths.get(u.toolCallId)?.forEach(p => st.touchedPaths.add(p)); }
         finishToolEdits(u.toolCallId, st, tracker);
       }
       break;

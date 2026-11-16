@@ -689,6 +689,19 @@ export function registerRelayChatSessions(
         : missed.length && sessionId === previousSession ? catchUp(missed, agentName, 'missed') : '';
       return brief ? Object.create(request, { prompt: { value: brief + request.prompt } }) as vscode.ChatRequest : request;
     };
+    // After the agent's reply: the proposals made in this turn (cards) and, after hand-offs,
+    // the team summary. Once per request.
+    let endWritten = false;
+    const writeEndOfTurn = (s: vscode.ChatResponseStream) => {
+      if (endWritten) { return; }
+      endWritten = true;
+      team?.review.showCards(s);
+      const records = team?.recordsFor(s) ?? [];
+      if (!records.length) { return; }
+      const card = summaryCard(records);
+      s.markdown(card);
+      recording.turn.summary = card;
+    };
     try {
       // Explicit session: another chat may switch the active one meanwhile
       const result = await runOnRoutes({
@@ -712,19 +725,13 @@ export function registerRelayChatSessions(
         },
         run: (s, route) => {
           onFallback = !!route && !!choice && routes.indexOf(route) > 0;
-          return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token);
+          return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token, { beforeEdits: writeEndOfTurn });
         },
       });
-      // What the agents proposed in this turn (notes, experts, knowledge): cards after the reply
-      team?.review.showCards(stream);
-      // A turn with hand-offs ends with a summary card and one-click next steps
-      const records = team?.recordsFor(stream) ?? [];
-      if (!records.length) { return result; }
-      const card = summaryCard(records);
-      const followups = followupsFor(records);
-      stream.markdown(card);
-      // Kept with the turn: a reopened chat shows the card, and its last turn the next steps
-      recording.turn.summary = card;
+      // (written by the turn just before its edit rows; here if it never got there)
+      writeEndOfTurn(stream);
+      const followups = followupsFor(team?.recordsFor(stream) ?? []);
+      if (!followups.length) { return result; }
       recording.turn.followups = followups.map(f => ({ label: f.label ?? f.prompt, prompt: f.prompt }));
       return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
     } finally {

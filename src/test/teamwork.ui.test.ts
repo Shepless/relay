@@ -218,6 +218,12 @@ suite('Teamwork', function () {
       await shot('w3b-reopened');
     }
 
+    // A lead that also edits a file itself: its answer stays in view above the summary (the turn's
+    // edit rows come after the summary, not between the answer and it)
+    resetFixture();
+    await ask('Boss', 'hand off to Watcher: review hello.py\nthen touch hello.py yourself', 8000);
+    await shot('w3c-lead-answer-in-view');
+
     // In parallel: two Helpers each in their own worktree (same file, no clash), Watcher alongside
     resetFixture();
     const before = new Set(relayBranches());

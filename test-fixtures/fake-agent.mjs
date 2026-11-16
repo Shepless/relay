@@ -207,7 +207,12 @@ class FakeAgent {
           body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, agent, task }) });
         reports.push((await res.json()).report.split('\n')[1]);
       }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Hand-offs: ${reports.join('; ')}` } });
+      // "then touch hello.py yourself": the lead edits a file too, outside any edit tool (shown at the turn's end)
+      if (/then touch hello\.py yourself/i.test(text)) {
+        const file = nodePath.join(this.cwds.get(sessionId) ?? process.cwd(), 'hello.py');
+        fs.appendFileSync(file, '# touched by the lead\n');
+      }
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Hand-offs: ${reports.join('; ')}. This is the lead's answer.` } });
       return { stopReason: 'end_turn' };
     }
     // Whether it was given the conversation so far (a session new to the chat, after a runner switch)
