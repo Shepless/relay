@@ -175,6 +175,8 @@ export class TeamTracker implements vscode.Disposable {
     const deadline = Date.now() + graceMs;
     while (busy().length && Date.now() < deadline) { await new Promise(r => setTimeout(r, 250)); }
     const left = busy();
+    // Sessions not working any more (or never seen to end: an orphaned turn) are settled too
+    for (const id of sessionIds.filter(x => !left.includes(x) && this.sessionAgent.has(x))) { this.onTurn(id, false); }
     if (!left.length) { return; }
     const killed = this.sessionManager.forceStopSessions(left);
     log(`team: ${left.length} session(s) did not stop within ${graceMs} ms; killed ${killed} process(es)`);

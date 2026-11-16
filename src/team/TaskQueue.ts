@@ -181,6 +181,8 @@ function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Comma
   let pending: vscode.Command[] = [];
   let timer: NodeJS.Timeout | undefined;
   const impl: Record<string, unknown> = {
+    // (cards' choices come as real buttons here: they become a notification's choices)
+    isBackground: true,
     markdown: (value: string | vscode.MarkdownString) => {
       const text = typeof value === 'string' ? value : value.value;
       // (a permission prompt ends with its bold title; a workflow's gate card starts with one)

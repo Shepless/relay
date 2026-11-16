@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from '../chat/ActionRow';
 import * as crypto from 'node:crypto';
 
 import { isReadOnly, loadRemotes, Remote, remotesFiles, runRemote } from './Remotes';
@@ -57,9 +58,11 @@ export class RemoteTool {
   private ask(stream: vscode.ChatResponseStream, token: vscode.CancellationToken | undefined, agent: string, r: Remote, command: string): Promise<Answer> {
     const id = crypto.randomUUID().slice(0, 8);
     stream.markdown(`\n\n**${agent} wants to run on ${r.name}** (it changes something there):\n\n\`\`\`sh\n${command}\n\`\`\`\n\n`);
-    stream.button({ title: 'Allow once', command: 'relay.remote.answer', arguments: [id, 'once'] });
-    stream.button({ title: `Allow on ${r.name} for this chat`, command: 'relay.remote.answer', arguments: [id, 'chat'] });
-    stream.button({ title: 'Deny', command: 'relay.remote.answer', arguments: [id, 'deny'] });
+    actionRow(stream, [
+      { title: 'Allow once', command: 'relay.remote.answer', arguments: [id, 'once'] },
+      { title: `Allow on ${r.name} for this chat`, command: 'relay.remote.answer', arguments: [id, 'chat'] },
+      { title: 'Deny', command: 'relay.remote.answer', arguments: [id, 'deny'] },
+    ]);
     return new Promise(resolve => {
       const sub = token?.onCancellationRequested(() => { this.waiting.delete(id); resolve('deny'); });
       this.waiting.set(id, a => { sub?.dispose(); resolve(a); });

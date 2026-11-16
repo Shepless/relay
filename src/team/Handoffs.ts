@@ -23,7 +23,7 @@ import type { Reports } from '../reports/Reports';
 import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
 import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
-import { agentOfName } from '../config/AgentNames';
+import { agentOfName, shownName } from '../config/AgentNames';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
@@ -306,9 +306,21 @@ export class TeamHub implements vscode.Disposable {
     }
 
     let outcome: TurnOutcome = { text: '', changedFiles: [] };
+    // Its own stop: the user's Stop, or its caller's turn ending without waiting for it (a runner
+    // gave up on the tool call): then nobody is left to read its answer, so it stops
+    const cts = new vscode.CancellationTokenSource();
+    let orphaned = false;
+    const stopWithCaller = turn.token.onCancellationRequested(() => cts.cancel());
+    const onCallerEnd = (sid: string) => {
+      if (sid !== from.sessionId || cts.token.isCancellationRequested) { return; }
+      orphaned = true;
+      log(`team: ${from.agentName}'s turn ended without waiting for ${agent}; stopping it`);
+      cts.cancel();
+    };
+    this.router.events.on('end', onCallerEnd);
     try {
       await runOnRoutes({
-        agentName: agent, ownRunner: def?.agent ?? '', routes, choice, sessionManager: this.sessionManager, stream, token: turn.token,
+        agentName: agent, ownRunner: def?.agent ?? '', routes, choice, sessionManager: this.sessionManager, stream, token: cts.token,
         current: { sessionId, fresh: firstAs !== runAs },
         // A later route on another runner: a session of the agent's copy there
         sessionOn: async route => {
@@ -323,18 +335,22 @@ export class TeamHub implements vscode.Disposable {
         run: async session => {
           if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, session.sessionId) }, true); }
           const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
-          const result = await this.runTurn(session.sessionId, request, stream, turn.token, { subagentId: blockId });
+          const result = await this.runTurn(session.sessionId, request, stream, cts.token, { subagentId: blockId });
           outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
           return result;
         },
       });
     } finally {
       extra.forEach(releaseInstance);
+      this.router.events.off('end', onCallerEnd);
+      stopWithCaller.dispose();
+      cts.dispose();
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
     this.pinned.delete(sessionId);
 
-    const status = turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
+    const status = orphaned ? `stopped: ${shownName(from.agentName)} finished without waiting for it`
+      : turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
     const failed = status !== 'done';
     if (blockId) {
       const result = failed ? `${status}${outcome.text ? `\n\n${outcome.text}` : ''}` : outcome.text || '(no message)';
@@ -349,7 +365,7 @@ export class TeamHub implements vscode.Disposable {
     this.records.set(stream, records);
     records.push({ from: from.agentName, agent, round, status, ok: !failed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
     return {
-      ok: !outcome.error && !turn.token.isCancellationRequested,
+      ok: !outcome.error && !turn.token.isCancellationRequested && !orphaned,
       report: [
         `Agent: ${agent}`,
         `Status: ${status}`,

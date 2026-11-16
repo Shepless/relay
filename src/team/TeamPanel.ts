@@ -19,7 +19,8 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private view: vscode.WebviewView | undefined;
   private readonly subs: vscode.Disposable[] = [];
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree, private readonly review: ReviewInbox) {
+  constructor(private readonly extensionUri: vscode.Uri, private readonly tracker: TeamTracker, private readonly work: WorkTree, private readonly review: ReviewInbox,
+    private readonly isBusy: (sessionId: string) => boolean = () => false) {
     this.subs.push(tracker.onDidChange(() => this.schedule()), work.onDidChange(() => this.schedule()), review.onDidChange(() => this.schedule()));
   }
 
@@ -38,7 +39,12 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     this.subs.push(
       view.webview.onDidReceiveMessage(async (m: { type: string; agent?: string; sessionId?: string; chatId?: string; id?: string; action?: 'keep' | 'edit' | 'drop' }) => {
-        if (m.type === 'stopNode' && m.sessionId) { await this.tracker.stopSessions(this.work.sessionsUnder(m.sessionId)); }
+        if (m.type === 'stopNode' && m.sessionId) {
+          const ids = this.work.sessionsUnder(m.sessionId);
+          await this.tracker.stopSessions(ids);
+          // (cards whose work had already ended without Relay seeing it are settled too)
+          this.work.settle(ids, id => this.isBusy(id));
+        }
         if (m.type === 'openChat' && m.chatId) { await vscode.commands.executeCommand('relay.openSession', m.chatId); }
         if (m.type === 'ready') { this.post(true); }
         if (m.type === 'stopAll') { await vscode.commands.executeCommand('relay.stopAll'); }

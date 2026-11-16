@@ -235,6 +235,17 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: results.map(r => r.split('\n').filter(l => /^(Agent|Status|Files|Worktree)/.test(l)).join(' / ')).join('\n\n') } });
       return { stopReason: 'end_turn' };
     }
+    // "hand off and leave: Agent: task": starts a hand-off and ends its turn without waiting for it
+    // (like a runner whose tool call timed out)
+    const leave = /hand off and leave: (\w+): ([^\n]+)/i.exec(text);
+    if (leave) {
+      const team = this.teams?.get(sessionId);
+      void fetch(team.RELAY_TEAM_URL, { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, agent: leave[1], task: leave[2] }) }).catch(() => {});
+      await delay(1500);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Left it running.' } });
+      return { stopReason: 'end_turn' };
+    }
     const handoffs = [...text.matchAll(/hand off to (\w+): ([^\n]+)/gi)];
     if (handoffs.length) {
       const team = this.teams?.get(sessionId);

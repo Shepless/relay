@@ -184,6 +184,19 @@ suite('Pending changes across turns (ChangeTracker)', () => {
   });
 });
 
+suite('Files never tracked', () => {
+  test("a runner's own files (setIgnore) are never listed; others are", async () => {
+    const { tracker } = memoryTracker({ '/home/u/.claude/plans/x.md': 'plan', '/ws/a.ts': 'a' });
+    tracker.setIgnore(p => p.startsWith('/home/u/.claude/'));
+    await tracker.captureBaseline('/home/u/.claude/plans/x.md');
+    await tracker.beforeAgentWrite('/home/u/.claude/plans/x.md', 'plan 2');
+    await tracker.noteTurnChange('/home/u/.claude/plans/x.md', 'plan');
+    await tracker.captureBaseline('/ws/a.ts');
+    await tracker.beforeAgentWrite('/ws/a.ts', 'b');
+    assert.deepStrictEqual(tracker.list().map(([p]) => p), ['/ws/a.ts']);
+  });
+});
+
 suite('Pre-edit content from reported diffs (contentBeforeDiffs)', () => {
   test('hunks of one update, in file order', () => {
     assert.strictEqual(contentBeforeDiffs([update('a\nb\n', 'a\nB\n'), update('d\ne\n', 'd\nE\n')], 'a\nB\nc\nd\nE\n'), 'a\nb\nc\nd\ne\n');

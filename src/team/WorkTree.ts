@@ -139,6 +139,29 @@ export class WorkTree implements vscode.Disposable {
     this.fire();
   }
 
+  /**
+   * After a Stop: nodes still shown as working that are not busy any more (or whose end was
+   * never seen, e.g. a hand-off its caller stopped waiting for) are marked stopped.
+   */
+  settle(sessionIds: string[] | undefined, isBusy: (sessionId: string) => boolean): void {
+    let changed = false;
+    for (const [id, n] of this.nodes) {
+      if (sessionIds && !sessionIds.includes(id)) { continue; }
+      if ((n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off') && !isBusy(id)) {
+        Object.assign(n, { status: 'stopped', endedAt: Date.now(), activity: undefined });
+        changed = true;
+      }
+    }
+    for (const [root, wf] of this.workflows) {
+      if (sessionIds && !sessionIds.includes(root)) { continue; }
+      if (wf.stages.some(s => s.status === 'running' || s.status === 'waiting') && !isBusy(root)) {
+        wf.stages.forEach(s => { if (s.status === 'running' || s.status === 'waiting') { s.status = 'stopped'; } });
+        changed = true;
+      }
+    }
+    if (changed) { this.fire(); }
+  }
+
   /** The session a piece of work started from (a hand-off's chat session), else the session itself. */
   rootOf(sessionId: string): string {
     let id = sessionId;

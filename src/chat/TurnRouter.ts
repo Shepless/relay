@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from './ActionRow';
 import { EventEmitter } from 'node:events';
 import { diffLines } from 'diff';
 import type { RequestPermissionRequest, WriteTextFileRequest } from '@agentclientprotocol/sdk';
@@ -202,9 +203,7 @@ export class TurnRouter {
 
     const id = `perm-${++this.permCounter}`;
     turn.stream.markdown(`\n\n**${params.toolCall?.title || 'Permission request'}**\n\n`);
-    for (const o of params.options) {
-      turn.stream.button({ title: o.name, command: 'relay.permission.answer', arguments: [id, o.optionId] });
-    }
+    actionRow(turn.stream, params.options.map(o => ({ title: o.name, command: 'relay.permission.answer', arguments: [id, o.optionId] })));
     return new Promise<string>(resolve => {
       turn.pendingPermissions.set(id, optionId => {
         turn.pendingPermissions.delete(id);

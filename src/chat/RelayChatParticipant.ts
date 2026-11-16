@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from './ActionRow';
 import * as fs from 'node:fs/promises';
 import * as nodePath from 'node:path';
 
@@ -686,9 +687,11 @@ async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, t
   pushDiffs(stream, 'Agent changes', entries);
   for (const p of changed) {
     const name = nodePath.basename(p);
-    stream.button({ title: `Keep ${name}`, command: 'relay.changes.keep', arguments: [{ path: p }] });
-    stream.button({ title: `Undo ${name}`, command: 'relay.changes.undo', arguments: [{ path: p }] });
-    stream.button({ title: 'Open diff', command: 'relay.changes.openDiff', arguments: [{ path: p }] });
+    actionRow(stream, [
+      { title: `Keep ${name}`, command: 'relay.changes.keep', arguments: [{ path: p }] },
+      { title: `Undo ${name}`, command: 'relay.changes.undo', arguments: [{ path: p }] },
+      { title: 'Open diff', command: 'relay.changes.openDiff', arguments: [{ path: p }] },
+    ]);
   }
   return changed;
 }

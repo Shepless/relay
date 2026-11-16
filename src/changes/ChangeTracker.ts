@@ -91,6 +91,12 @@ export class ChangeTracker {
   }
 
   /** Set how an agent session maps to its chat (hand-offs map to the chat that started the work). */
+  private ignored: (path: string) => boolean = () => false;
+  /** Files never tracked (a runner's own housekeeping, e.g. Claude Code's plan files in ~/.claude). */
+  setIgnore(fn: (path: string) => boolean): void {
+    this.ignored = fn;
+  }
+
   setOwnerResolver(fn: (sessionId: string) => ChangeOwner | undefined): void {
     this.ownerResolver = fn;
   }
@@ -151,6 +157,7 @@ export class ChangeTracker {
 
   /** Call right before the client writes `newContent` on behalf of an agent. */
   beforeAgentWrite(path: string, newContent: string, owner?: Owner): Promise<void> {
+    if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) {
@@ -169,6 +176,7 @@ export class ChangeTracker {
    * writes itself. No-op when an entry already exists.
    */
   captureBaseline(path: string, owner?: Owner): Promise<void> {
+    if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
@@ -205,6 +213,7 @@ export class ChangeTracker {
    * earlier baseline, so undo still restores the pre-agent content.
    */
   noteTurnChange(path: string, before: string | null, owner?: Owner): Promise<void> {
+    if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
@@ -219,6 +228,7 @@ export class ChangeTracker {
    * exactly (guards against fragment diffs) and no entry exists yet.
    */
   noteExternalDiff(path: string, oldText: string | null | undefined, newText: string): Promise<void> {
+    if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) {

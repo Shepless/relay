@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from '../chat/ActionRow';
 import * as crypto from 'node:crypto';
 
 import { log, logError } from '../utils/Logger';
@@ -83,9 +84,11 @@ export class ReviewInbox implements vscode.Disposable {
       const h = item && this.handlers.get(item.kind);
       if (!item || !h) { continue; }
       stream.markdown(`\n\n**${item.title}**\n\n${h.card(item)}\n\n`);
-      stream.button({ title: h.labels[0], command: 'relay.review.keep', arguments: [id] });
-      stream.button({ title: h.labels[1], command: 'relay.review.edit', arguments: [id] });
-      stream.button({ title: 'Drop', command: 'relay.review.drop', arguments: [id] });
+      actionRow(stream, [
+        { title: h.labels[0], command: 'relay.review.keep', arguments: [id] },
+        { title: h.labels[1], command: 'relay.review.edit', arguments: [id] },
+        { title: 'Drop', command: 'relay.review.drop', arguments: [id] },
+      ]);
     }
     this.byTurn.delete(stream);
   }

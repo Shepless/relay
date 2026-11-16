@@ -7,7 +7,7 @@ import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { StoredChat } from './RelayChatStore';
 import type { Lane } from '../team/TeamTracker';
 import { focusChatGroup } from '../team/ChatPlacement';
-import { logError } from '../utils/Logger';
+import { log, logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
 
 interface Exchange { question: string; answer: string; error?: boolean; /** Its answer as HTML, once finished. */ html?: string }
@@ -56,9 +56,19 @@ export class SideQuestions implements vscode.Disposable {
 
   /** Open the pane for a chat (the chat input button passes `{ sessionResource }`). */
   async open(arg?: { sessionResource?: vscode.Uri } | vscode.Uri | string): Promise<void> {
+    try {
+      await this.openPane(arg);
+    } catch (e) {
+      logError('side question: could not open the pane', e);
+      void vscode.window.showErrorMessage(`Relay: could not open the side question pane: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  private async openPane(arg?: { sessionResource?: vscode.Uri } | vscode.Uri | string): Promise<void> {
     const resource = typeof arg === 'string' ? undefined : arg instanceof vscode.Uri ? arg : arg?.sessionResource;
     const id = typeof arg === 'string' ? arg : resource?.path.replace(/^\//, '');
     const chat = (id && this.deps.chat(id)) || this.deps.latestChat();
+    log(`side question: open (arg ${resource ? resource.toString() : typeof arg}, chat ${chat?.id ?? 'none'}, pane ${this.panel ? 'open' : 'new'})`);
     if (!chat) {
       void vscode.window.showInformationMessage('Relay: open a chat first, then ask a side question about it.');
       return;
@@ -66,7 +76,10 @@ export class SideQuestions implements vscode.Disposable {
     this.chatId = chat.id;
     if (this.panel) {
       this.panel.reveal(undefined, false);
-    } else {
+      // (a pane whose editor group went away can stay hidden: make a fresh one)
+      if (!this.panel.visible) { this.panel.dispose(); this.panel = undefined; }
+    }
+    if (!this.panel) {
       await focusChatGroup(this.deps.scheme);
       this.panel = vscode.window.createWebviewPanel('relay.sideQuestion', 'Side question', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false }, {
         enableScripts: true,

@@ -302,6 +302,14 @@ suite('Teamwork', function () {
     assert.match(featureChat?.turns.at(-1)?.response ?? '', /Did Do \(round 1\)/);
     fs.rmSync(wfDir, { recursive: true, force: true });
 
+    // A hand-off its caller stops waiting for (a runner's tool call timed out) is stopped, not left running
+    await ask('Boss', 'hand off and leave: Helper: think slowly', 14000);
+    const logDir = path.resolve(path.dirname(fixtureTarget()), '..', '..', '.vscode-test', 'user-data', 'logs');
+    const relayLogs = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? relayLogs(path.join(dir, e.name)) : /Relay\.log$/.test(e.name) ? [path.join(dir, e.name)] : []);
+    const orphanLine = relayLogs(logDir).some(f => fs.readFileSync(f, 'utf8').includes("Boss's turn ended without waiting for Helper; stopping it"));
+    console.log(`ORPHAN ${orphanLine}`);
+    assert.ok(orphanLine, 'the orphaned hand-off was stopped');
+
     // A lead that also edits a file itself: its answer stays in view above the summary (the turn's
     // edit rows come after the summary, not between the answer and it)
     resetFixture();

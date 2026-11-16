@@ -28,7 +28,10 @@ async function chatAndAsk(agent: string, label: string): Promise<void> {
   await sleep(4000);
   await sendToChat('where are you?');
   await sleep(5000);
-  await vscode.commands.executeCommand('relay.sideQuestion');
+  // As the chat's button does: with the chat's session resource
+  const api = vscode.extensions.getExtension(EXT_ID)!.exports as { relayChats(): Array<{ id: string; updatedAt: number }> };
+  const latest = api.relayChats().sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  await vscode.commands.executeCommand('relay.sideQuestion', latest ? { sessionResource: vscode.Uri.from({ scheme: 'relay', path: `/${latest.id}` }) } : undefined);
   await sleep(2500);
   await shot(`s${label}a-pane-open`);
   await vscode.commands.executeCommand('relay.sideQuestion.ask', 'Where are you up to?');

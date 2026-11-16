@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from '../chat/ActionRow';
 import * as crypto from 'node:crypto';
 import { exec } from 'node:child_process';
 
@@ -20,9 +21,11 @@ export class GateCards {
   ask(stream: vscode.ChatResponseStream, token: vscode.CancellationToken, text: string, approveLabel = 'Approve'): Promise<GateDecision> {
     const id = crypto.randomUUID().slice(0, 8);
     stream.markdown(`\n\n${text}\n\n`);
-    stream.button({ title: approveLabel, command: 'relay.workflow.gate', arguments: [id, 'approve'] });
-    stream.button({ title: 'Send back…', command: 'relay.workflow.gate', arguments: [id, 'back'] });
-    stream.button({ title: 'Stop', command: 'relay.workflow.gate', arguments: [id, 'stop'] });
+    actionRow(stream, [
+      { title: approveLabel, command: 'relay.workflow.gate', arguments: [id, 'approve'] },
+      { title: 'Send back…', command: 'relay.workflow.gate', arguments: [id, 'back'] },
+      { title: 'Stop', command: 'relay.workflow.gate', arguments: [id, 'stop'] },
+    ]);
     return new Promise(resolve => {
       const sub = token.onCancellationRequested(() => { this.waiting.delete(id); sub.dispose(); resolve({ action: 'stop' }); });
       this.waiting.set(id, d => { sub.dispose(); resolve(d); });

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { actionRow } from '../chat/ActionRow';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 
@@ -55,7 +56,7 @@ export class Reports implements vscode.Disposable {
     for (const file of this.byTurn.get(stream) ?? []) {
       const title = frontMatter(fs.readFileSync(file, 'utf8')).title ?? nodePath.basename(file);
       stream.markdown(`\n\n**Report:** ${title}\n\n`);
-      stream.button({ title: 'Open report', command: 'relay.openReport', arguments: [file] });
+      actionRow(stream, [{ title: 'Open report', command: 'relay.openReport', arguments: [file] }]);
     }
     this.byTurn.delete(stream);
   }

@@ -28,6 +28,7 @@ import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
 import * as path from 'node:path';
+import * as os from 'node:os';
 import { watchKnowledge } from './team/AgentKnowledge';
 import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
@@ -226,6 +227,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   });
   context.subscriptions.push(workTree);
   // Pending changes are grouped by the chat that made them (a hand-off's go to its chat)
+  // A runner's own housekeeping (Claude Code's plan files, settings) is not the user's work
+  const runnerDirs = ['.claude', '.gemini', '.codex'].map(d => path.join(os.homedir(), d) + path.sep);
+  const isRunnerFile = (p: string) => runnerDirs.some(d => p.startsWith(d));
+  changeTracker.setIgnore(isRunnerFile);
+  void changeTracker.keepAll(isRunnerFile); // (and any already listed leave the Changes tab)
   changeTracker.setOwnerResolver(id => {
     const root = workTree.rootOf(id);
     const chat = relaySessions?.store.findBySession(root);
@@ -273,7 +279,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     vscode.commands.registerCommand('relay.review.keep', (id: string) => review.keep(id)),
     vscode.commands.registerCommand('relay.review.edit', (id: string) => review.edit(id)),
     vscode.commands.registerCommand('relay.review.drop', (id: string) => review.drop(id)));
-  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review);
+  const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review, id => sessionManager.isBusy(id));
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
   context.subscriptions.push(teamTracker, teamPanel,
@@ -373,6 +379,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     // Kill switch: cancel every agent's turns; any still running after 5 s has its process killed
     vscode.commands.registerCommand('relay.stopAll', async () => {
       await teamTracker.stopAll();
+      workTree.settle(undefined, id => sessionManager.isBusy(id));
       void vscode.window.setStatusBarMessage('Relay: all agents stopped', 4000);
     }),
     vscode.commands.registerCommand('relay.toggleTeam.working', toggleTeam),

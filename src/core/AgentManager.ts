@@ -68,6 +68,13 @@ export interface AgentInstance {
 /**
  * Manages spawning and killing agent child processes.
  */
+/**
+ * Set for every runner Relay starts. MCP_TOOL_TIMEOUT: how long Claude Code waits on a tool
+ * call (ms); Relay's hand-offs are tool calls that can run for an hour or more, and a runner
+ * that gives up early leaves the hand-off orphaned. (A runner's own env in relay.agents wins.)
+ */
+const RUNNER_ENV: Record<string, string> = { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT ?? String(6 * 60 * 60 * 1000) };
+
 export class AgentManager extends EventEmitter {
   private agents: Map<string, AgentInstance> = new Map();
   private nextId = 1;
@@ -91,7 +98,7 @@ export class AgentManager extends EventEmitter {
         // shell resolution via cmd.exe.
         return spawn(config.command, config.args || [], {
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, ...(config.env || {}) },
+          env: { ...process.env, ...RUNNER_ENV, ...(config.env || {}) },
           cwd: cwd || undefined,
           shell: true,
         });
@@ -108,7 +115,7 @@ export class AgentManager extends EventEmitter {
       sendEvent('agent/spawn/shell', { shell: shellName, useLoginFlag: String(useLoginFlag) });
       return spawn(shell, shellArgs, {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, ...(config.env || {}) },
+        env: { ...process.env, ...RUNNER_ENV, ...(config.env || {}) },
         cwd: cwd || undefined,
         // Its own process group: stopping it stops the shell, npx and the agent under them
         detached: true,
