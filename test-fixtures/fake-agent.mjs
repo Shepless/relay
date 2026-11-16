@@ -52,7 +52,7 @@ class FakeAgent {
     return { configOptions: this.configOptions() };
   }
   async newSession(params) {
-    const sessionId = 'fake-' + Date.now();
+    const sessionId = `fake-${Date.now()}-${++this.calls}`;
     this.cwds.set(sessionId, params.cwd || process.cwd());
     // Like claude-agent-acp: raw SDK messages only when the client asks for them
     if (params._meta?.claudeCode?.emitRawSDKMessages) { this.rawSdk.add(sessionId); }
@@ -245,7 +245,8 @@ class FakeAgent {
       content: [{ type: 'diff', path, oldText: 'sleep(2)', newText: 'sleep(10)' }] });
     await send({ sessionUpdate: 'tool_call_update', toolCallId: g1, status: 'completed' });
 
-    const perm = await this.conn.requestPermission({
+    // Like a runner's auto mode: ordinary edits go ahead without asking
+    const perm = this.config.mode === 'auto' ? { outcome: { outcome: 'selected', optionId: 'allow-once' } } : await this.conn.requestPermission({
       sessionId,
       toolCall: { toolCallId: e1, title: 'Edit hello.py', kind: 'edit', status: 'pending', locations: [{ path }],
         content: [{ type: 'diff', path, oldText: 'sleep(2)', newText: 'sleep(10)' }] },

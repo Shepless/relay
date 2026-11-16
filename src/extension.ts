@@ -42,6 +42,8 @@ import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 import { exportDebugReport } from './utils/DebugReport';
 import { SideQuestions } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
+import { TaskQueue } from './team/TaskQueue';
+import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -342,6 +344,20 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       scheme: RELAY_SESSION_TYPE,
     });
     sideQuestions = side;
+
+    // Task inbox: tasks queued for the team, run in the background in their own chats
+    const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token) => chats.runInBackground(id, label, agent, prompt, stream, token));
+    const tasksPanel = new TasksPanel(context.extensionUri, queue);
+    context.subscriptions.push(queue, tasksPanel,
+      vscode.window.registerWebviewViewProvider(TASKS_VIEW_ID, tasksPanel, { webviewOptions: { retainContextWhenHidden: true } }),
+      // relay.addTask(text, agent): queue a task (asks for them when not given)
+      vscode.commands.registerCommand('relay.addTask', async (text?: string, agent?: string) => {
+        const task = text ?? await vscode.window.showInputBox({ title: 'Relay: add a task to the queue', prompt: 'What should the team do?' });
+        if (!task?.trim()) { return; }
+        const names = [...getAgentDefinitions().values()];
+        const who = agent ?? (names.length > 1 ? await vscode.window.showQuickPick(names.map(d => d.name), { title: 'Which agent runs it?' }) : names[0]?.name);
+        if (who) { queue.add(task, who); }
+      }));
     context.subscriptions.push(side, vscode.commands.registerCommand('relay.sideQuestion', (arg?: { sessionResource?: vscode.Uri }) => side.open(arg)),
       // For tests: ask in the open pane as if typed there
       vscode.commands.registerCommand('relay.sideQuestion.ask', (text: string) => side.ask(text)));

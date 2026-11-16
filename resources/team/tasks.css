@@ -1,0 +1,39 @@
+/* Relay tasks panel; builds on team.css. */
+.add { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.add textarea {
+  width: 100%; resize: vertical; min-height: 54px; padding: 6px 8px; border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, var(--line)); font: inherit;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+}
+.add textarea:focus, .add select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.add-row { display: flex; gap: 8px; align-items: center; }
+.agent-pick { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
+.agent-pick select {
+  flex: 1; min-width: 0; padding: 3px 6px; border-radius: 4px; font: inherit; font-size: 12px;
+  color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
+  border: 1px solid var(--vscode-dropdown-border, var(--line));
+}
+.primary {
+  padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px;
+  color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+}
+.primary:hover { background: var(--vscode-button-hoverBackground); }
+.primary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
+h2 { display: flex; align-items: center; gap: 4px; }
+.h2-actions { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.task { padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.task.running { border-left: 2px solid var(--working); }
+.task.needs-you { border-left: 2px solid var(--waiting); }
+.task.failed { border-left: 2px solid var(--vscode-errorForeground); }
+.task-head { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.task-agent { font-size: 12px; font-weight: 600; }
+.task-actions { display: inline-flex; gap: 2px; }
+.task-text { margin-top: 4px; white-space: pre-wrap; word-break: break-word; max-height: 7.2em; overflow: hidden; }
+.task-note { margin-top: 4px; font-size: 12px; color: var(--muted); word-break: break-word; }
+.task-note.waiting { color: var(--waiting); display: flex; gap: 4px; align-items: center; }
+.task-time { margin-top: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pill.done { --status-text: var(--vscode-charts-green, #89d185); }
+.pill.failed { --status-text: var(--vscode-errorForeground); }
+.paused { font-size: 12px; color: var(--waiting); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.empty { color: var(--muted); font-size: 12px; }

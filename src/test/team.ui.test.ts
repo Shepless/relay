@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 import * as assert from 'node:assert';
-import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sleep, waitFor } from './helpers';
+import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sleep, waitFor, sendToChat } from './helpers';
 import { getAgentConfigs } from '../config/AgentConfig';
 
 // The team panel through a real turn of the fake agent (no provider is used):
@@ -65,11 +65,7 @@ suite('Team panel', function () {
 
     // Type into the chat tab's input and send: the fake agent asks before editing
     // The chat tab is in the second editor group: focus it, then its input
-    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
-    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
-    await sleep(1500); // typing before the input has focus sends an empty prompt
-    await vscode.commands.executeCommand('type', { text: 'change the delay in hello.py to 10 seconds' });
-    await vscode.commands.executeCommand('workbench.action.chat.submit');
+    await sendToChat('change the delay in hello.py to 10 seconds');
     await sleep(5000);
     await shot('t03-needs-you');
 
@@ -89,11 +85,7 @@ suite('Team panel', function () {
     await shot('t06-effort-edited');
 
     // A turn in progress: VS Code's own logo is off; the lane shows the animated Relay mark
-    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
-    await vscode.commands.executeCommand('workbench.action.chat.focusInput');
-    await sleep(500);
-    await vscode.commands.executeCommand('type', { text: 'think slowly' });
-    await vscode.commands.executeCommand('workbench.action.chat.submit');
+    await sendToChat('think slowly');
     await sleep(3000);
     await vscode.commands.executeCommand('relay-team.focus');
     await sleep(500);

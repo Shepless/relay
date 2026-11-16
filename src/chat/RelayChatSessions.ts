@@ -164,6 +164,11 @@ export function registerRelayChatSessions(
   preferAgent(agentName: string): void;
   /** Quota-aware model choice and hand-off records (set once the team hub and usage tracking exist). */
   setTeam(team: TeamServices): void;
+  /**
+   * Run a prompt in a chat that has no open tab (a queued task): the chat is created with
+   * the agent and Auto-approve picked, saved like any chat, and listed in Relay Sessions.
+   */
+  runInBackground(id: string, label: string, agentName: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken): Promise<vscode.ChatResult>;
   /** Saved chats plus agent sessions not owned by a chat (what the sessions list shows). */
   listChats(): Promise<StoredChat[]>;
   /** A chat as opened from the list (loads an imported session's history). */
@@ -728,7 +733,8 @@ export function registerRelayChatSessions(
     const resource = ctx.chatSessionContext?.chatSessionItem?.resource;
     const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'Relay chat');
     // Normalize against the current config (e.g. the selected agent was removed meanwhile)
-    const selected = selectionsOf(buildGroups(selectionsOf(state?.groups)));
+    // No input state (a background task): the chat's saved choices
+    const selected = selectionsOf(buildGroups(state ? selectionsOf(state.groups) : chat.selections ?? {}));
     const agentName = selected[GROUP.agent];
     if (!agentName) {
       stream.markdown('No agent is configured. Create one with **Relay: New Agent**.');
@@ -782,7 +788,7 @@ export function registerRelayChatSessions(
         agentSessionId: session.sessionId,
         external: false, // continued in Relay: now one of Relay's sessions
         archived: false,
-        selections: Object.fromEntries(Object.entries(selectionsOf(state?.groups)).filter(([, v]) => v)) as Record<string, string>,
+        selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([, v]) => v)) as Record<string, string> : chat.selections,
       });
       chat.turns.push(recording.turn);
       await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
@@ -907,6 +913,21 @@ export function registerRelayChatSessions(
   return {
     handler: sessionHandler, store, disconnectIdleAgents,
     setTeam: t => { team = t; },
+    runInBackground: async (id, label, agentName, prompt, stream, token) => {
+      await store.load();
+      const chat = store.ensure(id, label);
+      chat.label = label;
+      chat.renamed = true; // the task's text stays its title
+      chat.selections = { ...chat.selections, [GROUP.agent]: agentName, [GROUP.permissions]: 'auto' };
+      await store.save(chat);
+      const resource = vscode.Uri.from({ scheme: RELAY_SESSION_TYPE, path: `/${id}` });
+      const request = {
+        prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: undefined,
+        model: undefined, id: randomUUID(), attempt: 0, enableCommandDetection: false, isParticipantDetected: false,
+      } as unknown as vscode.ChatRequest;
+      const ctx = { history: [], chatSessionContext: { chatSessionItem: { resource, label }, isUntitled: false } } as unknown as vscode.ChatContext;
+      return await sessionHandler(request, ctx, stream, token) ?? {};
+    },
     listChats: async () => {
       await store.load();
       await importAgentSessions();

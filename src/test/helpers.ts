@@ -69,20 +69,27 @@ export async function addFakeAgent(agentName: string, script = 'fake-agent.mjs',
 }
 
 /**
- * Type a prompt into the Relay chat tab's input and send it. Focus is checked first:
- * typed into a code editor instead (focus not yet in the chat), it would edit that file.
+ * Send a prompt in the Relay chat tab. Its input is focused first (the submit command
+ * sends to the last focused chat).
  */
 export async function sendToChat(text: string): Promise<void> {
   for (let i = 0; i < 10; i++) {
     await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
     await vscode.commands.executeCommand('workbench.action.chat.focusInput');
     await sleep(800);
-    if (!vscode.window.activeTextEditor || vscode.window.activeTextEditor.document.uri.scheme !== 'file') { break; }
+    if (chatTabActive()) { break; }
   }
-  if (vscode.window.activeTextEditor?.document.uri.scheme === 'file') {
+  if (!chatTabActive()) {
     const groups = vscode.window.tabGroups.all.map(g => `${g.isActive ? '*' : ''}[${g.tabs.map(t => t.label).join(', ')}]`).join(' ');
-    throw new Error(`the chat input never took focus (groups: ${groups}; active editor ${vscode.window.activeTextEditor.document.uri.fsPath})`);
+    throw new Error(`the chat input never took focus (groups: ${groups}; active editor ${vscode.window.activeTextEditor?.document.uri.fsPath})`);
   }
-  await vscode.commands.executeCommand('type', { text });
-  await vscode.commands.executeCommand('workbench.action.chat.submit');
+  // The text goes with the command (no simulated typing: keystrokes are lost when the window is not focused)
+  await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: text });
+}
+
+/** Whether the active editor group's active tab is a chat (VS Code keeps reporting the last text editor as active). */
+function chatTabActive(): boolean {
+  const ChatInput = (vscode as unknown as { TabInputChat?: new () => unknown }).TabInputChat;
+  const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  return !!tab && !!ChatInput && tab.input instanceof ChatInput;
 }

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sleep, waitFor } from './helpers';
+import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sleep, waitFor, sendToChat } from './helpers';
 
 // The side question pane beside a chat, for any runner: one that forks sessions (answers from a
 // copy of the chat) and one that cannot (a fresh session given the chat's turns). Either way its
@@ -26,11 +26,7 @@ async function chatAndAsk(agent: string, label: string): Promise<void> {
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(fixtureTarget()));
   await vscode.commands.executeCommand('relay.openChat', agent);
   await sleep(4000);
-  await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
-  await vscode.commands.executeCommand('workbench.action.chat.focusInput');
-  await sleep(500);
-  await vscode.commands.executeCommand('type', { text: 'where are you?' });
-  await vscode.commands.executeCommand('workbench.action.chat.submit');
+  await sendToChat('where are you?');
   await sleep(5000);
   await vscode.commands.executeCommand('relay.sideQuestion');
   await sleep(2500);

@@ -18,7 +18,7 @@ async function shot(name: string): Promise<void> {
 }
 
 const agents = path.join(path.dirname(fixtureTarget()), '.relay', 'agents');
-const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper'];
+const NAMES = ['Limited', 'Watcher', 'Boss', 'Helper', 'Careful'];
 function agentFile(name: string, extra: string[]): void {
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, `${name}.agent.md`), ['---', `name: ${name}`, 'icon: beaker', 'agent: Fake Agent', ...extra, '---', 'You are a test agent.', ''].join('\n'));
@@ -56,6 +56,7 @@ suite('Teamwork', function () {
     agentFile('Watcher', ['read-only: true']);
     agentFile('Helper', ['description: Edits files']);
     agentFile('Boss', ['handoffs: [Helper, Watcher]', 'max-rounds: 2']);
+    agentFile('Careful', ['mode: default']);
     await vscode.extensions.getExtension(EXT_ID)!.activate();
     await sleep(3000);
 
@@ -97,5 +98,22 @@ suite('Teamwork', function () {
     const rel = path.relative(repo(), fixtureTarget());
     const edited = made.filter(b => execFileSync('git', ['-C', repo(), 'show', `${b}:${rel}`]).toString().includes('sleep(10)'));
     console.log(`PARALLEL main_unchanged=${!fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)')} branches=${made.length} edited=${edited.length}`);
+  });
+
+  test('task inbox: queued tasks run in the background, one after another', async () => {
+    resetFixture();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('relay.addTask', 'change the delay in hello.py to 10 seconds', 'Helper');
+    await vscode.commands.executeCommand('relay.addTask', 'think slowly', 'Helper');
+    await vscode.commands.executeCommand('relay.addTask', 'change the delay in hello.py to 10 seconds', 'Careful');
+    await vscode.commands.executeCommand('relay-tasks.focus');
+    await sleep(2500);
+    await shot('w5-tasks-running');
+    await waitFor(() => fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)') || undefined, 30_000, 'the first task to edit hello.py');
+    await sleep(16000);
+    await vscode.commands.executeCommand('relay-tasks.focus');
+    await sleep(1000);
+    await shot('w6-tasks-done');
+    console.log(`TASKS edited=${fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)')}`);
   });
 });

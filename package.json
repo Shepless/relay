@@ -225,6 +225,11 @@
           "icon": "resources/icon.svg"
         },
         {
+          "id": "relay-tasks-bar",
+          "title": "Relay Tasks",
+          "icon": "resources/icon.svg"
+        },
+        {
           "id": "relay-history-bar",
           "title": "Relay Sessions",
           "icon": "resources/icon.svg"
@@ -278,6 +283,14 @@
           "id": "relay-changes",
           "name": "Pending Changes",
           "type": "tree",
+          "icon": "resources/icon.svg"
+        }
+      ],
+      "relay-tasks-bar": [
+        {
+          "id": "relay-tasks",
+          "name": "Tasks",
+          "type": "webview",
           "icon": "resources/icon.svg"
         }
       ]
@@ -466,6 +479,11 @@
       {
         "command": "relay.sideQuestion.ask",
         "title": "Ask in the Side Question Pane",
+        "category": "Relay"
+      },
+      {
+        "command": "relay.addTask",
+        "title": "Add Task to Queue",
         "category": "Relay"
       }
     ],
@@ -681,6 +699,13 @@
           "minimum": 1,
           "maximum": 100,
           "markdownDescription": "Switch an agent to its next `fallbacks` model when a usage limit that applies to its model (as shown in Relay Subscriptions) is at this percentage. `100` = only once it is used up."
+        },
+        "relay.tasks.concurrency": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 8,
+          "markdownDescription": "How many queued tasks (the Relay Tasks tab) run at the same time."
         }
       }
     },
