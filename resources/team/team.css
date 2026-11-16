@@ -343,3 +343,7 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 /* Two (or more) cards per row: each shrinks down to ~165px, details cut with … */
 .fl-target { flex: 1 1 165px; max-width: 260px; min-width: 0; }
 .fl-target .fl-card { max-width: none; width: 100%; }
+/* The bracket's trunk ends at its branch (no line hanging below the last card) */
+.fl-targets, .fl-targets.single { border-left: none; }
+.fl-targets::before { left: 0; top: -6px; height: 21px; }
+.fl-targets::after { left: 0; top: 14px; }
