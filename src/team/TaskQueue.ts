@@ -189,7 +189,7 @@ function backgroundStream(opts: { onButtons(title: string, buttons: vscode.Comma
     },
     button: (command: vscode.Command) => {
       // Only a permission prompt's or a workflow gate's choices (Keep / Undo buttons after edits are not questions)
-      if (command.command !== 'relay.permission.answer' && command.command !== 'relay.workflow.gate') { return; }
+      if (!['relay.permission.answer', 'relay.workflow.gate', 'relay.remote.answer'].includes(command.command)) { return; }
       pending.push(command);
       // A prompt's buttons arrive together: show them once the last one is in
       if (timer) { clearTimeout(timer); }

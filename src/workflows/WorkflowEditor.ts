@@ -11,7 +11,7 @@ import { webviewHtml } from '../ui/WebviewHtml';
 import { logError } from '../utils/Logger';
 
 type Scope = 'shared' | 'project';
-type GateKind = 'none' | 'you' | 'verdict' | 'check' | 'paid';
+type GateKind = 'none' | 'you' | 'verdict' | 'check' | 'confirm' | 'paid';
 
 /** A stage as the form holds it. */
 export interface StageForm { name: string; agent: string; gate: GateKind; check: string; onFail: string; maxRounds: string; instructions: string }

@@ -148,10 +148,13 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     while (i < wf.stages.length) {
       if (token.isCancellationRequested) { status = 'stopped'; break; }
       const stage = wf.stages[i];
-      // A paid stage starts only on your yes, every time
-      if (stage.gate.kind === 'paid') {
+      // A paid or confirmed stage (a deploy) starts only on your yes, every time
+      if (stage.gate.kind === 'paid' || stage.gate.kind === 'confirm') {
         show(stage.name, 'waiting');
-        const d = await deps.gates.ask(stream, token, `**${stage.name} starts paid work** (it costs money: ${stage.agent} runs it). Start it only if you mean to.`, 'Start paid stage');
+        const d = await deps.gates.ask(stream, token, stage.gate.kind === 'paid'
+          ? `**${stage.name} starts paid work** (it costs money: ${stage.agent} runs it). Start it only if you mean to.`
+          : `**Start ${stage.name}?** ${stage.agent} runs it next${stage.instructions ? `: ${clip(stage.instructions.split('\n')[0], 160)}` : '.'}`,
+          stage.gate.kind === 'paid' ? 'Start paid stage' : `Start ${stage.name}`);
         if (d.action === 'stop') { status = 'stopped'; break; }
         if (d.action === 'back') { feedback = d.note; i = index(stage.onFail ?? wf.stages[Math.max(0, i - 1)].name); continue; }
       }

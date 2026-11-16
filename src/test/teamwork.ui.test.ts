@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { execFileSync } from 'node:child_process';
 
@@ -195,6 +196,30 @@ suite('Teamwork', function () {
     assert.ok(fs.existsSync(fixtureTarget()), 'hello.py is never deleted');
     // (only what this step made: the fixture has skills of its own)
     for (const p of ['.relay/rules.md', '.relay/skills/ship', '.relay/knowledge']) { fs.rmSync(path.join(fx, p), { recursive: true, force: true }); }
+
+    // A server: a command that only looks runs at once; one that changes something waits for the card
+    const remotesFile = path.join(path.dirname(fixtureTarget()), '.relay', 'remotes.json');
+    const marker = path.join(os.tmpdir(), `relay-remote-${Date.now()}`);
+    fs.writeFileSync(remotesFile, JSON.stringify({ box: { ssh: 'box', root: os.tmpdir(), policy: 'read-only' } }));
+    // (a stand-in ssh that runs the command here)
+    await vscode.workspace.getConfiguration('relay').update('remotes.sshPath', path.resolve(path.dirname(fixtureTarget()), '..', 'bin', 'ssh'), vscode.ConfigurationTarget.Global);
+    await ask('Scholar', 'remote: echo looked', 6000);
+    console.log(`REMOTE_READ ${scholar()?.turns.at(-1)?.response}`);
+    assert.strictEqual(scholar()?.turns.at(-1)?.response, 'Remote ok: looked');
+    await sendToChat(`remote: touch ${marker}`);
+    await waitFor(() => api.remotes.pending().length > 0, 20_000, 'the command card');
+    await shot('w1g-remote-card');
+    assert.ok(!fs.existsSync(marker), 'nothing ran before the answer');
+    await vscode.commands.executeCommand('relay.remote.answer', api.remotes.pending()[0], 'deny');
+    await sleep(3000);
+    assert.match(scholar()?.turns.at(-1)?.response ?? '', /^Remote refused: /);
+    await sendToChat(`remote: touch ${marker}`);
+    await waitFor(() => api.remotes.pending().length > 0, 20_000, 'the command card again');
+    await vscode.commands.executeCommand('relay.remote.answer', api.remotes.pending()[0], 'once');
+    await waitFor(() => fs.existsSync(marker), 20_000, 'the allowed command to run');
+    fs.rmSync(marker, { force: true });
+    fs.rmSync(remotesFile, { force: true });
+    await vscode.workspace.getConfiguration('relay').update('remotes.sshPath', undefined, vscode.ConfigurationTarget.Global);
 
     // A report: saved in .relay/reports with its front matter, an Open report button, the viewer draws the diagram
     await ask('Scholar', 'report it', 6000);

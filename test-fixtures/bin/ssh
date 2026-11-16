@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for ssh in the UI tests: skips the options and the host, runs the command here.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+shift # the host
+exec sh -c "$*"

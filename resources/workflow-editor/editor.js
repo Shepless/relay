@@ -21,7 +21,8 @@
     ['you', 'You approve (Approve / Send back / Stop)'],
     ['verdict', 'Verdict: the agent must answer APPROVED'],
     ['check', 'Check: a command must pass'],
-    ['paid', 'Paid: you say yes before it starts'],
+    ['confirm', 'Confirm: you say yes before it starts (a deploy)'],
+    ['paid', 'Paid: you say yes before it starts (costs money)'],
   ];
 
   window.addEventListener('message', e => {
@@ -91,7 +92,7 @@
           ${state.agents.map(/** @param {any} a */ a => `<option value="${esc(a.name)}" ${a.name === s.agent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
         <label class="field"><span class="label">Gate</span><select data-s="gate">${GATES.map(([v, l]) => `<option value="${v}" ${v === s.gate ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         ${s.gate === 'check' ? `<label class="field"><span class="label">Check command</span><input data-s="check" value="${esc(s.check)}" placeholder="npm test" spellcheck="false"></label>` : ''}
-        ${s.gate !== 'none' ? `<label class="field"><span class="label">${s.gate === 'paid' ? 'Sent back to' : 'On fail, back to'}</span><select data-s="onFail"><option value="">${s.gate === 'paid' ? 'The stage before' : 'This stage'}</option>
+        ${s.gate !== 'none' ? `<label class="field"><span class="label">${s.gate === 'paid' || s.gate === 'confirm' ? 'Sent back to' : 'On fail, back to'}</span><select data-s="onFail"><option value="">${s.gate === 'paid' || s.gate === 'confirm' ? 'The stage before' : 'This stage'}</option>
           ${others.map(/** @param {any} x */ x => `<option value="${esc(x.name)}" ${x.name === s.onFail ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}
         ${s.gate === 'verdict' || s.gate === 'check' ? `<label class="field"><span class="label">Max rounds</span><input type="number" min="1" max="20" data-s="maxRounds" value="${esc(s.maxRounds)}" placeholder="3"></label>` : ''}
       </div>

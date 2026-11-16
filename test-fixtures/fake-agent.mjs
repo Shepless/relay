@@ -179,6 +179,26 @@ class FakeAgent {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Adopt: ${results.map(r => (r.ok ? 'ok' : 'refused')).join(', ')}` } });
       return { stopReason: 'end_turn' };
     }
+    // "remote: <command>": the remote_run tool on the test server
+    const remoteCmd = /^remote: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
+    if (remoteCmd) {
+      const team = this.teams?.get(sessionId);
+      const res = await fetch(new URL('/remote', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, server: 'box', command: remoteCmd }) });
+      const answer = await res.json();
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Remote ${answer.ok ? 'ok' : 'refused'}: ${answer.report.split('\n').slice(-1)[0]}` } });
+      return { stopReason: 'end_turn' };
+    }
+    // "report it": the write_report tool (a report with a diagram)
+    if (/^report it$/im.test(text.split('\n\n').pop() ?? '')) {
+      const team = this.teams?.get(sessionId);
+      const res = await fetch(new URL('/propose', team.RELAY_TEAM_URL), { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, kind: 'report', args: { title: 'Delay change', kind: 'feature',
+          markdown: '## Summary\n\nThe delay is now 10 seconds.\n\n```mermaid\nflowchart LR\n  A[Request] --> B[Build] --> C[Review]\n```\n\n| Step | Result |\n|---|---|\n| Build | done |\n' } }) });
+      const answer = await res.json();
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Report: ${answer.ok ? 'saved' : answer.report}` } });
+      return { stopReason: 'end_turn' };
+    }
     // "note: text": the propose_note tool (Relay shows a Keep / Edit / Drop card)
     const noteText = /^note: (.+)$/im.exec(text.split('\n\n').pop() ?? '')?.[1];
     if (noteText) {

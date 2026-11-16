@@ -20,6 +20,7 @@ import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
 import type { Reports } from '../reports/Reports';
+import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
 import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
 import { agentOfName } from '../config/AgentNames';
@@ -84,6 +85,9 @@ export class TeamHub implements vscode.Disposable {
 
   private review: { inbox: ReviewInbox; directory: ModelDirectory; labelOf(sessionId: string): string } | undefined;
   private reports: Reports | undefined;
+  private remotes: { tool: RemoteTool; rootOf(sessionId: string): string } | undefined;
+  /** Servers agents can run commands on (remote_run); rootOf names the chat a session works for. */
+  setRemotes(tool: RemoteTool, rootOf: (sessionId: string) => string): void { this.remotes = { tool, rootOf }; }
   /** Where write_report saves reports. */
   setReports(reports: Reports): void { this.reports = reports; }
   /** Where proposals go (`propose_note`, `propose_agent`, `propose_knowledge`), and how to name the chat one came from. */
@@ -174,19 +178,27 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster', '/propose'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster', '/propose', '/remote'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown> };
+    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, report: '', agents: this.rosterFor(this.callers.get(body.caller)?.agentName),
-          runners: this.review ? runnerChoices(this.review.directory) : [] }));
+          runners: this.review ? runnerChoices(this.review.directory) : [],
+          remotes: this.remotes?.tool.describe() ?? [] }));
         return;
+      }
+      if (req.url === '/remote') {
+        const from = this.callers.get(body.caller);
+        if (!from?.sessionId || !this.remotes) { return reply(200, { ok: false, report: 'No servers are available here.' }); }
+        const turn = this.router.get(from.sessionId);
+        const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
+        return reply(200, await this.remotes.tool.run(this.remotes.rootOf(from.sessionId), agent, { server: body.server, command: body.command }, turn?.stream, turn?.token));
       }
       if (req.url === '/propose') {
         if (!PROPOSAL_KINDS.includes(body.kind!)) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }

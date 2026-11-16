@@ -14,7 +14,8 @@ import * as nodePath from 'node:path';
  *   ---
  *   ## Plan
  *   agent: Lead
- *   gate: you                   # you | verdict | check <command> | paid | none (default)
+ *   gate: you                   # you | verdict | check <command> | confirm | paid | none (default)
+ *                               # (confirm and paid ask you before the stage starts, e.g. a deploy)
  *   Write a plan for the request...
  *
  *   ## Review
@@ -29,7 +30,8 @@ export type Gate =
   | { kind: 'you' }
   | { kind: 'verdict' }
   | { kind: 'check'; command: string }
-  | { kind: 'paid' };
+  | { kind: 'paid' }
+  | { kind: 'confirm' };
 
 export interface Stage {
   name: string;
@@ -62,9 +64,10 @@ export function parseGate(text: string | undefined): Gate | string {
   if (t === 'you') { return { kind: 'you' }; }
   if (t === 'verdict') { return { kind: 'verdict' }; }
   if (t === 'paid') { return { kind: 'paid' }; }
+  if (t === 'confirm') { return { kind: 'confirm' }; }
   const check = /^check\s+(.+)$/.exec(t);
   if (check) { return { kind: 'check', command: check[1].trim() }; }
-  return `unknown gate "${t}" (you, verdict, check <command>, paid or none)`;
+  return `unknown gate "${t}" (you, verdict, check <command>, confirm, paid or none)`;
 }
 
 /**

@@ -22,6 +22,8 @@ let agents = [];
 try { agents = JSON.parse(process.env.RELAY_TEAM_AGENTS || '[]'); } catch { agents = []; }
 /** The user's runners and what each offers (from Relay's roster): [{ name, models, efforts }]. */
 let runners = [];
+/** Servers agents can run commands on (from Relay's roster): [{ name, root, notes, policy }]. */
+let remotes = [];
 
 // The team list is live: re-read from Relay (agent files can change while this session runs)
 const rosterText = () => agents.map(a => `- ${a.name}${a.description ? `: ${a.description}` : ''}`).join('\n');
@@ -75,7 +77,9 @@ function teamTools() {
 async function refreshRoster(notify) {
   const result = await forward(null, new URL('/roster', url), { caller });
   if (!Array.isArray(result.agents)) { return; }
-  const changed = JSON.stringify(result.agents) !== JSON.stringify(agents) || JSON.stringify(result.runners ?? []) !== JSON.stringify(runners);
+  const changed = JSON.stringify(result.agents) !== JSON.stringify(agents) || JSON.stringify(result.runners ?? []) !== JSON.stringify(runners)
+    || JSON.stringify(result.remotes ?? []) !== JSON.stringify(remotes);
+  remotes = Array.isArray(result.remotes) ? result.remotes : remotes;
   agents = result.agents;
   runners = Array.isArray(result.runners) ? result.runners : runners;
   if (changed && notify) { send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }); }
@@ -241,6 +245,25 @@ const REPORT = {
     required: ['title', 'markdown'],
   },
 };
+/** Running commands on the user's servers over SSH (only when some are configured). */
+function remoteTool() {
+  const list = remotes.map(r => `- ${r.name}${r.root ? ` (commands run in ${r.root})` : ''}${r.notes ? `: ${r.notes}` : ''}${r.policy === 'ask' ? ' [every command needs the user\'s approval]' : r.policy === 'trusted' ? '' : ' [read-only commands run at once; anything that changes something needs the user\'s approval]'}`).join('\n');
+  return {
+    name: 'remote_run',
+    description: 'Run a shell command on one of the user\'s servers over SSH and get its output (for checking a deploy, reading logs, '
+      + 'troubleshooting). Prefer commands that only look (logs, status, health checks); one that changes something (restart, deploy, '
+      + 'edit) is shown to the user to allow first, so say why you need it. Never print secrets (.env files, keys, tokens). Servers:\n' + list,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        server: { type: 'string', description: `Which server: ${remotes.map(r => r.name).join(', ')}` },
+        command: { type: 'string', description: 'The shell command (one line; use && to chain)' },
+      },
+      required: ['command'],
+    },
+  };
+}
+const remoteUrl = new URL('/remote', url);
 const proposeUrl = new URL('/propose', url);
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
@@ -278,10 +301,14 @@ async function handle(msg) {
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
       await refreshRoster(false).catch(() => {});
-      return send({ jsonrpc: '2.0', id, result: { tools: [...(agents.length ? teamTools() : []), ASK, NOTE, REPORT, ...creatorTools()] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: [...(agents.length ? teamTools() : []), ASK, NOTE, REPORT, ...creatorTools(), ...(remotes.length ? [remoteTool()] : [])] } });
     case 'tools/call': {
       if (params?.name === 'ask_user') {
         const result = await forward(null, askUrl, { caller, questions: params.arguments?.questions ?? [] });
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
+      }
+      if (params?.name === 'remote_run') {
+        const result = await forward(null, remoteUrl, { caller, server: params.arguments?.server, command: params.arguments?.command });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
       const proposal = { propose_note: 'note', propose_agent: 'agent', propose_knowledge: 'knowledge', propose_rules: 'rules', propose_skills: 'skills', propose_cleanup: 'cleanup', write_report: 'report' }[params?.name];

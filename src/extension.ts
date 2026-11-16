@@ -22,6 +22,8 @@ import { getWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflow
 import { installBuiltins } from './config/Builtins';
 import { WorkflowEditor } from './workflows/WorkflowEditor';
 import { Reports } from './reports/Reports';
+import { RemoteTool } from './remotes/RemoteTool';
+import { registerRemoteCommands } from './remotes/RemoteCommands';
 import { registerProposalHandlers } from './team/Proposals';
 import { registerAdoptionHandlers } from './team/AdoptProposals';
 import { adoptProject } from './team/AgentCommands';
@@ -67,6 +69,8 @@ export interface RelayExtensionApi {
   gates: GateCards;
   /** The workflow editor (tests save its form without the page). */
   workflowEditor: WorkflowEditor;
+  /** Servers agents can run commands on (tests answer its cards). */
+  remotes: RemoteTool;
   changeTracker: ChangeTracker;
   chatHandler: vscode.ChatRequestHandler;
   chatRequestCount(): number;
@@ -235,6 +239,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const reports = new Reports(context.extensionUri);
   team.setReports(reports);
   context.subscriptions.push(reports, vscode.commands.registerCommand('relay.openReport', (file?: string) => reports.open(typeof file === 'string' ? file : undefined)));
+  // Servers agents can run commands on (remote_run), with approval for anything that changes something
+  const remotes = new RemoteTool();
+  team.setRemotes(remotes, id => workTree.rootOf(id));
+  registerRemoteCommands(context, remotes);
   // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
   installBuiltins(context.extensionUri);
   getWorkflows(); // (shows the declared /feature, /bugfix, ... for the workflows that exist)
@@ -484,6 +492,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     review,
     gates,
     workflowEditor,
+    remotes,
     changeTracker,
     chatHandler: chatParticipant.handler,
     chatRequestCount: chatParticipant.requestCount,
