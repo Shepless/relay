@@ -97,7 +97,8 @@ class FakeAgent {
   async prompt(params) {
     const sessionId = params.sessionId;
     const text = params.prompt.map(p => p.text ?? '').join(' ');
-    const name = (text.match(/(\S+\.\w+)/) || [])[1];
+    // The file named in the task (the last paragraph: a worktree note may come before it)
+    const name = (text.split('\n\n').pop().match(/(\S+\.\w+)/) || [])[1];
     const path = name && nodePath.resolve(this.cwds.get(sessionId) || process.cwd(), name);
     const send = update => this.conn.sessionUpdate({ sessionId, update });
     // Like claude-agent-acp's structured /usage reply (answered locally, no model call)
@@ -120,6 +121,19 @@ class FakeAgent {
       return { stopReason: 'end_turn' };
     }
     // "hand off to X: task" (one or more lines): calls Relay's hand-off server, like the handoff tool
+    // "in parallel: X: task | Y: task": the handoff_parallel tool (concurrent calls, parallel: true)
+    const par = /in parallel: ([^\n]+)/i.exec(text);
+    if (par) {
+      const team = this.teams?.get(sessionId);
+      const items = par[1].split('|').map(s => s.trim().split(/:\s*/)).map(([agent, ...task]) => ({ agent, task: task.join(': ') }));
+      const results = await Promise.all(items.map(async ({ agent, task }) => {
+        const res = await fetch(team.RELAY_TEAM_URL, { method: 'POST', headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, agent, task, parallel: true }) });
+        return (await res.json()).report;
+      }));
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: results.map(r => r.split('\n').filter(l => /^(Agent|Status|Files|Worktree)/.test(l)).join(' / ')).join('\n\n') } });
+      return { stopReason: 'end_turn' };
+    }
     const handoffs = [...text.matchAll(/hand off to (\w+): ([^\n]+)/gi)];
     if (handoffs.length) {
       const team = this.teams?.get(sessionId);

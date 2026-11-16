@@ -14,8 +14,10 @@ import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
 import { describeSkip, modelOrder, RATE_LIMIT } from './ModelRouting';
 import type { QuotaRouter } from './QuotaRouter';
+import { createWorktree, finishWorktree, Worktree, worktreeBrief } from './Worktrees';
 
-interface HandoffRequest { caller: string; agent: string; task: string }
+/** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
+interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
 interface HandoffAnswer { ok: boolean; report: string }
 
 /** One hand-off in a chat turn, for the turn's summary card. */
@@ -131,7 +133,7 @@ export class TeamHub implements vscode.Disposable {
     }
   }
 
-  private async handoff({ caller, agent, task }: HandoffRequest): Promise<HandoffAnswer> {
+  private async handoff({ caller, agent, task, parallel }: HandoffRequest): Promise<HandoffAnswer> {
     const from = this.callers.get(caller);
     if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
     const configs = getAgentConfigs();
@@ -157,7 +159,7 @@ export class TeamHub implements vscode.Disposable {
     const handoffId = crypto.randomUUID();
     this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: agent, task });
     try {
-      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round);
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel);
     } finally {
       this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: agent });
     }
@@ -165,10 +167,20 @@ export class TeamHub implements vscode.Disposable {
 
   private async runHandoff(
     from: { agentName: string; sessionId: string }, agent: string, task: string,
-    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number,
+    def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean,
   ): Promise<HandoffAnswer> {
-    const sessionId = await this.subSession(from.sessionId, agent);
-    log(`team: ${from.agentName} → ${agent} round ${round} (session ${sessionId})`);
+    // In parallel: a session of its own, and an agent that may edit works in its own git worktree
+    let worktree: Worktree | undefined;
+    if (parallel && !def?.readOnly) {
+      worktree = await createWorktree(this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', agent)
+        .catch(e => { logError('team: worktree not created', e); return undefined; });
+    }
+    const sessionId = parallel
+      ? (await this.sessionManager.createDetachedSession(agent, worktree?.cwd)).sessionId
+      : await this.subSession(from.sessionId, agent);
+    // What the agent is sent (the block shows the task as given)
+    const prompt = worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task;
+    log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
     const { stream } = turn;
@@ -203,7 +215,7 @@ export class TeamHub implements vscode.Disposable {
         await this.sessionManager.setModel(sessionId, models[i]!).catch(e => logError(`team: model ${models[i]} not set`, e));
         if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId) }, true); }
       }
-      const request = { prompt: task, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
+      const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
       const result = await this.runTurn(sessionId, request, stream, turn.token, { subagentId: blockId });
       outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
       if (!outcome.error || !RATE_LIMIT.test(outcome.error) || turn.token.isCancellationRequested) { break; }
@@ -218,7 +230,8 @@ export class TeamHub implements vscode.Disposable {
     } else {
       stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
     }
-    const files = outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
+    const done = worktree ? await finishWorktree(worktree, agent).catch(e => { logError('team: worktree not finished', e); return undefined; }) : undefined;
+    const files = done ? done.files : outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
     const records = this.records.get(stream) ?? [];
     this.records.set(stream, records);
     records.push({ from: from.agentName, agent, round, status, ok: !failed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
@@ -228,6 +241,10 @@ export class TeamHub implements vscode.Disposable {
         `Agent: ${agent}`,
         `Status: ${status}`,
         `Files changed (measured by the editor): ${files.length ? files.join(', ') : 'none'}`,
+        ...(worktree ? [
+          `Worktree: ${worktree.path}, branch ${worktree.branch} (from ${worktree.base.slice(0, 8)}).${done?.note ? ` ${done.note}` : ''}`,
+          `To take this work: in ${worktree.root} run \`git merge ${worktree.branch}\`, then \`git worktree remove ${worktree.path}\` and \`git branch -d ${worktree.branch}\`.`,
+        ] : []),
         '',
         'Report:',
         outcome.text.trim() || '(no message)',

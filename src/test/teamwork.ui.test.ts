@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { execFileSync } from 'node:child_process';
 
 import { addFakeAgent, EXT_ID, fixtureTarget, resetFixture, sendToChat, sleep, waitFor } from './helpers';
 
@@ -34,7 +35,15 @@ async function ask(agent: string, text: string, wait: number): Promise<void> {
 
 suite('Teamwork', function () {
   this.timeout(400_000);
+  const repo = () => execFileSync('git', ['-C', path.dirname(fixtureTarget()), 'rev-parse', '--show-toplevel']).toString().trim();
+  const relayBranches = () => execFileSync('git', ['-C', repo(), 'branch', '--list', 'relay/*', '--format=%(refname:short)']).toString().split('\n').filter(Boolean);
   suiteTeardown(() => {
+    // The parallel step's worktrees and branches
+    for (const line of execFileSync('git', ['-C', repo(), 'worktree', 'list', '--porcelain']).toString().split('\n')) {
+      const wt = /^worktree (.+\/\.relay\/worktrees\/.+)$/.exec(line)?.[1];
+      if (wt) { execFileSync('git', ['-C', repo(), 'worktree', 'remove', '--force', wt]); }
+    }
+    for (const b of relayBranches()) { execFileSync('git', ['-C', repo(), 'branch', '-D', b]); }
     resetFixture();
     for (const n of NAMES) { fs.rmSync(path.join(agents, `${n}.agent.md`), { force: true }); }
   });
@@ -73,5 +82,20 @@ suite('Teamwork', function () {
     }
     await sleep(2000);
     await shot('w3-summary');
+
+    // In parallel: two Helpers each in their own worktree (same file, no clash), Watcher alongside
+    resetFixture();
+    const before = new Set(relayBranches());
+    await ask('Boss', 'in parallel: Helper: change the delay in hello.py to 10 seconds | Helper: change the delay in hello.py to 10 seconds | Watcher: review hello.py', 2000);
+    for (let i = 0; i < 40; i++) {
+      await vscode.commands.executeCommand('workbench.action.chat.acceptTool');
+      await sleep(500);
+    }
+    await sleep(2000);
+    await shot('w4-parallel');
+    const made = relayBranches().filter(b => !before.has(b));
+    const rel = path.relative(repo(), fixtureTarget());
+    const edited = made.filter(b => execFileSync('git', ['-C', repo(), 'show', `${b}:${rel}`]).toString().includes('sleep(10)'));
+    console.log(`PARALLEL main_unchanged=${!fs.readFileSync(fixtureTarget(), 'utf8').includes('sleep(10)')} branches=${made.length} edited=${edited.length}`);
   });
 });

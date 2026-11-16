@@ -35,11 +35,37 @@ const TOOL = {
   },
 };
 
+const PARALLEL = {
+  name: 'handoff_parallel',
+  description: 'Hand several independent tasks to agents on your team at the same time and wait for all their reports. '
+    + 'Each agent that may edit files works in its own git worktree (a separate checkout on its own branch), so they '
+    + 'cannot overwrite each other; each report names its branch, and you merge the branches you want afterwards. '
+    + 'Use it only for tasks that do not depend on each other. Give each a complete, self-contained task.\n\nAgents:\n' + roster,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      handoffs: {
+        type: 'array',
+        minItems: 2,
+        items: {
+          type: 'object',
+          properties: {
+            agent: { type: 'string', enum: agents.map(a => a.name), description: 'Agent to hand the task to' },
+            task: { type: 'string', description: 'What the agent should do, with all the context it needs' },
+          },
+          required: ['agent', 'task'],
+        },
+      },
+    },
+    required: ['handoffs'],
+  },
+};
+
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 
 function forward(args) {
   return new Promise(resolve => {
-    const body = JSON.stringify({ caller, agent: args.agent, task: args.task });
+    const body = JSON.stringify({ caller, agent: args.agent, task: args.task, parallel: !!args.parallel });
     const req = http.request(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${token}` },
@@ -69,8 +95,14 @@ async function handle(msg) {
     case 'ping':
       return send({ jsonrpc: '2.0', id, result: {} });
     case 'tools/list':
-      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL] : [] } });
+      return send({ jsonrpc: '2.0', id, result: { tools: agents.length ? [TOOL, PARALLEL] : [] } });
     case 'tools/call': {
+      if (params?.name === 'handoff_parallel') {
+        const items = Array.isArray(params.arguments?.handoffs) ? params.arguments.handoffs : [];
+        const results = await Promise.all(items.map(h => forward({ ...h, parallel: true })));
+        const text = results.map((r, i) => `## ${items[i].agent}\n${String(r.report ?? '')}`).join('\n\n');
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: results.some(r => !r.ok) } });
+      }
       if (params?.name !== 'handoff') {
         return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } });
       }

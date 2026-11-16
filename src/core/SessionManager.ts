@@ -173,13 +173,13 @@ export class SessionManager extends EventEmitter {
    * A new session with an agent that does not become the active one (a
    * hand-off target), connecting first when needed.
    */
-  async createDetachedSession(agentName: string): Promise<SessionInfo> {
+  async createDetachedSession(agentName: string, cwd?: string): Promise<SessionInfo> {
     const conn = await this.ensureConnected(agentName);
     const agentId = this.findAgentIdForConnection(conn);
     if (!agentId) {
       throw new Error(`Unable to locate agent process for "${agentName}".`);
     }
-    return this.createAgentSession(agentName, agentId, conn, this.getWorkspaceCwd());
+    return this.createAgentSession(agentName, agentId, conn, cwd ?? this.getWorkspaceCwd());
   }
 
   /**
