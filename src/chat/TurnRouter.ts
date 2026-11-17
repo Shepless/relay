@@ -33,6 +33,8 @@ export interface ActiveTurn {
   sessionResource?: vscode.Uri;
   /** Files changed by agents this turn handed off to; already shown in their part of the turn. */
   delegatedPaths: Set<string>;
+  /** A read-only agent's plan, kept from the exit-plan request Relay refused: the turn's answer if the runner then cancels it. */
+  keptPlan?: string;
 }
 
 /**
@@ -95,6 +97,12 @@ export class TurnRouter {
 
   get(sessionId: string): ActiveTurn | undefined {
     return this.turns.get(sessionId);
+  }
+
+  /** Keep a read-only agent's plan for its running turn (capped: it becomes the turn's answer). */
+  planResult(sessionId: string, text: string): void {
+    const turn = this.turns.get(sessionId);
+    if (turn) { turn.keptPlan = text.slice(0, 200_000); }
   }
 
   /** Resolve every pending permission prompt of a session as cancelled. */

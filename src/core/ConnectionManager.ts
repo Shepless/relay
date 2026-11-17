@@ -65,7 +65,8 @@ export class ConnectionManager {
     // Create handlers
     const fsHandler = new FileSystemHandler(this.chat.changeTracker, this.chat.turnRouter);
     const terminalHandler = new TerminalHandler();
-    const permissionHandler = new PermissionHandler(this.chat.permissionPrompter, params => this.chat.turnRouter?.prepareAnswer(params), this.chat.isReadOnly);
+    const permissionHandler = new PermissionHandler(this.chat.permissionPrompter, params => this.chat.turnRouter?.prepareAnswer(params), this.chat.isReadOnly,
+      (sessionId, text) => this.chat.turnRouter?.planResult(sessionId, text));
 
     // Create client implementation
     const client = new AgentClientImpl(

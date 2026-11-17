@@ -120,6 +120,8 @@ export interface TurnOutcome {
   error?: string;
   /** Files the turn changed, as shown in the chat. */
   changedFiles: string[];
+  /** The runner's ACP stop reason (`end_turn`, `cancelled`, `refusal`, ...), when the prompt got a response. */
+  stopReason?: string;
 }
 
 export interface TurnOptions {
@@ -231,6 +233,7 @@ export function registerChatParticipant(
     });
 
     let error: string | undefined;
+    let stopReason: string | undefined;
     try {
       // Slash commands picked in the chat input go to the agent as typed (`/compact ...`),
       // together with the skills picked in the toolbar for this prompt
@@ -249,6 +252,14 @@ export function registerChatParticipant(
       } else {
         const res = await sessionManager.sendPrompt(sessionId, promptWithSkills(request.prompt, commands, instructions));
         sessionManager.touchHistory(sessionId);
+        stopReason = res.stopReason;
+        // A read-only agent answered with a plan and was cancelled when Relay refused to leave
+        // plan mode: the plan is its answer (not when you stopped the turn)
+        // (delivered as the agent's message: shown, kept in the transcript, and the turn's result)
+        if (res.stopReason === 'cancelled' && turn.keptPlan && !token.isCancellationRequested) {
+          sessionUpdateHandler.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${turn.keptPlan}` } } });
+          stopReason = 'end_turn';
+        }
         if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
       }
     } catch (e: any) {
@@ -277,7 +288,7 @@ export function registerChatParticipant(
     // A hand-off's changes: what it showed, and the files its edit tools wrote (an agent that
     // writes files itself shows nothing until its caller's turn ends)
     const changed = options.subagentId ? new Set([...state.reportedPaths, ...state.touchedPaths]) : state.reportedPaths;
-    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed] };
+    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason };
     return { metadata: { outcome } };
   };
 

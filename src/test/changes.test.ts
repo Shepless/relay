@@ -7,7 +7,7 @@ import { fingerprint } from '../utils/Logger';
 import { isApproval, PERMISSION_APPROVED, PermissionTool } from '../chat/PermissionTool';
 import { TurnRouter } from '../chat/TurnRouter';
 import { markEdited } from '../chat/proposed';
-import { PermissionHandler } from '../handlers/PermissionHandler';
+import { exitPlanText, PermissionHandler } from '../handlers/PermissionHandler';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 
 /** ChangeTracker over in-memory files and storage, as the extension drives it turn after turn. */
@@ -339,5 +339,36 @@ suite('Files shown by an externalEdit go back to "modified"', () => {
 
   test('without the proposed API it does nothing', () => {
     assert.doesNotThrow(() => markEdited({} as vscode.ChatResponseStream, [vscode.Uri.file('/w/a.py')]));
+  });
+});
+
+suite('Read-only exit-plan requests', () => {
+  const request = (toolCall: Record<string, unknown>) => ({
+    sessionId: 's1', toolCall: { toolCallId: 't1', title: 'Approve Plan', status: 'pending', ...toolCall },
+    options: [
+      { optionId: 'auto', name: 'Yes, auto', kind: 'allow_always' },
+      { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
+      { optionId: 'no', name: 'No', kind: 'reject_once' },
+    ],
+  }) as unknown as RequestPermissionRequest;
+
+  test('the plan is kept, and the request is still refused (never an allow option)', async () => {
+    const kept: string[] = [];
+    let prompted = false;
+    const handler = new PermissionHandler(async () => { prompted = true; return 'yes'; }, undefined, () => true, (_s, t) => kept.push(t));
+    const res = await handler.requestPermission(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'PLAN: x' } }));
+    assert.deepStrictEqual(res, { outcome: { outcome: 'selected', optionId: 'no' } });
+    assert.deepStrictEqual(kept, ['PLAN: x']);
+    assert.strictEqual(prompted, false);
+  });
+
+  test('only the tool name with switch_mode counts (not the title); an empty plan is not kept', async () => {
+    const kept: string[] = [];
+    const handler = new PermissionHandler(undefined, undefined, () => true, (_s, t) => kept.push(t));
+    await handler.requestPermission(request({ kind: 'edit', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'a' } }));
+    await handler.requestPermission(request({ kind: 'switch_mode', rawInput: { plan: 'b' } }));
+    await handler.requestPermission(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: '  ' } }));
+    assert.deepStrictEqual(kept, []);
+    assert.strictEqual(exitPlanText(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'c' } })), 'c');
   });
 });

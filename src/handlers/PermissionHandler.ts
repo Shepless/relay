@@ -16,6 +16,17 @@ export function pickOption(options: PermissionOption[], kind: 'allow' | 'reject'
 }
 
 /**
+ * The plan of Claude Code's exit-plan request (its read-only agents answer with a plan), else
+ * undefined. Known only by the tool name with the switch_mode kind, never by the title.
+ */
+export function exitPlanText(params: RequestPermissionRequest): string | undefined {
+  const call = params.toolCall as (typeof params.toolCall & { _meta?: { claudeCode?: { toolName?: unknown } } }) | undefined;
+  if (call?.kind !== 'switch_mode' || call._meta?.claudeCode?.toolName !== 'ExitPlanMode') { return undefined; }
+  const plan = (call.rawInput as { plan?: unknown } | undefined)?.plan;
+  return typeof plan === 'string' && plan.trim() ? plan : undefined;
+}
+
+/**
  * Handles agent protocol permission requests from agents: auto-approve when configured,
  * otherwise the in-chat prompt, falling back to a QuickPick.
  */
@@ -26,10 +37,19 @@ export class PermissionHandler {
     private readonly prepare?: (params: RequestPermissionRequest) => Promise<void> | undefined,
     /** Read-only sessions: refused before anything else, auto-approve settings included. */
     private readonly isReadOnly?: (sessionId: string) => boolean,
+    /** A read-only session's plan, from the exit-plan request it is refused (the turn's answer). */
+    private readonly keepPlan?: (sessionId: string, text: string) => void,
   ) {}
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     if (this.isReadOnly?.(params.sessionId)) {
+      // Its answer came as a plan: kept for the turn, then refused like any other request (never
+      // allowed: an allow switches the session out of plan mode, into one that edits)
+      const plan = exitPlanText(params);
+      if (plan) {
+        this.keepPlan?.(params.sessionId, plan);
+        log(`requestPermission: kept the plan of a read-only session (${plan.length} chars)`);
+      }
       log(`requestPermission: refused for a read-only session (${params.toolCall?.title ?? ''})`);
       const reject = pickOption(params.options, 'reject');
       return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };

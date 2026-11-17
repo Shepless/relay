@@ -133,6 +133,22 @@ class FakeAgent {
       ].join('\n') } });
       return { stopReason: 'end_turn' };
     }
+    // "plan and exit": like Claude Code in plan mode: some text, a tool call (the text before it is
+    // not the answer), then its exit-plan request carrying the answer; refused, the turn is cancelled
+    if (/plan and exit/i.test(text.split('\n\n').pop() ?? '')) {
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looking around first.' } });
+      await send({ sessionUpdate: 'tool_call', toolCallId: `p${++this.calls}`, title: 'Read hello.py', kind: 'read', status: 'completed' });
+      const perm = await this.conn.requestPermission({ sessionId,
+        toolCall: { toolCallId: `x${this.calls}`, title: 'Approve Plan', kind: 'switch_mode', status: 'pending',
+          _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'PLAN: marker-7731' },
+          content: [{ type: 'content', content: { type: 'text', text: 'PLAN: marker-7731' } }] },
+        options: [{ optionId: 'plan-yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'plan-no', name: 'No', kind: 'reject_once' }] });
+      if (perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'plan-yes') {
+        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LEFT PLAN MODE' } });
+        return { stopReason: 'end_turn' };
+      }
+      return { stopReason: 'cancelled' };
+    }
     // "rules?": the house rules it was given (they come with the first prompt)
     if (/^rules\?$/im.test(text.split('\n\n').pop() ?? '')) {
       const rule = /<house-rules>[\s\S]*?(Always answer in haiku\.)[\s\S]*?<\/house-rules>/.exec(text)?.[1];

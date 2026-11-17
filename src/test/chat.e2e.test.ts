@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as fs from 'node:fs';
+import type { AgentForm } from '../team/AgentEditor';
 import * as vscode from 'vscode';
 
 import type { RelayExtensionApi } from '../extension';
@@ -302,5 +303,42 @@ suite('Chat participant e2e (fake agent)', function () {
     await vscode.commands.executeCommand('relay.changes.keep', { path: target });
     assert.strictEqual(api.changeTracker.size, 0);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'));
+  });
+
+  test('a read-only agent that answers with a plan: the plan is the turn\'s answer, plan mode is never left', async () => {
+    const chatId = `plan-chat-${Date.now()}`;
+    // (saved through the agent editor: the extension's own agent list is refreshed at once)
+    const form: AgentForm = { name: 'Planner', description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],
+      maxRounds: '', readOnly: 'true', isDefault: '', nativeSubagents: '', instructions: 'You plan.' };
+    const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+    assert.ok(typeof saved !== 'string', String(saved));
+    const file = saved.file!;
+    try {
+      const parts: Part[] = [];
+      // (a turn that waits for a permission answer instead would hang the suite: stopped after 30 s)
+      const cts = new vscode.CancellationTokenSource();
+      const guard = setTimeout(() => cts.cancel(), 30_000);
+      const result = await api.relaySessionHandler(
+        { prompt: 'plan and exit' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Planner', name: 'Planner' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), cts.token,
+      );
+      clearTimeout(guard);
+      const outcome = (result as { metadata?: { outcome?: { text: string; stopReason?: string } } } | undefined)?.metadata?.outcome;
+      const shown = JSON.stringify(parts);
+      assert.ok(shown.includes('PLAN: marker-7731'), 'the plan is shown in the chat');
+      assert.ok(!shown.includes('LEFT PLAN MODE'), 'plan mode was never left');
+      assert.strictEqual(outcome?.text, 'PLAN: marker-7731');
+      assert.strictEqual(outcome?.stopReason, 'end_turn');
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length), 10_000, 'chat saved');
+      assert.ok(chat.turns.at(-1)!.response.includes('PLAN: marker-7731'), 'the saved turn holds the plan');
+      assert.ok(!chat.turns.at(-1)!.response.includes('LEFT PLAN MODE'));
+      assert.strictEqual(chat.pendingPrompt, undefined, 'the saved turn is not cut off');
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 });
