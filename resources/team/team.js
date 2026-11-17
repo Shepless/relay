@@ -142,7 +142,7 @@
 
   /** A chat or task and its tree. @param {any} w */
   function workItem(w) {
-    const busy = w.root.status === 'working' || w.root.status === 'handing-off' || w.root.status === 'waiting' || hasBusy(w.root);
+    const busy = w.root.status === 'working' || w.root.status === 'handing-off' || w.root.status === 'waiting' || hasBusy(w.root) || !!w.workflow?.stages.some(/** @param {any} s */ s => s.status === 'running' || s.status === 'waiting');
     const kindIcon = w.kind === 'task' ? 'tasklist' : w.kind === 'side' ? 'comment-discussion' : 'comment';
     return `<section class="work ${busy ? 'busy' : 'finished'}">
       <div class="work-head">

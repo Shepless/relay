@@ -37,6 +37,8 @@ export interface WorkNode {
 /** A workflow running in a chat: its stages and how far each got. */
 export interface WorkflowProgress {
   name: string;
+  /** One run of the workflow: a new run in a chat starts that chat's tree afresh. */
+  run?: string;
   stages: Array<{ name: string; agent: string; status: 'todo' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; rounds: number }>;
 }
 
@@ -74,6 +76,8 @@ export class WorkTree implements vscode.Disposable {
   private readonly nodes = new Map<string, NodeState>();
   /** Workflows by the chat session that runs them. */
   private readonly workflows = new Map<string, WorkflowProgress>();
+  /** Sessions with a turn running (between begin and end). */
+  private readonly turnOpen = new Set<string>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
   private readonly disposers: Array<() => void> = [];
@@ -125,8 +129,20 @@ export class WorkTree implements vscode.Disposable {
 
   /** A workflow's progress in a chat (its stages' status); undefined clears it. */
   setWorkflow(rootSession: string, progress: WorkflowProgress | undefined): void {
+    const prev = this.workflows.get(rootSession);
+    const fresh = !!progress && (!prev || prev.run !== progress.run);
     if (progress) { this.workflows.set(rootSession, progress); } else { this.workflows.delete(rootSession); }
-    this.node(rootSession);
+    const root = this.node(rootSession);
+    // A new run: the chat's earlier turn (its hand-offs, plan) is not part of it
+    if (fresh) {
+      Object.assign(root, { startedAt: Date.now(), endedAt: undefined, children: this.dropFinished(root.children), plan: undefined });
+    }
+    // No stage running and no turn of the chat's own: nothing works on the root itself (its
+    // stages may all run on other agents, so no turn ever ends it)
+    if (progress && !this.workflowRunning(rootSession) && !this.turnOpen.has(rootSession)
+      && (root.status === 'working' || root.status === 'waiting' || root.status === 'handing-off')) {
+      Object.assign(root, { status: 'done', endedAt: root.endedAt ?? Date.now(), activity: undefined });
+    }
     this.fire();
   }
 
@@ -149,6 +165,7 @@ export class WorkTree implements vscode.Disposable {
       if (sessionIds && !sessionIds.includes(id)) { continue; }
       if ((n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off') && !isBusy(id)) {
         Object.assign(n, { status: 'stopped', endedAt: Date.now(), activity: undefined });
+        this.turnOpen.delete(id);
         changed = true;
       }
     }
@@ -179,12 +196,34 @@ export class WorkTree implements vscode.Disposable {
     return n ? [sessionId, ...n.children.flatMap(c => this.sessionsUnder(c))] : [sessionId];
   }
 
-  /** Finished work older than 30 minutes goes (on a timer: the panel may never be opened). */
+  /**
+   * Finished work older than 30 minutes goes (on a timer: the panel may never be opened).
+   * Never live work: a root whose tree still works, or whose workflow still runs (its stages
+   * are turns of the root: an early stage's end must not drop the later ones). Age counts
+   * from the latest end in the tree.
+   */
   private prune(): void {
     const now = Date.now();
     for (const [id, n] of [...this.nodes]) {
-      if (!n.parent && n.endedAt && now - n.endedAt > 30 * 60_000) { this.drop(id); }
+      if (n.parent || this.workflowRunning(id) || this.liveUnder(id)) { continue; }
+      const ended = this.latestEnd(id);
+      if (ended !== undefined && now - ended > 30 * 60_000) { this.drop(id); }
     }
+  }
+
+  private liveUnder(id: string, seen = new Set<string>()): boolean {
+    const n = this.nodes.get(id);
+    if (!n || seen.has(id)) { return false; }
+    seen.add(id);
+    return n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off' || n.children.some(c => this.liveUnder(c, seen));
+  }
+
+  /** The latest end in a tree; undefined when the root itself never ended. */
+  private latestEnd(id: string, seen = new Set<string>()): number | undefined {
+    const n = this.nodes.get(id);
+    if (!n?.endedAt || seen.has(id)) { return n?.endedAt; }
+    seen.add(id);
+    return Math.max(n.endedAt, ...n.children.map(c => this.latestEnd(c, seen) ?? 0));
   }
 
   snapshot(): { running: WorkItem[]; finished: WorkItem[] } {
@@ -234,14 +273,15 @@ export class WorkTree implements vscode.Disposable {
   }
 
   private begin(id: string): void {
+    this.turnOpen.add(id);
     const n = this.node(id);
     // A chat's new turn: its earlier turn's hand-off branches go (dropped, not just unlinked);
     // not while a workflow runs there (its stages are the same piece of work)
     if (!n.parent && !this.workflowRunning(id)) {
-      n.children.forEach(c => this.drop(c));
-      Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: [], plan: undefined });
+      Object.assign(n, { startedAt: Date.now(), endedAt: undefined, children: this.dropFinished(n.children), plan: undefined });
     }
-    Object.assign(n, { status: 'working', activity: 'Starting…' });
+    // (a node that begins is not ended: a workflow's later stage on the chat's root too)
+    Object.assign(n, { status: 'working', activity: 'Starting…', endedAt: undefined });
     this.fire();
   }
 
@@ -250,6 +290,7 @@ export class WorkTree implements vscode.Disposable {
   }
 
   private end(id: string): void {
+    this.turnOpen.delete(id);
     const n = this.nodes.get(id);
     if (!n) { return; }
     if (n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off') { n.status = 'done'; }
@@ -296,9 +337,18 @@ export class WorkTree implements vscode.Disposable {
     return n;
   }
 
+  /** Drop the finished branches; the ones still working (a background hand-off) stay: returned. */
+  private dropFinished(children: string[]): string[] {
+    const live = children.filter(c => this.liveUnder(c));
+    children.filter(c => !live.includes(c)).forEach(c => this.drop(c));
+    return live;
+  }
+
   private drop(id: string): void {
     const n = this.nodes.get(id);
     this.nodes.delete(id);
+    this.workflows.delete(id);
+    this.turnOpen.delete(id);
     n?.children.forEach(c => this.drop(c));
   }
 
