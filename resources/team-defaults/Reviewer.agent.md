@@ -1,5 +1,6 @@
 ---
 name: Reviewer
+native-subagents: false
 description: Reviews a change for bugs, missed cases and rule breaks (read-only)
 icon: eye
 agent: Antigravity

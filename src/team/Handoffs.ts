@@ -26,12 +26,23 @@ import { markVerified, proposeUpdate } from './KnowledgeRefresh';
 import { FINAL_NUDGE, HANDOFF_CONTRACT, looksLikeProgress, waitForQuiet } from './FinalReport';
 import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
-import { propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
+import { noteAreas, propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
+import { everyoneAreas } from './AgentKnowledge';
 import { agentOfName, shownName } from '../config/AgentNames';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
-interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean }
-interface HandoffAnswer { ok: boolean; report: string }
+/**
+ * `requestId` and `waitMs`: answer within `waitMs` at most; a hand-off still running then keeps
+ * running and is answered as pending, its report fetched later with `/wait` (MCP clients give
+ * up on a tool call after a few minutes: Antigravity's after 3).
+ */
+interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean; requestId?: string; waitMs?: number }
+/** `pending`: still running after the wait; `pendingIds` are the hand-offs to wait for again. */
+interface HandoffAnswer { ok: boolean; report: string; pending?: boolean; pendingIds?: string[] }
+
+/** A hand-off answered as pending: kept until its report is read, its caller's turn ends, or 30 minutes pass. */
+interface InflightHandoff { caller: string; agent: string; startedAt: number; promise: Promise<HandoffAnswer>; result?: HandoffAnswer }
+const INFLIGHT_MAX_AGE_MS = 30 * 60_000;
 
 /** One hand-off in a chat turn, for the turn's summary card. */
 export interface HandoffRecord {
@@ -74,6 +85,8 @@ export class TeamHub implements vscode.Disposable {
   /** Per chat turn (by its response stream, shared by nested hand-offs): what each hand-off did. */
   private readonly records = new WeakMap<object, HandoffRecord[]>();
   private quota: QuotaRouter | undefined;
+  /** Hand-offs started with a `requestId` (see HandoffRequest), by that id. */
+  private readonly inflight = new Map<string, InflightHandoff>();
 
   constructor(
     private readonly extensionPath: string,
@@ -121,7 +134,7 @@ export class TeamHub implements vscode.Disposable {
       if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot write reports; give the answer in chat.' }; }
       return this.reports ? this.reports.write(args, agent, this.review.labelOf(from.sessionId), stream) : { ok: false, report: 'Reports are not available here.' };
     }
-    return propose(this.review.inbox, this.review.directory, kind, agent, def?.knowledge ?? [], args ?? {}, this.review.labelOf(from.sessionId), stream);
+    return propose(this.review.inbox, this.review.directory, kind, agent, noteAreas(def?.knowledge ?? [], everyoneAreas().map(a => a.name)), args ?? {}, this.review.labelOf(from.sessionId), stream);
   }
 
   /** Who an agent may hand work to now (its agent file's `handoffs`, read live), with descriptions. */
@@ -149,6 +162,10 @@ export class TeamHub implements vscode.Disposable {
       this.server!.listen(0, '127.0.0.1', () => resolve());
     });
     this.port = (this.server.address() as { port: number }).port;
+    // A caller's turn ended: nobody will wait for its hand-offs again (they stop with it)
+    this.router.events.on('end', (sid: string) => {
+      for (const [id, h] of this.inflight) { if (this.callers.get(h.caller)?.sessionId === sid) { this.inflight.delete(id); } }
+    });
     log(`team: hand-off server on 127.0.0.1:${this.port}`);
   }
 
@@ -194,12 +211,12 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || !['/handoff', '/ask', '/roster', '/propose', '/remote'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/wait', '/ask', '/roster', '/propose', '/remote'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string };
+    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string; ids?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
@@ -221,10 +238,69 @@ export class TeamHub implements vscode.Disposable {
         if (!PROPOSAL_KINDS.includes(body.kind!)) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }
         return reply(200, this.propose(body.caller, body.kind!, body.args ?? {}));
       }
-      reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.handoff(body));
+      if (req.url === '/wait') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+        return reply(200, await this.waitFor(body.caller, ids, body.waitMs));
+      }
+      reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.startHandoff(body));
     } catch (e: any) {
       logError('team: hand-off failed', e);
       reply(200, { ok: false, report: `Hand-off failed: ${e?.message ?? e}` });
+    }
+  }
+
+  /** A hand-off; with a `requestId` and `waitMs`, answered as pending when it is still running after `waitMs`. */
+  private async startHandoff(body: HandoffRequest): Promise<HandoffAnswer> {
+    const { requestId, caller, agent } = body;
+    if (!requestId || !validWait(body.waitMs)) { return this.handoff(body); }
+    this.pruneInflight();
+    if (this.inflight.has(requestId)) { return { ok: false, report: `Hand-off id ${requestId} is already in use.` }; }
+    const entry: InflightHandoff = {
+      caller, agent: String(agent), startedAt: Date.now(),
+      promise: this.handoff(body).catch((e: any) => {
+        logError('team: hand-off failed', e);
+        return { ok: false, report: `Hand-off failed: ${e?.message ?? e}` };
+      }),
+    };
+    void entry.promise.then(r => { entry.result = r; });
+    this.inflight.set(requestId, entry);
+    return this.waitFor(caller, [requestId], body.waitMs);
+  }
+
+  /**
+   * Wait up to `waitMs` for the caller's own hand-offs `ids`: the reports of those that
+   * finished (each read once), and a still-running note for the rest.
+   */
+  private async waitFor(caller: string, ids: string[], waitMs: number | undefined): Promise<HandoffAnswer> {
+    this.pruneInflight();
+    if (!ids.length) { return { ok: false, report: 'Give the ids of the hand-offs to wait for.' }; }
+    const unknown = ids.filter(id => this.inflight.get(id)?.caller !== caller || !this.callers.has(caller));
+    if (unknown.length) { return { ok: false, report: `No running hand-off of yours has the id ${unknown.join(', ')}. Its report may already have been given.` }; }
+    const entries = ids.map(id => this.inflight.get(id)!);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(entries.map(e => e.promise)),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, validWait(waitMs) ? waitMs : 150_000); }),
+    ]);
+    clearTimeout(timer);
+    const answers = ids.map((id, i) => {
+      const e = entries[i];
+      if (e.result) { this.inflight.delete(id); return { id, ...e.result }; }
+      return { id, ok: true, pending: true, report: stillRunning(e.agent, id, Date.now() - e.startedAt) };
+    });
+    const pendingIds = answers.filter(a => a.pending).map(a => a.id);
+    const pending = pendingIds.length ? { pending: true, pendingIds } : {};
+    if (answers.length === 1) { const { ok, report } = answers[0]; return { ok, report, ...pending }; }
+    const report = answers.map((a, i) => `## ${entries[i].agent}\n${a.report}`).join('\n\n')
+      + (pendingIds.length ? `\n\nStill running: call handoff_wait with ids: ${JSON.stringify(pendingIds)}. Do not send the tasks again and do not end your turn yet.` : '');
+    return { ok: answers.every(a => a.ok), report, ...pending };
+  }
+
+  /** Forget pending hand-offs whose caller is gone, and finished ones nobody read for 30 minutes. */
+  private pruneInflight(): void {
+    const now = Date.now();
+    for (const [id, h] of this.inflight) {
+      if (!this.callers.has(h.caller) || (h.result && now - h.startedAt > INFLIGHT_MAX_AGE_MS)) { this.inflight.delete(id); }
     }
   }
 
@@ -468,6 +544,16 @@ export class TeamHub implements vscode.Disposable {
   }
 }
 
+
+function validWait(ms: unknown): ms is number {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0;
+}
+
+/** The answer for a hand-off still running after the wait. */
+export function stillRunning(agent: string, id: string, elapsedMs: number): string {
+  return `Agent: ${agent}\nStatus: still running (${Math.round(elapsedMs / 1000)}s elapsed, handoff id: ${id})\n\n`
+    + `Call handoff_wait with ids: ["${id}"] to continue waiting for its report. Do not send the task again and do not end your turn yet.`;
+}
 
 function quote(text: string): string {
   const short = text.length > 600 ? `${text.slice(0, 600)}…` : text;

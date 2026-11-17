@@ -30,7 +30,7 @@ export interface SessionTools {
 }
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
-import { agentOfName, isInstance, stripInstance } from '../config/AgentNames';
+import { agentOfName, parseName, stripInstance } from '../config/AgentNames';
 import { NATIVE_SUBAGENT_TOOLS } from '../protocol/ToolNames';
 
 export interface SessionInfo {
@@ -89,6 +89,13 @@ function sessionMeta(agentName: string) {
   if (!def || def.nativeSubagents) { return SESSION_META; }
   return { claudeCode: { ...SESSION_META.claudeCode, options: { disallowedTools: [...NATIVE_SUBAGENT_TOOLS] } } };
 }
+
+/**
+ * Told to an agent file with `native-subagents: false` on its first prompt: the session
+ * `_meta` above only reaches Claude Code, so Antigravity and Codex get it in words.
+ */
+export const NO_NATIVE_SUBAGENTS = 'Do not start your runner\'s own subagents or swarms (such as invoke_subagent, swarm, run_workflow, Task, or Agent); '
+  + 'do this work directly in your session (or use Relay\'s handoff tool if you have one).';
 
 export interface ConnectOptions {
   /** Folder to load / resume the session in (a session started elsewhere); defaults to the workspace. */
@@ -734,7 +741,8 @@ export class SessionManager extends EventEmitter {
       const rules = rulesForAgents();
       const parts = [
         rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
-        def.instructions ? `<agent-instructions name="${def.name}">\n${def.instructions}\n</agent-instructions>` : '',
+        def.instructions || !def.nativeSubagents
+          ? `<agent-instructions name="${def.name}">\n${[def.instructions, def.nativeSubagents ? '' : NO_NATIVE_SUBAGENTS].filter(Boolean).join('\n\n')}\n</agent-instructions>` : '',
         knowledge ? `<agent-knowledge>\n${knowledge}\n</agent-knowledge>` : '',
       ].filter(Boolean);
       if (parts.length) { text = `${parts.join('\n\n')}\n\n${text}`; }
@@ -1171,12 +1179,16 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Running extra instances (`Reviewer#2`) with nothing to do for `maxIdleMs`: they serve
-   * hand-offs and chats only while their agent is busy elsewhere, so they are stopped when idle.
+   * Running processes with nothing to do for `maxIdleMs` that no chat needs kept: extra
+   * instances (`Reviewer#2`) and runner copies (`Reviewer@Antigravity`), which serve hand-offs
+   * and fallbacks only, and any process left with no open session (its hand-off sessions
+   * closed). They are stopped when idle; a new one starts when needed.
    */
   idleInstances(maxIdleMs: number, isReserved: (name: string) => boolean): string[] {
     const now = Date.now();
-    const names = new Set(this.agentManager.getRunningAgents().map(a => a.name).filter(isInstance));
+    const used = new Set([...this.sessions.values()].map(s => s.agentId));
+    const names = new Set(this.agentManager.getRunningAgents()
+      .filter(a => isExtraProcess(a.name) || !used.has(a.id)).map(a => a.name));
     return [...names].filter(n => !this.busy.get(n) && !isReserved(n) && now - (this.lastActivity.get(n) ?? 0) >= maxIdleMs);
   }
 
@@ -1226,12 +1238,29 @@ export class SessionManager extends EventEmitter {
     this.instructed.delete(sessionId);
     if (!session) { return; }
     const conn = this.connectionManager.getConnection(session.agentId);
-    if (!conn || !this.canClose(conn)) { return; }
-    try {
-      await conn.connection.closeSession({ sessionId });
-    } catch (e) {
-      log(`Closing session ${sessionId} on ${session.agentName} failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (conn && this.canClose(conn)) {
+      try {
+        await conn.connection.closeSession({ sessionId });
+      } catch (e) {
+        log(`Closing session ${sessionId} on ${session.agentName} failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
+    this.stopIfSpare(session.agentName, session.agentId);
+  }
+
+  /**
+   * An extra instance or runner copy left with no session (its hand-off finished) is stopped:
+   * otherwise its process tree (adapter, runner, MCP server) would stay alive with nothing to do.
+   * Kept while a prompt, connect or spawn for that name is in flight (a new hand-off reusing it).
+   */
+  private stopIfSpare(agentName: string, agentId: string): void {
+    if (!isExtraProcess(agentName) || this.busy.get(agentName) || this.connecting.has(agentName) || this.spawning.has(agentName)) { return; }
+    if ([...this.sessions.values()].some(s => s.agentId === agentId)) { return; }
+    if (!this.agentManager.getRunningAgents().some(a => a.id === agentId)) { return; }
+    log(`Stopping ${agentName} (${agentId}): its last session closed`);
+    this.agentManager.killAgent(agentId);
+    this.connectionManager.removeConnection(agentId);
+    this.forgetAgentProcess(agentName, agentId);
   }
 
   isLoading(sessionId: string): boolean {
@@ -1349,4 +1378,10 @@ function currentMode(session: SessionInfo): string | undefined {
   const opt = session.configOptions?.find(o => o.category === 'mode');
   if (opt) { return 'currentValue' in opt && opt.currentValue !== undefined && opt.currentValue !== null ? String(opt.currentValue) : undefined; }
   return session.modes?.currentModeId ?? undefined;
+}
+
+/** An extra instance (`Coder#2`) or a runner copy (`Reviewer@Antigravity`): a process only hand-offs and fallbacks use. */
+export function isExtraProcess(name: string): boolean {
+  const p = parseName(name);
+  return p.instance !== undefined || p.runner !== undefined;
 }

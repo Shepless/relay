@@ -104,6 +104,10 @@ export interface RelayExtensionApi {
 
 export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   log('Relay extension activating...');
+  // The built-in agents and workflows first: project files that `extends:` one (Security) are
+  // skipped as "no agent of that name" when anything reads the agent files before they exist
+  installBuiltins(context.extensionUri);
+  invalidateAgentConfigs();
 
   // --- Telemetry ---
   const telemetryReporter = initTelemetry();
@@ -260,8 +264,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const remotes = new RemoteTool();
   team.setRemotes(remotes, id => workTree.rootOf(id));
   registerRemoteCommands(context, remotes);
-  // Workflows: the built-ins on first use, their gate cards, and Run Workflow…
-  installBuiltins(context.extensionUri);
+  // Workflows: their gate cards, and Run Workflow… (the built-ins were installed at the start)
   getWorkflows(); // (shows the declared /feature, /bugfix, ... for the workflows that exist)
   const gates = new GateCards();
   context.subscriptions.push(

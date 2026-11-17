@@ -1,5 +1,6 @@
 ---
 name: Tester
+native-subagents: false
 description: Runs the tests and checks, writes missing tests, reports exactly what passed
 icon: beaker
 agent: Claude Code

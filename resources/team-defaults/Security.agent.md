@@ -1,5 +1,6 @@
 ---
 name: Security
+native-subagents: false
 description: Reviews changes for security and privacy problems (read-only)
 icon: shield
 agent: Claude Code

@@ -1,5 +1,6 @@
 ---
 name: Writer
+native-subagents: false
 description: Writes docs, PR descriptions, release notes and plain explanations
 icon: book
 agent: Claude Code

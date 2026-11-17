@@ -261,6 +261,15 @@ async function keepKnowledge(p: KnowledgeProposal): Promise<string | undefined> 
   return undefined;
 }
 
+/**
+ * The areas an agent may add notes to: its own first (the default for a specialist), then the
+ * `everyone: true` areas every agent is given (so a general agent such as Lead can note there too).
+ */
+export function noteAreas(ownAreas: string[], everyoneAreas: string[]): string[] {
+  const seen = new Set<string>();
+  return [...ownAreas, ...everyoneAreas].filter(a => { const k = a.toLowerCase(); if (seen.has(k)) { return false; } seen.add(k); return true; });
+}
+
 /** `propose_*` from an agent: check it, then add it to the inbox (its card shows when the turn ends). */
 export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: ProposalKind, agent: string,
   ownAreas: string[], args: Record<string, unknown>, from: string, stream?: vscode.ChatResponseStream): { ok: boolean; report: string } {

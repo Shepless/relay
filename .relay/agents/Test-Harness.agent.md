@@ -1,5 +1,6 @@
 ---
 name: Test-Harness
+native-subagents: false
 description: "Owns the test harness: .vscode-test.mjs, src/test helpers, fake agents in test-fixtures, UI screenshots, flaky tests"
 icon: beaker
 agent: Claude Code

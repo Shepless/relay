@@ -1,5 +1,6 @@
 ---
 name: Architect
+native-subagents: false
 description: Designs bigger changes and weighs approaches; advises, never edits
 icon: symbol-structure
 agent: Claude Code

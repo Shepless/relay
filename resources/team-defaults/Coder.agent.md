@@ -1,5 +1,6 @@
 ---
 name: Coder
+native-subagents: false
 description: Makes the change it is given, checks it builds, reports what it did
 icon: code
 agent: Claude Code

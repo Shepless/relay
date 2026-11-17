@@ -1,5 +1,6 @@
 ---
 name: Researcher
+native-subagents: false
 description: Finds things out (the codebase, the web, docs) and reports with sources; read-only
 icon: search
 agent: Antigravity

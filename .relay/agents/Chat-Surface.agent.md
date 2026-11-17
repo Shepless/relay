@@ -1,5 +1,6 @@
 ---
 name: Chat-Surface
+native-subagents: false
 description: "Owns src/chat and src/proposed: VS Code proposed chat APIs, chat sessions, native edits, Keep/Undo, permission prompts"
 icon: comment-discussion
 agent: Claude Code
