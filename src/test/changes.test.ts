@@ -5,12 +5,15 @@ import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import { ChangeTracker } from '../changes/ChangeTracker';
+import { ChangeTracker, isHousekeepingPath } from '../changes/ChangeTracker';
+import { relayDir } from '../utils/RelayHome';
 import { WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { contentBeforeDiffs, countLineChanges, FileDiff } from '../changes/diffUtil';
 import { fingerprint } from '../utils/Logger';
 import { isApproval, PERMISSION_APPROVED, PermissionTool } from '../chat/PermissionTool';
 import { TurnRouter } from '../chat/TurnRouter';
+import { offersModel, runOnRoutes } from '../chat/TeamTurn';
+import type { SessionManager } from '../core/SessionManager';
 import { markEdited } from '../chat/proposed';
 import { exitPlanText, PermissionHandler } from '../handlers/PermissionHandler';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
@@ -199,6 +202,32 @@ suite('Files never tracked', () => {
     await tracker.captureBaseline('/ws/a.ts');
     await tracker.beforeAgentWrite('/ws/a.ts', 'b');
     assert.deepStrictEqual(tracker.list().map(([p]) => p), ['/ws/a.ts']);
+  });
+
+  test('housekeeping: runner state folders and hand-off worktrees, never the workspace', () => {
+    const home = '/home/u';
+    assert.ok(isHousekeepingPath('/home/u/.claude/plans/x.md', home));
+    assert.ok(isHousekeepingPath('/home/u/.codex/sessions/a.jsonl', home));
+    assert.ok(isHousekeepingPath('/home/u/.gemini/settings.json', home));
+    assert.ok(isHousekeepingPath('/home/u/.relay/worktrees/r-1/a.ts', home));
+    assert.ok(!isHousekeepingPath('/home/u/.claudette/a.md', home), 'a folder that only starts like one');
+    assert.ok(!isHousekeepingPath('/home/u/.relay/agents/a.agent.md', home));
+    assert.ok(!isHousekeepingPath('/home/u/project/a.ts', home));
+    // (this window's own relay folder: $RELAY_HOME in tests and the dev window)
+    assert.ok(isHousekeepingPath(nodePath.join(relayDir(), 'worktrees', 'x', 'a.ts')));
+    assert.ok(!isHousekeepingPath(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '/ws/a.ts'));
+  });
+
+  test('housekeeping files are never tracked, whatever setIgnore says', async () => {
+    const worktreeFile = nodePath.join(relayDir(), 'worktrees', 'r-1', 'a.ts');
+    const { tracker } = memoryTracker({ [worktreeFile]: 'a', '/ws/a.ts': 'a' });
+    tracker.setIgnore(() => false);
+    assert.strictEqual(await tracker.captureBaseline(worktreeFile), false);
+    await tracker.noteTurnChange(worktreeFile, 'a');
+    assert.strictEqual(await tracker.captureBaseline('/ws/a.ts'), true, 'created: a provisional entry');
+    assert.strictEqual(await tracker.captureBaseline('/ws/a.ts'), false, 'already there: not this call\'s');
+    await tracker.discard('/ws/a.ts');
+    assert.deepStrictEqual(tracker.list(), []);
   });
 });
 
@@ -513,3 +542,37 @@ suite('Workspace snapshots: commits and ignored files during a turn', () => {
     assert.deepStrictEqual(await changes(snap), ['forced/kept.txt: "v1\\n" -> "v2\\n"']);
   });
 });
+
+suite('Model routes across runners (runOnRoutes)', () => {
+  /** A session on a runner that offers `models` (config option), recording setModel calls. */
+  const fakeSessions = (models: string[], current: string) => {
+    const set: string[] = [];
+    const session = { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: current, options: models.map(value => ({ value, name: value })) }] };
+    const sm = { getSession: () => session, setModel: async (_id: string, m: string) => { set.push(m); } } as unknown as SessionManager;
+    return { sm, set };
+  };
+  const run = (sm: SessionManager, model: string, runner: string) => runOnRoutes({
+    agentName: 'Lead', ownRunner: 'Claude Code', routes: [{ runner, model }], choice: undefined, sessionManager: sm,
+    stream: recordingStreamStub(), token: new vscode.CancellationTokenSource().token,
+    sessionOn: async () => ({ sessionId: 's1', fresh: false }),
+    run: async () => ({}),
+    current: { sessionId: 's1', fresh: false },
+  });
+
+  test("another runner's model is never set on this session", async () => {
+    const { sm, set } = fakeSessions(['opus', 'sonnet'], 'opus');
+    await run(sm, 'gemini-4-carbon', 'Antigravity');
+    assert.deepStrictEqual(set, []);
+    assert.strictEqual(offersModel(sm, 's1', 'gemini-4-carbon'), false);
+  });
+
+  test("the session's own runner's model is set", async () => {
+    const { sm, set } = fakeSessions(['opus', 'sonnet'], 'opus');
+    await run(sm, 'Sonnet', 'Claude Code');
+    assert.deepStrictEqual(set, ['Sonnet']);
+  });
+});
+
+function recordingStreamStub(): vscode.ChatResponseStream {
+  return { markdown: () => undefined } as unknown as vscode.ChatResponseStream;
+}

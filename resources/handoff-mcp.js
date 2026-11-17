@@ -11,13 +11,19 @@
 //   RELAY_TEAM_TOKEN   shared secret for the extension's local server
 //   RELAY_TEAM_CALLER  id of the calling session's registration
 //   RELAY_TEAM_AGENTS  JSON [{ name, description }] the caller may hand off to
+//   RELAY_HANDOFF_WAIT_MS  how long one handoff / handoff_wait call waits before answering
+//                      "still running" (default 150000: MCP clients give up on a tool call after
+//                      a few minutes, Antigravity's after 3)
 'use strict';
+const crypto = require('node:crypto');
 const http = require('node:http');
 const readline = require('node:readline');
 
 const url = new URL(process.env.RELAY_TEAM_URL || 'http://127.0.0.1:0/handoff');
 const token = process.env.RELAY_TEAM_TOKEN || '';
 const caller = process.env.RELAY_TEAM_CALLER || '';
+const waitMs = Number(process.env.RELAY_HANDOFF_WAIT_MS) > 0 ? Number(process.env.RELAY_HANDOFF_WAIT_MS) : 150000;
+const waitSecs = Math.round(waitMs / 1000);
 let agents = [];
 try { agents = JSON.parse(process.env.RELAY_TEAM_AGENTS || '[]'); } catch { agents = []; }
 /** The user's runners and what each offers (from Relay's roster): [{ name, models, efforts }]. */
@@ -71,7 +77,18 @@ function teamTools() {
       required: ['handoffs'],
     },
   };
-  return [tool, parallel];
+  const wait = {
+    name: 'handoff_wait',
+    description: `Wait for hand-offs that are still running. When handoff or handoff_parallel answers that a hand-off is still running (after ${waitSecs}s) `
+      + 'and gives its handoff id, call this with those ids: it waits the next stretch and returns each report once it is done (or says '
+      + 'again which are still running; then call it again). Never send the task again, and never end your turn while hand-offs are still running.',
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'The handoff ids to wait for' } },
+      required: ['ids'],
+    },
+  };
+  return [tool, parallel, wait];
 }
 
 /** Fetch the caller's current team from Relay; tell the agent its tools changed when it did. */
@@ -286,13 +303,15 @@ function remoteTool() {
   };
 }
 const remoteUrl = new URL('/remote', url);
+const waitUrl = new URL('/wait', url);
 const proposeUrl = new URL('/propose', url);
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 
 function forward(args, target = url, payload) {
   return new Promise(resolve => {
-    const body = JSON.stringify(payload ?? { caller, agent: args.agent, task: args.task, parallel: !!args.parallel });
+    // (each hand-off has an id: still running after waitMs, it is answered as pending and waited for with handoff_wait)
+    const body = JSON.stringify(payload ?? { caller, agent: args.agent, task: args.task, parallel: !!args.parallel, requestId: crypto.randomUUID(), waitMs });
     const req = http.request(target, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${token}` },
@@ -338,10 +357,17 @@ async function handle(msg) {
         const result = await forward(null, proposeUrl, { caller, kind: proposal, args: params.arguments ?? {} });
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
       }
+      if (params?.name === 'handoff_wait') {
+        const ids = Array.isArray(params.arguments?.ids) ? params.arguments.ids.map(String) : [];
+        const result = await forward(null, waitUrl, { caller, ids, waitMs });
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(result.report ?? '') }], isError: !result.ok } });
+      }
       if (params?.name === 'handoff_parallel') {
         const items = Array.isArray(params.arguments?.handoffs) ? params.arguments.handoffs : [];
         const results = await Promise.all(items.map(h => forward({ ...h, parallel: true })));
-        const text = results.map((r, i) => `## ${items[i].agent}\n${String(r.report ?? '')}`).join('\n\n');
+        const pendingIds = results.flatMap(r => (r.pending && Array.isArray(r.pendingIds) ? r.pendingIds : []));
+        const text = results.map((r, i) => `## ${items[i].agent}\n${String(r.report ?? '')}`).join('\n\n')
+          + (pendingIds.length ? `\n\nStill running: call handoff_wait with ids: ${JSON.stringify(pendingIds)}. Do not send the tasks again and do not end your turn yet.` : '');
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: results.some(r => !r.ok) } });
       }
       if (params?.name !== 'handoff') {

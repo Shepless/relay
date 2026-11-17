@@ -6,14 +6,15 @@ import * as nodePath from 'node:path';
 import type { SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import type { TurnRouter, ActiveTurn } from './TurnRouter';
-import type { ChangeTracker } from '../changes/ChangeTracker';
+import { isHousekeepingPath, type ChangeTracker } from '../changes/ChangeTracker';
 import { BaselineContentProvider } from '../changes/ChangesView';
 import { contentBeforeDiffs, countLineChanges } from '../changes/diffUtil';
 import { TurnFileChange, WorkspaceSnapshot, WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { PickedSkill, promptWithSkills, SkillInstructions, SkillSelection } from './SkillSelection';
 import { readSkillBody } from './SkillLibrary';
-import { hasNativeEdits, hasSubagentParts, hasTodoParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushTodoList, pushToolCall, trackExternalEdit } from './proposed';
+import { deleteAsAgentEdit, hasNativeEdits, hasSubagentParts, hasTodoParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushTodoList, pushToolCall, trackExternalEdit } from './proposed';
 import { getAgentConfigs } from '../config/AgentConfig';
+import { agentOfName } from '../config/AgentNames';
 import { TurnActivity } from './TurnActivity';
 import { ReplayedEditUndo } from './ReplayedEditUndo';
 import { fingerprint, log, logError } from '../utils/Logger';
@@ -60,6 +61,10 @@ interface TurnState {
   writesFirst: Set<string>;
   /** Every file an edit tool call reported this turn (already shown, natively or as a card). */
   reportedPaths: Set<string>;
+  /** Files shown in VS Code's own chat editing session this turn (its Keep/Undo, not Relay's). */
+  nativePaths: Set<string>;
+  /** Files shown with a Relay diff card this turn (Keep/Undo backed by ChangeTracker). */
+  cardPaths: Set<string>;
   /** Files of the turn's edit tool calls that completed (a hand-off's own changes: it takes no snapshot). */
   touchedPaths: Set<string>;
   /** Latest diff blocks of each edit tool call that did not fail, in the order the calls started. */
@@ -180,6 +185,12 @@ export function registerChatParticipant(
   const snapshots = new WorkspaceSnapshots(context.globalStorageUri.fsPath);
   const replayedUndo = new ReplayedEditUndo();
   context.subscriptions.push(replayedUndo);
+  /**
+   * Files a hand-off changed that nothing showed yet (found only by its own workspace
+   * snapshot): named in its result, but shown by its caller's end-of-turn diff, which
+   * otherwise skips a hand-off's files as already shown in its block.
+   */
+  const unshownHandoffFiles = new Set<string>();
 
   const handler: vscode.ChatRequestHandler = (request, _ctx, stream, token) =>
     runTurn(sessionManager.getActiveSessionId(), request, stream, token);
@@ -199,7 +210,7 @@ export function registerChatParticipant(
     const session = sessionManager.getSession(sessionId);
     const state: TurnState = {
       turn, sessionId,
-      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), touchedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
+      externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), nativePaths: new Set(), cardPaths: new Set(), touchedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
       nativeBlocks: new Map(), planId: ++planCounter, planShown: false,
       runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
       // Rows name the Relay agent ("Reviewer", "Reviewer #2"), not its runner ("Antigravity ACP Server")
@@ -225,8 +236,15 @@ export function registerChatParticipant(
     // tooling) are found by comparing the git working tree after the turn.
     // Only inside a workspace folder: snapshotting a home directory or "/" takes minutes.
     const cwd = session?.cwd;
-    // A hand-off's turn runs inside its caller's, whose snapshot already covers it: none of its own
-    const snapshot = !options.subagentId && cwd && vscode.workspace.getWorkspaceFolder(vscode.Uri.file(cwd)) ? await snapshots.take(cwd) : undefined;
+    const inWorkspace = !!cwd && !!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(cwd));
+    // A hand-off's turn runs inside its caller's, whose snapshot shows its edits: none of its own
+    const snapshot = !options.subagentId && inWorkspace ? await snapshots.take(cwd) : undefined;
+    // ...but a writable hand-off measures what it changed, for its result ("Files changed") and the
+    // team summary: shell edits reach no edit tool call. (Not in a hand-off worktree: its diff is
+    // measured when the worktree is finished. Not for a read-only agent: it changes nothing.)
+    const def = getAgentConfigs()[session?.agentName ?? '']?.definition ?? getAgentConfigs()[agentOfName(session?.agentName ?? '')]?.definition;
+    const handoffSnapshot = options.subagentId && inWorkspace && !def?.readOnly && !isHousekeepingPath(cwd)
+      ? await snapshots.take(cwd).catch(e => { logError('hand-off snapshot failed', e); return undefined; }) : undefined;
     log(`[edits] turn ${requestCount} start: agent=${session?.agentName ?? '?'} native=${turn.native} nativeEdits=${hasNativeEdits(stream)} `
       + `clientFs=${router.usesClientFs(sessionId)} snapshot=${snapshot ? 'yes' : 'no'} cwd=${cwd ?? '?'}`);
     // Files saved in the editor meanwhile were changed by the user, not the agent
@@ -282,9 +300,11 @@ export function registerChatParticipant(
       await Promise.allSettled([...state.work, ...[...state.externalResults.values()].flat().map(b => b.accepted)]);
       savedSub.dispose();
       try { options.beforeEdits?.(stream); } catch (e) { logError('before-edits writer failed', e); }
-      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId)).catch(e => logError('workspace diff failed', e));
+      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId), unshownHandoffFiles).catch(e => logError('workspace diff failed', e));
+      // One Keep/Undo per edit: what VS Code's chat shows natively leaves Relay's Changes tab
+      await dropProvisional(state, tracker).catch(e => logError('dropping native edits from the Changes tab failed', e));
       // Files a permission request named but the agent left unchanged (rejected, or never written)
-      await tracker.prune(p => turn.permissionPaths.has(p)).catch(e => logError('prune failed', e));
+      await tracker.prune(p => turn.permissionPaths.has(p) || turn.provisional.has(p)).catch(e => logError('prune failed', e));
       log(`[edits] turn ${requestCount} end: shown during the turn=${[...state.reportedPaths].join(', ') || 'none'} `
         + `ChangeTracker entries=${tracker.list().map(([p]) => p).join(', ') || 'none'}`);
       sessionUpdateHandler.removeListener(listener);
@@ -295,6 +315,16 @@ export function registerChatParticipant(
     // A hand-off's changes: what it showed, and the files its edit tools wrote (an agent that
     // writes files itself shows nothing until its caller's turn ends)
     const changed = options.subagentId ? new Set([...state.reportedPaths, ...state.touchedPaths]) : state.reportedPaths;
+    if (handoffSnapshot) {
+      const measured = await handoffSnapshot.changes().catch(e => { logError('hand-off diff failed', e); return []; });
+      for (const c of measured) {
+        const p = vscode.Uri.file(c.path).fsPath;
+        if (isHousekeepingPath(p) || changed.has(p)) { continue; }
+        changed.add(p);
+        unshownHandoffFiles.add(p);
+      }
+      log(`[edits] hand-off ${requestCount}: measured changes=${measured.map(c => c.path).join(', ') || 'none'}`);
+    }
     const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason };
     return { metadata: { outcome } };
   };
@@ -448,7 +478,9 @@ function editPathsOf(tool: ToolCallInfo): string[] {
  */
 function trackToolEdits(tool: ToolCallInfo, st: TurnState, router: TurnRouter, tracker: ChangeTracker): void {
   if (!tool.kind || !EDIT_KINDS.has(tool.kind)) { return; }
-  const paths = editPathsOf(tool);
+  // A runner's own files (plan files in ~/.claude) and hand-off worktrees are not the chat's
+  // edits: an externalEdit on them would show in the chat, or show an empty edit block
+  const paths = editPathsOf(tool).filter(p => !isHousekeepingPath(p));
   if (!paths.length) { return; }
 
   // Tracking a file after the agent wrote it would show no change: VS Code
@@ -461,7 +493,9 @@ function trackToolEdits(tool: ToolCallInfo, st: TurnState, router: TurnRouter, t
   const fresh = paths.filter(p => !known.has(p));
   for (const p of fresh) {
     known.add(p);
-    st.work.push(tracker.captureBaseline(p, tracker.ownerOf(st.sessionId)).catch(e => logError('captureBaseline failed', e)));
+    // (provisional: dropped again if VS Code's chat shows the edit natively)
+    st.work.push(tracker.captureBaseline(p, tracker.ownerOf(st.sessionId))
+      .then(created => { if (created) { st.turn.provisional.add(p); } }, e => logError('captureBaseline failed', e)));
   }
   st.editPaths.set(tool.toolCallId, known);
   if (fresh.length) { log(`edit ${tool.toolCallId}: snapshot ${fresh.join(', ')}`); }
@@ -523,17 +557,16 @@ function finishToolEdits(toolCallId: string, st: TurnState, tracker: ChangeTrack
         const now = await readDisk(p);
         const shown = b.atStart.has(p) && now !== b.atStart.get(p);
         log(`[edits] ${toolCallId}: externalEdit ${p}: at start=${fingerprint(b.atStart.get(p))} now=${fingerprint(now)} → ${shown ? 'shown natively' : 'no change seen, left to the end of the turn'}`);
-        if (shown) { st.reportedPaths.add(p); markEdited(st.turn.stream, [vscode.Uri.file(p)]); }
+        if (shown) { st.reportedPaths.add(p); st.nativePaths.add(p); markEdited(st.turn.stream, [vscode.Uri.file(p)]); }
       }
     }
     const rejected = (st.externalResults.get(toolCallId)?.length ?? 0) - batches.flat().length;
     if (rejected) { log(`[edits] ${toolCallId}: ${rejected} externalEdit(s) rejected by the chat session`); }
-    // VS Code's chat shows them with its own Keep/Undo; Relay's Changes tab keeps them too
-    // (grouped by chat), with what the agent left on disk
-    await Promise.all([...native].map(p => tracker.noteAgentResult(p)));
+    // (VS Code's chat shows them with its own Keep/Undo: they leave Relay's Changes tab at the
+    // end of the turn, see dropProvisional)
     const rest = [...paths].filter(p => !native.has(p));
     if (rest.length) {
-      (await reportEdits(rest, st.turn.stream, tracker, st.ending)).forEach(p => st.reportedPaths.add(p));
+      (await reportEdits(rest, st.turn.stream, tracker, st.ending)).forEach(p => { st.reportedPaths.add(p); st.cardPaths.add(p); });
     }
   })().catch(e => logError('finishToolEdits failed', e)));
 }
@@ -563,10 +596,18 @@ async function reportUntrackedEdits(
   snapshot: WorkspaceSnapshot | undefined, st: TurnState, tracker: ChangeTracker, replayedUndo: ReplayedEditUndo,
   /** Another turn runs in this window: the workspace diff may hold its edits too. */
   concurrent = false,
+  /** Files hand-offs changed that nothing showed yet (see runTurn): shown here. */
+  unshownHandoffFiles = new Set<string>(),
 ): Promise<void> {
   const { turn } = st;
+  // (a hand-off's files are shown in its block, unless only its snapshot found them: shown here,
+  // or left; either way this turn has dealt with them)
+  const measuredOnly = new Set([...turn.delegatedPaths].filter(p => unshownHandoffFiles.has(p)));
+  // (a hand-off's turn has no snapshot to show them by: left to its own caller)
+  if (snapshot) { measuredOnly.forEach(p => unshownHandoffFiles.delete(p)); }
+  const delegated = (p: string) => turn.delegatedPaths.has(p) && !measuredOnly.has(p);
   // Files wrapped in externalEdit are judged by reportedPaths: a late snapshot shows nothing
-  const skip = (p: string) => st.reportedPaths.has(p) || turn.written.has(p) || st.savedByUser.has(p) || turn.delegatedPaths.has(p);
+  const skip = (p: string) => st.reportedPaths.has(p) || turn.written.has(p) || st.savedByUser.has(p) || delegated(p) || isHousekeepingPath(p);
   const snapshotChanges = await snapshot?.changes().catch(e => { logError('workspace diff failed', e); return []; });
   const fromSnapshot = (snapshotChanges ?? []).map(c => ({ ...c, path: vscode.Uri.file(c.path).fsPath }));
   // The workspace snapshot has the real pre-turn content; edit tool diffs cover
@@ -585,7 +626,7 @@ async function reportUntrackedEdits(
   // With another turn running, only files this turn's agent touched are its own (its edit tools,
   // permission requests, client writes, reported diffs): the rest may be the other turn's work
   const diffPaths = new Set((await preTurnFromDiffs(st)).keys());
-  const mine = (p: string) => [...st.editPaths.values()].some(s => s.has(p)) || turn.permissionPaths.has(p) || turn.written.has(p) || diffPaths.has(p);
+  const mine = (p: string) => [...st.editPaths.values()].some(s => s.has(p)) || turn.permissionPaths.has(p) || turn.written.has(p) || diffPaths.has(p) || measuredOnly.has(p);
   const changes = all.filter(c => !skip(c.path) && (!concurrent || mine(c.path)));
   if (!changes.length) { return; }
   log(`workspace diff: ${changes.map(c => c.path).join(', ')}${concurrent ? ' (another turn is running: only this turn\'s own files)' : ''}`);
@@ -594,75 +635,136 @@ async function reportUntrackedEdits(
   // another turn runs: replaying rewrites the file for a moment, which could undo that turn's edit
   const native = turn.native && hasNativeEdits(turn.stream) && !concurrent ? await replayAsExternalEdit(changes, turn, replayedUndo) : new Set<string>();
   if (native.size) { log(`[edits] shown natively at the end of the turn: ${[...native].join(', ')}`); }
-  native.forEach(p => st.reportedPaths.add(p));
-  // Shown in VS Code's own "files changed" (its Keep/Undo), and kept in Relay's Changes tab
-  // too, grouped by the chat that made them
-  const owner = tracker.ownerOf(st.sessionId);
-  await Promise.all(changes.filter(c => native.has(c.path)).map(async c => {
-    await tracker.noteTurnChange(c.path, c.before, owner);
-    await tracker.noteAgentResult(c.path);
-  }));
+  // Shown in VS Code's own "files changed" with its Keep/Undo: not in Relay's Changes tab
+  native.forEach(p => { st.reportedPaths.add(p); st.nativePaths.add(p); });
   const rest = changes.filter(c => !native.has(c.path));
   if (!rest.length) { return; }
   log(`[edits] diff cards for: ${rest.map(c => `${c.path} (existing card baseline=${fingerprint(tracker.get(c.path)?.baseline ?? undefined)})`).join(', ')}`);
+  const owner = tracker.ownerOf(st.sessionId);
   await Promise.all(rest.map(c => tracker.noteTurnChange(c.path, c.before, owner)));
-  (await reportEdits(rest.map(c => c.path), turn.stream, tracker, st.ending)).forEach(p => st.reportedPaths.add(p));
+  (await reportEdits(rest.map(c => c.path), turn.stream, tracker, st.ending)).forEach(p => { st.reportedPaths.add(p); st.cardPaths.add(p); });
+}
+
+/**
+ * The ChangeTracker entries this turn created before it knew how an edit would be shown
+ * (permission requests, edit tool calls): dropped for files VS Code's chat shows natively, so
+ * each edit has one Keep/Undo (VS Code's) and keeping it there does not leave it pending in
+ * the Changes tab. Entries older than the turn (an earlier diff card) and files that also got a
+ * card this turn stay.
+ */
+async function dropProvisional(st: TurnState, tracker: ChangeTracker): Promise<void> {
+  const { turn } = st;
+  const drop = [...turn.provisional].filter(p => (st.nativePaths.has(p) || turn.written.has(p)) && !st.cardPaths.has(p));
+  if (!drop.length) { return; }
+  log(`[edits] shown natively, not kept in the Changes tab: ${drop.join(', ')}`);
+  await Promise.all(drop.map(p => tracker.discard(p)));
+  drop.forEach(p => turn.provisional.delete(p));
 }
 
 /**
  * VS Code tracks an external edit by snapshotting files when it starts and
  * reading them back when it ends. The agent already wrote these files, so put
  * their earlier content back for a moment and redo the agent's write inside
- * externalEdit. Deletions (VS Code would write a deleted file back) and files
- * with unsaved editor changes are left to the diff card. Returns the paths
- * that are now tracked natively.
+ * externalEdit. Deletions are redone as a native file deletion. Files with
+ * unsaved editor changes are left to the diff card. Returns the paths that
+ * are now tracked natively.
  */
 async function replayAsExternalEdit(changes: TurnFileChange[], turn: ActiveTurn, replayedUndo: ReplayedEditUndo): Promise<Set<string>> {
   // Never overwrite what the agent may have written since (it can still be running)
   const eligible = (await Promise.all(changes.map(async c => {
     const doc = findOpenDocument(c.path);
     const disk = await readDisk(c.path);
-    const why = c.after === null ? 'deleted' : doc?.isDirty ? 'unsaved changes in the editor' : disk !== c.after ? `disk changed since (${fingerprint(disk)})` : undefined;
-    log(`[edits] replay ${c.path}: editor=${doc ? `open (${fingerprint(doc.getText())}${doc.isDirty ? ', dirty' : ''})` : 'not open'} → ${why ? `diff card: ${why}` : 'externalEdit'}`);
+    // (an unchanged file would give VS Code an edit without changes: it shows its raw edit block)
+    const why = c.before === c.after ? 'unchanged' : doc?.isDirty ? 'unsaved changes in the editor' : disk !== c.after ? `disk changed since (${fingerprint(disk)})` : undefined;
+    log(`[edits] replay ${c.path}: editor=${doc ? `open (${fingerprint(doc.getText())}${doc.isDirty ? ', dirty' : ''})` : 'not open'} → ${why ? `diff card: ${why}` : c.after === null ? 'native deletion' : 'externalEdit'}`);
     return why ? [] : [c];
   }))).flat();
-  if (!eligible.length) { return new Set(); }
-  const uris = eligible.map(c => vscode.Uri.file(c.path));
-  const writeAfter = () => Promise.all(eligible.map(async (c, i) => {
+  const shown = new Set<string>();
+  const deletions = eligible.filter(c => c.after === null);
+  const edits = eligible.filter(c => c.after !== null);
+  if (deletions.length) { (await replayDeletions(deletions, turn)).forEach(p => shown.add(p)); }
+  if (edits.length) { (await replayEdits(edits, turn, replayedUndo)).forEach(p => shown.add(p)); }
+  return shown;
+}
+
+/** Edits and new files: redone inside externalEdit from their pre-turn content. */
+async function replayEdits(changes: TurnFileChange[], turn: ActiveTurn, replayedUndo: ReplayedEditUndo): Promise<Set<string>> {
+  const writeAfter = (list: TurnFileChange[]) => Promise.all(list.map(async c => {
     const disk = await readDisk(c.path);
     if (disk === c.before) {
-      await vscode.workspace.fs.writeFile(uris[i], Buffer.from(c.after!, 'utf8'));
+      await vscode.workspace.fs.writeFile(vscode.Uri.file(c.path), Buffer.from(c.after!, 'utf8'));
     } else {
       log(`[edits] replay ${c.path}: not rewritten, disk holds ${fingerprint(disk)} instead of the pre-turn content`);
     }
   }));
+  let ready: TurnFileChange[] = [];
   try {
-    await Promise.all(eligible.map((c, i) => c.before === null
-      ? vscode.workspace.fs.delete(uris[i])
-      : vscode.workspace.fs.writeFile(uris[i], Buffer.from(c.before, 'utf8'))));
-    // Open editors must show the pre-turn content before VS Code snapshots it
-    await Promise.all(eligible.map(async c => {
-      if (!await documentShows(c.path, c.before ?? '')) {
-        log(`[edits] replay ${c.path}: the editor still shows ${fingerprint(findOpenDocument(c.path)?.getText())}, not the pre-turn content`);
+    await Promise.all(changes.map(c => c.before === null
+      ? vscode.workspace.fs.delete(vscode.Uri.file(c.path))
+      : vscode.workspace.fs.writeFile(vscode.Uri.file(c.path), Buffer.from(c.before, 'utf8'))));
+    // Open editors must show the pre-turn content before VS Code snapshots it. One that does
+    // not would be snapshotted with the agent's result: VS Code then sees no change and shows
+    // its edit block as raw text (`<vscode_codeblock_uri isEdit>`). Such files get a diff card.
+    const checked = await Promise.all(changes.map(async c => {
+      const shows = await documentShows(c.path, c.before ?? '');
+      const disk = await readDisk(c.path);
+      if (!shows || disk !== c.before) {
+        log(`[edits] replay ${c.path}: ${shows ? `disk holds ${fingerprint(disk)}` : `the editor still shows ${fingerprint(findOpenDocument(c.path)?.getText())}`}, not the pre-turn content; diff card instead`);
       }
+      return { c, ok: shows && disk === c.before };
     }));
+    ready = checked.filter(x => x.ok).map(x => x.c);
+    const skipped = checked.filter(x => !x.ok).map(x => x.c);
+    await writeAfter(skipped).catch(e => logError('restoring agent result failed', e));
+    if (!ready.length) { return new Set(); }
+    const uris = ready.map(c => vscode.Uri.file(c.path));
     const result = trackExternalEdit(turn.stream, uris, async () => {
-      log(`[edits] replay externalEdit started: ${eligible.map(c => `${c.path} editor=${fingerprint(findOpenDocument(c.path)?.getText())}`).join(', ')}`);
-      await writeAfter();
+      log(`[edits] replay externalEdit started: ${ready.map(c => `${c.path} editor=${fingerprint(findOpenDocument(c.path)?.getText())}`).join(', ')}`);
+      await writeAfter(ready);
     });
     if (result && await result) {
       markEdited(turn.stream, uris);
       // VS Code's Undo may not save these files (see ReplayedEditUndo)
-      eligible.forEach(c => { if (c.before !== null) { replayedUndo.note(c.path, c.before, c.after!); } });
-      return new Set(eligible.map(c => c.path));
+      ready.forEach(c => { if (c.before !== null) { replayedUndo.note(c.path, c.before, c.after!); } });
+      return new Set(ready.map(c => c.path));
     }
     log(`[edits] replay externalEdit ${result ? 'rejected' : 'unavailable'}; diff cards instead`);
   } catch (e) {
     logError('replaying edits as external edit failed', e);
   }
   // Whatever happened, leave the agent's result on disk
-  await writeAfter().catch(e => logError('restoring agent result failed', e));
+  await writeAfter(ready.length ? ready : changes).catch(e => logError('restoring agent result failed', e));
   return new Set();
+}
+
+/**
+ * Deleted files: put back for a moment and deleted again through the chat (a workspace
+ * edit), so VS Code tracks the deletion with its own Keep/Undo. VS Code reads the file from
+ * disk when it gets to the edit, keeps that for Undo, then deletes it. A file still there
+ * after a while (the edit was refused or never applied) is deleted here and gets a diff card.
+ */
+async function replayDeletions(changes: TurnFileChange[], turn: ActiveTurn, timeoutMs = 3000): Promise<Set<string>> {
+  const restored: TurnFileChange[] = [];
+  for (const c of changes) {
+    // (node's writeFile: no parent folders made up for a folder the agent removed; that file gets a card)
+    try { await fs.writeFile(c.path, c.before!, { flag: 'wx' }); restored.push(c); } catch (e: any) {
+      log(`[edits] replay ${c.path}: not put back for a native deletion (${e?.code ?? e}); diff card instead`);
+    }
+  }
+  if (!restored.length) { return new Set(); }
+  const asked = deleteAsAgentEdit(turn.stream, restored.map(c => vscode.Uri.file(c.path)));
+  const gone = async () => (await Promise.all(restored.map(c => readDisk(c.path)))).every(t => t === null);
+  if (asked) {
+    for (const until = Date.now() + timeoutMs; Date.now() < until && !await gone();) { await new Promise(r => setTimeout(r, 50)); }
+  }
+  const shown = new Set<string>();
+  for (const c of restored) {
+    if (await readDisk(c.path) === null) { shown.add(c.path); continue; }
+    log(`[edits] replay ${c.path}: ${asked ? 'not deleted by the chat in time' : 'native deletion unavailable'}; diff card instead`);
+    // Leave the agent's result: the file deleted
+    await fs.rm(c.path, { force: true }).catch(e => logError('restoring agent deletion failed', e));
+  }
+  return shown;
 }
 
 function findOpenDocument(path: string): vscode.TextDocument | undefined {

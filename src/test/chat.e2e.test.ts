@@ -128,8 +128,8 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.ok(seen[0].after.includes('sleep(10)'), 'and reads back the agent result');
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent result stays on disk');
     assert.ok(!parts.some(p => p.kind === 'multiDiff'), 'no fallback card');
-    // (also kept in Relay's Changes tab, from the pre-turn content)
-    assert.strictEqual(api.changeTracker.get(target)?.baseline, ORIGINAL, 'in the Changes tab from the pre-turn content');
+    // (one Keep/Undo per edit: VS Code's, not Relay's Changes tab too)
+    assert.strictEqual(api.changeTracker.get(target), undefined, 'not in the Changes tab');
   });
 
   test('edit reported after it was written (Codex): native diff from the pre-turn content', async () => {
@@ -152,7 +152,7 @@ suite('Chat participant e2e (fake agent)', function () {
     // The tool call's own externalEdit comes too late to see a change; the replay does
     assert.ok(seen.some(s => s.before === ORIGINAL && s.after.includes('sleep(10)')), `native edit with a real diff: ${JSON.stringify(seen)}`);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent result stays on disk');
-    assert.strictEqual(api.changeTracker.get(target)?.baseline, ORIGINAL, 'in the Changes tab from the pre-turn content');
+    assert.strictEqual(api.changeTracker.get(target), undefined, 'not in the Changes tab');
   });
 
   test('rejected edit: file untouched, no diff card, nothing pending', async () => {
@@ -311,6 +311,45 @@ suite('Chat participant e2e (fake agent)', function () {
     await vscode.commands.executeCommand('relay.changes.keep', { path: target });
     assert.strictEqual(api.changeTracker.size, 0);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'));
+  });
+
+  test('a writable hand-off that changes a file outside any edit tool reports it (#6)', async () => {
+    const chatId = `handoff-files-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    try {
+      for (const form of [
+        { ...blank, name: 'Fixer', handoffs: [], instructions: 'You fix things.' },
+        { ...blank, name: 'Boss', handoffs: ['Fixer'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const parts: Part[] = [];
+      // Fixer appends to hello.py itself (no edit tool call), after a hand-off of its own that is refused
+      const result = await api.relaySessionHandler(
+        { prompt: 'hand off to Fixer: hand off to Nobody: anything, then touch hello.py yourself' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Boss', name: 'Boss' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), new vscode.CancellationTokenSource().token,
+      );
+      assert.ok(!(result as { errorDetails?: unknown })?.errorDetails, 'the turn ran');
+      assert.ok(fs.readFileSync(target, 'utf8').includes('# touched by the lead'), 'the file was changed');
+      const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
+      const summary = text.slice(text.indexOf('**Team summary**'));
+      assert.ok(text.includes('**Team summary**'), `a team summary: ${text}`);
+      assert.match(summary, /\| ✓ Fixer \| [^|]* \| `hello\.py` \|/, `Fixer's row names hello.py: ${summary}`);
+      assert.ok(!summary.includes('No files changed.'), 'files changed in all');
+      // Shown once, at the end of the lead's turn (here a diff card: the stub has no native edits)
+      assert.strictEqual(commandLinks(parts, 'relay.changes.keep').filter(a => (a[0] as { path: string }).path === target).length, 1, 'shown once');
+    } finally {
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
   });
 
   test('a read-only agent never inherits auto mode or auto-approve from the toolbar', async () => {

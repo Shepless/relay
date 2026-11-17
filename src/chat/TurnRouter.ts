@@ -6,7 +6,7 @@ import type { RequestPermissionRequest, WriteTextFileRequest } from '@agentclien
 
 import { createFile, hasNativeEdits, pushTextEdits } from './proposed';
 import { PERMISSION_TOOL, PermissionTool, PermissionInput, isApproval } from './PermissionTool';
-import type { ChangeTracker } from '../changes/ChangeTracker';
+import { isHousekeepingPath, type ChangeTracker } from '../changes/ChangeTracker';
 import { diffRows } from '../changes/diffUtil';
 import { pickOption } from '../handlers/PermissionHandler';
 import { log } from '../utils/Logger';
@@ -24,6 +24,12 @@ export interface ActiveTurn {
   externalPaths: Set<string>;
   /** Files a permission request named; their ChangeTracker snapshot must not outlive the turn unshown. */
   permissionPaths: Set<string>;
+  /**
+   * Files whose ChangeTracker entry this turn created before it knew how the edit would be
+   * shown. One VS Code's chat shows natively is dropped again at the end of the turn: the
+   * Changes tab holds only what VS Code cannot show (one Keep/Undo per edit, not two).
+   */
+  provisional: Set<string>;
   /** Per file: settles once VS Code has snapshotted it for an externalEdit (or gave up). */
   editStarts: Map<string, Promise<void>>;
   /** Last content written per path via textEdit, served to readTextFile until the turn ends. */
@@ -78,6 +84,7 @@ export class TurnRouter {
       autoApprove: this.autoApproveNext.delete(sessionId),
       externalPaths: new Set(),
       permissionPaths: new Set(),
+      provisional: new Set(),
       editStarts: new Map(),
       written: new Map(),
       pendingPermissions: new Map(),
@@ -140,7 +147,8 @@ export class TurnRouter {
     const turn = this.turns.get(params.sessionId);
     if (!turn || !turn.native || !hasNativeEdits(turn.stream)) { return false; }
     const uri = vscode.Uri.file(params.path);
-    if (turn.externalPaths.has(uri.fsPath)) { return false; }
+    // (a runner's own files and hand-off worktrees are not the chat's edits: written as they are)
+    if (turn.externalPaths.has(uri.fsPath) || isHousekeepingPath(uri.fsPath)) { return false; }
 
     // Edits are computed against the editor buffer, which textEdit applies to
     let oldText = '';
@@ -173,7 +181,9 @@ export class TurnRouter {
       + `locations=[${paths.join(', ')}] diffs=${(params.toolCall?.content ?? []).filter(c => c.type === 'diff').length}`);
     paths.forEach(p => turn.permissionPaths.add(p));
     // Before the answer: the agent writes right after it
-    await Promise.all(paths.map(p => this.tracker.captureBaseline(p, this.tracker.ownerOf(params.sessionId)).catch(() => undefined)));
+    await Promise.all(paths.map(async p => {
+      if (await this.tracker.captureBaseline(p, this.tracker.ownerOf(params.sessionId)).catch(() => false)) { turn.provisional.add(p); }
+    }));
     const starts = paths.flatMap(p => turn.editStarts.get(p) ?? []);
     if (!starts.length) { return; }
     let timer: ReturnType<typeof setTimeout> | undefined;

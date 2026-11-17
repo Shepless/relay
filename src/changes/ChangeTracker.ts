@@ -1,6 +1,19 @@
 import * as nodeFs from 'node:fs';
+import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { createHash } from 'node:crypto';
+
+import { relayDir } from '../utils/RelayHome';
+
+/**
+ * Files that are never the user's work, so never shown as an agent's change: a runner's own
+ * state (`~/.claude`, `~/.gemini`, `~/.codex`: plan files, settings) and the git worktrees of
+ * parallel hand-offs (`<relay folder>/worktrees`: their diff is reported by the hand-off).
+ */
+export function isHousekeepingPath(p: string, home = os.homedir()): boolean {
+  const dirs = [...['.claude', '.gemini', '.codex'].map(d => nodePath.join(home, d)), nodePath.join(relayDir(home), 'worktrees')];
+  return dirs.some(d => p === d || p.startsWith(d + nodePath.sep));
+}
 
 /** Saved form of a file's text: inline (no blob folder), or the name of its blob file. */
 type SavedText = string | null | { blob: string };
@@ -90,13 +103,17 @@ export class ChangeTracker {
     }
   }
 
-  /** Set how an agent session maps to its chat (hand-offs map to the chat that started the work). */
-  private ignored: (path: string) => boolean = () => false;
-  /** Files never tracked (a runner's own housekeeping, e.g. Claude Code's plan files in ~/.claude). */
+  private extraIgnored: (path: string) => boolean = () => false;
+  /** Files never tracked: housekeeping (see isHousekeepingPath) and whatever `setIgnore` adds. */
+  private ignored(path: string): boolean {
+    return isHousekeepingPath(path) || this.extraIgnored(path);
+  }
+  /** More files never tracked, on top of the built-in housekeeping paths. */
   setIgnore(fn: (path: string) => boolean): void {
-    this.ignored = fn;
+    this.extraIgnored = fn;
   }
 
+  /** Set how an agent session maps to its chat (hand-offs map to the chat that started the work). */
   setOwnerResolver(fn: (sessionId: string) => ChangeOwner | undefined): void {
     this.ownerResolver = fn;
   }
@@ -173,17 +190,28 @@ export class ChangeTracker {
 
   /**
    * Snapshot the current content as baseline before an agent edits a file it
-   * writes itself. No-op when an entry already exists.
+   * writes itself. No-op when an entry already exists. Resolves to whether it
+   * created the entry (a provisional one: dropped again if VS Code's chat shows
+   * the edit natively, see `discard`).
    */
-  captureBaseline(path: string, owner?: Owner): Promise<void> {
-    if (this.ignored(path)) { return Promise.resolve(); }
+  captureBaseline(path: string, owner?: Owner): Promise<boolean> {
+    if (this.ignored(path)) { return Promise.resolve(false); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
-      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
+      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return false; }
       const baseline = await this.readDisk(path);
       this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner });
       await this.persist();
+      return true;
     });
+  }
+
+  /**
+   * Forget a file without touching it: its change is shown (and kept or undone) elsewhere,
+   * in VS Code's own chat editing session. Same as `keep`, named for what callers mean.
+   */
+  discard(path: string): Promise<void> {
+    return this.keep(path);
   }
 
   /**

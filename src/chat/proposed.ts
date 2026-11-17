@@ -89,10 +89,31 @@ export function trackExternalEdit(
 }
 
 /**
+ * Delete files as agent edits (native Keep/Undo): VS Code's chat editing session reads each
+ * file, keeps that as what Undo restores, then deletes it (ChatEditingSession.startDeletion,
+ * VS Code 1.146). So the file must exist with its pre-deletion content when VS Code gets to
+ * it; one already gone is skipped by VS Code without a trace. Asynchronous: the deletion
+ * lands a moment later. Returns false when the API is unavailable or refused the edit.
+ */
+export function deleteAsAgentEdit(stream: vscode.ChatResponseStream, uris: vscode.Uri[]): boolean {
+  const s = stream as ProposedStream;
+  if (typeof s.workspaceEdit !== 'function' || !uris.length) { return false; }
+  try {
+    s.workspaceEdit(uris.map(uri => ({ oldResource: uri })));
+    return true;
+  } catch (e: any) {
+    log(`workspaceEdit (delete) rejected: ${e?.message ?? e}`);
+    return false;
+  }
+}
+
+/**
  * Mark files as edited by the agent in this response, after an externalEdit
  * showed them. VS Code puts a file back into "modified" (pending Keep/Undo)
  * only for text edits: a file the user kept earlier in the chat would stay
  * "kept" after an externalEdit, its new diff hidden and Keep doing nothing.
+ * (Still so in VS Code 1.146: stopExternalEdits ends with acceptStreamingEditsEnd,
+ * which leaves the entry's state alone; only acceptAgentEdits sets it to modified.)
  */
 export function markEdited(stream: vscode.ChatResponseStream, uris: vscode.Uri[]): void {
   const s = stream as ProposedStream;

@@ -41,6 +41,8 @@ export function readOrNull(path: string): string | null {
  * an agent may already be writing), runs the callback and reads them back.
  * A file's diff starts from its content when it was first tracked, changed or
  * not, so tracking a file after the agent wrote it shows no change.
+ * A deletion (workspaceEdit with an oldResource only) follows startDeletion: a
+ * moment later it reads the file (skipped when already gone) and deletes it.
  */
 export class FakeEditSession {
   readonly files = new Map<string, { original: string | null; modified: string | null }>();
@@ -50,7 +52,19 @@ export class FakeEditSession {
   stream(parts: Part[]): vscode.ChatResponseStream {
     return Object.assign(recordingStream(parts), {
       textEdit: () => undefined,
-      workspaceEdit: () => undefined,
+      workspaceEdit: (edits: Array<{ oldResource?: vscode.Uri; newResource?: vscode.Uri }>) => {
+        for (const e of edits) {
+          if (!e.oldResource || e.newResource) { continue; }
+          const p = e.oldResource.fsPath;
+          void sleep(this.snapshotDelayMs).then(() => {
+            const content = readOrNull(p);
+            if (content === null) { return; }
+            const known = this.files.get(p);
+            this.files.set(p, { original: known ? known.original : content, modified: null });
+            fs.rmSync(p, { force: true });
+          });
+        }
+      },
       externalEdit: async (target: vscode.Uri | vscode.Uri[], callback: () => Thenable<unknown>) => {
         const paths = (Array.isArray(target) ? target : [target]).map(u => u.fsPath);
         await sleep(this.snapshotDelayMs);
@@ -109,12 +123,12 @@ export function assertEditsShown(
       problems.push(`${name}: changed but not shown`);
     }
   }
-  // A file shown natively is kept in Relay's Changes tab too, from its pre-edit content; any
-  // other ChangeTracker entry without a diff card would linger as a pending change
+  // One Keep/Undo per edit: a file shown natively is not in Relay's Changes tab, and any other
+  // ChangeTracker entry without a diff card would linger as a pending change
   for (const p of before.keys()) {
     const entry = api.changeTracker.get(p);
     if (!entry || carded.has(p)) { continue; }
-    if (!shownNatively(p)) { problems.push(`${nodePath.basename(p)}: stale ChangeTracker entry`); } else if (entry.baseline !== before.get(p)) { problems.push(`${nodePath.basename(p)}: Changes tab starts from ${JSON.stringify(entry.baseline)}`); }
+    problems.push(`${nodePath.basename(p)}: ${shownNatively(p) ? 'shown natively and in the Changes tab' : 'stale ChangeTracker entry'}`);
   }
   assert.deepStrictEqual(problems, [], problems.join('\n'));
 }

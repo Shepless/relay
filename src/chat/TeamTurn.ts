@@ -5,7 +5,7 @@ import type { HandoffRecord } from '../team/Handoffs';
 import type { QuotaRouter } from '../team/QuotaRouter';
 import { describeSkip, RATE_LIMIT, Route, RouteChoice, routeLabel } from '../team/ModelRouting';
 import type { TurnOutcome } from './RelayChatParticipant';
-import { logError } from '../utils/Logger';
+import { log, logError } from '../utils/Logger';
 import type { GateCards, WorkflowDeps } from '../workflows/WorkflowRunner';
 
 /** What a chat turn needs from the team (set once the hand-off hub and usage tracking exist). */
@@ -60,8 +60,14 @@ export async function runOnRoutes(opts: {
     if (i > start) { stream.markdown(`\n\n_${agentName} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`); }
     const session = i === start ? opts.current : await opts.sessionOn(route, i);
     // (the start route's model too: a hand-off or an earlier fallback may have changed the session's)
+    // (never a model the session's runner does not offer: another runner's model is reached by
+    // its own session, Agent@Runner, never set on this one)
     if (route.model && (i > start || session.fresh || sessionModel(sessionManager, session.sessionId) !== route.model.toLowerCase())) {
-      await sessionManager.setModel(session.sessionId, route.model).catch(e => logError(`${agentName}: model ${route.model} not set`, e));
+      if (offersModel(sessionManager, session.sessionId, route.model) === false) {
+        log(`${agentName}: model ${route.model} (${route.runner}) not offered by its session; left on ${sessionModel(sessionManager, session.sessionId) ?? 'its model'}`);
+      } else {
+        await sessionManager.setModel(session.sessionId, route.model).catch(e => logError(`${agentName}: model ${route.model} not set`, e));
+      }
     }
     result = await opts.run(session, route);
     const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
@@ -118,6 +124,17 @@ export function followupsFor(records: HandoffRecord[]): vscode.ChatFollowup[] {
 }
 
 /** The model a session is set to now (its config option, else its legacy model state), lower-cased. */
+/** Whether a session's runner lists `model` (case-insensitive); undefined when it lists none. */
+export function offersModel(sessionManager: SessionManager, sessionId: string, model: string): boolean | undefined {
+  const s = sessionManager.getSession(sessionId);
+  const opt = s?.configOptions?.find(o => o.category === 'model');
+  const ids = opt && opt.type === 'select'
+    ? opt.options.flatMap(o => ('group' in o ? o.options : [o])).map(o => String(o.value))
+    : (s?.models?.availableModels ?? []).map(m => m.modelId);
+  if (!ids.length) { return undefined; }
+  return ids.some(id => id.toLowerCase() === model.toLowerCase());
+}
+
 function sessionModel(sessionManager: SessionManager, sessionId: string): string | undefined {
   const s = sessionManager.getSession(sessionId);
   const opt = s?.configOptions?.find(o => o.category === 'model');
