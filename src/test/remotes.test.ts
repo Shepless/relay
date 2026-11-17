@@ -10,8 +10,8 @@ suite('Remote servers', () => {
       'docker compose ps', 'docker compose logs --since 10m backend', 'docker compose -f prod.yml ps', 'docker ps -a', 'docker logs wan-backend --tail 200',
       'docker stats --no-stream', 'systemctl status nginx', 'systemctl status backend', 'journalctl -u relay --since "1 hour ago"', 'journalctl -u backend -n 100 --no-pager',
       'df -h', 'ls -la /opt/wan-editor', 'ls ~/logs', 'tail -n 100 logs/app.log | grep -i error', 'tail -n 50 /var/log/syslog | grep error',
-      'git log --oneline -5', 'git --no-pager log -3', 'git status', 'git branch -a', 'git tag -l', 'git remote -v', 'cat package.json', 'uptime',
-      'ps aux | grep node', 'ps -ef', 'top -bn1 | head -20', 'ip -br a', 'ip route', 'find . -name app.log -type f', 'nvidia-smi --query-gpu=name,memory.used --format=csv',
+      'git log --oneline -5', 'git --no-pager log -3', 'git status', 'git branch -a', 'git tag -l', 'git remote', 'cat package.json', 'uptime',
+      'ps aux | grep node', 'ps -Af', 'top -bn1 | head -20', 'ip -br a', 'ip route', 'find . -name app.log -type f', 'nvidia-smi --query-gpu=name,memory.used --format=csv',
       'date', 'hostname', 'sort -n sizes.txt', 'uniq counts.txt', 'docker compose logs backend | tail -50',
     ]) { assert.ok(isReadOnly(c), `read-only: ${c}`); }
   });
@@ -45,6 +45,51 @@ suite('Remote servers', () => {
       'rg --pre sh x', 'jq -n env',
       // secrets
       'cat .e*', 'cat /opt/app/.en?', 'docker inspect backend', 'systemctl show backend -p Environment', 'ps eww', 'ps auxe', 'env', 'printenv', 'cat /proc/1/environ',
+    ]) { assert.ok(!isReadOnly(c), `asks: ${JSON.stringify(c)}`); }
+  });
+
+  test('everyday server checks still run without asking', () => {
+    for (const c of [
+      'docker ps', 'docker ps -a', 'docker compose ls', 'docker compose ps', 'docker logs --tail 100 argus', 'systemctl status nginx', 'systemctl --no-pager status nginx -l',
+      'journalctl -u nginx -n 50 --no-pager', 'df -h', 'free -h', 'uptime', 'uname -a', 'ls -la /opt', 'cat /var/log/syslog', 'head -n 20 README.md', 'head -20 README.md',
+      'tail -n 50 app.log', 'git status', 'git log -n 10 --oneline', 'git diff', 'git diff --stat', 'git diff HEAD~1', 'git diff A..B', 'git diff path/to/file', 'zpool status', 'zfs list', 'grep -n error /var/log/nginx/error.log',
+      'ps -Ao pid,comm', 'ps axww', 'cat /proc/meminfo', 'du -sh /opt', 'journalctl -b -1 -n 20',
+    ]) { assert.ok(isReadOnly(c), `read-only: ${c}`); }
+  });
+
+  test('the bypasses from the second security review ask first', () => {
+    for (const c of [
+      'git diff -U --output=docker-compose.yml', 'git diff -U foo', 'git diff --no-index /dev/null /opt/app', 'git remote -v',
+      'journalctl -n --rotate', 'journalctl -n --vacuum-time=1s', 'journalctl --lines --vacuum-time=1s', 'journalctl -u nginx -I --rotate', 'journalctl -n abc',
+      'tree -Lo 1 /tmp/x', 'tree -L1o /tmp/x', 'tree -Io x /tmp/x', 'tree -L -o /tmp/x',
+      'ps -auxe', 'ps -xe', 'ps -e -x', 'ps -egax', 'ps e', 'ps auxe', 'ps -ef', 'ps -eo pid,comm', 'ps aux e', 'ps -ef -o pid,args', 'ps -efo args', 'ps -e -u -1234', 'ps -A -u -1234',
+      'git diff /home/user /mnt', 'diff -N /srv/app /mnt', 'rg -N . /etc/ssl/private', 'rg -n foo src', 'cat .env_local', 'cat .env-prod',
+      'cat //proc/1/cmdline', 'cat /proc//1/cmdline', 'cat /proc/./self/maps', 'cat ../proc/1/cmdline', 'cat /proc/self/../1/cmdline',
+      'cat prod.env', 'cat stack.env', 'cat .envrc', 'cat ~/.config/gh/hosts.yml', 'cat auth.json', 'grep -rn DB_ .', 'grep -R x .', 'rg --hidden --no-ignore x .', 'rg -uu x .',
+      'diff -rN . /tmp/empty', 'cat\u00a0/etc/hosts', 'cat \'a\'\u00a0b',
+    ]) { assert.ok(!isReadOnly(c), `asks: ${JSON.stringify(c)}`); }
+    for (const c of [
+      'git diff -U5', 'git remote', 'journalctl -u nginx -n 50 --no-pager', 'journalctl --lines=all', 'tree -L 2 /opt', 'tree -a -I node_modules', 'ps aux', 'ps -Af', 'ps aux 1234',
+      'ps -Ao pid,comm', 'ps -u root', 'cat /proc/meminfo', 'cat /proc/loadavg', 'grep -n foo README.md',
+    ]) { assert.ok(isReadOnly(c), `read-only: ${c}`); }
+  });
+
+  test('the bypasses from issue #2 ask first', () => {
+    for (const c of [
+      // adjacent quoted segments
+      'git diff --out"put=/tmp/x"', "rg '--pre''=sh' x", '\'cat\'"" /etc/hosts', "'--ou''tput=/tmp/x'", 'git diff --output""=/tmp/x', "rg --pre'=''sh' x", 'cat "a"b',
+      'cat a\u0000b', 'cat a\tb',
+      // GNU long-option abbreviations
+      'sort --ou=/tmp/x f', 'sort --comp=sh f', 'journalctl --rot', 'git log --out=/tmp/x', 'git diff --out=/tmp/x', 'rg --pr=sh x', 'tree -o /tmp/x', 'journalctl --vac=1s',
+      // environment disclosure
+      'ps auxe', 'ps e', 'ps axwwwe', 'ps -ef e', 'docker top c auxe', 'docker top c', 'docker compose top', 'cat /proc/1/environ', 'cat /proc/self/environ', 'cat /proc/1/cmdline',
+      // network tools
+      'dig example.com', 'ping -c 1 1.1.1.1', 'nslookup example.com',
+      // writes through read tools
+      'file -C -m /tmp/magic', 'file --compile x', 'file --magic-file=/tmp/m x', 'tree -o /tmp/out', 'sort -o /tmp/out', 'sort -T /tmp f',
+      // credential and history paths
+      'cat ~/.ssh/id_rsa', 'cat ~/.ssh/config', 'cat /opt/argus/.env', 'cat .env.production', 'tail ~/.zsh_history', 'head ~/.aws/credentials', 'rg secret /opt/argus/.env',
+      'cat ../../.aws/config', 'cat ~/.kube/config', 'cat ~/.docker/config.json', 'cat ~/.npmrc', 'cat ~/.git-credentials', 'cat ~/.bash_history', 'cat /etc/ssl/server.key',
     ]) { assert.ok(!isReadOnly(c), `asks: ${JSON.stringify(c)}`); }
   });
 
