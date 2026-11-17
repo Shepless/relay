@@ -1,7 +1,12 @@
 import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
+import * as nodeFs from 'node:fs';
+import * as nodeOs from 'node:os';
+import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
 import { ChangeTracker } from '../changes/ChangeTracker';
+import { WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { contentBeforeDiffs, countLineChanges, FileDiff } from '../changes/diffUtil';
 import { fingerprint } from '../utils/Logger';
 import { isApproval, PERMISSION_APPROVED, PermissionTool } from '../chat/PermissionTool';
@@ -370,5 +375,141 @@ suite('Read-only exit-plan requests', () => {
     await handler.requestPermission(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: '  ' } }));
     assert.deepStrictEqual(kept, []);
     assert.strictEqual(exitPlanText(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'c' } })), 'c');
+  });
+});
+
+suite('Workspace snapshots: commits and ignored files during a turn', () => {
+  let repo: string;
+  let snapshots: WorkspaceSnapshots;
+  const temps: string[] = [];
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Relay Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: repo, stdio: 'pipe', env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined } });
+  const write = (rel: string, text: string) => {
+    nodeFs.mkdirSync(nodePath.dirname(nodePath.join(repo, rel)), { recursive: true });
+    nodeFs.writeFileSync(nodePath.join(repo, rel), text);
+  };
+  /** Changes as `rel: before -> after`, by path relative to the repository. */
+  const changes = async (snap: Awaited<ReturnType<WorkspaceSnapshots['take']>>) => {
+    assert.ok(snap, 'snapshot taken');
+    return (await snap.changes()).map(c => `${nodePath.relative(repo, c.path).split(nodePath.sep).join('/')}: ${JSON.stringify(c.before)} -> ${JSON.stringify(c.after)}`);
+  };
+
+  setup(() => {
+    // (real path: outside a repository the snapshot keeps the folder as given)
+    repo = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'relay-snap-repo-')));
+    const storage = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'relay-snap-store-'));
+    temps.push(repo, storage);
+    snapshots = new WorkspaceSnapshots(storage);
+    git('init', '-q');
+    write('a.txt', 'one\n');
+    write('b.txt', 'keep\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+  });
+
+  suiteTeardown(() => { for (const dir of temps) { nodeFs.rmSync(dir, { recursive: true, force: true }); } });
+
+  test('a file edited and committed during the turn is not a pending change', async () => {
+    const snap = await snapshots.take(repo);
+    write('a.txt', 'two\n');
+    git('commit', '-q', '-am', 'agent');
+    assert.deepStrictEqual(await changes(snap), []);
+  });
+
+  test('a file edited, committed and edited again counts from the committed content', async () => {
+    const snap = await snapshots.take(repo);
+    write('a.txt', 'two\n');
+    git('commit', '-q', '-am', 'agent');
+    write('a.txt', 'three\n');
+    assert.deepStrictEqual(await changes(snap), ['a.txt: "two\\n" -> "three\\n"']);
+  });
+
+  test('a file edited without a commit is reported from the pre-turn content', async () => {
+    const snap = await snapshots.take(repo);
+    write('a.txt', 'two\n');
+    assert.deepStrictEqual(await changes(snap), ['a.txt: "one\\n" -> "two\\n"']);
+  });
+
+  test('a commit does not hide other files changed but not committed', async () => {
+    const snap = await snapshots.take(repo);
+    write('a.txt', 'two\n');
+    git('commit', '-q', '-am', 'agent');
+    write('b.txt', 'changed\n');
+    write('new.txt', 'fresh\n');
+    assert.deepStrictEqual(await changes(snap), ['b.txt: "keep\\n" -> "changed\\n"', 'new.txt: null -> "fresh\\n"']);
+  });
+
+  test('a file deleted and committed during the turn is not a pending deletion', async () => {
+    const snap = await snapshots.take(repo);
+    git('rm', '-q', 'b.txt');
+    git('commit', '-q', '-m', 'agent');
+    assert.deepStrictEqual(await changes(snap), []);
+  });
+
+  test('a file deleted without a commit is a pending deletion', async () => {
+    const snap = await snapshots.take(repo);
+    nodeFs.rmSync(nodePath.join(repo, 'b.txt'));
+    assert.deepStrictEqual(await changes(snap), ['b.txt: "keep\\n" -> null']);
+  });
+
+  test('outside a git repository, snapshots work as before', async () => {
+    nodeFs.rmSync(nodePath.join(repo, '.git'), { recursive: true, force: true });
+    const snap = await snapshots.take(repo);
+    write('a.txt', 'two\n');
+    assert.deepStrictEqual(await changes(snap), ['a.txt: "one\\n" -> "two\\n"']);
+  });
+
+  test('a file snapshotted before .gitignore covered it is not reported when deleted later', async () => {
+    write('scratch/agents/x.json', '{}\n');
+    // An earlier turn snapshots it (not ignored yet)
+    assert.deepStrictEqual(await changes(await snapshots.take(repo)), []);
+    write('.gitignore', 'scratch/agents/\n');
+    git('add', '.gitignore');
+    git('commit', '-q', '-m', 'ignore scratch');
+    // Next turn: deleted (a test run cleaning up its fixtures)
+    const snap = await snapshots.take(repo);
+    nodeFs.rmSync(nodePath.join(repo, 'scratch'), { recursive: true });
+    assert.deepStrictEqual(await changes(snap), []);
+  });
+
+  test('a file that becomes ignored and is deleted during the same turn is not reported', async () => {
+    write('scratch/y.txt', 'tmp\n');
+    const snap = await snapshots.take(repo);
+    write('.gitignore', 'scratch/\n');
+    nodeFs.rmSync(nodePath.join(repo, 'scratch'), { recursive: true });
+    assert.deepStrictEqual(await changes(snap), ['.gitignore: null -> "scratch/\\n"']);
+  });
+
+  test('a file that becomes ignored and is modified during the same turn is not reported', async () => {
+    write('logs/run.log', 'start\n');
+    const snap = await snapshots.take(repo);
+    write('.gitignore', 'logs/\n');
+    write('logs/run.log', 'start\nmore\n');
+    assert.deepStrictEqual(await changes(snap), ['.gitignore: null -> "logs/\\n"']);
+  });
+
+  test('a file snapshotted before .gitignore covered it is not reported when modified later', async () => {
+    write('scratch/agents/x.json', '{}\n');
+    // An earlier turn snapshots it (not ignored yet)
+    assert.deepStrictEqual(await changes(await snapshots.take(repo)), []);
+    write('.gitignore', 'scratch/agents/\n');
+    git('add', '.gitignore');
+    git('commit', '-q', '-m', 'ignore scratch');
+    const snap = await snapshots.take(repo);
+    write('scratch/agents/x.json', '{"n":1}\n');
+    assert.deepStrictEqual(await changes(snap), []);
+  });
+
+  test('an ignored file the repository itself tracks stays snapshotted', async () => {
+    write('forced/kept.txt', 'v1\n');
+    // (snapshotted while not ignored yet)
+    assert.deepStrictEqual(await changes(await snapshots.take(repo)), []);
+    write('.gitignore', 'forced/\n');
+    git('add', '.gitignore');
+    git('add', '-f', 'forced/kept.txt');
+    git('commit', '-q', '-m', 'forced');
+    const snap = await snapshots.take(repo);
+    write('forced/kept.txt', 'v2\n');
+    assert.deepStrictEqual(await changes(snap), ['forced/kept.txt: "v1\\n" -> "v2\\n"']);
   });
 });

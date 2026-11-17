@@ -78,6 +78,11 @@ interface TurnState {
   lastText: string;
   /** Set when the turn runs as a hand-off: tool calls nest in that subagent block, text is collected. */
   subagentId?: string;
+  /**
+   * The agent has finished: what is shown now comes after its reply. Diff cards are then
+   * drawn as markdown (see reportEdits), or VS Code folds the reply into "Completed N steps".
+   */
+  ending?: boolean;
   /** The runner's own subagents started this turn (Claude Code's Agent tool), by their tool call id. */
   nativeBlocks: Map<string, NativeBlock>;
   /** The runner the agent runs on (Claude Code, ...), named on its own subagents' blocks. */
@@ -268,6 +273,8 @@ export function registerChatParticipant(
       stream.markdown(`\n\n**Error:** ${error}`);
     } finally {
       state.activity.dispose();
+      // (a hand-off's edits sit inside its block, before its caller's reply: cards as usual)
+      state.ending = !options.subagentId;
       for (const external of state.externals.values()) { external.end(); }
       // Report edits of tool calls that never reached completed/failed
       for (const id of [...state.editPaths.keys()]) { finishToolEdits(id, state, tracker); }
@@ -526,7 +533,7 @@ function finishToolEdits(toolCallId: string, st: TurnState, tracker: ChangeTrack
     await Promise.all([...native].map(p => tracker.noteAgentResult(p)));
     const rest = [...paths].filter(p => !native.has(p));
     if (rest.length) {
-      (await reportEdits(rest, st.turn.stream, tracker)).forEach(p => st.reportedPaths.add(p));
+      (await reportEdits(rest, st.turn.stream, tracker, st.ending)).forEach(p => st.reportedPaths.add(p));
     }
   })().catch(e => logError('finishToolEdits failed', e)));
 }
@@ -599,7 +606,7 @@ async function reportUntrackedEdits(
   if (!rest.length) { return; }
   log(`[edits] diff cards for: ${rest.map(c => `${c.path} (existing card baseline=${fingerprint(tracker.get(c.path)?.baseline ?? undefined)})`).join(', ')}`);
   await Promise.all(rest.map(c => tracker.noteTurnChange(c.path, c.before, owner)));
-  (await reportEdits(rest.map(c => c.path), turn.stream, tracker)).forEach(p => st.reportedPaths.add(p));
+  (await reportEdits(rest.map(c => c.path), turn.stream, tracker, st.ending)).forEach(p => st.reportedPaths.add(p));
 }
 
 /**
@@ -684,8 +691,13 @@ async function readDisk(path: string): Promise<string | null> {
   }
 }
 
-/** Returns the paths shown (those that changed). */
-async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, tracker: ChangeTracker): Promise<string[]> {
+/**
+ * Returns the paths shown (those that changed). `afterReply`: the agent's reply is already
+ * written, so the card is markdown only. VS Code folds every part before a turn's last
+ * non-markdown part (a ChatResponseMultiDiffPart included) into "Completed N steps": a diff
+ * card there would hide the reply and the team summary written after it.
+ */
+async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, tracker: ChangeTracker, afterReply = false): Promise<string[]> {
   const pending = await Promise.all(paths.map(p => tracker.noteAgentResult(p)));
   const changed = paths.filter((_, i) => pending[i]);
   log(`edit result: ${changed.length ? changed.join(', ') : 'no changes'}`);
@@ -701,7 +713,11 @@ async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, t
   });
   if (!entries.length) { return []; }
 
-  pushDiffs(stream, 'Agent changes', entries);
+  if (afterReply) {
+    stream.markdown(`\n\n**Agent changes**\n\n${entries.map(e => `- ${markdownFileLink(e.modifiedUri)} +${e.added} −${e.removed}`).join('\n')}\n`);
+  } else {
+    pushDiffs(stream, 'Agent changes', entries);
+  }
   for (const p of changed) {
     const name = nodePath.basename(p);
     actionRow(stream, [
@@ -711,6 +727,11 @@ async function reportEdits(paths: string[], stream: vscode.ChatResponseStream, t
     ]);
   }
   return changed;
+}
+
+/** A file as a markdown link (plain markdown: an anchor part would end the reply like a diff card). */
+function markdownFileLink(uri: vscode.Uri): string {
+  return `[${nodePath.basename(uri.fsPath).replace(/[\\[\]`*_<>()!]/g, '\\$&')}](${uri.toString()})`;
 }
 
 /**

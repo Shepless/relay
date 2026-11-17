@@ -77,9 +77,11 @@ export function assertEditsShown(
   parts: Part[],
   session?: FakeEditSession,
 ): void {
-  const carded = new Set(parts.filter(p => p.kind === 'multiDiff')
+  // (a card after the agent's reply is markdown only: its Keep link names the file)
+  const carded = new Set([...parts.filter(p => p.kind === 'multiDiff')
     .flatMap(p => (p.value.value ?? []) as Array<{ modifiedUri: vscode.Uri }>)
-    .map(d => d.modifiedUri.fsPath));
+    .map(d => d.modifiedUri.fsPath),
+  ...commandLinks(parts, 'relay.changes.keep').map(a => vscode.Uri.file((a[0] as { path: string }).path).fsPath)]);
   const problems: string[] = [];
   const shownNatively = (p: string) => {
     const tracked = session?.files.get(p);
