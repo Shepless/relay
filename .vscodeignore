@@ -22,6 +22,7 @@ scripts/**
 *.bak
 .claude/**
 .agents/**
+.relay/**
 .github/**
 skills-lock.json
 **/.DS_Store

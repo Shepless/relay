@@ -5,3 +5,4 @@ out/
 *.map
 .vscode-test/
 .DS_Store
+test-fixtures/ws/.relay/agents/
