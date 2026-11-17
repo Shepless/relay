@@ -8,6 +8,7 @@ import type { StoredChat } from './RelayChatStore';
 import type { Lane } from '../team/TeamTracker';
 import { focusChatGroup } from '../team/ChatPlacement';
 import { log, logError } from '../utils/Logger';
+import { stripInstance } from '../config/AgentNames';
 import { webviewHtml } from '../ui/WebviewHtml';
 
 interface Exchange { question: string; answer: string; error?: boolean; /** Its answer as HTML, once finished. */ html?: string }
@@ -119,13 +120,22 @@ export class SideQuestions implements vscode.Disposable {
       const fork = chat.agentSessionId
         ? await sm.forkSession(chat.agentName, chat.agentSessionId, chat.sessionCwd).catch(e => { logError('side question: fork failed', e); return undefined; })
         : undefined;
-      const session = fork ?? await sm.createDetachedSession(chat.agentName);
+      // (a fresh session goes to the configured agent: a saved instance name such as `Coder#2`
+      // is not registered yet after a reload, while `Coder` or `Coder@Codex` always is)
+      const session = fork ?? await sm.createDetachedSession(stripInstance(chat.agentName));
       sessionId = session.sessionId;
       this.sideSessions.add(sessionId);
       this.current = { sessionId, exchange };
       this.starting = false;
       // Read-only whatever the runner: its most cautious mode, and every permission request refused
-      await sm.setCautiousMode(sessionId).catch(e => logError('side question: could not set a cautious mode', e));
+      // A runner with modes but none cautious (or a failed switch) may be in its auto mode, which
+      // skips permission requests: never asked in it. (No modes at all: every request is refused.)
+      const cautious = await sm.setCautiousMode(sessionId).catch(e => { logError('side question: could not set a cautious mode', e); return undefined; });
+      const live = sm.getSession(sessionId);
+      const hasModes = !!live?.configOptions?.some(o => o.category === 'mode') || (live?.modes?.availableModes.length ?? 0) > 0;
+      if (hasModes && !cautious) {
+        throw new Error(`${chat.agentName} offers no read-only or ask-first mode Relay could switch to, so a side question could change files.`);
+      }
       await sm.setOptionByCategory(sessionId, 'thought_level', 'low').catch(() => false);
       this.post();
       await sm.sendPrompt(sessionId, this.prompt(question, chat, !fork, exchanges.slice(0, -1)));

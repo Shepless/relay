@@ -30,7 +30,7 @@ export interface SessionTools {
 }
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
-import { isInstance } from '../config/AgentNames';
+import { agentOfName, isInstance, stripInstance } from '../config/AgentNames';
 import { NATIVE_SUBAGENT_TOOLS } from '../protocol/ToolNames';
 
 export interface SessionInfo {
@@ -53,6 +53,8 @@ export interface SessionInfo {
   availableCommands: AvailableCommand[];
   /** Latest title supplied via `session_info_update`, if any. */
   title?: string;
+  /** Set once the session is known read-only, and kept: an agent file deleted or broken mid-session does not free it. */
+  readOnly?: boolean;
 }
 
 /**
@@ -208,6 +210,16 @@ export class SessionManager extends EventEmitter {
     return [...this.sessions.values()].filter(s => s.agentName === agentName).map(s => s.sessionId);
   }
 
+  /**
+   * Every live session of an agent file, its instances and runner copies included. `match`:
+   * `agent` (`Reviewer`, `Reviewer#2`, `Reviewer@Claude Code#2`: for read-only), or `base`
+   * (`Reviewer`, `Reviewer#2`: the sessions that run the file's own model and effort).
+   */
+  sessionIdsForAgent(agentName: string, match: 'agent' | 'base' = 'agent'): string[] {
+    const of = match === 'agent' ? agentOfName : stripInstance;
+    return [...this.sessions.values()].filter(s => of(s.agentName) === agentName).map(s => s.sessionId);
+  }
+
   /** Set one session option (by category) to a value the agent offers; false when it offers none. */
   async setOptionByCategory(sessionId: string, category: string, wanted: string): Promise<boolean> {
     const session = this.sessions.get(sessionId);
@@ -229,13 +241,44 @@ export class SessionManager extends EventEmitter {
     if (!session) { return undefined; }
     const opt = session.configOptions?.find(o => o.category === 'mode');
     const values = opt ? optionValues(opt) : (session.modes?.availableModes ?? []).map(m => m.id);
-    const unsafe = /auto|bypass|yolo|accept|dangerous|full/i;
-    const pick = [/plan/i, /read|view|chat|ask/i, /default|normal|manual|confirm/i]
-      .map(re => values.find(v => re.test(v) && !unsafe.test(v)))
-      .find(Boolean);
+    const pick = CAUTIOUS.map(re => values.find(v => re.test(v) && !UNSAFE_MODE.test(v))).find(Boolean);
     if (!pick) { return undefined; }
     if (opt) { await this.setConfigOption(sessionId, opt.id, pick); } else { await this.setMode(sessionId, pick); }
+    // (read back: an adapter that answers with another mode has not switched)
+    const current = currentMode(session);
+    if (current !== undefined && !isCautiousMode(current)) { throw new Error(`asked for mode "${pick}" but the session is in "${current}"`); }
     return pick;
+  }
+
+  /** The agent file behind a session (read live, so a change to `read-only` counts at once). */
+  protected definitionOf(session: SessionInfo): AgentConfigEntry['definition'] {
+    return getAgentConfigs()[session.agentName]?.definition;
+  }
+
+  /** Read-only now or ever before in this session (sticky: see {@link SessionInfo.readOnly}). */
+  private isReadOnlySession(session: SessionInfo): boolean {
+    if (!session.readOnly && this.definitionOf(session)?.readOnly) { session.readOnly = true; }
+    return !!session.readOnly;
+  }
+
+  /**
+   * A read-only agent's session that offers modes must be in a cautious one: switched to one
+   * when it is not, else an error (the caller refuses to go on). Sessions without modes rely on
+   * the permission handler's refusals and pass.
+   */
+  async enforceReadOnly(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || !this.isReadOnlySession(session) || !exposesModes(session)) { return; }
+    if (isCautiousMode(currentMode(session))) { return; }
+    let reason = '';
+    try {
+      const picked = await this.setCautiousMode(sessionId);
+      if (!picked) { reason = 'its runner offers no cautious mode'; }
+    } catch (e: any) { reason = String(e?.message ?? e); }
+    const current = currentMode(session);
+    if (exposesModes(session) && !isCautiousMode(current)) {
+      throw new Error(`${session.agentName} is read-only, but its session could not be put in a cautious mode (${reason || `it is in "${current ?? 'unknown'}"`}). Refusing to run it.`);
+    }
   }
 
   /** Set the model and effort an agent file asks for (on a new session, or when the agent is picked). */
@@ -245,12 +288,17 @@ export class SessionManager extends EventEmitter {
   }
 
   private async applyDefinition(session: SessionInfo): Promise<void> {
-    const def = getAgentConfigs()[session.agentName]?.definition;
+    const def = this.definitionOf(session);
     if (!def) { return; }
+    if (def.readOnly) { session.readOnly = true; }
     // Mode: the file's, else the agent's auto mode when it has one (agents just get on with it);
     // a read-only agent gets its runner's most cautious mode instead (set below)
     const modes = optionValues(session.configOptions?.find(o => o.category === 'mode') ?? ({} as SessionConfigOption));
-    const mode = def.mode ?? (def.readOnly ? undefined : modes.find(v => v.toLowerCase() === 'auto'));
+    // (`read-only` wins over `mode:`: the file's mode is never applied to a read-only agent)
+    if (def.readOnly && def.mode) {
+      logError(`${def.file}: "mode: ${def.mode}" is ignored on a read-only agent`, new Error(def.mode));
+    }
+    const mode = def.readOnly ? undefined : def.mode ?? modes.find(v => v.toLowerCase() === 'auto');
     for (const [category, wanted] of [['model', def.model], ['thought_level', def.effort], ['mode', mode]] as const) {
       if (!wanted) { continue; }
       const opt = session.configOptions?.find(o => o.category === category);
@@ -267,8 +315,13 @@ export class SessionManager extends EventEmitter {
         logError(`${def.name}: setting ${category} to ${value} failed`, e);
       }
     }
-    if (def.readOnly && !def.mode) {
+    if (def.readOnly) {
+      // Its runner's most cautious mode; sendPrompt refuses to prompt the session while that has not worked
       await this.setCautiousMode(session.sessionId).catch(e => logError(`${def.name}: could not set a read-only mode`, e));
+      await this.enforceReadOnly(session.sessionId).catch(e => {
+        logError(`${def.name}: could not set a read-only mode`, e);
+        void vscode.window.showWarningMessage(`${def.name}: ${e?.message ?? e}`);
+      });
     }
   }
 
@@ -670,6 +723,8 @@ export class SessionManager extends EventEmitter {
         throw new Error(`UI test tried to prompt ${session.agentName} (a real runner); only the fake agents may be prompted in tests`);
       }
     }
+    // A read-only agent never runs in a mode that acts on its own (fails closed)
+    await this.enforceReadOnly(sessionId);
     log(`sendPrompt: session=${sessionId}, text="${text.substring(0, 50)}..."`);
 
     // The house rules, an agent file's instructions, then its knowledge areas go with the session's first prompt
@@ -738,11 +793,22 @@ export class SessionManager extends EventEmitter {
    * when both are present).
    */
   async setMode(sessionId: string, modeId: string): Promise<void> {
+    this.refuseUnsafeMode(sessionId, modeId);
     await this.setSessionChoice(sessionId, 'mode', modeId, async (conn, session) => {
       await conn.setSessionMode({ sessionId, modeId });
       if (session.modes) { session.modes.currentModeId = modeId; }
       this.emit('mode-changed', sessionId, modeId);
     });
+  }
+
+  /** A read-only agent's session only ever goes to a cautious mode, whoever asks (toolbar, file, code). */
+  private refuseUnsafeMode(sessionId: string, modeId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (session && this.isReadOnlySession(session) && !isCautiousMode(modeId)) {
+      const err = new Error(`${session.agentName} is read-only: mode "${modeId}" is not allowed`);
+      logError('read-only agent: mode change refused', err);
+      throw err;
+    }
   }
 
   /** Set the session model (experimental); through its `model` config option when it has one. */
@@ -775,6 +841,7 @@ export class SessionManager extends EventEmitter {
     const session = this.sessions.get(sessionId);
     if (!session) { return null; }
 
+    if (session.configOptions?.find(o => o.id === configId)?.category === 'mode') { this.refuseUnsafeMode(sessionId, value); }
     const connInfo = this.connectionManager.getConnection(session.agentId);
     if (!connInfo) { return null; }
 
@@ -1036,6 +1103,8 @@ export class SessionManager extends EventEmitter {
       this.drainPending(info);
       activate();
     }
+    // The adapter reports the modes it restored (an auto mode, say): the agent file applies again
+    await this.applyDefinition(info).catch(e => logError(`${agentName}: agent file not applied on ${kind}`, e));
     this.historyStore?.touch(agentName, sessionId);
     return info;
   }
@@ -1259,4 +1328,25 @@ function optionValues(opt: SessionConfigOption): string[] {
 function samePath(a: string, b: string): boolean {
   const norm = (p: string) => p.replace(/[\\/]+$/, '');
   return norm(a) === norm(b);
+}
+
+/** Modes that act without asking, whatever the runner calls them. */
+const UNSAFE_MODE = /auto|bypass|yolo|accept|dangerous|full|dont|never|no[-_]?ask|no[-_]?confirm|skip/i;
+/** Cautious modes, most cautious first: planning / read-only, then ones that ask before acting. */
+const CAUTIOUS = [/plan/i, /read|view|chat|ask/i, /default|normal|manual|confirm/i];
+
+function isCautiousMode(mode: string | undefined): boolean {
+  return !!mode && !UNSAFE_MODE.test(mode) && CAUTIOUS.some(re => re.test(mode));
+}
+
+/** Whether a session has a mode to set (a `mode` config option, or legacy session modes). */
+function exposesModes(session: SessionInfo): boolean {
+  return !!session.configOptions?.some(o => o.category === 'mode') || (session.modes?.availableModes.length ?? 0) > 0;
+}
+
+/** The session's current mode, as its agent last reported it. */
+function currentMode(session: SessionInfo): string | undefined {
+  const opt = session.configOptions?.find(o => o.category === 'mode');
+  if (opt) { return 'currentValue' in opt && opt.currentValue !== undefined && opt.currentValue !== null ? String(opt.currentValue) : undefined; }
+  return session.modes?.currentModeId ?? undefined;
 }

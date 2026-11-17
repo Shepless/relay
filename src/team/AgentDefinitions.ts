@@ -136,6 +136,8 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
   const agent = str('agent', base?.agent);
   if (!agent) { return `${file}: "agent:" is missing (an relay.agents entry, e.g. Claude Code)`; }
   const name = str('name') || (base && fileName(file) === base.name ? base.name : fileName(file));
+  // (`@runner` and `#2` are Relay's own copy and instance syntax: such a name would read as another agent's)
+  if (name.includes('@') || /#\d+$/.test(name)) { return `${file}: agent name "${name}" may not contain "@" or end in "#<number>"`; }
   return {
     name,
     description: str('description', base?.description),

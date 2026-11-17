@@ -123,14 +123,18 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(vscode.lm.registerTool(PERMISSION_TOOL, permissionTool));
   const turnRouter = new TurnRouter(changeTracker, permissionTool);
   let sideQuestions: SideQuestions | undefined;
+  const isSideSession = (sessionId: string): boolean => !!sideQuestions?.owns(sessionId);
+  // Read-only: side questions, and agents whose file says `read-only: true` (refused before any auto-approve)
+  const isReadOnlySession = (sessionId: string): boolean => isSideSession(sessionId)
+    || !!sessionManager.getSession(sessionId)?.readOnly
+    || !!getAgentConfigs()[sessionManager.getSession(sessionId)?.agentName ?? '']?.definition?.readOnly;
   const connectionManager = new ConnectionManager(sessionUpdateHandler, {
     changeTracker,
     turnRouter,
     // In a chat turn: native confirmation; otherwise PermissionHandler falls back to a QuickPick
     permissionPrompter: params => turnRouter.requestPermission(params),
     // Read-only: side questions, and agents whose file says `read-only: true` (refused before any auto-approve)
-    isReadOnly: (sessionId: string): boolean => !!sideQuestions?.owns(sessionId)
-      || !!getAgentConfigs()[sessionManager.getSession(sessionId)?.agentName ?? '']?.definition?.readOnly,
+    isReadOnly: (sessionId: string): boolean => isReadOnlySession(sessionId),
   });
   const sessionManager = new SessionManager(
     agentManager,
@@ -213,7 +217,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   warnIfUntestedVsCode(context);
   registerUpdateCheck(context);
   // Agent hand-offs: agents from *.agent.md files with `handoffs:` get a `handoff` tool
-  const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn);
+  const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn, { isReadOnlySession, isSideSession });
   team.setUpdates(sessionUpdateHandler);
   context.subscriptions.push(team);
   // Every model the runners offer, for VS Code's model picker in Relay chats
@@ -340,7 +344,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
 
   // Saving an agent file applies what changed (model, effort) to that agent's live
   // sessions at once, and redraws the panels: the file is the agent's source of truth
-  const agentSettings = () => new Map([...getAgentDefinitions().values()].map(d => [d.name, { model: d.model, effort: d.effort }]));
+  const agentSettings = () => new Map([...getAgentDefinitions().values()].map(d => [d.name, { model: d.model, effort: d.effort, readOnly: d.readOnly }]));
   let knownSettings = agentSettings();
   let agentFileTimer: ReturnType<typeof setTimeout> | undefined;
   const onAgentFiles = () => {
@@ -349,9 +353,19 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       const next = agentSettings();
       for (const [name, s] of next) {
         const before = knownSettings.get(name);
-        for (const sessionId of sessionManager.sessionIdsOf(name)) {
+        // (model and effort: the agent and its instances; read-only: its runner copies too)
+        for (const sessionId of sessionManager.sessionIdsForAgent(name, 'base')) {
           if (s.model && s.model !== before?.model) { void sessionManager.setOptionByCategory(sessionId, 'model', s.model).catch(e => logError(`${name}: model not applied`, e)); }
           if (s.effort && s.effort !== before?.effort) { void sessionManager.setOptionByCategory(sessionId, 'thought_level', s.effort).catch(e => logError(`${name}: effort not applied`, e)); }
+        }
+        // (made read-only: its live sessions go to a cautious mode now, not at their next session)
+        if (s.readOnly && !before?.readOnly) {
+          for (const sessionId of sessionManager.sessionIdsForAgent(name, 'agent')) {
+            void (async () => {
+              await sessionManager.setCautiousMode(sessionId).catch(e => logError(`${name}: cautious mode not set`, e));
+              await sessionManager.enforceReadOnly(sessionId);
+            })().catch(e => logError(`${name}: read-only mode not applied`, e));
+          }
         }
       }
       knownSettings = next;

@@ -80,6 +80,8 @@ export class TeamHub implements vscode.Disposable {
     private readonly sessionManager: SessionManager,
     private readonly router: TurnRouter,
     private readonly runTurn: ChatTurnRunner,
+    /** Sessions held to read-only whatever their agent file says (side questions), and side questions themselves. */
+    private readonly sessionKinds: { isReadOnlySession?: (sessionId: string) => boolean; isSideSession?: (sessionId: string) => boolean } = {},
   ) {}
 
   /** Quota-aware model choice (Subscriptions' usage limits) for hand-off turns. */
@@ -115,6 +117,8 @@ export class TeamHub implements vscode.Disposable {
     if (kind === 'knowledge-update') { return proposeUpdate(this.review.inbox, agent, args, this.review.labelOf(from.sessionId), stream); }
     if (kind === 'verified') { return this.health ? markVerified(this.health, args, stream) : { ok: false, report: 'Knowledge checks are not available here.' }; }
     if (kind === 'report') {
+      // (a side question only answers: it writes no files, reports included)
+      if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot write reports; give the answer in chat.' }; }
       return this.reports ? this.reports.write(args, agent, this.review.labelOf(from.sessionId), stream) : { ok: false, report: 'Reports are not available here.' };
     }
     return propose(this.review.inbox, this.review.directory, kind, agent, def?.knowledge ?? [], args ?? {}, this.review.labelOf(from.sessionId), stream);
@@ -210,7 +214,8 @@ export class TeamHub implements vscode.Disposable {
         if (!from?.sessionId || !this.remotes) { return reply(200, { ok: false, report: 'No servers are available here.' }); }
         const turn = this.router.get(from.sessionId);
         const agent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
-        return reply(200, await this.remotes.tool.run(this.remotes.rootOf(from.sessionId), agent, { server: body.server, command: body.command }, turn?.stream, turn?.token));
+        const readOnly = !!getAgentConfigs()[agent]?.definition?.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId);
+        return reply(200, await this.remotes.tool.run(this.remotes.rootOf(from.sessionId), agent, { server: body.server, command: body.command }, turn?.stream, turn?.token, readOnly));
       }
       if (req.url === '/propose') {
         if (!PROPOSAL_KINDS.includes(body.kind!)) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }
@@ -226,11 +231,15 @@ export class TeamHub implements vscode.Disposable {
   private async handoff({ caller, agent, task, parallel }: HandoffRequest): Promise<HandoffAnswer> {
     const from = this.callers.get(caller);
     if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    // (a side question only answers: through another agent it could still change things)
+    if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot hand work off; answer it yourself.' }; }
     const configs = getAgentConfigs();
     const fromDef = configs[from.agentName]?.definition;
     if (!fromDef?.handoffs.includes(agent) || !configs[agent]) {
       return { ok: false, report: `${from.agentName} may not hand off to "${agent}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.` };
     }
+    const refused = readOnlyHandoffRefusal(fromDef && { ...fromDef, readOnly: fromDef.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId) }, configs[agent].definition, agent);
+    if (refused) { return { ok: false, report: refused }; }
     const turn = this.router.get(from.sessionId);
     if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
     if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
@@ -469,4 +478,13 @@ function quote(text: string): string {
 function rosterEntry(name: string, def: AgentDefinition | undefined): { name: string; description?: string } {
   const folders = def?.knowledge?.length ? ` (knowledge: ${def.knowledge.join(', ')})` : '';
   return { name, description: `${def?.description ?? ''}${folders}`.trim() || undefined };
+}
+
+/**
+ * A read-only agent hands work only to other read-only agents: through a writable one it
+ * could still edit files or run commands. The refusal to report, or undefined when allowed.
+ */
+export function readOnlyHandoffRefusal(from: { name: string; readOnly: boolean } | undefined, to: { readOnly: boolean } | undefined, toName: string): string | undefined {
+  if (!from?.readOnly || to?.readOnly) { return undefined; }
+  return `${from.name} is read-only and may only hand off to read-only agents; "${toName}" can change files or run commands. Do not hand this off; describe the change for the user instead.`;
 }

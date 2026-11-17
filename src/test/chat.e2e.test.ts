@@ -89,8 +89,16 @@ suite('Chat participant e2e (fake agent)', function () {
       recordingStream(parts), new vscode.CancellationTokenSource().token,
     );
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'agent changed the file');
-    assert.ok(parts.some(p => p.kind === 'multiDiff'), 'diff card pushed');
-    assert.ok(commandLinks(parts, 'relay.changes.undo').length, 'Undo offered');
+    // Found after the agent's reply: a markdown card, so VS Code keeps the reply (and the team
+    // summary written next to it) in view instead of folding it into "Completed N steps"
+    const text = (p: Part) => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '');
+    const reply = parts.findIndex(p => p.kind === 'markdown' && text(p).includes('Edited with sed.'));
+    const card = parts.findIndex(p => p.kind === 'markdown' && text(p).includes('Agent changes'));
+    assert.ok(reply >= 0 && card > reply, `card after the reply (reply ${reply}, card ${card})`);
+    assert.deepStrictEqual(parts.slice(reply).filter(p => p.kind !== 'markdown').map(p => p.kind), [], 'nothing but markdown after the reply');
+    assert.ok(text(parts[card]).includes(vscode.Uri.file(target).toString()), 'the card names the file');
+    assert.ok(commandLinks(parts.slice(card), 'relay.changes.keep').length, 'Keep offered');
+    assert.ok(commandLinks(parts.slice(card), 'relay.changes.undo').length, 'Undo offered');
     assert.ok(api.changeTracker.get(target)?.baseline?.includes('sleep(2)'), 'baseline is the pre-turn content');
 
     await vscode.commands.executeCommand('relay.changes.undo', { path: target });
@@ -303,6 +311,49 @@ suite('Chat participant e2e (fake agent)', function () {
     await vscode.commands.executeCommand('relay.changes.keep', { path: target });
     assert.strictEqual(api.changeTracker.size, 0);
     assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'));
+  });
+
+  test('a read-only agent never inherits auto mode or auto-approve from the toolbar', async () => {
+    const chatId = `ro-chat-${Date.now()}`;
+    const form: AgentForm = { name: 'Guard', description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], handoffs: [], knowledge: [],
+      maxRounds: '', readOnly: 'true', isDefault: '', nativeSubagents: '', instructions: 'You only read.' };
+    const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+    assert.ok(typeof saved !== 'string', String(saved));
+    const file = saved.file!;
+    const groups = (agent: string) => [
+      { id: 'agent', name: 'Agent', items: [], selected: { id: agent, name: agent } },
+      { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } },
+      { id: 'permissions', name: 'Permissions', items: [], selected: { id: 'auto', name: 'Auto-approve' } },
+    ];
+    const ask = (agent: string, prompt: string, parts: Part[], token: vscode.CancellationToken) => api.relaySessionHandler(
+      { prompt } as unknown as vscode.ChatRequest,
+      { history: [], chatSessionContext: {
+        chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+        inputState: { groups: groups(agent) },
+      } } as unknown as vscode.ChatContext,
+      recordingStream(parts), token,
+    );
+    try {
+      // The chat first runs a writable agent in auto mode, with auto-approve picked
+      await ask('Fake Agent', 'hello', [], new vscode.CancellationTokenSource().token);
+      // then switches to the read-only agent with the same toolbar, twice: once connected, the
+      // read-only agent has modes the toolbar could set
+      await ask('Guard', 'hello', [], new vscode.CancellationTokenSource().token);
+      const parts: Part[] = [];
+      // (a turn that waits for a permission answer would hang the suite: stopped after 30 s)
+      const cts = new vscode.CancellationTokenSource();
+      const guard = setTimeout(() => cts.cancel(), 30_000);
+      await ask('Guard', `edit ${target}`, parts, cts.token);
+      clearTimeout(guard);
+      assert.strictEqual(fs.readFileSync(target, 'utf8'), ORIGINAL, 'the read-only agent changed nothing');
+      assert.ok(!permissionChoices(parts).length, 'no permission prompt: refused, not asked or auto-approved');
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length === 3), 10_000, 'chat saved');
+      assert.ok(chat.turns[2].response.includes('Edit rejected'), `the edit was refused: ${chat.turns[2].response}`);
+      const mode = (api.activeConfigOptions() as Array<{ id: string; currentValue: string }> | null)?.find(o => o.id === 'mode')?.currentValue;
+      assert.strictEqual(mode, 'readonly', 'the read-only agent stays in its cautious mode');
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 
   test('a read-only agent that answers with a plan: the plan is the turn\'s answer, plan mode is never left', async () => {

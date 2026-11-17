@@ -47,6 +47,16 @@ function chatId(resource: vscode.Uri): string {
 /** Selected item id per option group. */
 type Selections = Partial<Record<string, string>>;
 
+/**
+ * An agent marked `read-only: true` (an instance, a runner copy or the agent itself): its
+ * runner keeps its most cautious mode, so the toolbar never offers or applies a mode or
+ * auto-approve for it (issue #1).
+ */
+function isReadOnlyAgent(name: string | undefined): boolean {
+  if (!name) { return false; }
+  return [name, baseOfInstance(name), agentOfName(name)].some(n => !!getAgentConfig(n)?.definition?.readOnly);
+}
+
 function selectionsOf(groups: readonly Group[] | undefined): Selections {
   const out: Selections = {};
   for (const g of groups ?? []) { if (g.selected) { out[g.id] = g.selected.id; } }
@@ -267,7 +277,9 @@ export function registerRelayChatSessions(
     // here, where Relay can show the agent's actual value (VS Code's picker keeps its own)
     const session = agent ? sessionManager.getAgentSession(agent.id) : undefined;
     const def = agent ? getAgentConfig(agent.id)?.definition : undefined;
-    const choices = agentChoices(session).filter(c => !def || c.id !== GROUP.model);
+    const readOnly = !!def?.readOnly;
+    // (a read-only agent's mode is its runner's most cautious one: never offered)
+    const choices = agentChoices(session).filter(c => (!def || c.id !== GROUP.model) && (!readOnly || c.id !== GROUP.mode));
     for (const choice of choices) {
       if (!choice.items.length) { continue; }
       groups.push({
@@ -313,7 +325,8 @@ export function registerRelayChatSessions(
     // Agents with their own modes (e.g. Claude: Manual / Accept edits / Bypass) already
     // cover the permission policy, so only offer ours otherwise. Not `kind: 'permissions'`:
     // VS Code hides its permission picker in sessions locked to an extension agent.
-    if (choices.some(c => c.id === GROUP.mode)) { return groups; }
+    // A read-only agent gets neither: Relay refuses its permission requests whatever is picked
+    if (readOnly || choices.some(c => c.id === GROUP.mode)) { return groups; }
     groups.push({
       id: GROUP.permissions, name: 'Permissions', icon: new vscode.ThemeIcon('shield'), items: PERMISSION_ITEMS,
       selected: pick(PERMISSION_ITEMS, previous[GROUP.permissions]),
@@ -345,7 +358,13 @@ export function registerRelayChatSessions(
   /** Recent sets per session option: a loop breaker (two pickers fighting over one session). */
   const recentSets = new Map<string, number[]>();
   const applySelections = async (session: SessionInfo, selected: Selections): Promise<void> => {
+    const readOnly = isReadOnlyAgent(session.agentName);
     for (const choice of agentChoices(session)) {
+      // A read-only agent's mode stays the cautious one Relay set (a stale or crafted pick included)
+      if (readOnly && choice.id === GROUP.mode) {
+        if (selected[choice.id]) { log(`agent session: ${session.agentName} is read-only; mode ${selected[choice.id]} not applied`); }
+        continue;
+      }
       const value = selected[choice.id];
       if (!value || value === choice.current || !choice.items.some(i => i.id === value)) { continue; }
       const key = `${session.sessionId}\n${choice.id}`;
@@ -395,7 +414,9 @@ export function registerRelayChatSessions(
         // Selecting an agent switches to its own model and effort (an agent file's)
         if (session) { await sessionManager.applyAgentDefaults(session.sessionId); }
         await showAgentModel(selected[GROUP.agent]);
-        const { [GROUP.model]: _model, [GROUP.effort]: _effort, ...rest } = selected;
+        // (nor the previous agent's mode or auto-approve: a writable agent's `auto` must not
+        // carry over to the next one, read-only above all)
+        const { [GROUP.model]: _model, [GROUP.effort]: _effort, [GROUP.mode]: _mode, [GROUP.permissions]: _permissions, ...rest } = selected;
         refresh(state, rest);
         showCommandsOf(selected[GROUP.agent]);
         return;
@@ -677,6 +698,8 @@ export function registerRelayChatSessions(
       stream.markdown(`_${agentName} now runs through ${startRunner ?? def?.agent}${picked ? ` for ${picked.entry.name}` : ''}, in a new session given the conversation so far._\n\n`);
     }
 
+    // Auto-approve as picked, never for a read-only agent (a workflow stage's or a fallback's included)
+    const autoApprove = (sessionId: string) => selected[GROUP.permissions] === 'auto' && !isReadOnlyAgent(sessionManager.getSession(sessionId)?.agentName) && !def?.readOnly;
     let session: SessionInfo;
     try {
       session = await sessionForChat(chat, runAs);
@@ -692,7 +715,7 @@ export function registerRelayChatSessions(
       chatsChanged.fire();
       await applySelections(session, selected);
       if (picked && !ownChoice) { await setOption(session, 'model', picked.value); } // (its own model: set per route below)
-      router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
+      router.setAutoApproveNextTurn(session.sessionId, autoApprove(session.sessionId));
       showCommandsOf(agentName);
       if (state) { refresh(state); }
     } catch (e: any) {
@@ -748,7 +771,7 @@ export function registerRelayChatSessions(
       const result = wf ? await runWorkflow(wf.workflow, wf.request, {
         sessionManager, runTurn, gates: team!.gates, chatAgent: agentName, chatSessionId: session.sessionId, stream, token,
         cwd: chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-        autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto'),
+        autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto' && !isReadOnlyAgent(sessionManager.getSession(id)?.agentName)),
         work: team!.work,
         pinned: pinned.brief || undefined,
         pin: (id, brief) => team!.pin(id, brief),
@@ -765,7 +788,7 @@ export function registerRelayChatSessions(
           leaveHome();
           Object.assign(chat, { agentSessionId: session.sessionId, agentName: as });
           await store.save(chat).catch(e => logError('agent session: saving chat failed', e));
-          router.setAutoApproveNextTurn(session.sessionId, selected[GROUP.permissions] === 'auto');
+          router.setAutoApproveNextTurn(session.sessionId, autoApprove(session.sessionId));
           recording.stop();
           recording = recordTurn(sessionUpdateHandler, session.sessionId, request.prompt);
           ranOn = as;

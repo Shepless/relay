@@ -18,7 +18,7 @@ export const sshPath = () => vscode.workspace.getConfiguration('relay').get<stri
  */
 export class RemoteTool {
   private readonly waiting = new Map<string, (a: Answer) => void>();
-  /** "Allow for this chat": server names allowed for a chat's session. */
+  /** "Allow for this chat": server names allowed, by chat and agent (`${chat}\n${agent}`). */
   private readonly allowed = new Map<string, Set<string>>();
   private reported = new Set<string>();
 
@@ -33,14 +33,22 @@ export class RemoteTool {
     return [...this.servers().values()].map(r => ({ name: r.name, root: r.root, notes: r.notes, policy: r.policy }));
   }
 
-  async run(chatSession: string | undefined, agent: string, args: { server?: string; command?: string }, stream?: vscode.ChatResponseStream, token?: vscode.CancellationToken): Promise<{ ok: boolean; report: string }> {
+  /**
+   * A read-only agent (`readOnly`) runs only commands that look, on any server: anything else is
+   * refused without asking, whatever the server's policy or an earlier "for this chat".
+   */
+  async run(chatSession: string | undefined, agent: string, args: { server?: string; command?: string }, stream?: vscode.ChatResponseStream, token?: vscode.CancellationToken, readOnly = false): Promise<{ ok: boolean; report: string }> {
     const servers = this.servers();
     const r = args.server ? servers.get(args.server) : servers.size === 1 ? [...servers.values()][0] : undefined;
     const command = String(args.command ?? '').trim();
     if (!r) { return { ok: false, report: `Unknown server "${args.server ?? ''}". Servers: ${[...servers.keys()].join(', ') || 'none configured (Relay: Add Server…)'}.` }; }
     if (!command) { return { ok: false, report: 'Give the command to run.' }; }
     const looks = isReadOnly(command);
-    const key = chatSession ?? '';
+    if (readOnly && !looks) {
+      return { ok: false, report: `Not run: ${agent} is read-only, and "${command}" is not a command that only looks. Tell the user the command instead.` };
+    }
+    // (a grant is the agent's own: another agent in the same chat does not inherit it)
+    const key = `${chatSession ?? ''}\n${agent}`;
     const free = r.policy === 'trusted' || (r.policy === 'read-only' && looks) || this.allowed.get(key)?.has(r.name);
     if (!free) {
       if (!stream) { return { ok: false, report: `Not run: "${command}" changes something on ${r.name} and needs the user's approval, which can only be given in a chat. Tell the user the command instead.` }; }
