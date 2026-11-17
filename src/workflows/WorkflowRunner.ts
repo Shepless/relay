@@ -79,8 +79,33 @@ interface StageOutput { stage: string; agent: string; round: number; text: strin
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
+/** A stage's result as later stages get it: a design or review must reach the next stage whole (about 10k tokens each). */
+export const STAGE_RESULT_MAX = 40_000;
+
+/** Longer than `max`: the beginning and the end, with how much was cut said in the text. */
+export function clipMiddle(s: string, max: number): string {
+  if (s.length <= max) { return s; }
+  const head = Math.ceil(max / 2);
+  // (never half a surrogate pair at either cut)
+  let a = head;
+  let b = s.length - (max - head);
+  if (/[\uD800-\uDBFF]/.test(s[a - 1] ?? '')) { a--; }
+  if (/[\uDC00-\uDFFF]/.test(s[b] ?? '')) { b++; }
+  return `${s.slice(0, a)}\n\n[... ${(b - a).toLocaleString('en-US')} of ${s.length.toLocaleString('en-US')} characters cut here ...]\n\n${s.slice(b)}`;
+}
+
+/**
+ * Why a stage's turn did not finish, or undefined when it did: the runner ended it other than
+ * `end_turn` (cancelled by the runner, refusal, max_tokens, ...) without the user stopping it
+ * and without an error (an error fails the stage on its own).
+ */
+export function unfinishedReason(outcome: TurnOutcome | undefined, userCancelled: boolean): string | undefined {
+  if (userCancelled || !outcome || outcome.error || !outcome.stopReason || outcome.stopReason === 'end_turn') { return undefined; }
+  return outcome.stopReason;
+}
+
 /** What a stage's agent is sent: the request, the earlier stages' results, any note it was sent back with, and its job. */
-function stagePrompt(wf: Workflow, stage: Stage, round: number, request: string, outputs: StageOutput[], feedback?: string): string {
+export function stagePrompt(wf: Workflow, stage: Stage, round: number, request: string, outputs: StageOutput[], feedback?: string): string {
   // The latest result of each earlier stage
   const latest = new Map<string, StageOutput>();
   for (const o of outputs) { latest.set(o.stage, o); }
@@ -88,7 +113,7 @@ function stagePrompt(wf: Workflow, stage: Stage, round: number, request: string,
   return [
     `You are doing the "${stage.name}" stage of the "${wf.name}" workflow${round > 1 ? ` (round ${round})` : ''}.`,
     '', `The request:\n${request || '(none given)'}`,
-    ...(earlier.length ? ['', 'Results of the stages so far:', ...earlier.map(o => `\n### ${o.stage} (${o.agent}${o.round > 1 ? `, round ${o.round}` : ''})\n${clip(o.text, 6000)}`)] : []),
+    ...(earlier.length ? ['', 'Results of the stages so far:', ...earlier.map(o => `\n### ${o.stage} (${o.agent}${o.round > 1 ? `, round ${o.round}` : ''})\n${clipMiddle(o.text, STAGE_RESULT_MAX)}`)] : []),
     ...(feedback ? ['', `This stage was sent back. What must change:\n${clip(feedback, 6000)}`] : []),
     '', `Your job in this stage:\n${stage.instructions || stage.name}`,
     ...(stage.gate.kind === 'verdict' ? ['', 'End your reply with one line: "VERDICT: APPROVED" when it is ready, or "VERDICT: CHANGES NEEDED" followed by exactly what must change.'] : []),
@@ -151,10 +176,11 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
   const outputs: StageOutput[] = [];
   const rounds = new Map<string, number>();
   // The Work view's stage bar
+  const run = crypto.randomUUID();
   const statuses = new Map<string, WorkflowProgress['stages'][number]['status']>(wf.stages.map(s => [s.name, 'todo']));
   const show = (name?: string, status?: WorkflowProgress['stages'][number]['status']) => {
     if (name && status) { statuses.set(name, status); }
-    deps.work?.progress(deps.chatSessionId, { name: wf.name, stages: wf.stages.map(s => ({ name: s.name, agent: s.agent, status: statuses.get(s.name)!, rounds: rounds.get(s.name) ?? 0 })) });
+    deps.work?.progress(deps.chatSessionId, { name: wf.name, run, stages: wf.stages.map(s => ({ name: s.name, agent: s.agent, status: statuses.get(s.name)!, rounds: rounds.get(s.name) ?? 0 })) });
   };
   show();
   const failures = new Map<string, number>();
@@ -180,9 +206,10 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       const round = (rounds.get(stage.name) ?? 0) + 1;
       rounds.set(stage.name, round);
       stream.markdown(`\n\n### ${i + 1}. ${stage.name} · ${stage.agent}${round > 1 ? ` · round ${round}` : ''}\n\n`);
+      // (running before its agent starts: the Work view keeps the chat while it spawns)
+      show(stage.name, 'running');
       const sessionId = await sessionFor(stage.agent);
       deps.autoApprove(sessionId);
-      show(stage.name, 'running');
       if (sessionId !== deps.chatSessionId) { deps.work?.link(deps.chatSessionId, sessionId, stage.agent, `${stage.name}: ${stage.instructions || request}`, round); }
       const prompt = `${deps.pinned ?? ''}${stagePrompt(wf, stage, round, request, outputs, feedback)}`;
       if (deps.pinned) { deps.pin?.(sessionId, deps.pinned); }
@@ -194,7 +221,22 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       if (token.isCancellationRequested) { status = 'stopped'; break; }
       if (outcome?.error) { show(stage.name, 'failed'); stream.markdown(`\n\n**${stage.name} failed:** ${outcome.error}`); status = `failed at ${stage.name}`; break; }
       const text = outcome?.text ?? '';
+      const unfinished = unfinishedReason(outcome, token.isCancellationRequested);
+      if (unfinished) {
+        log(`workflow ${wf.command}: ${stage.name} (round ${round}) on ${stage.agent} did not finish: stopReason=${unfinished}`);
+        show(stage.name, 'waiting');
+        const d = await deps.gates.ask(stream, token, `**${stage.name} did not finish** (${stage.agent}'s turn ended as "${unfinished}" before it gave a result). Send it back to run again, go on anyway, or stop.`, 'Go on anyway');
+        if (d.action === 'stop') { status = `stopped at ${stage.name}`; break; }
+        if (d.action === 'back') {
+          show(stage.name, 'todo');
+          feedback = d.note.trim() || 'Your last turn on this stage was cut off before it finished. Give your complete result as your reply.';
+          continue;
+        }
+      }
       outputs.push({ stage: stage.name, agent: stage.agent, round, text });
+      // Gone on from an unfinished stage: its reply holds no verdict and you already decided
+      // (a check gate still runs: it does not depend on the reply)
+      if (unfinished && stage.gate.kind !== 'check') { done.push(stage.name); show(stage.name, 'done'); i++; continue; }
 
       // The gate
       let passed = true;

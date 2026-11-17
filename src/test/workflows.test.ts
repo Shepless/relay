@@ -3,6 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { loadWorkflows, matchWorkflow, parseWorkflow, workflowDirs } from '../workflows/WorkflowDefinitions';
+import { clipMiddle, runWorkflow, stagePrompt, unfinishedReason, type GateDecision, type GateCards, type WorkflowDeps } from '../workflows/WorkflowRunner';
+import { getAgentConfigs } from '../config/AgentConfig';
+import type * as vscode from 'vscode';
 
 const FEATURE = `---
 name: Feature
@@ -112,5 +115,79 @@ suite('Built-in team', () => {
     const { workflows } = loadWorkflows([{ dir: nodePath.join(root, 'workflows'), scope: 'shared' }]);
     const missing = [...workflows.values()].flatMap(w => w.stages.filter(s => !definitions.has(s.agent)).map(s => `${w.command}/${s.name}: ${s.agent}`));
     assert.deepStrictEqual(missing, []);
+  });
+
+  test('a stage turn that did not end normally is unfinished, unless the user stopped it', () => {
+    assert.strictEqual(unfinishedReason({ text: 'ok', changedFiles: [], stopReason: 'end_turn' }, false), undefined);
+    assert.strictEqual(unfinishedReason({ text: '', changedFiles: [], stopReason: 'cancelled' }, false), 'cancelled');
+    assert.strictEqual(unfinishedReason({ text: '', changedFiles: [], stopReason: 'max_tokens' }, false), 'max_tokens');
+    assert.strictEqual(unfinishedReason({ text: '', changedFiles: [], stopReason: 'cancelled' }, true), undefined);
+    // (an error fails the stage on its own; an older outcome without a stop reason passes as before)
+    assert.strictEqual(unfinishedReason({ text: '', changedFiles: [], error: 'x', stopReason: 'cancelled' }, false), undefined);
+    assert.strictEqual(unfinishedReason({ text: 'ok', changedFiles: [] }, false), undefined);
+  });
+
+  test('earlier stage results reach the next stage whole up to 40,000 characters; longer ones say what was cut', () => {
+    const wf = parseWorkflow(FEATURE, 'feature.md', 'shared');
+    assert.ok(typeof wf !== 'string');
+    const result = (n: number) => `START${'x'.repeat(n - 8)}END`;
+    const whole = result(30_000);
+    const p1 = stagePrompt(wf, wf.stages[1], 1, 'do it', [{ stage: 'Plan', agent: 'Lead', round: 1, text: whole }]);
+    assert.ok(p1.includes(whole));
+    const long = result(60_000);
+    const p2 = stagePrompt(wf, wf.stages[1], 1, 'do it', [{ stage: 'Plan', agent: 'Lead', round: 1, text: long }]);
+    assert.ok(!p2.includes(long));
+    assert.ok(p2.includes('START'), 'keeps the start');
+    assert.ok(p2.includes('xEND'), 'keeps the end');
+    assert.ok(p2.includes('[... 20,000 of 60,000 characters cut here ...]'), p2.slice(19_000, 21_000));
+  });
+
+  /** runWorkflow with stub deps: every stage on the chat's own agent (no instance is claimed). */
+  async function drive(stops: Array<{ stopReason: string; text: string }>, answers: GateDecision[]) {
+    const agent = Object.keys(getAgentConfigs())[0];
+    assert.ok(agent, 'an agent is configured in the test workspace');
+    const wf = parseWorkflow(`## Design\nagent: ${agent}\ngate: verdict\nDesign it.\n\n## Next\nagent: ${agent}\nGo on.`, 'w.md', 'shared');
+    assert.ok(typeof wf !== 'string', String(wf));
+    const prompts: string[] = [];
+    const asked: string[] = [];
+    const stream = new Proxy({}, { get: () => () => undefined }) as unknown as vscode.ChatResponseStream;
+    const deps: WorkflowDeps = {
+      sessionManager: { isAgentBusy: () => false, closeSession: async () => undefined } as any,
+      runTurn: async (_id, req) => {
+        prompts.push(req.prompt);
+        const s = stops.shift() ?? { stopReason: 'end_turn', text: 'done' };
+        return { metadata: { outcome: { text: s.text, changedFiles: [], stopReason: s.stopReason } } };
+      },
+      gates: { ask: async (_s: unknown, _t: unknown, text: string) => { asked.push(text); return answers.shift() ?? { action: 'stop' }; } } as unknown as GateCards,
+      chatAgent: agent, chatSessionId: 'chat-1', stream,
+      token: { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() { /* none */ } }) } as any,
+      autoApprove: () => undefined,
+    };
+    await runWorkflow(wf, 'the request', deps);
+    return { prompts, asked };
+  }
+
+  test('a stage cut off by its runner asks; Send back runs the same stage again', async () => {
+    const { prompts, asked } = await drive(
+      [{ stopReason: 'cancelled', text: '' }, { stopReason: 'end_turn', text: 'VERDICT: APPROVED' }], [{ action: 'back', note: '' }]);
+    assert.strictEqual(asked.length, 1);
+    assert.match(asked[0], /did not finish/);
+    assert.match(prompts[1], /"Design" stage .*\(round 2\)/);
+    assert.match(prompts[1], /cut off/);
+    assert.match(prompts[2], /"Next" stage/);
+  });
+
+  test('Go on anyway on a verdict stage advances without the verdict gate', async () => {
+    const { prompts, asked } = await drive([{ stopReason: 'cancelled', text: 'partial' }], [{ action: 'approve' }]);
+    assert.strictEqual(asked.length, 1);
+    assert.strictEqual(prompts.length, 2);
+    assert.match(prompts[1], /"Next" stage/);
+    assert.match(prompts[1], /partial/);
+  });
+
+  test('clipMiddle never cuts a surrogate pair in half', () => {
+    const s = '😀'.repeat(100);
+    const out = clipMiddle(s, 51);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), out);
   });
 });
