@@ -17,10 +17,16 @@ export interface TurnTrace {
   chatId?: string;
   /** The run ledger's id (one user request across stages, hand-offs and loops). */
   runId?: string;
-  kind?: 'chat' | 'task' | 'handoff' | 'nudge' | 'review-loop' | 'workflow' | 'side' | 'consult' | 'verify';
-  /** The caller's session (hand-offs, loops) and its turn number. */
+  kind?: 'chat' | 'task' | 'handoff' | 'nudge' | 'review-loop' | 'workflow' | 'side' | 'consult' | 'verify' | 'signoff';
+  /**
+   * The caller's session (hand-offs, loops, consults, sign-offs, workflow stages) and its turn
+   * number: the one parent link the Dashboard and the Run Theater nest a turn on. Per turn, not
+   * per session, because sessions are reused across rounds and callers.
+   */
   parentSession?: string;
   parentTurn?: number;
+  /** `parentSession` was not given but inferred from the caller's stream (`TurnRouter.begin`). */
+  parentInferred?: boolean;
   /** A workflow run's id, its stage and round. */
   wf?: string;
   stage?: string;

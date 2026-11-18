@@ -10,6 +10,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { pickerName } from '../chat/RelayModel';
 import { laneName, shownName } from '../config/AgentNames';
 import { firstLine, RELAY_TOOL } from '../protocol/ToolNames';
+import type { TurnTrace } from '../trace/Trace';
 
 export type WorkStatus = 'working' | 'waiting' | 'handing-off' | 'done' | 'failed' | 'stopped';
 
@@ -33,6 +34,8 @@ export interface WorkNode {
   /** A parallel hand-off's lane: the paths its worktree owns. */
   owns?: string[];
   plan?: Array<{ content: string; status: string }>;
+  /** How it was delegated (its latest turn's trace kind: `handoff`, `review-loop`, `consult`, `signoff`, ...). */
+  kind?: string;
   children: WorkNode[];
 }
 
@@ -71,6 +74,8 @@ export interface WorkSources {
 
 interface NodeState extends Omit<WorkNode, 'children' | 'icon' | 'model'> {
   parent?: string;
+  /** The hand-off whose label (task, lane) the node shows; cleared when it begins other work. */
+  handoff?: string;
   children: string[];
 }
 
@@ -111,29 +116,26 @@ export class WorkTree implements vscode.Disposable {
     this.disposers.push(() => updates.removeListener(listener));
     const pruner = setInterval(() => this.prune(), 5 * 60_000);
     this.disposers.push(() => clearInterval(pruner));
-    on(router.events, 'begin', (id: string) => this.begin(id));
+    on(router.events, 'begin', (id: string, trace?: TurnTrace) => this.begin(id, trace));
     on(router.events, 'end', (id: string) => this.end(id));
     on(router.events, 'permission', (id: string, title: string) => this.set(id, { status: 'waiting', activity: `Waiting for you: ${title}` }));
     // (only from waiting: an answer arriving after the turn was stopped changes nothing)
     on(router.events, 'permission-done', (id: string) => { if (this.nodes.get(id)?.status === 'waiting') { this.set(id, { status: 'working', activity: undefined }); } });
-    on(hub.events, 'handoff-session', (h: { fromSession: string; toSession: string; agent: string; task: string; round: number; owns?: string[] }) => {
+    // The hand-off's label (task, round, lane); its turn's trace links it too, this may come first
+    on(hub.events, 'handoff-session', (h: { id?: string; fromSession: string; toSession: string; agent: string; task: string; round: number; owns?: string[] }) => {
       const child = this.node(h.toSession);
       // A later round reuses the session: it is that hand-off again, not a new branch
-      Object.assign(child, { parent: h.fromSession, task: firstLine(h.task), round: h.round, agent: h.agent, status: 'working', startedAt: Date.now(), endedAt: undefined, files: undefined, owns: h.owns?.length ? [...h.owns] : undefined });
-      const parent = this.node(h.fromSession);
-      if (!parent.children.includes(h.toSession)) { parent.children.push(h.toSession); }
-      parent.status = 'handing-off';
-      parent.activity = `Handed to ${shown(h.agent)}`;
+      Object.assign(child, { handoff: h.id, task: firstLine(h.task), round: h.round, agent: h.agent, status: 'working', startedAt: Date.now(), endedAt: undefined, files: undefined, owns: h.owns?.length ? [...h.owns] : undefined });
+      if (this.link(h.fromSession, h.toSession)) {
+        Object.assign(this.node(h.fromSession), { status: 'handing-off', activity: `Handed to ${shown(h.agent)}` });
+      }
       this.fire();
     });
     on(hub.events, 'handoff-result', (h: { toSession: string; ok: boolean; status: string; files: string[] }) => {
       const child = this.nodes.get(h.toSession);
       if (!child) { return; }
       Object.assign(child, { status: h.ok ? 'done' : /stopped/.test(h.status) ? 'stopped' : 'failed', files: h.files, endedAt: Date.now(), activity: h.ok ? undefined : h.status });
-      const parent = child.parent ? this.nodes.get(child.parent) : undefined;
-      if (parent && parent.status === 'handing-off' && !parent.children.some(c => this.nodes.get(c)?.status === 'working')) {
-        Object.assign(parent, { status: 'working', activity: `${shown(child.agent)} reported back` });
-      }
+      this.reportedBack(child);
       this.fire();
     });
   }
@@ -178,9 +180,8 @@ export class WorkTree implements vscode.Disposable {
   /** A workflow stage run by another agent: its session works under the chat's, like a hand-off. */
   linkStage(rootSession: string, sessionId: string, agent: string, task: string, round: number): void {
     const child = this.node(sessionId);
-    Object.assign(child, { parent: rootSession, task: firstLine(task), round, agent: laneName(agent), status: 'working', startedAt: Date.now(), endedAt: undefined });
-    const root = this.node(rootSession);
-    if (!root.children.includes(sessionId)) { root.children.push(sessionId); }
+    Object.assign(child, { handoff: undefined, task: firstLine(task), round, agent: laneName(agent), status: 'working', startedAt: Date.now(), endedAt: undefined });
+    this.link(rootSession, sessionId);
     this.fire();
   }
 
@@ -284,7 +285,7 @@ export class WorkTree implements vscode.Disposable {
     return {
       sessionId: id, agent: n.agent, icon: def?.icon ?? 'hubot', model: this.modelOf(id, def),
       status: n.status, activity: n.activity, startedAt: n.startedAt, endedAt: n.endedAt,
-      task: n.task, round: n.round, files: n.files, owns: n.owns, plan: n.plan,
+      task: n.task, round: n.round, files: n.files, owns: n.owns, plan: n.plan, kind: n.kind,
       // (a session never appears twice in one tree, even if hand-off records loop)
       children: n.children.filter(c => this.nodes.has(c) && !seen.has(c)).map(c => this.tree(c, seen)),
     };
@@ -302,9 +303,29 @@ export class WorkTree implements vscode.Disposable {
     return [entry ? pickerName(entry) : value, opt('thought_level') ?? def?.effort].filter(Boolean).join(' · ') || undefined;
   }
 
-  private begin(id: string): void {
+  /**
+   * A turn begins. Its trace's `parentSession` is the one parent link every delegation carries
+   * (hand-offs, review loops, consults, sign-offs, workflow stages): the node nests under it.
+   * A parent the tree does not know, or a link that would loop, leaves the node where it is.
+   */
+  private begin(id: string, trace?: TurnTrace): void {
     this.turnOpen.add(id);
     const n = this.node(id);
+    if (trace) {
+      // (a session reused for other work no longer shows the earlier hand-off's task)
+      if (n.handoff && n.handoff !== trace.handoff) {
+        Object.assign(n, { handoff: undefined, task: undefined, owns: undefined, files: undefined, round: undefined });
+      }
+      const parent = trace.parentSession;
+      if (parent && parent !== id && this.nodes.has(parent) && this.link(parent, id)) {
+        n.kind = trace.kind;
+        if (trace.round !== undefined) { n.round = trace.round; }
+        // A finished child starting new work (a later round) is timed from now; a nudge continues its turn
+        if (n.endedAt !== undefined && trace.kind !== 'nudge') { n.startedAt = Date.now(); }
+        const p = this.node(parent);
+        if (p.status === 'working') { Object.assign(p, { status: 'handing-off', activity: `Handed to ${shown(n.agent)}` }); }
+      }
+    }
     // A chat's new turn: its earlier turn's hand-off branches go (dropped, not just unlinked);
     // not while a workflow runs there (its stages are the same piece of work)
     if (!n.parent && !this.workflowRunning(id)) {
@@ -326,7 +347,36 @@ export class WorkTree implements vscode.Disposable {
     if (n.status === 'working' || n.status === 'waiting' || n.status === 'handing-off') { n.status = 'done'; }
     n.endedAt = Date.now();
     n.activity = undefined;
+    this.reportedBack(n);
     this.fire();
+  }
+
+  /** A child stopped working: its parent works again once none of its children does. */
+  private reportedBack(child: NodeState): void {
+    const parent = child.parent ? this.nodes.get(child.parent) : undefined;
+    // (a sibling waiting on a permission, or handing off further, still works for the parent)
+    if (parent && parent.status === 'handing-off' && !parent.children.some(c => this.liveUnder(c))) {
+      Object.assign(parent, { status: 'working', activity: `${shown(child.agent)} reported back` });
+    }
+  }
+
+  /**
+   * Put `childId` under `parentId`, moving it from any earlier parent (a session is never listed
+   * twice). Refused, returning false, for a self link or when the parent is at or under the child.
+   */
+  private link(parentId: string, childId: string): boolean {
+    if (parentId === childId) { return false; }
+    let up: string | undefined = parentId;
+    for (let i = 0; up && i < 50; i++, up = this.nodes.get(up)?.parent) {
+      if (up === childId) { return false; }
+    }
+    const child = this.node(childId);
+    const prev = child.parent ? this.nodes.get(child.parent) : undefined;
+    if (prev && child.parent !== parentId) { prev.children = prev.children.filter(c => c !== childId); }
+    child.parent = parentId;
+    const parent = this.node(parentId);
+    if (!parent.children.includes(childId)) { parent.children.push(childId); }
+    return true;
   }
 
   private onUpdate(note: SessionNotification): void {

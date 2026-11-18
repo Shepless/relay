@@ -44,3 +44,25 @@ export function isInstance(name: string): boolean {
 export function isRunnerCopy(name: string, runner: string): boolean {
   return parseName(name).runner === runner;
 }
+
+/** A running process and the runner it was started on (its agent file's `agent:` then). */
+export interface RunnerProcess { name: string; runner: string | undefined }
+
+/**
+ * Running processes whose agent file now names another runner (or is gone): an agent and its
+ * instances (`Reviewer`, `Reviewer#2`), never a runner copy (`Reviewer@Codex`, always on that
+ * runner). Decided from what runs, not from what changed, so a process that was busy at the
+ * change, or an agent deleted and later restored, is still found. `stop`: free to stop now;
+ * `wait`: a prompt runs or a chat or hand-off has claimed it, so it is retired after.
+ */
+export function staleRunnerProcesses(
+  running: readonly RunnerProcess[],
+  currentRunner: (agent: string) => string | undefined,
+  canStop: (name: string) => boolean,
+): { stop: string[]; wait: string[] } {
+  const stale = new Set(running
+    .filter(p => !parseName(p.name).runner && p.runner !== currentRunner(stripInstance(p.name)))
+    .map(p => p.name));
+  const names = [...stale];
+  return { stop: names.filter(canStop), wait: names.filter(n => !canStop(n)) };
+}

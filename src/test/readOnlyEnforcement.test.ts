@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { loadAgentDefinitions } from '../team/AgentDefinitions';
 import { SessionManager, SessionInfo } from '../core/SessionManager';
-import { deeperThoroughness, loopCheck, readOnlyHandoffRefusal, TeamHub } from '../team/Handoffs';
+import { loopThoroughness, loopCheck, readOnlyHandoffRefusal, TeamHub } from '../team/Handoffs';
 import { EventEmitter } from 'node:events';
 import { RemoteTool } from '../remotes/RemoteTool';
 
@@ -148,10 +148,15 @@ suite('Read-only agents stay read-only', () => {
     assert.strictEqual(loopCheck('npm test'), 'auto');
     assert.strictEqual(loopCheck(undefined), 'auto');
     assert.strictEqual(loopCheck(' NONE '), 'none');
-    // (an agent may deepen the user's thoroughness, never weaken it)
-    assert.strictEqual(deeperThoroughness('thorough', 'fast'), 'thorough');
-    assert.strictEqual(deeperThoroughness('balanced', 'thorough'), 'thorough');
-    assert.strictEqual(deeperThoroughness(undefined, 'fast'), 'fast');
+    // (an agent may deepen the user's thoroughness; it may lower only the default balanced)
+    assert.strictEqual(loopThoroughness('thorough', 'fast'), 'thorough');
+    assert.strictEqual(loopThoroughness('balanced', 'thorough'), 'thorough');
+    assert.strictEqual(loopThoroughness(undefined, 'fast'), 'fast');
+    // Balanced is every chat's default: a small change may go fast; picked floors hold
+    assert.strictEqual(loopThoroughness('balanced', 'fast'), 'fast');
+    assert.strictEqual(loopThoroughness('balanced', undefined), 'balanced');
+    assert.strictEqual(loopThoroughness('fast', 'balanced'), 'balanced');
+    assert.strictEqual(loopThoroughness('thorough', 'balanced'), 'thorough');
   });
 
   test('remote_run: a read-only agent never runs a command that changes something', async () => {

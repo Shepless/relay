@@ -62,7 +62,7 @@ export interface ActiveTurn {
  */
 export class TurnRouter {
   /**
-   * `begin` / `end` (sessionId) for each turn, `permission` (sessionId, title) while
+   * `begin` (sessionId, trace) / `end` (sessionId) for each turn, `permission` (sessionId, title) while
    * a permission prompt waits and `permission-done` (sessionId) once answered.
    */
   readonly events = new EventEmitter();
@@ -82,6 +82,8 @@ export class TurnRouter {
    * Start routing a session to a chat turn. Native edits are used when enabled
    * (`relay.chat.nativeEdits`) and the chat session supports them: agent host
    * sessions (e.g. Copilot CLI in VS Code 1.140) reject extension edits.
+   * The turn's trace is stored before `begin` is emitted, so listeners (the Dashboard's work
+   * tree) read its parent link from the event: `begin` (sessionId, trace).
    */
   begin(
     sessionId: string,
@@ -89,6 +91,7 @@ export class TurnRouter {
     token: vscode.CancellationToken,
     toolToken?: vscode.ChatParticipantToolToken,
     sessionResource?: vscode.Uri,
+    trace?: TurnTrace & { turn: number },
   ): ActiveTurn {
     const native = vscode.workspace.getConfiguration('relay').get<boolean>('chat.nativeEdits', true)
       && !sessionResource?.scheme.startsWith('agent-host');
@@ -104,10 +107,26 @@ export class TurnRouter {
       sessionResource,
       delegatedPaths: new Set(),
       unshownDelegatedPaths: new Set(),
+      trace: trace ? this.withParent(sessionId, stream, trace) : undefined,
     };
     this.turns.set(sessionId, turn);
-    this.events.emit('begin', sessionId);
+    this.events.emit('begin', sessionId, turn.trace);
     return turn;
+  }
+
+  /**
+   * A turn that writes into another running turn's stream works for that turn (a delegated
+   * turn always renders in its caller's response). When its caller forgot to name itself as
+   * the parent, the oldest such turn's session is taken, so the work still nests under the
+   * agent that started it instead of showing as a process of its own.
+   */
+  private withParent(sessionId: string, stream: vscode.ChatResponseStream, trace: TurnTrace & { turn: number }): TurnTrace & { turn: number } {
+    if (trace.parentSession) { return trace; }
+    // (Map order is insertion order: the first match is the oldest turn on the stream)
+    const caller = [...this.turns].find(([id, t]) => id !== sessionId && t.stream === stream)?.[0];
+    if (!caller) { return trace; }
+    log(`turn router: ${sessionId} named no parent; inferred ${caller} from the shared stream`);
+    return { ...trace, parentSession: caller, parentInferred: true };
   }
 
   end(sessionId: string): void {

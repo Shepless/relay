@@ -158,10 +158,22 @@ export function isReserved(name: string): boolean {
   return !!reserved.get(name);
 }
 
+const releaseListeners = new Set<(name: string) => void>();
+
+/** Called when a name's last reservation ends (it may be retired then). Returns the unsubscribe. */
+export function onInstanceReleased(listener: (name: string) => void): () => void {
+  releaseListeners.add(listener);
+  return () => releaseListeners.delete(listener);
+}
+
 /** End a reservation made by `claimInstance`. */
 export function releaseInstance(name: string): void {
   const n = (reserved.get(name) ?? 1) - 1;
-  if (n > 0) { reserved.set(name, n); } else { reserved.delete(name); }
+  if (n > 0) { reserved.set(name, n); return; }
+  reserved.delete(name);
+  for (const l of releaseListeners) {
+    try { l(name); } catch (e) { logError(`release listener failed for ${name}`, e); }
+  }
 }
 
 /** Name of an agent's hidden copy on another runner. */

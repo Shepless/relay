@@ -68,15 +68,19 @@
     </div>`;
   }
 
-  /** A hand-off or consult as a lane card, its own turns inside. @param {any} l */
+  /** A hand-off, consult, review loop or sign-off as a lane card, its own turns inside. @param {any} l */
   function lane(l) {
     const who = l.as && l.as !== l.callee ? `${l.callee} (${l.as})` : l.callee;
     const tags = [
       l.kind === "consult"
         ? `consult${l.forked ? ", forked" : ""}`
-        : l.parallel
-          ? "parallel"
-          : "hand-off",
+        : l.kind === "review-loop"
+          ? "review loop"
+          : l.kind === "signoff"
+            ? "sign-off"
+            : l.parallel
+              ? "parallel"
+              : "hand-off",
       l.round > 1 ? `round ${l.round}` : "",
       typeof l.files === "number" ? `${l.files} files` : "",
       l.laneViolations ? `${l.laneViolations} out of lane` : "",

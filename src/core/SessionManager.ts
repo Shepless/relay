@@ -23,7 +23,7 @@ import { SessionHistoryStore } from './SessionHistoryStore';
 import { knowledgeAreaNames, knowledgeFor, rulesForAgents } from '../team/AgentKnowledge';
 import { textStats, traceEvent } from '../trace/Trace';
 import { promptWithAttachments, type PromptAttachments } from '../chat/Attachments';
-import { getAgentConfigs, AgentConfigEntry } from '../config/AgentConfig';
+import { getAgentConfigs, isReserved as isReservedName, AgentConfigEntry } from '../config/AgentConfig';
 import type { McpServer } from '@agentclientprotocol/sdk';
 
 /** Extra MCP servers per session (agent hand-offs, see team/Handoffs). */
@@ -32,7 +32,7 @@ export interface SessionTools {
 }
 import { log, logError } from '../utils/Logger';
 import { sendEvent, sendError } from '../utils/TelemetryManager';
-import { agentOfName, parseName, stripInstance } from '../config/AgentNames';
+import { agentOfName, parseName, staleRunnerProcesses, stripInstance } from '../config/AgentNames';
 import { NATIVE_SUBAGENT_TOOLS } from '../protocol/ToolNames';
 
 export interface SessionInfo {
@@ -390,10 +390,12 @@ export class SessionManager extends EventEmitter {
       return await connect;
     } finally {
       this.connecting.delete(agentName);
+      this.scheduleStaleRetire();
     }
   }
 
   private async connectToAgentOnce(agentName: string): Promise<SessionInfo> {
+    this.retireIfStale(agentName);
     // If we already have a live session with this agent, reuse it
     const existingSessionId = this.agentSessions.get(agentName);
     if (existingSessionId && this.sessions.has(existingSessionId)) {
@@ -796,7 +798,7 @@ export class SessionManager extends EventEmitter {
       // (not when the process was forgotten meanwhile: its counter started again from nothing)
       if ((this.busyGeneration.get(agentName) ?? 0) === generation) {
         const left = (this.busy.get(agentName) ?? 0) - 1;
-        if (left > 0) { this.busy.set(agentName, left); } else { this.busy.delete(agentName); }
+        if (left > 0) { this.busy.set(agentName, left); } else { this.busy.delete(agentName); this.scheduleStaleRetire(); }
       }
       this.busySessions.delete(sessionId);
       this.markActivity(agentName);
@@ -978,6 +980,8 @@ export class SessionManager extends EventEmitter {
    * teardown themselves.
    */
   async ensureConnected(agentName: string): Promise<ConnectionInfo> {
+    // (never a free process left on the runner the agent file named before)
+    this.retireIfStale(agentName);
     // If we already have a live session with this agent, reuse its connection.
     const existingSessionId = this.agentSessions.get(agentName);
     if (existingSessionId) {
@@ -1013,7 +1017,7 @@ export class SessionManager extends EventEmitter {
     if (!spawn) {
       spawn = this.spawnConnection(agentName, config, this.getWorkspaceCwd()).then(r => r.connInfo);
       this.spawning.set(agentName, spawn);
-      void spawn.finally(() => this.spawning.delete(agentName)).catch(() => undefined);
+      void spawn.finally(() => { this.spawning.delete(agentName); this.scheduleStaleRetire(); }).catch(() => undefined);
     }
     return spawn;
   }
@@ -1201,6 +1205,71 @@ export class SessionManager extends EventEmitter {
       this.forgetAgentProcess(a.name, a.id);
     }
     return mine.length;
+  }
+
+  /**
+   * Processes still on a runner their agent file no longer names (`agent:` changed, or the file
+   * is gone): `stop` are free, `wait` have a prompt running, a connect in flight, or a chat or
+   * hand-off claim (`isReserved`), and are retired once free. `currentRunner` defaults to the
+   * agent files' (tests give their own).
+   */
+  staleRunners(isReserved: (name: string) => boolean, currentRunner: (agent: string) => string | undefined = runnerInAgentFile): { stop: string[]; wait: string[] } {
+    return staleRunnerProcesses(
+      this.agentManager.getRunningAgents().map(a => ({ name: a.name, runner: a.config.definition?.agent })),
+      currentRunner,
+      n => this.canRetire(n, isReserved),
+    );
+  }
+
+  /** A process may be stopped for its old runner: no prompt, connect or spawn in flight, no chat or hand-off claim. */
+  private canRetire(name: string, isReserved: (name: string) => boolean): boolean {
+    return !this.busy.get(name) && !isReserved(name) && !this.connecting.has(name) && !this.spawning.has(name);
+  }
+
+  private retireTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Retire free old-runner processes shortly after something that held one ends (a prompt, a
+   * connect, a spawn, a claim): a process kept because it was busy then never lingers until
+   * the idle sweep. Emits `stale-runners-retired` with the names stopped.
+   */
+  scheduleStaleRetire(): void {
+    if (this.retireTimer) { return; }
+    this.retireTimer = setTimeout(() => {
+      this.retireTimer = undefined;
+      try {
+        const stopped = this.retireStaleRunners(isReservedName);
+        if (stopped.length) { this.emit('stale-runners-retired', stopped); }
+      } catch (e) { logError('stale runners: retirement failed', e); }
+    }, 250);
+    this.retireTimer.unref?.();
+  }
+
+  /** Stop the free processes on an old runner (see `staleRunners`); the next use starts the new runner. Returns their names. */
+  retireStaleRunners(isReserved: (name: string) => boolean, currentRunner: (agent: string) => string | undefined = runnerInAgentFile): string[] {
+    const { stop } = this.staleRunners(isReserved, currentRunner);
+    for (const name of stop) {
+      log(`${name}: its agent file names another runner now, stopping the old runner's process`);
+      this.forceStop(name);
+    }
+    return stop;
+  }
+
+  /**
+   * Before a free process of this name is reused (`ensureConnected`, `connectToAgentOnce`, a
+   * chat picker): one left on an old runner is stopped, so the caller starts the agent file's
+   * runner. Not while a prompt, connect or spawn is in flight on it, or a chat or hand-off
+   * holds a claim (its session may be between rounds): it is reused meanwhile and retired once
+   * free (`scheduleStaleRetire`). Returns whether a process was stopped.
+   */
+  retireIfStale(agentName: string, currentRunner: (agent: string) => string | undefined = runnerInAgentFile, isReserved: (name: string) => boolean = isReservedName): boolean {
+    if (parseName(agentName).runner) { return false; }
+    const runner = currentRunner(stripInstance(agentName));
+    if (!this.agentManager.getRunningAgents().some(a => a.name === agentName && a.config.definition?.agent !== runner)) { return false; }
+    if (!this.canRetire(agentName, isReserved)) { log(`${agentName}: still on its old runner while in use; retired once free`); return false; }
+    log(`${agentName}: its agent file names another runner now, stopping the old runner's process before reuse`);
+    this.forceStop(agentName);
+    return true;
   }
 
   /** Whether a process of this name (an agent, or an instance `Reviewer#2`) has a prompt running. */
@@ -1414,4 +1483,9 @@ function currentMode(session: SessionInfo): string | undefined {
 export function isExtraProcess(name: string): boolean {
   const p = parseName(name);
   return p.instance !== undefined || p.runner !== undefined;
+}
+
+/** The runner an agent's file names now (undefined for a runner entry or a deleted file). */
+function runnerInAgentFile(agent: string): string | undefined {
+  return getAgentConfigs()[agent]?.definition?.agent;
 }

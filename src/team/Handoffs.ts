@@ -472,7 +472,8 @@ export class TeamHub implements vscode.Disposable {
       '',
       question,
     ].join('\n');
-    const trace: TurnTrace = { chatId: turn.trace?.chatId, runId, kind: 'consult', parentSession: from.sessionId, parentTurn: turn.trace?.turn };
+    // (the trace keeps the caller's own run, as review_loop's does: a registry fallback would split the journal)
+    const trace: TurnTrace = { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, kind: 'consult', parentSession: from.sessionId, parentTurn: turn.trace?.turn };
     const asked = textStats(question);
     traceEvent('consult.request', { ...traceFields(trace), caller: callerAgent, callee: agent, sessionId, forked, questionChars: asked.chars, questionHash: asked.hash });
 
@@ -568,7 +569,7 @@ export class TeamHub implements vscode.Disposable {
         pinned: this.pinned.get(from.sessionId),
         toolInvocationToken: turn.toolToken,
         sessionResource: turn.sessionResource,
-        trace: { chatId: turn.trace?.chatId, runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn, ...(spec ? { spec } : {}) },
+        trace: { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn, ...(spec ? { spec } : {}) },
         steer: () => this.steering?.takeFor({ chatId: turn.trace?.chatId, runId, sessionId: from.sessionId }, 'signoff') ?? '',
       });
       return { ok: res.ok, report: res.summary };
@@ -617,9 +618,10 @@ export class TeamHub implements vscode.Disposable {
     }
     const cwd = this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const pinned = this.pinned.get(from.sessionId) ?? '';
-    // An agent may ask for a deeper check than the user chose, never a shallower one
+    // An agent may ask for a deeper check than the user chose; a shallower one only below the
+    // default `balanced` (a small change goes `fast`), never below `thorough`
     const asked = body.thoroughness === 'fast' || body.thoroughness === 'balanced' || body.thoroughness === 'thorough' ? body.thoroughness : undefined;
-    const thoroughness: Thoroughness = deeperThoroughness(runCtx?.thoroughness, asked) ?? 'balanced';
+    const thoroughness: Thoroughness = loopThoroughness(runCtx?.thoroughness, asked) ?? 'balanced';
     const maxRounds = typeof body.maxRounds === 'number' && Number.isFinite(body.maxRounds) ? Math.max(1, Math.min(6, Math.round(body.maxRounds))) : 3;
 
     const cts = new vscode.CancellationTokenSource();
@@ -1188,9 +1190,15 @@ export function loopCheck(check: unknown): 'auto' | 'none' {
 }
 
 const THOROUGHNESS_RANK: Record<Thoroughness, number> = { fast: 0, balanced: 1, thorough: 2 };
-/** The deeper of the user's thoroughness and the one an agent asked for. */
-export function deeperThoroughness(user: Thoroughness | undefined, asked: Thoroughness | undefined): Thoroughness | undefined {
+/**
+ * The thoroughness a review loop runs at: the deeper of the chat's and the one an agent asked
+ * for, except that `balanced` (every chat's default) lets the agent go down to `fast` for a
+ * small change. `fast` and `thorough` picked in the toolbar stay floors; a Knowledge Pack's
+ * required reviewer runs whatever this returns (`runReviewLoop`).
+ */
+export function loopThoroughness(user: Thoroughness | undefined, asked: Thoroughness | undefined): Thoroughness | undefined {
   if (!user || !asked) { return user ?? asked; }
+  if (user === 'balanced' && asked === 'fast') { return asked; }
   return THOROUGHNESS_RANK[asked] > THOROUGHNESS_RANK[user] ? asked : user;
 }
 

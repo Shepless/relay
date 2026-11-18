@@ -474,6 +474,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "relay.resetAgent",
+        "title": "Reset Agent to Default…",
+        "category": "Relay",
+        "icon": "$(discard)"
+      },
+      {
         "command": "relay.toggleTeam",
         "title": "Show or Hide Team",
         "category": "Relay",

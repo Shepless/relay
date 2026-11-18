@@ -229,9 +229,10 @@ export function registerChatParticipant(
 
     requestCount++;
     const sessionResource = (request as { sessionResource?: vscode.Uri }).sessionResource;
-    const turn = router.begin(sessionId, stream, token, request.toolInvocationToken, sessionResource);
+    // (the trace goes in with begin: its listeners nest the turn under its parent)
+    const turn = router.begin(sessionId, stream, token, request.toolInvocationToken, sessionResource,
+      { kind: options.subagentId ? 'handoff' : 'chat', ...options.trace, turn: requestCount });
     log(`chat request: sessionResource=${sessionResource?.toString() ?? 'n/a'} native=${turn.native}`);
-    turn.trace = { kind: options.subagentId ? 'handoff' : 'chat', ...options.trace, turn: requestCount };
     const turnStarted = Date.now();
 
     const session = sessionManager.getSession(sessionId);

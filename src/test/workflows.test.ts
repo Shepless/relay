@@ -151,12 +151,14 @@ suite('Built-in team', () => {
     const wf = parseWorkflow(`## Design\nagent: ${agent}\ngate: verdict\nDesign it.\n\n## Next\nagent: ${agent}\nGo on.`, 'w.md', 'shared');
     assert.ok(typeof wf !== 'string', String(wf));
     const prompts: string[] = [];
+    const traces: Array<{ kind?: string; parentSession?: string } | undefined> = [];
     const asked: string[] = [];
     const stream = new Proxy({}, { get: () => () => undefined }) as unknown as vscode.ChatResponseStream;
     const deps: WorkflowDeps = {
       sessionManager: { isAgentBusy: () => false, isBusy: () => false, closeSession: async () => undefined } as any,
-      runTurn: async (_id, req) => {
+      runTurn: async (_id, req, _stream, _token, opts) => {
         prompts.push(req.prompt);
+        traces.push(opts?.trace);
         const s = stops.shift() ?? { stopReason: 'end_turn', text: 'done' };
         return { metadata: { outcome: { changedFiles: [], ...s } } };
       },
@@ -166,8 +168,16 @@ suite('Built-in team', () => {
       autoApprove: () => undefined,
     };
     await runWorkflow(wf, 'the request', deps);
-    return { prompts, asked };
+    return { prompts, asked, traces };
   }
+
+  test('every stage turn, nudges included, names the chat\'s session as its parent', async () => {
+    const { traces } = await drive([
+      { stopReason: 'end_turn', text: 'Looks good.\nVERDICT: APPROVED', afterToolsText: '', toolCount: 1 },
+      { stopReason: 'end_turn', text: 'Summary.' },
+    ], []);
+    assert.deepStrictEqual(traces.map(t => [t?.kind, t?.parentSession]), [['workflow', 'chat-1'], ['nudge', 'chat-1'], ['workflow', 'chat-1']]);
+  });
 
   test('a stage cut off by its runner asks; Send back runs the same stage again', async () => {
     const { prompts, asked } = await drive(
