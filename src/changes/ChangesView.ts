@@ -33,13 +33,17 @@ export function inWorkspace(path: string): boolean {
 const OTHER = '__other__';
 const groupKey = (e: PendingChange) => e.owner?.key ?? OTHER;
 
-type FileRow = { path: string; name: string; dir: string; added: number; removed: number; isNew: boolean };
-type ChangeGroup = { key: string; label: string; chatId?: string; folder?: string; files: FileRow[] };
+type FileRow = { path: string; name: string; dir: string; added: number; removed: number; isNew: boolean; agent?: string };
+/** A group and where its changes came from (source, slice spec, why they are held here, last write). */
+type ChangeGroup = {
+  key: string; label: string; chatId?: string; folder?: string; files: FileRow[];
+  source?: string; spec?: string; reason?: string; updatedAt?: number;
+};
 type PathArg = { path?: string } | vscode.Uri | undefined;
 type GroupArg = { key?: string; label?: string; chatId?: string } | undefined;
 
 /**
- * The Changes tab: pending agent changes grouped by the chat that made them (its hand-offs
+ * The Changes tab (in the Cockpit): pending agent changes grouped by the chat that made them (its hand-offs
  * included), each file with its line counts and Keep / Undo, every folder's changes and not
  * only this workspace's. Redrawn when the tracker changes; the badge counts pending files.
  */
@@ -116,15 +120,20 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
     const groups = new Map<string, ChangeGroup>();
     for (const [path, e] of this.tracker.list()) {
       const key = groupKey(e);
-      const g = groups.get(key) ?? { key, label: e.owner?.label ?? 'Other agent changes', chatId: e.owner?.chatId, folder: e.owner?.folder ? tildify(e.owner.folder) : undefined, files: [] };
+      const o = e.owner;
+      const g = groups.get(key) ?? {
+        key, label: o?.label ?? 'Other agent changes', chatId: o?.chatId, folder: o?.folder ? tildify(o.folder) : undefined, files: [],
+        source: o?.source, spec: o?.spec ? vscode.workspace.asRelativePath(o.spec) : undefined, reason: o?.reason ?? (o ? undefined : 'Not tied to a chat'),
+      };
       groups.set(key, g);
+      if (e.updatedAt && (!g.updatedAt || e.updatedAt > g.updatedAt)) { g.updatedAt = e.updatedAt; }
       const current = (await this.io.read(path)) ?? '';
       // Back to how it was (undone in the chat, or by hand): no longer pending
       if (current === (e.baseline ?? '')) { void this.tracker.prune(p => p === path); continue; }
       const { added, removed } = countLineChanges(e.baseline ?? '', current);
       const rel = vscode.workspace.asRelativePath(path);
       const dir = rel === path ? nodePath.dirname(path) : nodePath.dirname(rel);
-      g.files.push({ path, name: nodePath.basename(path), dir: dir === '.' ? '' : dir, added, removed, isNew: e.baseline === null });
+      g.files.push({ path, name: nodePath.basename(path), dir: dir === '.' ? '' : dir, added, removed, isNew: e.baseline === null, agent: e.agent ?? o?.agent });
     }
     return [...groups.values()].filter(g => g.files.length);
   }
@@ -144,11 +153,12 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
   }
 }
 
+/** The Keep / Undo commands and the baseline diff provider; returns the Changes panel (the Cockpit's Changes tab). */
 export function registerChangesView(
   context: vscode.ExtensionContext,
   tracker: ChangeTracker,
   io: { read(p: string): Promise<string | null> },
-): void {
+): ChangesPanel {
   const provider = new BaselineContentProvider(tracker);
   const panel = new ChangesPanel(context.extensionUri, tracker, io);
   const pending = () => tracker.list().length;
@@ -161,7 +171,6 @@ export function registerChangesView(
   const reg = vscode.commands.registerCommand;
   context.subscriptions.push(
     panel,
-    vscode.window.registerWebviewViewProvider('relay-changes', panel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, provider),
     reg('relay.changes.openDiff', async (arg?: PathArg) => {
       const path = pathOf(arg);
@@ -229,6 +238,7 @@ export function registerChangesView(
       }
     }),
   );
+  return panel;
 }
 
 function tildify(p: string): string {

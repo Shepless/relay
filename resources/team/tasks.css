@@ -14,7 +14,7 @@
   border: 1px solid var(--vscode-dropdown-border, var(--line));
 }
 
-h2 { display: flex; align-items: center; gap: 4px; }
+#tasks-root h2 { display: flex; align-items: center; gap: 4px; }
 .h2-actions { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
 .task { padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
 .task.running { border-left: 2px solid var(--working); }

@@ -1,12 +1,16 @@
-// Relay team panel: draws what TeamPanel posts: the work (each chat or task as a tree of
-// who works on it), the hand-off flow and the agents.
+// Relay team panel: draws what TeamPanel posts. In the Cockpit it is the Dashboard, in four
+// zones: Needs action (hidden when empty), Happening now (each chat or task as a tree of who
+// works on it), Milestone pulse (the roadmap), and the Team & Quota strip (collapsed). Its
+// jump links ask the Cockpit for another tab (`openTab`). Every value from data goes through esc().
 // @ts-check
 (function () {
-  // @ts-ignore acquireVsCodeApi is provided by VS Code
-  const vscode = acquireVsCodeApi();
+  // (its share of the page: the whole page standalone, its own pane in the Cockpit)
+  const vscode = /** @type {any} */ (window).RelayUI.pane("team");
   const { esc, icon, MARK, syncMarks, elapsed } = /** @type {any} */ (window)
     .RelayUI;
-  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  const root = /** @type {HTMLElement} */ (vscode.root);
+  /** The Cockpit's Inbox tab: To review is drawn there instead of above the work. */
+  const inboxRoot = document.getElementById("inbox-root");
   /** @type {any} */ let state;
   /** @type {any} */ let work;
   /** @type {any[]} */ let review = [];
@@ -14,6 +18,8 @@
   /** @type {any[]} */ let knowledge = [];
   /** @type {{ summaryText: string } | undefined} */ let legacyUpgrade;
   let polishBanner = false;
+  /** The Dashboard's summaries of the other tabs (TeamPanel's DashboardSources; any may be missing). */
+  /** @type {any} */ let dash = {};
   /** Lanes whose whole plan is shown (else the items around the current one). */
   const openPlans = new Set();
   let skew = 0; // host clock − page clock
@@ -40,7 +46,7 @@
       /** @param {any} l */ (l) => l.handoffs.length && !targets.has(l.name),
     );
     if (!leads.length) {
-      return "";
+      return `<div class="fl-loose">${lanes.map(/** @param {any} l */ (l) => card(l, l.name)).join("")}</div>`;
     }
     const chip = /** @param {string} name */ (name) =>
       card(byName.get(name), name);
@@ -71,18 +77,7 @@
     const loose = lanes.filter(
       /** @param {any} l */ (l) => !inFlow.has(l.name),
     );
-    const head = `<div class="sec-head"><button class="section-toggle link" data-team-toggle aria-expanded="${!teamCollapsed}">${icon(teamCollapsed ? "chevron-right" : "chevron-down")}<h2>Team</h2><span class="count">${lanes.length} agent${lanes.length === 1 ? "" : "s"}</span></button><span class="spacer"></span><button class="btn sm" data-new>${icon("add")}New Agent…</button><button class="btn sm" data-workflows title="Open a workflow (stages, gates) in the editor, or make a new one">${icon("run-all")}Workflows…</button></div>`;
-    if (teamCollapsed) {
-      // One line per lead: "Lead → Coder, Reviewer"
-      const line = leads
-        .map(
-          /** @param {any} l */ (l) =>
-            `<div class="fl-summary">${icon(l.icon)}<b>${esc(l.name)}</b> → ${l.handoffs.map(esc).join(", ")}</div>`,
-        )
-        .join("");
-      return `${head}${line}${loose.length ? `<div class="fl-summary">${loose.map(/** @param {any} l */ (l) => esc(l.name)).join(", ")}</div>` : ""}`;
-    }
-    return `${head}<div class="flow">${leads.map(/** @param {any} l */ (l) => branch(l.name, new Set())).join("")}</div>
+    return `<div class="flow">${leads.map(/** @param {any} l */ (l) => branch(l.name, new Set())).join("")}</div>
       ${loose.length ? `<div class="fl-loose">${loose.map(/** @param {any} l */ (l) => card(l, l.name)).join("")}</div>` : ""}`;
   }
 
@@ -173,8 +168,10 @@
   const shown = (a) => String(a).replace(/#(\d+)$/, " #$1");
   /** Finished work is shown when this is open. */
   let showFinished = false;
-  /** The Team chart folded to one line per lead (kept across reloads). */
-  let teamCollapsed = !!(vscode.getState() ?? {}).teamCollapsed;
+  /** The Team chart folded into the strip's one line (kept across reloads; folded at first in the Cockpit). */
+  const savedCollapsed = (vscode.getState() ?? {}).teamCollapsed;
+  let teamCollapsed =
+    typeof savedCollapsed === "boolean" ? savedCollapsed : !!inboxRoot;
 
   /** A run's thoroughness, the knowledge it uses and what it put on its clipboard. @param {any} w */
   function workPills(w) {
@@ -270,6 +267,7 @@
         ${icon(kindIcon)}
         ${w.chatId ? `<button class="work-title link" data-open-chat="${esc(w.chatId)}" title="Open this chat">${esc(w.label)}</button>` : `<span class="work-title">${esc(w.label)}</span>`}
         <span class="lane-spacer"></span>
+        <button class="icon-btn" data-theater="${esc(w.chatId ?? w.root.sessionId)}" title="Watch this run in the Run Theater" aria-label="Open the Run Theater">${icon("screen-full")}</button>
         ${w.chatId ? `<button class="icon-btn" data-side-chat="${esc(w.chatId)}" title="Ask a side question about this chat" aria-label="Ask a side question">${icon("question")}</button>` : ""}
         ${busy ? `<button class="icon-btn stop" data-stop-node="${esc(w.root.sessionId)}" title="Stop this work (every agent on it)" aria-label="Stop this work">${icon("debug-stop")}</button>` : ""}
       </div>
@@ -382,31 +380,237 @@
         .join("")}`;
   }
 
+  /** The Inbox tab (Cockpit only): what agents proposed, or a quiet empty card. */
+  function renderInbox() {
+    if (!inboxRoot) {
+      return;
+    }
+    inboxRoot.innerHTML =
+      toReview() ||
+      `<div class="empty-card"><div class="empty-card-head">${icon("pass-filled")}Nothing to review</div>Notes, new experts and knowledge that agents propose wait here for your yes.</div>`;
+  }
+
+  /** "1 file", "2 files". @param {number} n @param {string} one */
+  const plural = (n, one) => `${esc(n)} ${one}${n === 1 ? "" : "s"}`;
+  /** A jump to another Cockpit tab. @param {string} tab @param {string} label */
+  const goto = (tab, label) =>
+    `<button class="btn sm dz-go" data-goto="${esc(tab)}">${esc(label)} ${icon("arrow-right")}</button>`;
+  /** A zone: heading (with its count and buttons) over its rows. @param {string} cls @param {string} title @param {string} extra @param {string} body */
+  const zone = (cls, title, extra, body) =>
+    `<section class="dz ${cls}"><div class="dz-head"><h2>${title}</h2>${extra}</div>${body}</section>`;
+  /** One row of Needs action. @param {string} ic @param {string} text @param {string} actions @param {string} [tone] */
+  const actionRow = (ic, text, actions, tone = "") =>
+    `<div class="dz-row ${tone}">${icon(ic)}<span class="dz-text">${text}</span>${actions}</div>`;
+
+  /** @param {any} n @returns {any[]} the nodes in a tree waiting for the user */
+  const waitingNodes = (n) => [
+    ...(n.status === "waiting" ? [n] : []),
+    ...n.children.flatMap(waitingNodes),
+  ];
+
+  /** Zone 1: what waits on the user, each with the one click that handles it. Empty: not drawn. */
+  function needsAction() {
+    const rows = [];
+    for (const w of work?.running ?? []) {
+      const waiting = waitingNodes(w.root);
+      const gate = w.workflow?.stages.find(
+        /** @param {any} st */ (st) => st.status === "waiting",
+      );
+      if (!waiting.length && !gate) {
+        continue;
+      }
+      const what = gate
+        ? `stage <b>${esc(gate.name)}</b> waits for your go-ahead`
+        : `${esc(shown(waiting[0].agent))} waits for you${waiting[0].activity ? `: ${esc(waiting[0].activity)}` : ""}`;
+      rows.push(
+        actionRow(
+          "bell-dot",
+          `<b>${esc(w.label)}</b>: ${what}`,
+          w.chatId
+            ? `<button class="btn sm primary" data-open-chat="${esc(w.chatId)}">${icon("comment")}Open chat</button>`
+            : "",
+          "urgent",
+        ),
+      );
+    }
+    const needsYou = dash.tasksSummary?.needsYou ?? 0;
+    if (needsYou) {
+      rows.push(
+        actionRow(
+          "bell-dot",
+          `${plural(needsYou, "background task")} need${needsYou === 1 ? "s" : ""} you`,
+          goto("tasks", "Tasks"),
+          "urgent",
+        ),
+      );
+    }
+    const files = dash.changesSummary?.files ?? 0;
+    if (files) {
+      const chats = dash.changesSummary.chats || 1;
+      rows.push(
+        actionRow(
+          "diff",
+          `${plural(files, "file edit")} in ${plural(chats, "chat")} to keep or undo`,
+          goto("changes", "Changes"),
+        ),
+      );
+    }
+    if (review.length && inboxRoot) {
+      rows.push(
+        actionRow(
+          "inbox",
+          `${plural(review.length, "proposal")} waiting for your review`,
+          goto("inbox", "Inbox"),
+        ),
+      );
+    }
+    const unticked = dash.boardSummary?.verifiedUntickedCount ?? 0;
+    if (unticked) {
+      rows.push(
+        actionRow(
+          "verified-filled",
+          `${plural(unticked, "verified slice")} ready to tick`,
+          goto("plan", "Plan"),
+        ),
+      );
+    }
+    const stale = knowledge.reduce(
+      /** @param {number} n @param {any} k */ (n, k) => n + (k.count ? 1 : 0),
+      0,
+    );
+    const uncovered = dash.uncoveredModulesCount ?? 0;
+    if (stale || uncovered) {
+      const parts = [
+        stale ? `${plural(stale, "Knowledge Pack")} may be out of date` : "",
+        uncovered ? `${plural(uncovered, "module")} no pack covers` : "",
+      ].filter(Boolean);
+      rows.push(
+        actionRow("book", esc(parts.join("; ")), goto("packs", "Knowledge")),
+      );
+    }
+    const banner = upgradeBanner();
+    const inline = inboxRoot ? "" : toReview();
+    if (!rows.length && !banner && !inline) {
+      return "";
+    }
+    return zone(
+      "dz-action",
+      "Needs action",
+      rows.length ? `<span class="count">${rows.length}</span>` : "",
+      `${banner}${rows.join("")}${inline}`,
+    );
+  }
+
+  /** Zone 2: running work as trees, the queue's pill; idle, a quiet bar with the ways to start. */
+  function happeningNow() {
+    const running = work?.running ?? [];
+    const finished = work?.finished ?? [];
+    const tasks = dash.tasksSummary;
+    const busyTasks = (tasks?.running ?? 0) + (tasks?.queued ?? 0);
+    const recent = finished.length
+      ? `<button class="btn sm" data-finished aria-expanded="${showFinished}">${icon(showFinished ? "chevron-down" : "chevron-right")}Recent (${finished.length})</button>`
+      : "";
+    const pill = busyTasks
+      ? `<button class="dz-pill" data-goto="tasks" title="Background tasks">${icon("tasklist")}${esc([tasks.running ? `${tasks.running} running` : "", tasks.queued ? `${tasks.queued} queued` : ""].filter(Boolean).join(" · "))} in Tasks ${icon("arrow-right")}</button>`
+      : "";
+    const anyBusy =
+      running.length ||
+      state.lanes.some(/** @param {any} l */ (l) => l.status !== "idle");
+    const stopAll = anyBusy
+      ? `<button class="btn sm danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon("debug-stop")}Stop all</button>`
+      : "";
+    const start = `<button class="btn sm primary" data-chat>${icon("add")}New chat</button><button class="btn sm" data-side-chat="" title="Ask a side question about the active chat without interrupting it (⌘⇧')">${icon("question")}Side question</button>`;
+    const body = running.length
+      ? `${pill}${running.map(workItem).join("")}`
+      : `<div class="dz-quiet">${icon("pass")}<span>All quiet</span><span class="spacer"></span>${start}</div>${pill}`;
+    return zone(
+      "dz-now",
+      "Happening now",
+      `<span class="spacer"></span>${running.length ? start : ""}${recent}${stopAll}`,
+      `${body}${showFinished && finished.length ? `<div class="dz-recent">${finished.map(workItem).join("")}</div>` : ""}`,
+    );
+  }
+
+  /** Zone 3: the milestone in progress, its progress and the next slices free to start. */
+  function milestonePulse() {
+    const b = dash.boardSummary;
+    if (!b) {
+      return "";
+    }
+    if (!b.hasProject) {
+      return zone(
+        "dz-pulse",
+        "Milestone pulse",
+        "",
+        `<div class="dz-quiet">${icon("milestone")}<span>No roadmap yet</span><span class="spacer"></span><button class="btn sm" data-plan-milestone>${icon("sparkle")}Plan a roadmap…</button></div>`,
+      );
+    }
+    const m = b.active;
+    if (!m) {
+      return zone(
+        "dz-pulse",
+        "Milestone pulse",
+        `<span class="spacer"></span>${goto("plan", "Plan")}`,
+        `<div class="dz-quiet">${icon("rocket")}<span>Every milestone shipped</span></div>`,
+      );
+    }
+    const next = m.nextUnblocked
+      .map(
+        /** @param {any} s */ (s) =>
+          `<div class="dz-row">${icon("unlock")}<span class="dz-text" title="${esc(s.specFile)}">${esc(s.title)}</span><button class="btn sm primary" data-run-slice="${esc(s.specPath)}">${icon("play")}Build</button></div>`,
+      )
+      .join("");
+    return zone(
+      "dz-pulse",
+      "Milestone pulse",
+      `<span class="spacer"></span>${goto("plan", "Plan")}`,
+      `<div class="dz-milestone"><span class="dz-version">${esc(m.id)}</span><b class="dz-text">${esc(m.title)}</b><span class="dz-progress">${esc(m.done)} / ${esc(m.total)}</span></div>
+      ${m.total ? `<div class="bar dz-bar"><i data-pct="${esc(Math.max(0, Math.min(100, Math.round(m.progressPct))))}"></i></div>` : ""}
+      ${next || `<div class="dz-note">${m.total ? "No slice is free to start: each waits on another, or is being built." : "No slices planned yet."}</div>`}`,
+    );
+  }
+
+  /** Zone 4: one line, the runners' quota and the team's size; open, the team chart. */
+  function teamStrip() {
+    const quota = (dash.quotaSummary ?? [])
+      .map(
+        /** @param {any} q */ (q) => {
+          const pct =
+            typeof q.usedPercent === "number"
+              ? Math.round(q.usedPercent)
+              : undefined;
+          const level =
+            q.limited || (pct ?? 0) >= 90
+              ? "hot"
+              : (pct ?? 0) >= 70
+                ? "warm"
+                : "ok";
+          return `<button class="q-chip ${level}" data-goto="quota" title="${esc(`${q.name}: ${pct === undefined ? "usage not read yet" : `${pct}% of its tightest limit used`}${q.limited ? " (limit reached)" : ""}`)}">${icon(q.icon)}<span>${esc(q.name)}</span>${pct === undefined ? "" : `<b>${esc(pct)}%</b>`}</button>`;
+        },
+      )
+      .join("");
+    const n = state.lanes.length;
+    const toggle = n
+      ? `<button class="btn sm dz-team-toggle" data-team-toggle aria-expanded="${!teamCollapsed}">${icon(teamCollapsed ? "chevron-right" : "chevron-down")}${plural(n, "agent")}</button>`
+      : `<button class="btn sm" data-new>${icon("add")}New Agent…</button>`;
+    const line = `<div class="dz-strip">${quota || `<span class="dz-note">Quota</span>`}${quota ? goto("quota", "Quota") : ""}<span class="spacer"></span>${toggle}</div>`;
+    if (!n) {
+      return `<section class="dz dz-team">${line}<p class="empty">No agents yet. An agent is a Markdown file in ~/.relay/agents or this project's .relay/agents.</p></section>`;
+    }
+    const open = teamCollapsed
+      ? ""
+      : `<div class="dz-team-body"><div class="top-actions"><button class="btn sm" data-new>${icon("add")}New Agent…</button><button class="btn sm" data-workflows title="Open a workflow (stages, gates) in the editor, or make a new one">${icon("run-all")}Workflows…</button></div>${flow(state)}${teamChecks()}</div>`;
+    return `<section class="dz dz-team">${line}${open}</section>`;
+  }
+
   function render() {
+    renderInbox();
     if (!state) {
       root.innerHTML = '<p class="empty">Loading…</p>';
       return;
     }
-    if (!state.lanes.length) {
-      root.innerHTML = `<div class="top-actions"><button class="btn primary" data-new>${icon("add")}New Agent…</button></div>${upgradeBanner()}
-        <p class="empty">No agents yet. An agent is a Markdown file in ~/.relay/agents or this project's .relay/agents.</p>`;
-      return;
-    }
-    root.innerHTML = `
-      ${upgradeBanner()}
-      <div class="top-actions">
-        ${(work?.running ?? []).length || state.lanes.some(/** @param {any} l */ (l) => l.status !== "idle") ? `<button class="btn danger" data-stop-all title="Stop every agent (killed if it does not stop within 5 s)">${icon("debug-stop")}Stop all</button>` : ""}
-        <button class="btn primary" data-chat>${icon("comment-discussion")}New chat</button>
-        <button class="btn" data-side-chat="" title="Ask a side question about the active chat without interrupting it (⌘⇧')">${icon("question")}Side question</button>
-      </div>
-      ${toReview()}
-      <div class="sec-head"><h2>Work</h2><span class="spacer"></span>${work?.finished?.length ? `<button class="btn sm" data-finished>${icon(showFinished ? "chevron-down" : "chevron-right")}Finished (${work.finished.length})</button>` : ""}</div>
-      ${(work?.running ?? []).map(workItem).join("") || '<p class="empty">Nothing running. Start a chat, or queue a task in Tasks.</p>'}
-      ${showFinished && work?.finished?.length ? work.finished.map(workItem).join("") : ""}
-      ${flow(state)}
-      ${teamChecks()}
-`;
-    // Bar widths through the CSSOM: the page's CSP blocks inline style attributes
+    root.innerHTML = `${needsAction()}${happeningNow()}${milestonePulse()}${teamStrip()}`;
+    // Bar widths through the CSSOM (inline style attributes are never written into the HTML)
     root.querySelectorAll("[data-pct]").forEach((el) => {
       /** @type {HTMLElement} */ (el).style.width =
         `${/** @type {HTMLElement} */ (el).dataset.pct}%`;
@@ -414,7 +618,8 @@
     syncMarks(root);
   }
 
-  root.addEventListener("click", (e) => {
+  /** @param {MouseEvent} e */
+  const onClick = (e) => {
     const refresh = /** @type {HTMLElement} */ (e.target).closest(
       "[data-refresh-knowledge]",
     );
@@ -467,6 +672,25 @@
       e.stopPropagation();
       return;
     }
+    const jump = /** @type {HTMLElement | null} */ (
+      /** @type {HTMLElement} */ (e.target).closest(
+        "[data-goto],[data-run-slice],[data-plan-milestone],[data-theater]",
+      )
+    );
+    if (jump) {
+      const d = jump.dataset;
+      if (d.goto) {
+        vscode.postMessage({ type: "openTab", tab: d.goto });
+      } else if (d.runSlice) {
+        vscode.postMessage({ type: "runSlice", path: d.runSlice });
+      } else if (d.planMilestone !== undefined) {
+        vscode.postMessage({ type: "planMilestone" });
+      } else if (d.theater !== undefined) {
+        vscode.postMessage({ type: "openTheater", id: d.theater || undefined });
+      }
+      e.stopPropagation();
+      return;
+    }
     const pick = /** @type {HTMLElement} */ (e.target).closest("[data-review]");
     if (pick) {
       const d = /** @type {HTMLElement} */ (pick).dataset;
@@ -515,7 +739,10 @@
       return;
     }
     if (d.sideChat !== undefined) {
-      vscode.postMessage({ type: "sideQuestion", chatId: d.sideChat || undefined });
+      vscode.postMessage({
+        type: "sideQuestion",
+        chatId: d.sideChat || undefined,
+      });
     } else if (d.stopAll !== undefined) {
       vscode.postMessage({ type: "stopAll" });
     } else if (d.edit) {
@@ -530,7 +757,9 @@
       vscode.postMessage({ type: "open", agent: d.open });
     }
     e.stopPropagation();
-  });
+  };
+  root.addEventListener("click", onClick);
+  inboxRoot?.addEventListener("click", onClick);
   root.addEventListener("keydown", (e) => {
     const t = /** @type {HTMLElement} */ (e.target);
     if ((e.key === "Enter" || e.key === " ") && t.dataset.edit) {
@@ -539,7 +768,7 @@
     }
   });
 
-  window.addEventListener("message", (e) => {
+  vscode.onMessage((e) => {
     if (e.data?.type !== "state") {
       return;
     }
@@ -550,13 +779,14 @@
     knowledge = e.data.knowledge ?? [];
     legacyUpgrade = e.data.legacyUpgrade;
     polishBanner = !!e.data.polishBanner;
+    dash = e.data.dashboard ?? {};
     skew = (e.data.now ?? Date.now()) - Date.now();
     render();
   });
 
   // Running timers tick in place, without redrawing the cards
   setInterval(() => {
-    document.querySelectorAll("[data-since]").forEach((el) => {
+    root.querySelectorAll("[data-since]").forEach((el) => {
       el.textContent = elapsed(
         Date.now() +
           skew -

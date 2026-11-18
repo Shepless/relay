@@ -8,7 +8,8 @@
     "chatParticipantAdditions",
     "chatParticipantPrivate",
     "chatSessionsProvider",
-    "chatProvider"
+    "chatProvider",
+    "chatReferenceBinaryData"
   ],
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -82,8 +83,10 @@
         "description": "Run an agent or agent team (choose agent, model, effort and permissions below the input)",
         "capabilities": {
           "supportsFileAttachments": true,
+          "supportsImageAttachments": true,
           "supportsProblemAttachments": true,
-          "supportsSymbolAttachments": true
+          "supportsSymbolAttachments": true,
+          "supportsTerminalAttachments": true
         },
         "commands": [
           {
@@ -246,32 +249,7 @@
       "secondarySidebar": [
         {
           "id": "relay-team-bar",
-          "title": "Team",
-          "icon": "resources/icon.svg"
-        },
-        {
-          "id": "relay-knowledge-bar",
-          "title": "Knowledge",
-          "icon": "resources/icon.svg"
-        },
-        {
-          "id": "relay-tasks-bar",
-          "title": "Tasks",
-          "icon": "resources/icon.svg"
-        },
-        {
-          "id": "relay-history-bar",
-          "title": "Sessions",
-          "icon": "resources/icon.svg"
-        },
-        {
-          "id": "relay-changes-bar",
-          "title": "Changes",
-          "icon": "resources/icon.svg"
-        },
-        {
-          "id": "relay-subs-bar",
-          "title": "Subscriptions",
+          "title": "Relay",
           "icon": "resources/icon.svg"
         }
       ]
@@ -287,47 +265,7 @@
       "relay-team-bar": [
         {
           "id": "relay-team",
-          "name": "Team",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "relay-knowledge-bar": [
-        {
-          "id": "relay-knowledge",
-          "name": "Knowledge",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "relay-subs-bar": [
-        {
-          "id": "relay-subscriptions",
-          "name": "Subscriptions",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "relay-history-bar": [
-        {
-          "id": "relay-history",
-          "name": "Sessions",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "relay-changes-bar": [
-        {
-          "id": "relay-changes",
-          "name": "Changes",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "relay-tasks-bar": [
-        {
-          "id": "relay-tasks",
-          "name": "Tasks",
+          "name": "Cockpit",
           "type": "webview",
           "icon": "resources/icon.svg"
         }
@@ -446,6 +384,53 @@
         "title": "Open Report…",
         "category": "Relay",
         "icon": "$(book)"
+      },
+      {
+        "command": "relay.roadmap.runSlice",
+        "title": "Run Roadmap Slice…",
+        "category": "Relay",
+        "icon": "$(play)"
+      },
+      {
+        "command": "relay.roadmap.planMilestone",
+        "title": "Plan Milestone…",
+        "category": "Relay",
+        "icon": "$(milestone)"
+      },
+      {
+        "command": "relay.openRunTheater",
+        "title": "Open Run Theater",
+        "category": "Relay",
+        "icon": "$(screen-full)"
+      },
+      {
+        "command": "relay.cockpit.popOut",
+        "title": "Pop Out Cockpit",
+        "category": "Relay",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "relay.openRoadmap",
+        "title": "Open Roadmap Board",
+        "category": "Relay",
+        "icon": "$(milestone)"
+      },
+      {
+        "command": "relay.cockpit.openTab",
+        "title": "Open Cockpit Tab",
+        "category": "Relay"
+      },
+      {
+        "command": "relay.steer.nudge",
+        "title": "Steer a Running Chat (Nudge)…",
+        "category": "Relay",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "relay.steer.interrupt",
+        "title": "Interrupt a Running Chat…",
+        "category": "Relay",
+        "icon": "$(debug-pause)"
       },
       {
         "command": "relay.editWorkflow",
@@ -685,18 +670,32 @@
         {
           "command": "relay.changes.openChat",
           "when": "false"
+        },
+        {
+          "command": "relay.cockpit.openTab",
+          "when": "false"
         }
       ],
       "view/title": [
         {
           "command": "relay.changes.keepAll",
-          "when": "view == relay-changes",
+          "when": "view == relay-team && relay.cockpitTab == changes",
           "group": "navigation@1"
         },
         {
           "command": "relay.changes.undoAll",
-          "when": "view == relay-changes",
+          "when": "view == relay-team && relay.cockpitTab == changes",
           "group": "navigation@2"
+        },
+        {
+          "command": "relay.openRunTheater",
+          "when": "view == relay-team",
+          "group": "navigation@8"
+        },
+        {
+          "command": "relay.cockpit.popOut",
+          "when": "view == relay-team",
+          "group": "navigation@9"
         }
       ],
       "editor/title": [
@@ -874,7 +873,22 @@
       "chat.viewSessions.enabled": false,
       "chat.agentSessions.openInEditor": true,
       "chat.persistentProgress": "drawMonochromeNoIcon"
-    }
+    },
+    "customEditors": [
+      {
+        "viewType": "relay.roadmapBoard",
+        "displayName": "Relay Roadmap Board",
+        "selector": [
+          {
+            "filenamePattern": "**/.relay/roadmap.md"
+          },
+          {
+            "filenamePattern": "**/.relay/milestones/*/roadmap.md"
+          }
+        ],
+        "priority": "option"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
@@ -903,9 +917,12 @@
     "marked": "^15.0.0"
   },
   "devDependencies": {
+    "@dagrejs/dagre": "^3.1.3",
     "@types/cross-spawn": "^6.0.6",
     "@types/mocha": "^10.0.6",
     "@types/node": "^20.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
@@ -913,8 +930,11 @@
     "@vscode/test-cli": "^0.0.10",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.7.1",
+    "@xyflow/react": "^13.0.2",
     "eslint": "^9.0.0",
     "mermaid": "^11.17.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "ts-loader": "^9.5.0",
     "typescript": "^5.5.0",
     "typescript-eslint": "^8.0.0",

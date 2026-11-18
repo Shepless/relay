@@ -9,8 +9,23 @@ import type { WorkTree } from './WorkTree';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { detectLegacyProject } from './LegacyMigration';
+import type { BoardSummary } from '../roadmap/BoardModel';
 
 export const TEAM_VIEW_ID = 'relay-team';
+
+/** The rest of Relay as the Dashboard summarises it: counts only, read when the page is drawn. */
+export interface DashboardSources {
+  /** Pending Keep/Undo files, and the chats they came from. */
+  changesSummary: { files: number; chats: number };
+  /** Background tasks by state. */
+  tasksSummary: { running: number; queued: number; needsYou: number };
+  /** The roadmap: the milestone in progress, slices ready to start or to tick. */
+  boardSummary: BoardSummary;
+  /** Modules the Librarian found that no Knowledge Pack covers. */
+  uncoveredModulesCount: number;
+  /** Each runner in use: its worst usage limit (percent used), and whether one is reached. */
+  quotaSummary: Array<{ name: string; icon: string; usedPercent?: number; limited: boolean }>;
+}
 
 /**
  * The team panel: a webview view with a lane per agent (status, model,
@@ -27,6 +42,23 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     private readonly isBusy: (sessionId: string) => boolean = () => false, private readonly health?: KnowledgeHealthService) {
     this.subs.push(tracker.onDidChange(() => this.schedule()), work.onDidChange(() => this.schedule()), review.onDidChange(() => this.schedule()));
     if (health) { this.subs.push(health.onDidChange(() => this.schedule())); }
+  }
+
+  private readonly sources: { [K in keyof DashboardSources]?: () => DashboardSources[K] } = {};
+
+  /**
+   * Give the Dashboard one of its summaries (parts of Relay made after this panel: the task
+   * queue, the roadmap). `onChange`: redraw when it fires.
+   */
+  setDashboardSource<K extends keyof DashboardSources>(key: K, get: () => DashboardSources[K], onChange?: (listener: () => void) => { dispose(): void }): void {
+    (this.sources as Record<K, () => DashboardSources[K]>)[key] = get;
+    if (onChange) { this.subs.push(onChange(() => this.schedule())); }
+    this.schedule();
+  }
+
+  /** Something a summary reads changed without an event of its own (the Librarian's modules). */
+  refresh(): void {
+    this.schedule();
   }
 
   /** Show (or hide) the "clean up prose with Lead" banner at the top. */
@@ -78,6 +110,9 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         if (m.type === 'polishUpgrade') { this.offerPolishBanner(false); await vscode.commands.executeCommand('relay.upgradeProject.polishWithLead'); }
         if (m.type === 'reviewAll' && m.action === 'keep') { await vscode.commands.executeCommand('relay.review.keepAll'); }
         if (m.type === 'reviewAll' && m.action === 'drop') { await vscode.commands.executeCommand('relay.review.dropAll'); }
+        if (m.type === 'runSlice' && typeof m.path === 'string') { await vscode.commands.executeCommand('relay.roadmap.runSlice', m.path); }
+        if (m.type === 'openTheater') { await vscode.commands.executeCommand('relay.openRunTheater', typeof m.id === 'string' ? m.id : undefined); }
+        if (m.type === 'planMilestone') { await vscode.commands.executeCommand('relay.roadmap.planMilestone', m.id); }
       }),
       view.onDidChangeVisibility(() => { if (view.visible) { this.post(true); } }),
       view.onDidDispose(() => { this.view = undefined; }),
@@ -110,7 +145,11 @@ export class TeamPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       const status = review.some(i => i.kind === 'upgrade') ? undefined : detectLegacyProject(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
       legacyUpgrade = status ? { summaryText: status.summaryText } : undefined;
     } catch (e) { logError('team panel: legacy check failed', e); }
-    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review, checks, knowledge, legacyUpgrade, polishBanner: this.showPolishBanner });
+    const dashboard: Partial<DashboardSources> = {};
+    for (const key of Object.keys(this.sources) as Array<keyof DashboardSources>) {
+      try { (dashboard as Record<string, unknown>)[key] = this.sources[key]?.(); } catch (e) { logError(`team panel: ${key} failed`, e); }
+    }
+    const body = JSON.stringify({ state: this.tracker.snapshot(), work, review, checks, knowledge, legacyUpgrade, polishBanner: this.showPolishBanner, dashboard });
     if (!force && body === this.lastSent) { return; }
     this.lastSent = body;
     void this.view.webview.postMessage({ type: 'state', ...JSON.parse(body), now: Date.now() });

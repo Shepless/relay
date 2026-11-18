@@ -4,7 +4,7 @@ import { AgentManager } from './core/AgentManager';
 import { ConnectionManager } from './core/ConnectionManager';
 import { SessionManager } from './core/SessionManager';
 import { SessionHistoryStore } from './core/SessionHistoryStore';
-import { ChangeTracker } from './changes/ChangeTracker';
+import { ChangeTracker, type ChangeSource } from './changes/ChangeTracker';
 import { VsCodeFileIO } from './changes/VsCodeFileIO';
 import { registerChangesView } from './changes/ChangesView';
 import { TurnRouter } from './chat/TurnRouter';
@@ -24,6 +24,7 @@ import { installBuiltins } from './config/Builtins';
 import { POLISH_PROMPT, proposeProjectUpgrade, registerUpgradeHandlers } from './team/LegacyMigration';
 import { WorkflowEditor } from './workflows/WorkflowEditor';
 import { Reports } from './reports/Reports';
+import { registerRoadmapCommands, roadmapStatusText } from './roadmap/RoadmapCommands';
 import { RemoteTool } from './remotes/RemoteTool';
 import { registerRemoteCommands } from './remotes/RemoteCommands';
 import { registerProposalHandlers } from './team/Proposals';
@@ -40,10 +41,13 @@ import { TeamTracker } from './team/TeamTracker';
 import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
 import { KnowledgePanel, KNOWLEDGE_VIEW_ID } from './team/KnowledgePanel';
 import { SubscriptionsTracker } from './team/SubscriptionsTracker';
-import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
-import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
+import { SubscriptionsPanel } from './team/SubscriptionsPanel';
+import { SessionsPanel } from './team/SessionsPanel';
 import { Launcher, LAUNCHER_VIEW_ID } from './team/Launcher';
-import { getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from './config/AgentConfig';
+import { CockpitPanel, LEGACY_FOCUS_TABS, resolveCockpitTab, toggleTeamAction, type CockpitTab } from './team/CockpitPanel';
+import { RunTheater } from './team/RunTheater';
+import { registerRoadmapBoard } from './roadmap/RoadmapBoard';
+import { baseOfInstance, getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
@@ -54,19 +58,21 @@ import { readAntigravityUsage } from './core/AntigravityUsage';
 import { ClaudeUsageProbe } from './core/ClaudeUsageProbe';
 import { StatusBarManager } from './ui/StatusBarManager';
 import { log, logError, disposeChannels } from './utils/Logger';
+import { TraceJournal, activeTrace, setActiveTrace } from './trace/Trace';
 import { initTelemetry, sendEvent } from './utils/TelemetryManager';
 import { SideQuestions, latestActiveChat } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
 import { TaskQueue } from './team/TaskQueue';
 import { WorkTree } from './team/WorkTree';
 import { registerAgentFileCompletion } from './team/AgentFileCompletion';
-import { TasksPanel, TASKS_VIEW_ID } from './team/TasksPanel';
+import { TasksPanel } from './team/TasksPanel';
 import { isRunnerCopy } from './config/AgentNames';
 import { runnerKind, signInCli } from './config/RunnerKind';
 import { registerRunnerCommands } from './commands/RunnerCommands';
 import { registerUpdateCheck } from './core/UpdateCheck';
 import { RunLedgerStore, RunSessionRegistry } from './workflows/RunLedger';
 import { openChatAndSend } from './chat/OpenChatAndSend';
+import { SteeringMailbox } from './team/Steering';
 import { projectAreas } from './team/AgentKnowledge';
 import * as fs from 'node:fs';
 
@@ -107,6 +113,8 @@ export interface RelayExtensionApi {
   listRelayChats(): Promise<StoredChat[]>;
   /** Open a listed chat (loads an imported agent session's history). */
   openRelayChat(id: string): Promise<StoredChat | undefined>;
+  /** This window's run journal (tests read its events, filtered by its `runId`). */
+  trace: TraceJournal;
 }
 
 export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
@@ -119,6 +127,17 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // --- Telemetry ---
   const telemetryReporter = initTelemetry();
   context.subscriptions.push(telemetryReporter);
+
+  // --- Run journal (local only, no text: docs/design/session-trace.md) ---
+  const trace = new TraceJournal(vscode.Uri.joinPath(context.storageUri ?? context.globalStorageUri, 'trace').fsPath);
+  setActiveTrace(trace);
+  context.subscriptions.push({ dispose: () => { trace.dispose(); if (activeTrace() === trace) { setActiveTrace(undefined); } } });
+  // (after activation: pruning reads the folder)
+  setTimeout(() => { void trace.prune(); }, 0);
+  trace.emit('trace.open', {
+    version: context.extension.packageJSON?.version ?? 'unknown', vscode: vscode.version, pid: process.pid,
+    storage: context.storageUri ? 'workspace' : 'global',
+  });
 
   // --- Core services ---
   const sessionUpdateHandler = new SessionUpdateHandler();
@@ -134,9 +153,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(vscode.lm.registerTool(PERMISSION_TOOL, permissionTool));
   const turnRouter = new TurnRouter(changeTracker, permissionTool);
   let sideQuestions: SideQuestions | undefined;
+  /** Consult sessions (TeamHub's, set once it exists): read-only whatever their agent. */
+  let isConsultSession: (sessionId: string) => boolean = () => false;
   const isSideSession = (sessionId: string): boolean => !!sideQuestions?.owns(sessionId);
-  // Read-only: side questions, and agents whose file says `read-only: true` (refused before any auto-approve)
+  // Read-only: side questions, consultations, and agents whose file says `read-only: true` (refused before any auto-approve)
   const isReadOnlySession = (sessionId: string): boolean => isSideSession(sessionId)
+    || isConsultSession(sessionId)
     || !!sessionManager.getSession(sessionId)?.readOnly
     || !!getAgentConfigs()[sessionManager.getSession(sessionId)?.agentName ?? '']?.definition?.readOnly;
   const connectionManager = new ConnectionManager(sessionUpdateHandler, {
@@ -230,7 +252,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   registerUpdateCheck(context);
   // Agent hand-offs: agents from *.agent.md files with `handoffs:` get a `handoff` tool
   const team = new TeamHub(context.extensionPath, sessionManager, turnRouter, chatParticipant.runTurn, { isReadOnlySession, isSideSession });
+  isConsultSession = id => team.isConsultSession(id);
   team.setUpdates(sessionUpdateHandler);
+  // Mid-flight steering: notes the user sends to running work, delivered at its next turn boundary
+  const steering = new SteeringMailbox();
+  team.setSteering(steering);
   context.subscriptions.push(team);
   // Every model the runners offer, for VS Code's model picker in Relay chats
   const modelDirectory = new ModelDirectory(context.globalState);
@@ -255,12 +281,31 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const isRunnerFile = (p: string) => runnerDirs.some(d => p.startsWith(d));
   changeTracker.setIgnore(isRunnerFile);
   void changeTracker.keepAll(isRunnerFile); // (and any already listed leave the Changes tab)
+  // Each change also says which agent wrote it, from what kind of work, and why it is held in
+  // the Changes tab instead of the chat's own Keep/Undo bar (the tab is otherwise a mystery)
   changeTracker.setOwnerResolver(id => {
     const root = workTree.rootOf(id);
-    const chat = relaySessions?.store.findBySession(root);
-    if (!chat) { return sideQuestions?.owns(root) ? undefined : { key: `session:${root}`, label: 'Agent session' }; }
+    const trace = turnRouter.get(id)?.trace;
+    // (detached sessions, review loops, workflow stages and hand-offs: the work tree may not
+    // know their parent, the turn's trace does)
+    const chat = relaySessions?.store.findBySession(root)
+      ?? (trace?.chatId ? relaySessions?.store.get(trace.chatId) : undefined)
+      ?? (trace?.parentSession ? relaySessions?.store.findBySession(workTree.rootOf(trace.parentSession)) : undefined);
+    if (!chat && sideQuestions?.owns(root)) { return undefined; }
+    const agentName = sessionManager.getSession(id)?.agentName;
+    const agent = agentName ? baseOfInstance(agentName).split('@')[0] : undefined;
+    const kind = trace?.kind;
+    const source: ChangeSource = chat?.id.startsWith('task-') || kind === 'task' ? 'task'
+      : kind === 'handoff' || kind === 'review-loop' || kind === 'workflow' ? kind
+      : chat ? 'chat' : 'cli';
+    const reason = source === 'task' ? 'Background task'
+      : !vscode.workspace.getConfiguration('relay').get<boolean>('chat.nativeEdits', true) ? 'Inline chat edits off'
+      : 'Outside inline chat diff';
+    const spec = chat?.spec ?? trace?.spec;
+    const extra = { ...(agent ? { agent } : {}), source, reason, ...(spec ? { spec } : {}) };
+    if (!chat) { return { key: `session:${root}`, label: agent ? `${agent} session` : 'Agent session', ...extra }; }
     const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    return { key: chat.id, label: chat.label, chatId: chat.id, folder: chat.sessionCwd && chat.sessionCwd !== ws ? chat.sessionCwd : undefined };
+    return { key: chat.id, label: chat.label, chatId: chat.id, folder: chat.sessionCwd && chat.sessionCwd !== ws ? chat.sessionCwd : undefined, ...extra };
   });
   // Knowledge areas' contents pages follow their files
   context.subscriptions.push(watchKnowledge());
@@ -268,6 +313,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const reports = new Reports(context.extensionUri);
   team.setReports(reports);
   context.subscriptions.push(reports, vscode.commands.registerCommand('relay.openReport', (file?: string) => reports.open(typeof file === 'string' ? file : undefined)));
+  // The project's roadmap (.relay/roadmap.md, milestone roadmaps, slice specs): run a slice, plan a milestone, tick a slice; roadmap_status for agents
+  registerRoadmapCommands(context, () => relaySessions);
+  team.setRoadmap(() => roadmapStatusText(relaySessions));
+  // The Roadmap Board (an editor of .relay/roadmap.md, and the Cockpit's Plan tab)
+  const roadmapBoard = registerRoadmapBoard(context, () => relaySessions);
   // Servers agents can run commands on (remote_run), with approval for anything that changes something
   const remotes = new RemoteTool();
   team.setRemotes(remotes, id => workTree.rootOf(id));
@@ -333,8 +383,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       if (!ws) { void vscode.window.showInformationMessage('Relay: open a project folder first.'); return; }
       const { added } = proposeProjectUpgrade(ws, review);
       if (!added) { void vscode.window.showInformationMessage('Relay: this project already uses Next-Gen Knowledge Packs.'); return; }
-      await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`).then(undefined, () => undefined);
-      void vscode.window.showInformationMessage(`Relay: added ${added} upgrade card(s) to To review — preview or click Apply all in the Team panel.`);
+      await vscode.commands.executeCommand('relay.cockpit.openTab', 'inbox').then(undefined, () => undefined);
+      void vscode.window.showInformationMessage(`Relay: added ${added} upgrade card(s) to To review — preview or click Apply all in the Cockpit's Inbox.`);
     }),
     vscode.commands.registerCommand('relay.upgradeProject.polishWithLead', async () => {
       // (Lead cleans up after the specialists are folded, never while their files are still there)
@@ -355,16 +405,31 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     void vscode.window.showInformationMessage('Relay: upgraded .relay/ to Knowledge Packs.', go)
       .then(c => { if (c === go) { void vscode.commands.executeCommand('relay.upgradeProject.polishWithLead'); } });
   }
+  // The Relay Cockpit: one right-hand view (relay-team) whose tabs are the panels below
+  const cockpit = new CockpitPanel(context.extensionUri);
+  context.subscriptions.push(cockpit,
+    vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, cockpit, { webviewOptions: { retainContextWhenHidden: true } }));
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review, id => sessionManager.isBusy(id), knowledgeHealth);
+  // (Work and Inbox: live, so their badges count while another tab is shown)
+  cockpit.attach('team', teamPanel, { live: true });
+  cockpit.attach('plan', roadmapBoard.pane);
   // The Knowledge tab: every pack, its health and actions, and modules no pack covers
   const knowledgePanel = new KnowledgePanel(context.extensionUri, review, knowledgeHealth, knowledgePins);
+  const IGNORED_MODULES = 'relay.librarian.ignoredModules';
+  knowledgePanel.setIgnoredModules(() => context.workspaceState.get<string[]>(IGNORED_MODULES, []));
+  cockpit.attach('knowledge', knowledgePanel);
+  // The Dashboard's summaries of the other tabs (the task queue's is added where the queue is made)
+  teamPanel.setDashboardSource('changesSummary', () => {
+    const pending = changeTracker.list();
+    return { files: pending.length, chats: new Set(pending.map(([, c]) => c.owner?.key ?? '')).size };
+  }, l => changeTracker.onDidChange(l));
+  teamPanel.setDashboardSource('boardSummary', () => roadmapBoard.summary(), l => roadmapBoard.onDidChange(l));
+  teamPanel.setDashboardSource('uncoveredModulesCount', () => knowledgePanel.uncoveredModuleCount(), l => knowledgePanel.onDidChange(l));
   context.subscriptions.push(knowledgePanel,
-    vscode.window.registerWebviewViewProvider(KNOWLEDGE_VIEW_ID, knowledgePanel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('relay.openKnowledge', () => vscode.commands.executeCommand(`${KNOWLEDGE_VIEW_ID}.focus`)));
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
-  context.subscriptions.push(teamTracker, teamPanel,
-    vscode.window.registerWebviewViewProvider(TEAM_VIEW_ID, teamPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+  context.subscriptions.push(teamTracker, teamPanel);
   // Subscriptions panel: a card per runner (state, account, usage, models, agents, sign in / stop / edit)
   const subsTracker = new SubscriptionsTracker(sessionManager, agentManager, agentStatus, modelDirectory);
   const subsPanel = new SubscriptionsPanel(context.extensionUri, subsTracker, {
@@ -397,8 +462,14 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       subsTracker.refresh();
     },
   });
-  context.subscriptions.push(subsTracker, subsPanel,
-    vscode.window.registerWebviewViewProvider(SUBSCRIPTIONS_VIEW_ID, subsPanel, { webviewOptions: { retainContextWhenHidden: true } }));
+  // (Quota: told it is visible only on its tab, where showing it reads usage)
+  cockpit.attach('subs', subsPanel);
+  // (the Dashboard's quota strip: runners some agent uses, by their worst limit)
+  teamPanel.setDashboardSource('quotaSummary', () => subsTracker.snapshot().filter(s => s.agents.length).map(s => {
+    const worst = s.limits.length ? Math.max(...s.limits.map(l => l.usedPercent)) : undefined;
+    return { name: s.name, icon: s.icon, usedPercent: worst, limited: s.limits.some(l => l.status === 'rejected' || l.usedPercent >= 100) };
+  }), l => subsTracker.onDidChange(l));
+  context.subscriptions.push(subsTracker, subsPanel);
 
   // Saving an agent file applies what changed (model, effort) to that agent's live
   // sessions at once, and redraws the panels: the file is the agent's source of truth
@@ -438,21 +509,37 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   }
 
   // The Relay icon in the activity bar opens (toggles) the panels on the right
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider(LAUNCHER_VIEW_ID, new Launcher(() => teamPanel.isVisible())));
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(LAUNCHER_VIEW_ID, new Launcher(() => cockpit.isVisible())));
 
-  // The chat input's team button: shows / hides the panel; its dot says whether agents work or need you
-  // The chat input's Team button: hide the Team panel when it is on screen, else open the
-  // right-hand bar on it (also when the bar is closed or shows another Relay tab)
-  const toggleTeam = async () => {
-    const shown = teamPanel.isVisible();
-    log(`team toggle: Team panel ${shown ? 'shown, hiding it' : 'not shown, opening it'}`);
-    if (shown) {
-      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
-      return;
-    }
+  /** Show a Cockpit tab in the right-hand bar (opening the bar when it is closed). */
+  const showCockpitTab = async (tab: CockpitTab) => {
+    cockpit.selectTab(tab);
     await vscode.commands.executeCommand('workbench.action.focusAuxiliaryBar').then(undefined, () => undefined);
     await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`);
   };
+  // The chat input's Team button (its dot says whether agents work or need you): hide the
+  // Cockpit when it shows Work, else open the right-hand bar on Work (from a closed bar, or
+  // from another Cockpit tab)
+  const toggleTeam = async () => {
+    const shown = cockpit.isVisible();
+    const action = toggleTeamAction(shown, cockpit.activeTab);
+    log(`team toggle: Cockpit ${shown ? `shown on ${cockpit.activeTab}` : 'not shown'}, ${action === 'close' ? 'hiding it' : 'showing Work'}`);
+    if (action === 'close') {
+      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+      return;
+    }
+    await showCockpitTab('work');
+  };
+  // The old tab views' focus commands (keybindings, tests, other code) open their Cockpit tab
+  for (const [viewId, tab] of Object.entries(LEGACY_FOCUS_TABS)) {
+    context.subscriptions.push(vscode.commands.registerCommand(`${viewId}.focus`, () => showCockpitTab(tab)));
+  }
+  // The Run Theater: runs as lanes, live from the journal or replayed from a past file
+  const theater = new RunTheater(context.extensionUri, trace);
+  context.subscriptions.push(theater,
+    vscode.commands.registerCommand('relay.cockpit.openTab', (tab?: unknown) => showCockpitTab(resolveCockpitTab(tab) ?? 'work')),
+    vscode.commands.registerCommand('relay.cockpit.popOut', () => cockpit.popOut()),
+    vscode.commands.registerCommand('relay.openRunTheater', (runIdOrFile?: unknown) => theater.open(runIdOrFile)));
   let teamState = '';
   const syncTeamState = () => {
     const state = teamTracker.overallState();
@@ -517,8 +604,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   setTimeout(() => { try { runLedgers.prune(); } catch (e) { logError('run ledgers not pruned', e); } }, 0);
   const runRegistry = new RunSessionRegistry();
   team.setRunSupport({ registry: runRegistry, ledgers: runLedgers });
-  const IGNORED_MODULES = 'relay.librarian.ignoredModules';
   relaySessions?.setTeam({
+    steering,
     quota, review, reports, gates, pin: (id, brief) => team.pin(id, brief),
     work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) },
     recordsFor: stream => team.recordsFor(stream),
@@ -527,10 +614,44 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     setSessionRunContext: (id, ctx) => team.setSessionRunContext(id, ctx),
     setWorkMeta: (root, meta) => workTree.setRunMeta(root, meta),
     ignoredModules: () => context.workspaceState.get<string[]>(IGNORED_MODULES, []),
-    recordUncoveredModules: modules => knowledgePanel.setUncoveredModules(modules),
+    recordUncoveredModules: modules => { knowledgePanel.setUncoveredModules(modules); teamPanel.refresh(); },
     takeSubmittedResult: sid => team.takeSubmittedResult(sid),
   });
+  /** The chat a steering command is for: the one given (chat or session id), else a pick of the chats working now. */
+  const steerTarget = async (targetId: unknown, verb: string): Promise<string | undefined> => {
+    if (typeof targetId === 'string' && targetId) { return targetId; }
+    const busy = relaySessions?.busyChats() ?? [];
+    if (!busy.length) { void vscode.window.showInformationMessage('Relay: no chat is working now.'); return undefined; }
+    if (busy.length === 1) { return busy[0].id; }
+    const picked = await vscode.window.showQuickPick(busy.map(c => ({ label: c.label, description: c.agentName, id: c.id })), { title: `Relay: ${verb} which chat?` });
+    return picked?.id;
+  };
+  const steerNote = async (note: unknown, title: string): Promise<string | undefined> => {
+    const text = typeof note === 'string' && note.trim() ? note : await vscode.window.showInputBox({ title, prompt: 'What should the agent change or take into account?' });
+    return text?.trim() || undefined;
+  };
   context.subscriptions.push(
+    // Nudge: a note for a running chat, delivered at its work's next turn boundary (never mid-tool-call)
+    vscode.commands.registerCommand('relay.steer.nudge', async (targetId?: unknown, note?: unknown) => {
+      const id = await steerTarget(targetId, 'nudge');
+      const text = id && await steerNote(note, 'Relay: steering note (delivered at the next turn)');
+      if (!id || !text || !relaySessions) { return; }
+      if (relaySessions.nudge(id, text)) { vscode.window.setStatusBarMessage('$(comment) Relay: steering note queued for the next turn', 4000); }
+    }),
+    // Interrupt: stop the chat's running turn and go on with the note at once
+    vscode.commands.registerCommand('relay.steer.interrupt', async (targetId?: unknown, note?: unknown) => {
+      const id = await steerTarget(targetId, 'interrupt');
+      const text = id && await steerNote(note, 'Relay: interrupt with a note');
+      if (!id || !text || !relaySessions) { return; }
+      const outcome = await relaySessions.interrupt(id, text);
+      if (outcome === 'unknown') { void vscode.window.showWarningMessage('Relay: that chat is gone.'); return; }
+      if (outcome === 'idle') {
+        // (nothing running: the note is the chat's next message)
+        await vscode.commands.executeCommand('relay.openSession', id);
+        await new Promise(r => setTimeout(r, 300));
+        await vscode.commands.executeCommand('workbench.action.chat.submit', { inputValue: text });
+      }
+    }),
     // A run's artifact (a clipboard item's file), from the Work view's pills
     vscode.commands.registerCommand('relay.ledger.openItem', async (artifactPath?: string) => {
       // (only a file under the runs folder: a message from the panel names no other file)
@@ -586,6 +707,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       const ignored = context.workspaceState.get<string[]>(IGNORED_MODULES, []);
       if (!ignored.includes(norm)) { await context.workspaceState.update(IGNORED_MODULES, [...ignored, norm]); }
       knowledgePanel.removeUncoveredModule(modulePath);
+      teamPanel.refresh();
       vscode.window.setStatusBarMessage(`Relay: no Knowledge Pack nudges for ${norm}`, 4000);
     }),
   );
@@ -602,8 +724,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       deleteChat: id => chats.deleteChat(id),
       scheme: RELAY_SESSION_TYPE,
     });
+    cockpit.attach('sessions', sessionsPanel);
+    // (a chat bound to a slice spec started or ended: the board's statuses follow)
+    context.subscriptions.push(chats.onDidChangeChats(() => roadmapBoard.refresh()));
     context.subscriptions.push(sessionsPanel,
-      vscode.window.registerWebviewViewProvider(SESSIONS_VIEW_ID, sessionsPanel, { webviewOptions: { retainContextWhenHidden: true } }),
       vscode.commands.registerCommand('relay.openSession', (id: string) => sessionsPanel.openSession(id)),
       vscode.commands.registerCommand('relay.renameChat', (id: string, label: string) => chats.renameChat(id, label)),
       vscode.commands.registerCommand('relay.archiveChat', (id: string) => chats.setArchived(id, true)),
@@ -621,10 +745,14 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     sideQuestions = side;
 
     // Task inbox: tasks queued for the team, run in the background in their own chats
-    const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token) => chats.runInBackground(id, label, agent, prompt, stream, token));
+    const queue = new TaskQueue(context.workspaceState, (id, label, agent, prompt, stream, token, opts) => chats.runInBackground(id, label, agent, prompt, stream, token, opts));
     const tasksPanel = new TasksPanel(context.extensionUri, queue);
+    cockpit.attach('tasks', tasksPanel, { live: true });
+    teamPanel.setDashboardSource('tasksSummary', () => {
+      const count = (status: string) => queue.list().filter(t => t.status === status).length;
+      return { running: count('running'), queued: count('queued'), needsYou: count('needs-you') };
+    }, l => queue.onDidChange(l));
     context.subscriptions.push(queue, tasksPanel,
-      vscode.window.registerWebviewViewProvider(TASKS_VIEW_ID, tasksPanel, { webviewOptions: { retainContextWhenHidden: true } }),
       // relay.addTask(text, agent): queue a task (asks for them when not given)
       vscode.commands.registerCommand('relay.addTask', async (text?: string, agent?: string) => {
         const task = text ?? await vscode.window.showInputBox({ title: 'Relay: add a task to the queue', prompt: 'What should the team do?' });
@@ -641,7 +769,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const statusBarManager = new StatusBarManager(sessionManager);
 
   // --- Pending changes (Keep / Undo) ---
-  registerChangesView(context, changeTracker, fileIO);
+  cockpit.attach('changes', registerChangesView(context, changeTracker, fileIO), { live: true });
 
   // --- Commands ---
 
@@ -679,6 +807,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     listRelayChats: async () => relaySessions ? relaySessions.listChats() : [],
     agentStatus: name => agentStatus.get(name),
     openRelayChat: async id => relaySessions?.openChat(id),
+    trace,
     activeConfigOptions: () => sessionManager.getActiveSession()?.configOptions ?? null,
     setActiveMode: async modeId => {
       const id = sessionManager.getActiveSessionId();
@@ -706,5 +835,7 @@ function warnIfUntestedVsCode(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
+  // (nothing async finishes here: what is queued is written synchronously)
+  activeTrace()?.flushSync();
   log('Relay extension deactivated.');
 }

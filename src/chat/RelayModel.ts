@@ -50,9 +50,10 @@ export function modelInfo(e: DirectoryEntry): vscode.LanguageModelChatInformatio
 export function registerRelayModels(context: vscode.ExtensionContext, directory: ModelDirectory): void {
   const changed = new vscode.EventEmitter<void>();
   context.subscriptions.push(changed, directory.onDidChange(() => changed.fire()));
+  // (imageInput: VS Code lets screenshots be pasted only for a model that takes images)
   const placeholder = {
     id: 'relay', name: 'Relay', family: 'relay', version: '1', maxInputTokens: 1_000_000, maxOutputTokens: 64_000,
-    isUserSelectable: true, capabilities: {}, targetChatSessionType: RELAY_SESSION_TYPE,
+    isUserSelectable: true, capabilities: { imageInput: true }, targetChatSessionType: RELAY_SESSION_TYPE,
   } as vscode.LanguageModelChatInformation;
 
   const provider: vscode.LanguageModelChatProvider = {

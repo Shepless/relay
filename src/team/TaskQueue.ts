@@ -21,10 +21,12 @@ export interface Task {
   waitingFor?: string;
   /** Its agent's last message, or the error. */
   result?: string;
+  /** The roadmap slice spec it works on (repo-relative): carried into its chat and its run receipt. */
+  spec?: string;
 }
 
 /** Runs a prompt in a chat with no open tab (RelayChatSessions.runInBackground). */
-export type BackgroundRunner = (id: string, label: string, agentName: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken) => Promise<vscode.ChatResult>;
+export type BackgroundRunner = (id: string, label: string, agentName: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken, opts?: { spec?: string }) => Promise<vscode.ChatResult>;
 
 const STORE_KEY = 'relay.tasks';
 
@@ -53,9 +55,9 @@ export class TaskQueue implements vscode.Disposable {
   list(): Task[] { return this.tasks; }
   isPaused(): boolean { return this.paused; }
 
-  add(text: string, agent: string): Task {
+  add(text: string, agent: string, spec?: string): Task {
     const id = crypto.randomUUID().slice(0, 8);
-    const task: Task = { id, text: text.trim(), agent, status: 'queued', chatId: `task-${id}`, createdAt: Date.now() };
+    const task: Task = { id, text: text.trim(), agent, status: 'queued', chatId: `task-${id}`, createdAt: Date.now(), ...(spec ? { spec } : {}) };
     this.tasks.push(task);
     this.save();
     this.pump();
@@ -127,7 +129,7 @@ export class TaskQueue implements vscode.Disposable {
       },
     });
     try {
-      const result = await this.run(task.chatId, label, task.agent, task.text, stream, cts.token);
+      const result = await this.run(task.chatId, label, task.agent, task.text, stream, cts.token, task.spec ? { spec: task.spec } : undefined);
       const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
       const failed = !!outcome?.error || !!result.errorDetails;
       task.status = cts.token.isCancellationRequested ? 'stopped' : failed ? 'failed' : 'done';

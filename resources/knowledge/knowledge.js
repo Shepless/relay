@@ -2,10 +2,10 @@
 // scope, effort floor, reviewers, cost), modules without one, and the pack actions.
 // @ts-check
 (function () {
-  // @ts-ignore acquireVsCodeApi is provided by VS Code
-  const vscode = acquireVsCodeApi();
+  // (its share of the page: the whole page standalone, its own pane in the Cockpit)
+  const vscode = /** @type {any} */ (window).RelayUI.pane("knowledge");
   const { esc, icon } = /** @type {any} */ (window).RelayUI;
-  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  const root = /** @type {HTMLElement} */ (vscode.root);
   /** @type {any[]} */ let packs = [];
   /** @type {any[]} */ let uncoveredModules = [];
   let loaded = false;
@@ -24,13 +24,13 @@
       <button class="btn" data-rules title="Rules every agent follows, on any runner (this project's and the shared ones)">${icon("law")}House rules…</button>
     </div>
     <div class="kn-toolbar">
-      <input type="search" id="filter" placeholder="Filter knowledge packs…" aria-label="Filter knowledge packs" spellcheck="false">
+      <input type="search" id="kn-filter" placeholder="Filter knowledge packs…" aria-label="Filter knowledge packs" spellcheck="false">
     </div>
-    <div id="list"><p class="empty">Loading…</p></div>`;
+    <div id="kn-list"><p class="empty">Loading…</p></div>`;
   const filter = /** @type {HTMLInputElement} */ (
-    document.getElementById("filter")
+    document.getElementById("kn-filter")
   );
-  const list = /** @type {HTMLElement} */ (document.getElementById("list"));
+  const list = /** @type {HTMLElement} */ (document.getElementById("kn-list"));
   filter.value = query;
 
   /** @param {any} p */
@@ -137,7 +137,7 @@
     e.stopPropagation();
   });
 
-  window.addEventListener("message", (e) => {
+  vscode.onMessage((e) => {
     if (e.data?.type !== "state") {
       return;
     }
@@ -146,5 +146,6 @@
     loaded = true;
     render();
   });
-  vscode.postMessage({ type: "ready" });
+  // (asked again until the state comes: a pane added after the page loaded misses the first ask)
+  /** @type {any} */ (window).RelayUI.askUntil(vscode, () => loaded);
 })();

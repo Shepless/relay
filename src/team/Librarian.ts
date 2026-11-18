@@ -63,6 +63,25 @@ export function applyPathRenameInText(markdown: string, from: string, to: string
   return markdown.replace(new RegExp(`(^|[\\s\`'"(\\[])${esc}(?=[\\s\`'")\\],;:]|\\.(?![\\w/])|$)`, 'gm'), (_m, pre: string) => `${pre}${to}`);
 }
 
+/** A slug without a plural `s`, so a `webview` module and a `webviews` pack are the same subject. */
+const slugStem = (slug: string) => slug.length > 3 && slug.endsWith('s') && !slug.endsWith('ss') ? slug.slice(0, -1) : slug;
+
+/**
+ * Whether a Knowledge Pack covers a module: the user ignored it, a pack cites a file inside it
+ * (`path:line` anchor or `include:`), or a pack's name or title is the module's name (singular
+ * or plural). The one rule for the Librarian's nudge and for the Knowledge tab's list, so a pack
+ * adopted for a module clears the nudge at once. `anchors`: every area's anchor files, when the
+ * caller already has them (reading them opens each pack's files).
+ */
+export function isModuleCoveredByAreas(modulePath: string, areas: readonly KnowledgeArea[], ignoredModules?: readonly string[], anchors?: readonly string[]): boolean {
+  const m = norm(modulePath).replace(/\/+$/, '');
+  if (!m) { return false; }
+  if ((ignoredModules ?? []).some(i => norm(i).replace(/\/+$/, '') === m)) { return true; }
+  const names = new Set([areaSlug(base(m)), areaSlug(m)].map(slugStem));
+  if (areas.some(a => names.has(slugStem(areaSlug(a.name))) || (!!a.title && names.has(slugStem(areaSlug(a.title)))))) { return true; }
+  return (anchors ?? areas.flatMap(anchorFilesOf)).some(a => a === m || a.startsWith(`${m}/`));
+}
+
 /** What the turn's changes mean for the knowledge (see the module comment). */
 export async function checkLibrarian(input: LibrarianInput): Promise<LibrarianReport> {
   const { root, areas } = input;
@@ -121,12 +140,11 @@ export async function checkLibrarian(input: LibrarianInput): Promise<LibrarianRe
     modules.set(m, e);
   }
   const anchors = areas.flatMap(anchorFilesOf);
-  const matched = new Set((input.matchedAreas ?? []).map(n => areaSlug(n)));
-  const ignored = new Set((input.ignoredModules ?? []).map(norm));
+  const matched = new Set((input.matchedAreas ?? []).map(n => slugStem(areaSlug(n))));
   const uncoveredModules = [...modules.entries()]
-    .filter(([m, e]) => e.addedLines >= UNCOVERED_LINES && !ignored.has(m)
-      && !anchors.some(a => a.startsWith(`${m}/`))
-      && !matched.has(areaSlug(m.slice(m.lastIndexOf('/') + 1))))
+    .filter(([m, e]) => e.addedLines >= UNCOVERED_LINES
+      && !isModuleCoveredByAreas(m, areas, input.ignoredModules, anchors)
+      && !matched.has(slugStem(areaSlug(base(m)))))
     .map(([modulePath, e]) => ({ modulePath, ...e }));
 
   return { staleRefs, suggestNote: (input.reviewRounds ?? 0) >= 2 && areas.length > 0, uncoveredModules };

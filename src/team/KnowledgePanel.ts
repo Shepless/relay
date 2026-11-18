@@ -5,7 +5,8 @@ import type { ReviewInbox } from './ReviewInbox';
 import type { KnowledgeHealthService } from './KnowledgeHealthService';
 import type { KnowledgeSelection } from '../chat/KnowledgeSelection';
 import { projectAreas } from './AgentKnowledge';
-import { knowledgeDirs } from './Knowledge';
+import { knowledgeDirs, type KnowledgeArea } from './Knowledge';
+import { isModuleCoveredByAreas } from './Librarian';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
 
@@ -24,8 +25,15 @@ export class KnowledgePanel implements vscode.WebviewViewProvider, vscode.Dispos
   private watchers: vscode.Disposable[] = [];
   /** New modules with no Knowledge Pack, found at the end of a turn. */
   private uncoveredModules: UncoveredModule[] = [];
+  /** Modules the user asked never to be nudged about (workspace state, read when pruning). */
+  private ignoredModules: () => readonly string[] = () => [];
+  private readonly changed = new vscode.EventEmitter<void>();
+  /** Fires when the packs or the uncovered modules may have changed (the Dashboard's count redraws). */
+  readonly onDidChange = this.changed.event;
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly review: ReviewInbox, private readonly health?: KnowledgeHealthService, private readonly pins?: KnowledgeSelection) {
+  constructor(private readonly extensionUri: vscode.Uri, private readonly review: ReviewInbox, private readonly health?: KnowledgeHealthService, private readonly pins?: KnowledgeSelection,
+    /** The project's packs (tests give their own). */
+    private readonly areasOf: () => KnowledgeArea[] = projectAreas) {
     this.subs.push(review.onDidChange(() => this.schedule()), vscode.workspace.onDidChangeWorkspaceFolders(() => { this.watch(); this.schedule(); }));
     if (health) { this.subs.push(health.onDidChange(() => this.schedule())); }
     if (pins) {
@@ -46,10 +54,41 @@ export class KnowledgePanel implements vscode.WebviewViewProvider, vscode.Dispos
     });
   }
 
+  /** Where the ignored modules are read from (wired by the extension). */
+  setIgnoredModules(get: () => readonly string[]): void {
+    this.ignoredModules = get;
+  }
+
   /** The modules last found without a Knowledge Pack (replaces the list). */
   setUncoveredModules(modules: UncoveredModule[]): void {
     this.uncoveredModules = modules.map(m => ({ ...m, files: [...m.files] }));
+    this.pruneCoveredModules();
     this.schedule();
+  }
+
+  /** How many modules no Knowledge Pack covers (the Dashboard's nudge). */
+  uncoveredModuleCount(): number {
+    this.pruneCoveredModules();
+    return this.uncoveredModules.length;
+  }
+
+  /**
+   * Drop the modules a pack now covers or the user ignored: a pack kept from the Inbox lands on
+   * disk after the Librarian listed the module, and nothing re-runs the Librarian. Returns
+   * whether the list changed.
+   */
+  pruneCoveredModules(): boolean {
+    if (!this.uncoveredModules.length) { return false; }
+    let kept = this.uncoveredModules;
+    try {
+      const areas = this.areasOf();
+      const ignored = this.ignoredModules();
+      kept = this.uncoveredModules.filter(m => !isModuleCoveredByAreas(m.modulePath, areas, ignored));
+    } catch (e) { logError('knowledge panel: coverage check failed', e); }
+    if (kept.length === this.uncoveredModules.length) { return false; }
+    this.uncoveredModules = kept;
+    this.schedule();
+    return true;
   }
 
   /** A module the user drafted a pack for or ignored: no longer nudged. */
@@ -63,6 +102,7 @@ export class KnowledgePanel implements vscode.WebviewViewProvider, vscode.Dispos
   private timer: NodeJS.Timeout | undefined;
   private lastSent = '';
   private schedule(): void {
+    this.changed.fire();
     if (this.timer) { return; }
     this.timer = setTimeout(() => { this.timer = undefined; this.post(); }, KnowledgePanel.THROTTLE_MS);
   }
@@ -98,6 +138,7 @@ export class KnowledgePanel implements vscode.WebviewViewProvider, vscode.Dispos
 
   /** Send the state: not while hidden (sent on showing), not when unchanged unless `force`. */
   private post(force = false): void {
+    this.pruneCoveredModules();
     if (!this.view || (!force && !this.view.visible)) { return; }
     let stale: Array<{ area: string; count: number }> = [];
     try { stale = this.health?.summary() ?? []; } catch (e) { logError('knowledge panel: health failed', e); }
@@ -120,5 +161,6 @@ export class KnowledgePanel implements vscode.WebviewViewProvider, vscode.Dispos
     if (this.timer) { clearTimeout(this.timer); }
     this.watchers.forEach(w => w.dispose());
     this.subs.forEach(s => s.dispose());
+    this.changed.dispose();
   }
 }

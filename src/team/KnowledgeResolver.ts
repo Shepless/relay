@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 import { FULL_LOAD_TOKENS, areaSlug, knowledgeDirs, listAreas, pinnedIn, type KnowledgeArea } from './Knowledge';
 import { codeRefs } from './KnowledgeHealth';
+import { listRunReceipts, receiptLine, type RunReceipt } from '../roadmap/Receipts';
 
 const run = promisify(execFile);
 
@@ -19,13 +20,21 @@ const run = promisify(execFile);
  * 3. Git history (`co-change`): files committed together with a pack's files.
  * 4. A word and identifier index of the packs, cached by mtime (`index`), and the identifiers
  *    a diff adds or removes (`diff`).
+ *
+ * Plus recall: up to three run receipts (`.relay/reports/*-receipt-*.md`) whose files overlap
+ * the task's files or the matched packs' files, as one line each, so an agent knows what
+ * recent runs did there (from evidence, not from an unreviewed memory).
  */
 
 export type MatchReason = 'everyone' | 'pinned' | 'menu' | 'code-ref' | 'lsp' | 'co-change' | 'index' | 'diff';
 
 export interface ResolvedPack { area: KnowledgeArea; reasons: MatchReason[]; matchedSignals: string[]; score: number }
 
-export interface KnowledgeResolution { packs: ResolvedPack[]; everyone: KnowledgeArea[]; minEffort?: string; requiredReviewers: string[]; menu: string }
+export interface KnowledgeResolution {
+  packs: ResolvedPack[]; everyone: KnowledgeArea[]; minEffort?: string; requiredReviewers: string[]; menu: string;
+  /** Recent run receipts on the task's files, one line each (at most `MAX_RECALL`). */
+  recall?: Array<{ key: string; line: string }>;
+}
 
 export interface LspBridge {
   /** Of `anchorFiles` (repo-relative), those linked by symbols to `candidateFiles`. */
@@ -41,6 +50,8 @@ export interface ResolveKnowledgeInput {
   diffText?: string;
   lsp?: LspBridge;
   maxAutoPacks?: number;
+  /** Receipts to recall from (default: the root's `.relay/reports`); `[]` turns recall off. */
+  receipts?: readonly RunReceipt[];
 }
 
 const LSP_TIMEOUT = 400;
@@ -50,6 +61,7 @@ const AUTO: MatchReason[] = ['code-ref', 'lsp', 'co-change', 'diff', 'index'];
 const WEIGHT: Record<MatchReason, number> = { everyone: 0, pinned: 100, menu: 90, 'code-ref': 50, lsp: 40, 'co-change': 30, diff: 20, index: 10 };
 const EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
 const SKIP_DIRS = new Set(['node_modules', 'out', 'dist', 'target', 'build', 'bin', 'obj']);
+const MAX_RECALL = 3;
 
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/:\d+$/, '');
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
@@ -313,7 +325,21 @@ export async function resolveKnowledge(input: ResolveKnowledgeInput): Promise<Kn
   const efforts = [...result.map(p => p.area), ...everyone].map(a => a.minEffort?.toLowerCase()).filter((e): e is string => !!e && EFFORT.includes(e));
   const minEffort = efforts.sort((x, y) => EFFORT.indexOf(y) - EFFORT.indexOf(x))[0];
   const requiredReviewers = [...new Set(result.flatMap(p => p.area.requireReview ?? []))];
-  return { packs: result, everyone, minEffort, requiredReviewers, menu: knowledgeMenu(areas) };
+  const recall = recallReceipts(input.receipts ?? (root ? listRunReceipts(root) : []), signalFiles, result.flatMap(p => [...anchors.get(p.area.name) ?? []]));
+  return { packs: result, everyone, minEffort, requiredReviewers, menu: knowledgeMenu(areas), recall };
+}
+
+/**
+ * Receipts whose files overlap the task's own files first, then the matched packs' files;
+ * newest first within each, at most `MAX_RECALL`.
+ */
+export function recallReceipts(receipts: readonly RunReceipt[], taskFiles: string[], packFiles: string[]): Array<{ key: string; line: string }> {
+  if (!receipts.length || (!taskFiles.length && !packFiles.length)) { return []; }
+  const overlaps = (r: RunReceipt, files: Set<string>) => r.files.some(f => files.has(norm(f)));
+  const task = new Set(taskFiles.map(norm));
+  const pack = new Set(packFiles.map(norm));
+  const picked = [...receipts.filter(r => overlaps(r, task)), ...receipts.filter(r => !overlaps(r, task) && overlaps(r, pack))];
+  return picked.slice(0, MAX_RECALL).map(r => ({ key: `receipt:${r.file ?? `${r.spec}#${r.run}`}`, line: receiptLine(r) }));
 }
 
 const CRITIC_FILES = new Set(['known-issues.md', 'notes.md', 'conventions.md', 'security.md']);
@@ -328,7 +354,11 @@ export function formatResolvedKnowledge(res: KnowledgeResolution, opts: { role?:
   const seen = opts.seenAreas;
   const budget = opts.budgetTokens ?? FULL_LOAD_TOKENS;
   const packs = res.packs.filter(p => !seen?.has(p.area.name));
-  if (!packs.length) { return ''; }
+  // (receipt lines are given once per session too: their keys go in the same set)
+  const recall = (res.recall ?? []).filter(r => !seen?.has(r.key));
+  recall.forEach(r => seen?.add(r.key));
+  const recallText = recall.length ? ['## Recent runs on these files (run receipts)', '', ...recall.map(r => `- ${r.line}`)].join('\n') : '';
+  if (!packs.length) { return recallText; }
   let used = 0;
   const parts = packs.map(({ area: a, reasons }) => {
     seen?.add(a.name);
@@ -346,5 +376,5 @@ export function formatResolvedKnowledge(res: KnowledgeResolution, opts: { role?:
     }
     return `${head}\n\nToo large to include here (~${tokens} tokens): read the files you need.\n${files.map(f => `- ${f.path}: ${f.heading || '(empty)'} (~${f.tokens} tokens)`).join('\n')}`;
   });
-  return ['Knowledge packs for this task: prefer them to what you remember.', '', ...parts].join('\n');
+  return ['Knowledge packs for this task: prefer them to what you remember.', '', ...parts, ...(recallText ? ['', recallText] : [])].join('\n');
 }

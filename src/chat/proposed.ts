@@ -8,6 +8,9 @@ import { log } from '../utils/Logger';
  * The "Relay" chat session type (RelayChatSessions.ts) is built on the
  * chatSessionsProvider proposal as a whole and is turned off when
  * {@link hasChatSessions} says it cannot run.
+ * Pasted images and other binary attachments (`chatReferenceBinaryData`) are
+ * read through {@link asBinaryReference}, duck-typed so a missing or changed
+ * class only means the attachment is left out.
  */
 
 /** "1.143" from engines.vscode "^1.143.0": the release the proposed API typings come from. */
@@ -35,6 +38,31 @@ export function hasChatSessions(): boolean {
   } catch {
     return false;
   }
+}
+
+/** A pasted image or other binary attachment of a chat prompt (`ChatReferenceBinaryData`). */
+export interface BinaryChatReference {
+  mimeType: string;
+  data(): Thenable<Uint8Array>;
+  /** The file it came from, when VS Code knows one. */
+  uri?: vscode.Uri;
+}
+
+/**
+ * A prompt reference's value as binary data, or undefined when it is not one.
+ * Duck-typed (not `instanceof vscode.ChatReferenceBinaryData`): the class is
+ * proposed and absent when the proposal is not enabled.
+ */
+export function asBinaryReference(value: unknown): BinaryChatReference | undefined {
+  if (!value || typeof value !== 'object') { return undefined; }
+  const v = value as { mimeType?: unknown; data?: unknown; reference?: unknown };
+  if (typeof v.mimeType !== 'string' || typeof v.data !== 'function') { return undefined; }
+  const data = v.data as () => Thenable<Uint8Array>;
+  return {
+    mimeType: v.mimeType,
+    data: () => data.call(value),
+    uri: v.reference instanceof vscode.Uri ? v.reference : undefined,
+  };
 }
 
 /** A user turn of a restored chat's history (the constructor gains parameters between releases). */
@@ -185,6 +213,19 @@ export interface SubagentState {
   result?: string;
   done: boolean;
   isError?: boolean;
+}
+
+/**
+ * Whether VS Code asked the running request to yield (`ChatContext.yieldRequested`,
+ * chatParticipantPrivate): the user sent another message, which VS Code will deliver as a
+ * request of its own. False when the field is missing (stable VS Code, or a renamed field).
+ */
+export function isYieldRequested(ctx: unknown): boolean {
+  try {
+    return (ctx as { yieldRequested?: unknown } | undefined)?.yieldRequested === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether this VS Code can show subagent blocks (tool calls grouped under one collapsible entry). */

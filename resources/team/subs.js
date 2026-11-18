@@ -1,10 +1,10 @@
 // Relay subscriptions panel: draws the subscriptions SubscriptionsPanel posts.
 // @ts-check
 (function () {
-  // @ts-ignore acquireVsCodeApi is provided by VS Code
-  const vscode = acquireVsCodeApi();
+  // (its share of the page: the whole page standalone, its own pane in the Cockpit)
+  const vscode = /** @type {any} */ (window).RelayUI.pane("subs");
   const { esc, icon } = /** @type {any} */ (window).RelayUI;
-  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  const root = /** @type {HTMLElement} */ (vscode.root);
   /** @type {any[] | undefined} */ let subs;
 
   /** @param {any} s */
@@ -98,7 +98,7 @@
     vscode.postMessage({ type: d.action, name: d.name });
   });
 
-  window.addEventListener("message", (e) => {
+  vscode.onMessage((e) => {
     if (e.data?.type !== "state") {
       return;
     }

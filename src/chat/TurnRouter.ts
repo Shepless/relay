@@ -10,6 +10,7 @@ import { isHousekeepingPath, type ChangeTracker } from '../changes/ChangeTracker
 import { diffRows } from '../changes/diffUtil';
 import { pickOption } from '../handlers/PermissionHandler';
 import { log } from '../utils/Logger';
+import { traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 
 export interface ActiveTurn {
   stream: vscode.ChatResponseStream;
@@ -45,6 +46,8 @@ export interface ActiveTurn {
   planFile?: string;
   /** Relay refused this turn's exit-plan request (a read-only session). */
   exitPlanRefused?: boolean;
+  /** Where the turn sits in the work (chat, hand-off, stage...) and its number: the run journal's envelope. */
+  trace?: TurnTrace & { turn: number };
 }
 
 /**
@@ -227,12 +230,20 @@ export class TurnRouter {
   }
 
   private async askPermission(turn: ActiveTurn, params: RequestPermissionRequest): Promise<string> {
+    const started = Date.now();
+    const decided = (mechanism: string, optionId: string): string => {
+      traceEvent('perm.decided', {
+        ...traceFields(turn.trace), sessionId: params.sessionId, toolCallId: params.toolCall?.toolCallId,
+        outcome: permissionOutcome(params, optionId), ms: Date.now() - started, mechanism,
+      });
+      return optionId;
+    };
     if (turn.autoApprove) {
       log(`permission: auto-approved (${params.toolCall?.title ?? ''})`);
-      return pickOption(params.options, 'allow')?.optionId ?? 'cancelled';
+      return decided('chat-auto', pickOption(params.options, 'allow')?.optionId ?? 'cancelled');
     }
     if (turn.toolToken) {
-      return this.confirmWithTool(turn, params);
+      return decided('native-confirm', await this.confirmWithTool(turn, params));
     }
 
     const id = `perm-${++this.permCounter}`;
@@ -241,7 +252,8 @@ export class TurnRouter {
     return new Promise<string>(resolve => {
       turn.pendingPermissions.set(id, optionId => {
         turn.pendingPermissions.delete(id);
-        resolve(optionId);
+        // (only cancelPermissions answers 'cancelled': the turn was stopped or ended)
+        resolve(decided(optionId === 'cancelled' ? 'turn-ended' : 'inline', optionId));
       });
     });
   }
@@ -284,6 +296,12 @@ export class TurnRouter {
       this.permissionTool.release(input);
     }
   }
+}
+
+/** A permission answer as the run journal records it: the chosen option's kind (`allow_once`, ...) or `cancelled`. */
+export function permissionOutcome(params: RequestPermissionRequest, optionId: string | undefined): string {
+  if (!optionId || optionId === 'cancelled') { return 'cancelled'; }
+  return params.options.find(o => o.optionId === optionId)?.kind ?? 'selected';
 }
 
 /** Markdown body for a permission confirmation: diff preview, files or command. */

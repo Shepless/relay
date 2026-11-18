@@ -45,6 +45,12 @@ export function knowledgeFor(def: { knowledge?: string[] } | undefined): string 
   return [knowledgeBrief(own), libraryIndex(all, areaOwners(), new Set(own.map(a => a.name)))].filter(Boolean).join('\n\n');
 }
 
+/** The names of the areas `knowledgeFor` gives an agent in full or as contents pages (for the run journal). */
+export function knowledgeAreaNames(def: { knowledge?: string[] } | undefined): string[] {
+  const all = projectAreas();
+  return [...new Set([...everyoneAreas(all), ...areasOf(def).filter(a => !a.everyone)].map(a => a.name))];
+}
+
 /** The areas pinned with #name in a message, and what every agent on it is given about them ('' when none). */
 export function pinnedKnowledge(text: string): { areas: KnowledgeArea[]; brief: string } {
   const areas = pinnedIn(text, projectAreas());

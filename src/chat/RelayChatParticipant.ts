@@ -3,6 +3,8 @@ import { actionRow } from './ActionRow';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
+import { rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 
 import type { SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
@@ -13,6 +15,7 @@ import { contentBeforeDiffs, countLineChanges } from '../changes/diffUtil';
 import { TurnFileChange, WorkspaceSnapshot, WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
 import { PickedSkill, promptWithSkills, SkillInstructions, SkillSelection } from './SkillSelection';
 import { readSkillBody } from './SkillLibrary';
+import { resolvePromptAttachments } from './Attachments';
 import { deleteAsAgentEdit, hasNativeEdits, hasSubagentParts, hasTodoParts, markEdited, pushDiffs, pushSubagent, pushThinking, pushTodoList, pushToolCall, trackExternalEdit } from './proposed';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { agentOfName } from '../config/AgentNames';
@@ -21,6 +24,7 @@ import { ReplayedEditUndo } from './ReplayedEditUndo';
 import { fingerprint, log, logError } from '../utils/Logger';
 import { shownName } from '../config/AgentNames';
 import { NATIVE_SUBAGENT_TOOLS, RELAY_TOOL } from '../protocol/ToolNames';
+import { textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 
 import type {
   SessionNotification, SessionUpdate, ToolCallContent, ToolCallLocation, ToolKind,
@@ -98,6 +102,8 @@ interface TurnState {
   /** This turn's plan checklist: its id and whether it was drawn yet. */
   planId: number;
   planShown: boolean;
+  /** Tool calls the runner started this turn (counted for the run journal's `turn.end`). */
+  toolCount: number;
 }
 
 let planCounter = 0;
@@ -147,6 +153,8 @@ export interface TurnOptions {
    * the turn's changes); it must write markdown only, for the same reason.
    */
   beforeEdits?: (stream: vscode.ChatResponseStream, turn: { changedFiles: string[] }) => void | Promise<void>;
+  /** Where this turn sits in the work (its chat, caller, workflow stage...): the run journal's envelope. */
+  trace?: TurnTrace;
 }
 
 /** Run a chat request against a given agent session. */
@@ -190,6 +198,12 @@ export function registerChatParticipant(
   const replayedUndo = new ReplayedEditUndo();
   context.subscriptions.push(replayedUndo);
   /**
+   * Pasted images and files with no file of their own are saved here (mode 0600) so a
+   * hand-off's agent can open them too; removed when the extension stops.
+   */
+  const attachmentDir = nodePath.join(os.tmpdir(), `relay-attachments-${process.pid}-${randomBytes(4).toString('hex')}`);
+  context.subscriptions.push({ dispose: () => rmSync(attachmentDir, { recursive: true, force: true }) });
+  /**
    * Files a hand-off changed that nothing showed yet (found only by its own workspace
    * snapshot): named in its result, but shown by its caller's end-of-turn diff, which
    * otherwise skips a hand-off's files as already shown in its block.
@@ -210,12 +224,14 @@ export function registerChatParticipant(
     const sessionResource = (request as { sessionResource?: vscode.Uri }).sessionResource;
     const turn = router.begin(sessionId, stream, token, request.toolInvocationToken, sessionResource);
     log(`chat request: sessionResource=${sessionResource?.toString() ?? 'n/a'} native=${turn.native}`);
+    turn.trace = { kind: options.subagentId ? 'handoff' : 'chat', ...options.trace, turn: requestCount };
+    const turnStarted = Date.now();
 
     const session = sessionManager.getSession(sessionId);
     const state: TurnState = {
       turn, sessionId,
       externals: new Map(), externalResults: new Map(), kinds: new Map(), editPaths: new Map(), reportedPaths: new Set(), nativePaths: new Set(), cardPaths: new Set(), touchedPaths: new Set(), diffs: new Map(), writesFirst: new Set(), savedByUser: new Set(), work: [], thoughtN: 0, text: '', lastText: '', subagentId: options.subagentId,
-      nativeBlocks: new Map(), planId: ++planCounter, planShown: false,
+      nativeBlocks: new Map(), planId: ++planCounter, planShown: false, toolCount: 0,
       runner: getAgentConfigs()[session?.agentName ?? '']?.definition?.agent ?? session?.agentDisplayName ?? session?.agentName ?? 'agent',
       // Rows name the Relay agent ("Reviewer", "Reviewer #2"), not its runner ("Antigravity ACP Server")
       activity: new TurnActivity(agentLabel(session?.agentName, session?.agentDisplayName), (tool, isUpdate) => pushToolCall(stream, tool, isUpdate, tool.subagentId ?? options.subagentId), Date.now, true, !options.subagentId),
@@ -231,7 +247,13 @@ export function registerChatParticipant(
       }
     };
     sessionUpdateHandler.addListener(listener);
+    const prompted = textStats(request.prompt);
+    traceEvent('turn.start', {
+      ...traceFields(turn.trace), sessionId, agent: session?.agentName, runner: state.runner,
+      promptChars: prompted.chars, promptHash: prompted.hash, native: turn.native, autoApprove: turn.autoApprove,
+    });
     const cancelSub = token.onCancellationRequested(() => {
+      traceEvent('turn.cancel', { ...traceFields(turn.trace), sessionId, ms: Date.now() - turnStarted });
       void sessionManager.cancelTurn(sessionId).catch(e => logError('cancel failed', e));
       router.cancelPermissions(sessionId);
     });
@@ -260,6 +282,7 @@ export function registerChatParticipant(
     });
 
     let error: string | undefined;
+    let errorClass: string | undefined;
     let stopReason: string | undefined;
     try {
       // Slash commands picked in the chat input go to the agent as typed (`/compact ...`),
@@ -277,7 +300,12 @@ export function registerChatParticipant(
       if (token.isCancellationRequested) {
         log(`[edits] turn ${requestCount}: stopped before the prompt was sent`);
       } else {
-        const res = await sessionManager.sendPrompt(sessionId, promptWithSkills(request.prompt, commands, instructions));
+        // (`references` read through the prototype: Relay's wrapped requests inherit the user's)
+        const attached = await resolvePromptAttachments(request.references ?? [], { tempDir: attachmentDir });
+        if (attached.blocks.length || attached.textNote) {
+          log(`[attachments] turn ${requestCount}: ${attached.blocks.length} block(s) [${attached.blocks.map(b => b.type).join(', ')}], saved ${attached.savedTempFiles.length}`);
+        }
+        const res = await sessionManager.sendPrompt(sessionId, promptWithSkills(request.prompt, commands, instructions), { blocks: attached.blocks, note: attached.textNote });
         sessionManager.touchHistory(sessionId);
         stopReason = res.stopReason;
         // A read-only agent answered with a plan and was cancelled when Relay refused to leave
@@ -294,6 +322,7 @@ export function registerChatParticipant(
     } catch (e: any) {
       logError('chat participant: prompt failed', e);
       error = errorText(e);
+      errorClass = e instanceof Error ? e.name : typeof e;
       stream.markdown(`\n\n**Error:** ${error}`);
     } finally {
       state.activity.dispose();
@@ -334,6 +363,12 @@ export function registerChatParticipant(
       log(`[edits] hand-off ${requestCount}: measured changes=${measured.map(c => c.path).join(', ') || 'none'}`);
     }
     const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason };
+    const reply = textStats(outcome.text);
+    traceEvent('turn.end', {
+      ...traceFields(turn.trace), sessionId, ms: Date.now() - turnStarted, stopReason: stopReason ?? null,
+      replyChars: reply.chars, replyHash: reply.hash, toolCount: state.toolCount, changedFilesCount: outcome.changedFiles.length,
+      errorClass: errorClass ?? null,
+    });
     return { metadata: { outcome } };
   };
 
@@ -407,6 +442,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
     case 'tool_call':
     case 'tool_call_update': {
       const isUpdate = u.sessionUpdate === 'tool_call_update';
+      if (!isUpdate) { st.toolCount++; }
       const status = u.status ?? (isUpdate ? 'in_progress' : 'pending');
       const cc = claudeMeta(u);
       // The runner's own subagent (Claude Code's Agent tool): its own block, like a hand-off.

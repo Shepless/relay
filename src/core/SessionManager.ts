@@ -20,7 +20,9 @@ import { AgentManager } from './AgentManager';
 import { ConnectionManager, ConnectionInfo } from './ConnectionManager';
 import { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 import { SessionHistoryStore } from './SessionHistoryStore';
-import { knowledgeFor, rulesForAgents } from '../team/AgentKnowledge';
+import { knowledgeAreaNames, knowledgeFor, rulesForAgents } from '../team/AgentKnowledge';
+import { textStats, traceEvent } from '../trace/Trace';
+import { promptWithAttachments, type PromptAttachments } from '../chat/Attachments';
 import { getAgentConfigs, AgentConfigEntry } from '../config/AgentConfig';
 import type { McpServer } from '@agentclientprotocol/sdk';
 
@@ -263,6 +265,17 @@ export class SessionManager extends EventEmitter {
   /** The agent file behind a session (read live, so a change to `read-only` counts at once). */
   protected definitionOf(session: SessionInfo): AgentConfigEntry['definition'] {
     return getAgentConfigs()[session.agentName]?.definition;
+  }
+
+  /**
+   * Hold a session read-only whatever its agent file says (a `consult` session): sticky, so
+   * `enforceReadOnly`, mode changes and the first prompt's instructions all treat it as read-only.
+   */
+  markReadOnly(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) { return false; }
+    session.readOnly = true;
+    return true;
   }
 
   /** Read-only now or ever before in this session (sticky: see {@link SessionInfo.readOnly}). */
@@ -712,9 +725,10 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Send a prompt to the active session.
+   * Send a prompt to the active session. Attachments (pasted images, `#file`, `#selection`)
+   * go as ACP content blocks the runner says it takes, with a note naming their paths.
    */
-  async sendPrompt(sessionId: string, text: string): Promise<PromptResponse> {
+  async sendPrompt(sessionId: string, text: string, attachments?: PromptAttachments): Promise<PromptResponse> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
@@ -739,6 +753,7 @@ export class SessionManager extends EventEmitter {
 
     // The house rules, an agent file's instructions, then its knowledge areas go with the session's first prompt
     const def = getAgentConfigs()[session.agentName]?.definition;
+    let injected: { rules: number; instructions: number; knowledge: number; areas: string[] } | null = null;
     if (def && !this.instructed.has(sessionId)) {
       const knowledge = knowledgeFor(def);
       const rules = rulesForAgents();
@@ -750,17 +765,27 @@ export class SessionManager extends EventEmitter {
         knowledge ? `<agent-knowledge>\n${knowledge}\n</agent-knowledge>` : '',
       ].filter(Boolean);
       if (parts.length) { text = `${parts.join('\n\n')}\n\n${text}`; }
+      // (sizes and area names only: the blocks themselves never go into the journal)
+      injected = { rules: rules.length, instructions: def.instructions?.length ?? 0, knowledge: knowledge.length, areas: knowledge ? knowledgeAreaNames(def) : [] };
     }
 
+    // (after the log line above: attachment text never reaches the log)
+    const attached = promptWithAttachments(text, attachments, session.initResponse.agentCapabilities?.promptCapabilities);
+    text = attached.text;
     const prompt: ContentBlock[] = [
       { type: 'text', text },
+      ...attached.blocks,
     ];
 
     const agentName = session.agentName;
     this.busy.set(agentName, (this.busy.get(agentName) ?? 0) + 1);
     const generation = this.busyGeneration.get(agentName) ?? 0;
     this.busySessions.add(sessionId);
-    let response: PromptResponse;
+    let response: PromptResponse | undefined;
+    const started = Date.now();
+    const sent = textStats(text);
+    // (counts only: never attachment contents)
+    traceEvent('prompt.start', { sessionId, agent: agentName, chars: sent.chars, hash: sent.hash, injected, attachments: attachments?.blocks.length ?? 0, attachmentsSent: attached.blocks.length });
     try {
       // A killed or crashed agent never answers: its connection closing ends the turn
       response = await Promise.race([
@@ -775,6 +800,7 @@ export class SessionManager extends EventEmitter {
       }
       this.busySessions.delete(sessionId);
       this.markActivity(agentName);
+      traceEvent('prompt.end', { sessionId, stopReason: response?.stopReason ?? null, ms: Date.now() - started, ...(response ? {} : { failed: true }) });
     }
 
     log(`Prompt response: stopReason=${response.stopReason}`);

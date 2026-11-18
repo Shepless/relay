@@ -346,14 +346,135 @@ suite('Chat participant e2e (fake agent)', function () {
       assert.ok(!(result as { errorDetails?: unknown })?.errorDetails, 'the turn ran');
       assert.ok(fs.readFileSync(target, 'utf8').includes('# touched by the lead'), 'the file was changed');
       const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
-      const summary = text.slice(text.indexOf('**Team summary**'));
-      assert.ok(text.includes('**Team summary**'), `a team summary: ${text}`);
-      assert.match(summary, /\| ✓ Fixer \| [^|]* \| `hello\.py` \|/, `Fixer's row names hello.py: ${summary}`);
-      assert.ok(!summary.includes('No files changed.'), 'files changed in all');
+      assert.ok(!text.includes('**Team summary**'), 'no end-of-turn team summary table in chat');
       // Shown once, at the end of the lead's turn (here a diff card: the stub has no native edits)
       assert.strictEqual(commandLinks(parts, 'relay.changes.keep').filter(a => (a[0] as { path: string }).path === target).length, 1, 'shown once');
     } finally {
       files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
+  test('run journal: a hand-off is recorded in order with matching ids, and its task text never reaches disk', async () => {
+    const chatId = `trace-handoff-${Date.now()}`;
+    const marker = `TRACE-MARKER-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const sub = api.trace.onEvent(ev => seen.push(ev));
+    try {
+      for (const form of [
+        { ...blank, name: 'Tracer', handoffs: [], instructions: 'You answer.' },
+        { ...blank, name: 'TraceLead', handoffs: ['Tracer'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      await askChat(api, chatId, `hand off to Tracer: say ${marker} back`, 'TraceLead');
+      const mine = seen.filter(e => e.chatId === chatId);
+      const types = mine.map(e => `${e.type}${e.kind ? `(${e.kind})` : ''}`);
+      const order = ['turn.start(chat)', 'handoff.request(chat)', 'handoff.session(chat)', 'turn.start(handoff)', 'turn.end(handoff)', 'handoff.result(chat)', 'turn.end(chat)'];
+      let at = -1;
+      for (const step of order) {
+        const next = types.indexOf(step, at + 1);
+        assert.ok(next > at, `${step} after ${order[order.indexOf(step) - 1] ?? 'start'}: ${types.join(' → ')}`);
+        at = next;
+      }
+      const request = mine.find(e => e.type === 'handoff.request')!;
+      const child = mine.find(e => e.type === 'turn.start' && e.kind === 'handoff')!;
+      const lead = mine.find(e => e.type === 'turn.start' && e.kind === 'chat')!;
+      assert.strictEqual(child.handoff, request.handoff, 'the child turn names its hand-off');
+      assert.strictEqual(child.parentSession, lead.sessionId, 'and its caller');
+      assert.strictEqual(child.parentTurn, lead.turn);
+      assert.strictEqual(mine.find(e => e.type === 'handoff.result')!.handoff, request.handoff);
+      api.trace.flushSync();
+      const raw = fs.readdirSync(api.trace.dir).filter(f => f.includes(api.trace.runId))
+        .map(f => fs.readFileSync(nodePath.join(api.trace.dir, f), 'utf8')).join('');
+      assert.ok(raw.includes(String(request.handoff)), 'the events are on disk');
+      assert.ok(!raw.includes(marker), 'the task text is not');
+    } finally {
+      sub.dispose();
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
+  test('consult: a writable agent consulted mid-turn answers read-only (its edit is refused) in a turn of kind consult', async () => {
+    const chatId = `consult-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const sub = api.trace.onEvent(ev => seen.push(ev));
+    try {
+      for (const form of [
+        // (writable: only the consult session's lock keeps it from editing)
+        { ...blank, name: 'Consultee', handoffs: [], instructions: 'You fix things.' },
+        { ...blank, name: 'Asker', handoffs: [], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const parts: Part[] = [];
+      const cts = new vscode.CancellationTokenSource();
+      const guard = setTimeout(() => cts.cancel(), 60_000); // (a permission prompt left waiting would hang the suite)
+      await api.relaySessionHandler(
+        { prompt: 'consult Consultee: edit hello.py' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Asker', name: 'Asker' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } },
+            { id: 'permissions', name: 'Permissions', items: [], selected: { id: 'auto', name: 'Auto-approve' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), cts.token,
+      );
+      clearTimeout(guard);
+      assert.strictEqual(fs.readFileSync(target, 'utf8'), ORIGINAL, 'the consulted agent changed nothing');
+      assert.ok(!permissionChoices(parts).length, 'its edit was refused, not asked or auto-approved');
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length === 1), 10_000, 'chat saved');
+      assert.match(chat.turns[0].response, /Consult ok: Edit rejected\./, `the answer came back: ${chat.turns[0].response}`);
+      const lead = seen.find(e => e.type === 'turn.start' && e.chatId === chatId && e.kind === 'chat')!;
+      const consult = seen.find(e => e.type === 'turn.start' && e.chatId === chatId && e.kind === 'consult');
+      assert.ok(consult, `a consult turn: ${seen.filter(e => e.chatId === chatId).map(e => `${e.type}(${e.kind ?? ''})`).join(' → ')}`);
+      assert.strictEqual(consult.parentSession, lead.sessionId, 'under the asker');
+      assert.ok(seen.some(e => e.type === 'consult.result' && e.ok === true));
+    } finally {
+      sub.dispose();
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
+  test('steering: a message sent to a busy chat is queued as a nudge, then delivered in a follow-up turn', async () => {
+    const chatId = `steer-${Date.now()}`;
+    const seen: Array<Record<string, unknown>> = [];
+    const sub = api.trace.onEvent(ev => seen.push(ev));
+    try {
+      // A slow first turn (about 9 s of quiet, like a model thinking)
+      const first = askChat(api, chatId, 'think slowly', 'Fake Agent');
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.agentSessionId), 15_000, 'chat bound to its session');
+      await waitFor(() => seen.some(e => e.type === 'prompt.start' && e.sessionId === chat.agentSessionId), 15_000, 'first prompt running');
+      const parts: Part[] = [];
+      await api.relaySessionHandler(
+        { prompt: 'Use ten seconds' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Fake Agent', name: 'Fake Agent' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), new vscode.CancellationTokenSource().token,
+      );
+      const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
+      assert.match(text, /Queued steering note for Fake Agent's next turn/);
+      assert.ok(commandLinks(parts, 'relay.steer.interrupt').length === 1, 'an Interrupt now link');
+      assert.ok(seen.some(e => e.type === 'steer' && e.mode === 'nudge' && e.chatId === chatId && e.chars === 'Use ten seconds'.length), 'journalled');
+      await first;
+      const saved = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length === 1 && c.pendingPrompt === undefined), 15_000, 'turn saved');
+      assert.match(saved.turns[0].response, /Steered: Use ten seconds/, `delivered in a follow-up turn: ${saved.turns[0].response}`);
+      assert.ok(seen.some(e => e.type === 'turn.start' && e.chatId === chatId && e.kind === 'nudge'), 'a nudge turn');
+      assert.ok(!JSON.stringify(seen.filter(e => e.type === 'steer')).includes('Use ten seconds'), 'the note text is not in the journal');
+    } finally {
+      sub.dispose();
     }
   });
 
@@ -477,6 +598,36 @@ suite('Chat participant e2e (fake agent)', function () {
     } finally {
       fs.rmSync(knowledgeRoot, { recursive: true, force: true });
     }
+  });
+
+  test('attachments: a pasted PNG and a #file reach the agent as ACP blocks; no follow-up buttons', async () => {
+    const chatId = `attach-chat-${Date.now()}`;
+    // 1x1 transparent PNG, as VS Code hands over a pasted screenshot (ChatReferenceBinaryData)
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    const pasted = { mimeType: 'image/png', data: () => Promise.resolve(new Uint8Array(png)) };
+    const references = [
+      { id: 'vscode.image', name: 'screenshot.png', value: pasted },
+      { id: 'vscode.file', name: 'hello.py', value: vscode.Uri.file(target) },
+    ];
+    const parts: Part[] = [];
+    const result = await api.relaySessionHandler(
+      { prompt: 'what did I attach', references } as unknown as vscode.ChatRequest,
+      { history: [], chatSessionContext: {
+        chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+        inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Fake Agent', name: 'Fake Agent' } }] },
+      } } as unknown as vscode.ChatContext,
+      recordingStream(parts), new vscode.CancellationTokenSource().token,
+    );
+    const text = (result as { metadata?: { outcome?: { text: string } } } | undefined)?.metadata?.outcome?.text ?? '';
+    assert.ok(text.includes('You attached 2 (with a note)'), `two blocks and a note arrived: ${text}`);
+    assert.ok(text.includes(`image image/png ${png.length} bytes`), 'the PNG arrived whole');
+    const fileText = fs.readFileSync(target, 'utf8');
+    assert.ok(text.includes(`${fileText.length} chars ${vscode.Uri.file(target).toString()}`), 'the file arrived as an embedded resource');
+    // No "Send back to ..." / "Ask ... again" suggestions, live or saved
+    assert.strictEqual((result as { metadata?: { followups?: unknown } }).metadata?.followups, undefined, 'no follow-ups returned');
+    assert.ok(!parts.some(p => p.kind === 'button'), 'no buttons drawn');
+    const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length), 10_000, 'chat saved');
+    assert.strictEqual(chat.turns.at(-1)!.followups, undefined, 'no follow-ups saved');
   });
 
   test('the knowledge and run ledger commands are registered and safe without a target', async () => {

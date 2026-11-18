@@ -51,18 +51,13 @@ export function stepsLine(tools: string[]): string {
 export function historyOf(chat: StoredChat | undefined, isBusy: (sessionId: string) => boolean): Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> {
   const turns: Array<vscode.ChatRequestTurn | vscode.ChatResponseTurn2> = [];
   const all = chat?.turns ?? [];
-  for (const [i, t] of all.entries()) {
+  for (const t of all) {
     turns.push(requestTurn(t.prompt, RELAY_SESSION_TYPE));
-    const parts: Array<vscode.ChatResponseMarkdownPart | vscode.ChatResponseCommandButtonPart> = [];
+    const parts: vscode.ChatResponseMarkdownPart[] = [];
     if (t.tools.length) { parts.push(new vscode.ChatResponseMarkdownPart(stepsLine(t.tools))); }
     parts.push(new vscode.ChatResponseMarkdownPart(t.response || '_(no reply)_'));
-    if (t.summary) { parts.push(new vscode.ChatResponseMarkdownPart(t.summary)); }
-    // The last turn's next steps, as buttons that send their prompt in this chat
-    if (i === all.length - 1 && !chat?.pendingPrompt) {
-      for (const f of t.followups ?? []) {
-        parts.push(new vscode.ChatResponseCommandButtonPart({ title: f.label, command: 'relay.followUp', arguments: [f.prompt] }));
-      }
-    }
+    // (a saved `summary` and `followups` from older versions are not replayed: reopened chats show
+    // the reply only, matching live turns, which no longer draw follow-up buttons)
     turns.push(responseTurn(parts, RELAY_SESSION_TYPE));
   }
   // A turn still running (its tab was closed mid-turn), or cut off by a reload

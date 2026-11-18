@@ -1,5 +1,4 @@
 /* Relay Changes tab (changes.js). */
-#root { padding: 8px 10px; }
 .chg-group { margin-bottom: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); overflow: hidden; }
 .chg-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .chg-head > .codicon { color: var(--muted); }
@@ -19,3 +18,13 @@
 .chg-del { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-errorForeground)); }
 .chg-new { padding: 0 4px; border-radius: 3px; color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); }
 .chg-btns { display: flex; gap: 4px; }
+.chg-explain { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+.chg-prov { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+.chg-pill { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border: 1px solid var(--line); border-radius: 9px; white-space: nowrap; }
+.chg-pill .codicon, .chg-explain .codicon, .chg-open .codicon { font-size: 11px; }
+.chg-source { color: var(--vscode-foreground); }
+.chg-open { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; font: inherit; color: var(--vscode-textLink-foreground); background: none; cursor: pointer; }
+.chg-open:hover { text-decoration: underline; }
+.chg-open:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.chg-age { margin-left: auto; white-space: nowrap; }
+.chg-by { color: var(--muted); font-size: 11px; white-space: nowrap; }

@@ -1,0 +1,48 @@
+/* Relay Run Theater (theater.js), on top of common/base.css and team.css (stage bar, pills). */
+body { padding: 12px 18px 24px; }
+.th-toolbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; margin-bottom: 6px;
+  border-bottom: 1px solid var(--line); background: var(--vscode-editor-background); }
+.th-source { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.th-source select { padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; max-width: 420px;
+  color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--line)); }
+.th-muted { color: var(--muted); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; }
+.th-time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.th-row { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; }
+.th-status { display: inline-flex; width: 14px; justify-content: center; flex: none; }
+
+.th-run { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: 6px 10px 8px; margin-bottom: 10px; }
+.th-run.active { border-left: 2px solid var(--working); }
+.th-run-head { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; min-width: 0; }
+.th-run-head::-webkit-details-marker { display: none; }
+.th-run[open] > .th-run-head > .codicon-chevron-right { transform: rotate(90deg); }
+.th-run-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.th-tag { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.th-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px 20px; }
+
+.th-turn { margin-top: 6px; }
+.th-turn.failed > .th-row .codicon, .th-lane.failed > .th-row .th-status .codicon { color: var(--vscode-errorForeground); }
+.th-turn.done > .th-row .th-status .codicon, .th-lane.done > .th-row .th-status .codicon { color: var(--done); }
+.th-lanes { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0 18px; padding-left: 10px; border-left: 1px solid var(--line); }
+/* A fan-out: parallel hand-offs or review rounds side by side */
+.th-lanes.fan { flex-direction: row; flex-wrap: wrap; align-items: stretch; }
+.th-lanes.fan > * { flex: 1 1 220px; min-width: 0; max-width: 420px; }
+.th-lane, .th-round { border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 8px; background: var(--vscode-editor-background); }
+.th-lane.running { border-color: color-mix(in srgb, var(--working) 55%, transparent); }
+.th-lane.refused, .th-lane.failed { border-color: color-mix(in srgb, var(--vscode-errorForeground) 45%, transparent); }
+.th-lane.cut-off { border-style: dashed; }
+.th-round.approved { border-color: color-mix(in srgb, var(--done) 50%, transparent); }
+.th-round.changes-needed { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); }
+.th-perms { list-style: none; margin: 2px 0 2px 20px; padding: 0; font-size: 11px; }
+.th-perm { display: flex; gap: 6px; align-items: center; }
+.th-perm > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.th-perm.waiting .codicon { color: var(--waiting); }
+
+.th-steer { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.th-steer input { flex: 1; min-width: 0; padding: 3px 7px; border-radius: 4px; font: inherit; font-size: 12px;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--line)); }
+.th-steer input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+
+.th-timeline { margin-top: 8px; font-size: 11px; }
+.th-timeline summary { cursor: pointer; color: var(--muted); }
+.th-timeline ol { margin: 4px 0 0; padding-left: 18px; max-height: 260px; overflow: auto; }
+.th-timeline code { font-size: 10px; }

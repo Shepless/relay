@@ -47,6 +47,12 @@ export interface StoredChat {
   renamed?: boolean;
   /** Archived: out of the lists until restored. */
   archived?: boolean;
+  /**
+   * The slice spec the chat works on (repo-relative path), when it was started from a
+   * roadmap slice: its turns carry it in the run journal, and a run receipt is written
+   * after each turn that changed files or ran stages.
+   */
+  spec?: string;
   /** Picker selections (agent, model, effort, ...) by option group id. */
   selections: Record<string, string>;
   createdAt: number;

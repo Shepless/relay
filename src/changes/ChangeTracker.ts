@@ -44,7 +44,14 @@ export interface PendingChange {
   version: number;
   /** The chat that made it (the Changes tab groups by it). */
   owner?: ChangeOwner;
+  /** The agent that last wrote it (`Coder`), which may differ from the group's first writer. */
+  agent?: string;
+  /** When an agent last wrote it (ms since epoch). */
+  updatedAt?: number;
 }
+
+/** Where a change was made: shown in the Changes tab so the user can tell why a file is there. */
+export type ChangeSource = 'chat' | 'task' | 'handoff' | 'review-loop' | 'workflow' | 'cli';
 
 /** Which chat made a change: shown as the group a pending change sits under. */
 export interface ChangeOwner {
@@ -55,6 +62,13 @@ export interface ChangeOwner {
   chatId?: string;
   /** The folder the chat works in, when not the open workspace. */
   folder?: string;
+  /** The agent whose session wrote it (base name, `Coder`). */
+  agent?: string;
+  source?: ChangeSource;
+  /** The slice spec the chat is bound to. */
+  spec?: string;
+  /** Why the change is held here rather than in the chat's own Keep/Undo bar. */
+  reason?: string;
 }
 
 type Owner = ChangeOwner | undefined;
@@ -172,6 +186,18 @@ export class ChangeTracker {
     return this.entries.size;
   }
 
+  /** Who wrote a new entry and when. */
+  private writer(owner: Owner): Pick<PendingChange, 'agent' | 'updatedAt'> {
+    return { ...(owner?.agent ? { agent: owner.agent } : {}), updatedAt: Date.now() };
+  }
+
+  /** A new write to a listed file: the group stays the first owner's, the writer and time are the latest. */
+  private touch(entry: PendingChange, owner: Owner): void {
+    entry.owner ??= owner;
+    if (owner?.agent) { entry.agent = owner.agent; }
+    entry.updatedAt = Date.now();
+  }
+
   /** Call right before the client writes `newContent` on behalf of an agent. */
   beforeAgentWrite(path: string, newContent: string, owner?: Owner): Promise<void> {
     if (this.ignored(path)) { return Promise.resolve(); }
@@ -179,10 +205,10 @@ export class ChangeTracker {
       const existing = this.entries.get(path);
       if (existing) {
         existing.agentText = newContent;
-        existing.owner ??= owner;
+        this.touch(existing, owner);
       } else {
         const baseline = await this.io.read(path);
-        this.entries.set(path, { baseline, agentText: newContent, version: ++this.versionCounter, owner });
+        this.entries.set(path, { baseline, agentText: newContent, version: ++this.versionCounter, owner, ...this.writer(owner) });
       }
       await this.persist();
     });
@@ -198,9 +224,9 @@ export class ChangeTracker {
     if (this.ignored(path)) { return Promise.resolve(false); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
-      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return false; }
+      if (existing) { if (owner) { this.touch(existing, owner); await this.persist(); } return false; }
       const baseline = await this.readDisk(path);
-      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner });
+      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner, ...this.writer(owner) });
       await this.persist();
       return true;
     });
@@ -244,8 +270,8 @@ export class ChangeTracker {
     if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
-      if (existing) { if (!existing.owner && owner) { existing.owner = owner; await this.persist(); } return; }
-      this.entries.set(path, { baseline: before, agentText: before ?? '', version: ++this.versionCounter, owner });
+      if (existing) { if (owner) { this.touch(existing, owner); await this.persist(); } return; }
+      this.entries.set(path, { baseline: before, agentText: before ?? '', version: ++this.versionCounter, owner, ...this.writer(owner) });
       await this.persist();
     });
   }
@@ -271,7 +297,7 @@ export class ChangeTracker {
       }
       const baseline = oldText ?? null;
       if (baseline === newText) { return; }
-      this.entries.set(path, { baseline, agentText: newText, version: ++this.versionCounter });
+      this.entries.set(path, { baseline, agentText: newText, version: ++this.versionCounter, updatedAt: Date.now() });
       await this.persist();
     });
   }

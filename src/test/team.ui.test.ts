@@ -22,7 +22,15 @@ suite('Team panel', function () {
   this.timeout(240_000);
 
   const agentFile = path.join(path.dirname(fixtureTarget()), '.relay', 'agents', 'Tester.agent.md');
-  suiteTeardown(() => { resetFixture(); fs.rmSync(agentFile, { force: true }); });
+  // (a roadmap written for the Plan tab's screenshot, removed again so test-fixtures/ws stays clean)
+  const roadmapFile = path.join(path.dirname(fixtureTarget()), '.relay', 'roadmap.md');
+  const milestoneDir = path.join(path.dirname(fixtureTarget()), '.relay', 'milestones');
+  suiteTeardown(() => {
+    resetFixture();
+    fs.rmSync(agentFile, { force: true });
+    fs.rmSync(roadmapFile, { force: true });
+    fs.rmSync(milestoneDir, { recursive: true, force: true });
+  });
 
   test('lanes follow a turn: idle, needs you, done', async () => {
     resetFixture();
@@ -126,5 +134,32 @@ suite('Team panel', function () {
     await vscode.commands.executeCommand('relay-subscriptions.focus');
     await sleep(12000);
     await shot('t05-subscriptions');
+
+    // The Knowledge tab (named Knowledge in the tab strip), then back to the Dashboard
+    await vscode.commands.executeCommand('relay.cockpit.openTab', 'knowledge');
+    await sleep(1500);
+    await shot('t10a-knowledge-tab');
+
+    // The Plan tab: a roadmap with an active milestone draws as a flow diagram (React Flow)
+    fs.mkdirSync(path.join(milestoneDir, 'm1-demo'), { recursive: true });
+    fs.writeFileSync(roadmapFile, [
+      '---', 'title: Demo Roadmap', '---', '', '# Demo Roadmap', '',
+      '## v1: Foundations', '', '- status: shipped', '- The basics.', '',
+      '## v2: Live Plan', '', '- status: active', '- sub-roadmap: .relay/milestones/m1-demo/roadmap.md', '- The flow diagram.', '',
+      '## v3: Later', '', '- status: scoped', '- What comes next.', '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(milestoneDir, 'm1-demo', 'roadmap.md'), [
+      '---', 'title: v2 Live Plan', 'milestone: m1-demo', '---', '', '# v2 Live Plan', '',
+      '- [x] 01-model.md — Board model (depends: none | lanes: src/**)',
+      '- [ ] 02-flow.md — Flow diagram (depends: 01-model.md | lanes: webview/**)',
+      '- [ ] 03-inspector.md — Inspector drawer (depends: 01-model.md | lanes: webview/**)',
+      '- [ ] 04-polish.md — Polish (depends: 02-flow.md, 03-inspector.md | lanes: resources/**)', '',
+    ].join('\n'));
+    await vscode.commands.executeCommand('relay.cockpit.openTab', 'plan');
+    await sleep(3000);
+    await shot('t10-plan-flow');
+    await vscode.commands.executeCommand('relay.cockpit.openTab', 'dashboard');
+    await sleep(1500);
+    await shot('t11-dashboard');
   });
 });

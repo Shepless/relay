@@ -1,6 +1,6 @@
 /* The Team page (on top of common/base.css): the team chart and the work trees. */
 
-.top-actions { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 4px; }
+#team-root .top-actions { justify-content: flex-end; margin-bottom: 4px; }
 
 /* ── Team chart ──────────────────────────────────────────
    Top-down: an agent's card, and the agents it hands work to side by side underneath
@@ -111,3 +111,56 @@ span.work-pill { cursor: default; }
 .upgrade-banner .icon-btn { flex: none; display: inline-flex; padding: 2px; border: none; border-radius: var(--radius); background: transparent; color: var(--muted); cursor: pointer; }
 .upgrade-banner .icon-btn .codicon { color: inherit; margin-top: 0; }
 .upgrade-banner .icon-btn:hover { background: var(--card-hover); color: inherit; }
+
+/* ── Dashboard: four zones (Needs action, Happening now, Milestone pulse, Team & Quota) ── */
+.dz { margin: 0 0 12px; min-width: 0; }
+.dz-head { display: flex; align-items: center; gap: 4px; min-width: 0; margin-bottom: 6px; }
+.dz-head h2 { margin: 0; }
+.dz-head .count { margin-left: 4px; }
+.dz-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 8px; margin-bottom: 4px; font-size: 12px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.dz-row > .codicon { flex: none; color: var(--muted); }
+.dz-row .btn { flex: none; white-space: nowrap; }
+.dz-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dz-go .codicon { font-size: 11px; margin: 0 0 0 2px; }
+/* Needs action: the zone's frame says "you", urgent rows (waiting agents, gates) say "now" */
+.dz-action { padding: 8px 8px 4px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent); background: color-mix(in srgb, var(--waiting) 5%, transparent); }
+.dz-action .dz-head h2 { color: var(--waiting); }
+.dz-action .dz-row { background: var(--vscode-sideBar-background, var(--card)); }
+.dz-row.urgent { border-color: color-mix(in srgb, var(--waiting) 55%, transparent); }
+.dz-row.urgent > .codicon { color: var(--waiting); }
+/* Happening now / idle */
+.dz-quiet { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; font-size: 12px; color: var(--muted);
+  border: 1px dashed var(--line); border-radius: var(--radius); }
+.dz-quiet > .codicon { color: var(--done); }
+.dz-quiet .btn { white-space: nowrap; }
+.dz-pill { display: inline-flex; align-items: center; gap: 4px; margin: 0 0 6px; padding: 1px 9px; font: inherit; font-size: 11px; line-height: 18px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--vscode-foreground); }
+.dz-pill:hover { background: var(--card-hover); }
+.dz-pill .codicon { font-size: 12px; color: var(--working); }
+.dz-pill .codicon-arrow-right { color: var(--muted); font-size: 11px; }
+.dz-quiet + .dz-pill { margin-top: 6px; }
+.dz-recent { margin-top: 6px; }
+/* Milestone pulse */
+.dz-milestone { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; }
+.dz-version { flex: none; padding: 0 6px; border-radius: 999px; font-size: 10px; line-height: 16px; font-family: var(--vscode-editor-font-family);
+  color: var(--working); background: color-mix(in srgb, var(--working) 14%, transparent); }
+.dz-progress { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dz-bar { height: 4px; margin: 5px 0 6px; }
+.dz-pulse .dz-row { padding: 3px 4px 3px 8px; }
+.dz-note { font-size: 11px; color: var(--muted); }
+/* Team & Quota strip: one line until opened */
+.dz-team { padding-top: 6px; border-top: 1px solid var(--line); }
+.dz-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+.q-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; padding: 0 7px; font: inherit; font-size: 11px; line-height: 18px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--vscode-foreground); }
+.q-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-chip b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--q, var(--done)); }
+.q-chip .codicon { font-size: 12px; color: var(--q, var(--done)); }
+.q-chip.warm { --q: var(--waiting); }
+.q-chip.hot { --q: var(--vscode-errorForeground); border-color: color-mix(in srgb, var(--vscode-errorForeground) 50%, transparent); }
+.q-chip:hover { background: var(--card-hover); }
+.dz-team-toggle { white-space: nowrap; }
+.dz-team-body { margin-top: 8px; }
+.dz-team-body .top-actions { margin-bottom: 8px; }

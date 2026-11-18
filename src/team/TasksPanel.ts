@@ -7,6 +7,16 @@ import { webviewHtml } from '../ui/WebviewHtml';
 
 export const TASKS_VIEW_ID = 'relay-tasks';
 
+/** The add-a-task form above the task list (tasks.js finds its fields by id): in the Tasks page and the Cockpit's Tasks tab. */
+export const TASKS_FORM_HTML = `<form id="add" class="add">
+  <textarea id="text" rows="3" placeholder="Describe a task for the team (⌘⏎ to add)" aria-label="New task"></textarea>
+  <div class="add-row">
+    <label class="agent-pick"><span>Agent</span><select id="agent" aria-label="Agent"></select></label>
+    <label class="agent-pick"><span>Workflow</span><select id="workflow" aria-label="Workflow"></select></label>
+    <button class="btn primary" type="submit">Add task</button>
+  </div>
+</form>`;
+
 /** The Tasks tab: queue tasks for the team, watch them run, open their chats. */
 export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
@@ -56,14 +66,7 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
       title: 'Tasks',
       styles: [['team', 'tasks.css']],
       scripts: [['team', 'tasks.js']],
-      body: `<form id="add" class="add">
-  <textarea id="text" rows="3" placeholder="Describe a task for the team (⌘⏎ to add)" aria-label="New task"></textarea>
-  <div class="add-row">
-    <label class="agent-pick"><span>Agent</span><select id="agent" aria-label="Agent"></select></label>
-    <label class="agent-pick"><span>Workflow</span><select id="workflow" aria-label="Workflow"></select></label>
-    <button class="btn primary" type="submit">Add task</button>
-  </div>
-</form>
+      body: `${TASKS_FORM_HTML}
 <main id="root" aria-live="polite"></main>`,
     });
   }

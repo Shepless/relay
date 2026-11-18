@@ -1,0 +1,28 @@
+/* Relay Cockpit: a sticky tab strip over the panes (on top of common/base.css and each pane's styles). */
+body { padding: 0 0 16px; }
+.ck-header {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 4px;
+  padding: 4px 6px 0 8px; border-bottom: 1px solid var(--line);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+.ck-tabs { display: flex; flex: 1; min-width: 0; gap: 0; overflow-x: auto; scrollbar-width: none; }
+.ck-tabs::-webkit-scrollbar { display: none; }
+.ck-tab {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 5px 7px 6px; margin-bottom: -1px;
+  border: none; border-bottom: 2px solid transparent; background: none; color: var(--muted);
+  font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.ck-tab .codicon { font-size: 13px; }
+.ck-tab:hover { color: var(--vscode-foreground); }
+.ck-tab:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.ck-tab.active { color: var(--vscode-foreground); border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--working)); }
+.ck-badge {
+  min-width: 16px; padding: 0 4px; border-radius: 999px; font-size: 10px; line-height: 15px; text-align: center;
+  color: var(--vscode-badge-foreground); background: var(--vscode-badge-background); font-variant-numeric: tabular-nums;
+}
+.ck-badge[hidden], .ck-tab[hidden] { display: none; }
+/* Narrow sidebar: icons and badges only (the name is in the tooltip) */
+@media (max-width: 420px) { .ck-tab > span:not(.ck-badge) { display: none; } .ck-tab.active > span:not(.ck-badge) { display: inline; } }
+.ck-actions { display: flex; gap: 2px; flex: none; }
+.ck-body { padding: 10px 12px 0; }
+.cockpit-pane[hidden] { display: none; }

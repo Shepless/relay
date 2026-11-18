@@ -8,6 +8,7 @@ import type { TurnOutcome } from './RelayChatParticipant';
 import { log, logError } from '../utils/Logger';
 import type { GateCards, WorkflowDeps } from '../workflows/WorkflowRunner';
 import type { LedgerItem, RunLedgerStore, RunSessionRegistry } from '../workflows/RunLedger';
+import type { SteeringMailbox } from '../team/Steering';
 
 /** What a chat turn needs from the team (set once the hand-off hub and usage tracking exist). */
 export interface TeamServices {
@@ -38,6 +39,8 @@ export interface TeamServices {
   /** A session's last `submit_result`, read once (workflows take theirs so none pile up). */
   takeSubmittedResult?(sessionId: string): LedgerItem | undefined;
   recordUncoveredModules?(modules: Array<{ modulePath: string; addedLines: number; files: string[] }>): void;
+  /** The user's steering notes for running work (a message sent to a busy chat, Nudge, Interrupt). */
+  steering?: SteeringMailbox;
 }
 
 /** Where a turn runs: the route, and the session on that route's runner. */

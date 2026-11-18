@@ -8,7 +8,7 @@ import type { ChatTurnRunner, TurnOutcome } from './RelayChatParticipant';
 import type { TurnRouter } from './TurnRouter';
 import { SkillSelection, skillsLabel } from './SkillSelection';
 import { KnowledgeSelection, knowledgeLabel } from './KnowledgeSelection';
-import { registerKnowledgeVariables } from './proposed';
+import { isYieldRequested, registerKnowledgeVariables } from './proposed';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { ChatImporter } from './ChatImporter';
 import { GROUP } from './ChatGroups';
@@ -19,7 +19,7 @@ import { agentDefinitionDirs } from '../team/AgentDefinitions';
 import { RELAY_MODEL_VENDOR, selectModel } from './RelayModel';
 import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
-import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
+import { catchUp, runOnRoutes, TeamServices } from './TeamTurn';
 import { getWorkflows, workflowOf } from '../workflows/Workflows';
 import { pinnedKnowledge, projectAreas } from '../team/AgentKnowledge';
 import { defaultVsCodeLspBridge, formatResolvedKnowledge, resolveKnowledge, type KnowledgeResolution } from '../team/KnowledgeResolver';
@@ -27,6 +27,9 @@ import { checkLibrarian, type LibrarianReport } from '../team/Librarian';
 import type { Thoroughness } from '../team/ModelRouting';
 import type { RunLedger } from '../workflows/RunLedger';
 import { actionRow } from './ActionRow';
+import { gitHead } from '../roadmap/Roadmap';
+import { receiptInputFrom, writeRunReceipt } from '../roadmap/Receipts';
+import { activeTrace } from '../trace/Trace';
 import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
 
@@ -213,7 +216,14 @@ export function registerRelayChatSessions(
    * Run a prompt in a chat that has no open tab (a queued task): the chat is created with
    * the agent and Auto-approve picked, saved like any chat, and listed in Relay Sessions.
    */
-  runInBackground(id: string, label: string, agentName: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken): Promise<vscode.ChatResult>;
+  runInBackground(id: string, label: string, agentName: string, prompt: string, stream: vscode.ChatResponseStream, token: vscode.CancellationToken, opts?: { spec?: string }): Promise<vscode.ChatResult>;
+  /**
+   * Bind a slice spec to the next new chat whose first message names it (within two
+   * minutes): `relay.roadmap.runSlice` opens a chat and sends its kickoff through the input.
+   */
+  bindSpecToNextChat(spec: string): void;
+  /** Specs of chats with a turn running now (a slice's `building` status). */
+  activeSpecs(): Set<string>;
   /** Saved chats plus agent sessions not owned by a chat (what the sessions list shows). */
   listChats(): Promise<StoredChat[]>;
   /** A chat as opened from the list (loads an imported session's history). */
@@ -228,6 +238,16 @@ export function registerRelayChatSessions(
   setArchived(id: string, archived: boolean): Promise<void>;
   /** Delete a chat from Relay (the agent's own saved session stays). */
   deleteChat(id: string): Promise<void>;
+  /** Chats with a turn running now (what Nudge and Interrupt offer). */
+  busyChats(): StoredChat[];
+  /** Queue a steering note for a chat (by chat or agent session id): its work takes it at its next turn boundary. */
+  nudge(targetId: string, note: string): boolean;
+  /**
+   * Stop a chat's running turn and continue it with the note: `queued` once the turn stopped
+   * (its handler runs the note next), `idle` when nothing was running (send it as a message),
+   * `unknown` when no chat has that id.
+   */
+  interrupt(targetId: string, note: string): Promise<'queued' | 'idle' | 'unknown'>;
 } {
   let team: TeamServices | undefined;
   const storageDir = (context.storageUri ?? context.globalStorageUri).fsPath;
@@ -705,6 +725,10 @@ export function registerRelayChatSessions(
    * chat does not paste them again (a new session, e.g. on another runner, gets them again).
    */
   const seenKnowledge = new Map<string, Set<string>>();
+  /** Chats running as background tasks (`runInBackground`): their turns are kind `task` in the run journal. */
+  const backgroundChats = new Set<string>();
+  /** A slice spec waiting for the chat `relay.roadmap.runSlice` opens (`bindSpecToNextChat`). */
+  let specForNextChat: { spec: string; at: number } | undefined;
 
   // Bind the chat to its agent session, apply the toolbar selections, then
   // hand over to the regular agent protocol handler and save the turn
@@ -713,6 +737,11 @@ export function registerRelayChatSessions(
     const state = ctx.chatSessionContext?.inputState;
     const resource = ctx.chatSessionContext?.chatSessionItem?.resource;
     const chat = store.ensure(resource ? chatId(resource) : randomUUID(), request.prompt || 'Relay chat');
+    // (only a new chat whose first message names the spec: never one the user was already in)
+    if (specForNextChat && !chat.spec && !chat.turns.length && Date.now() - specForNextChat.at < 120_000 && request.prompt.includes(specForNextChat.spec)) {
+      chat.spec = specForNextChat.spec;
+      specForNextChat = undefined;
+    }
     // Normalize against the current config (e.g. the selected agent was removed meanwhile)
     // No input state (a background task): the chat's saved choices
     const selected = selectionsOf(buildGroups(state ? selectionsOf(state.groups) : chat.selections ?? {}));
@@ -763,6 +792,13 @@ export function registerRelayChatSessions(
     // Its previous message is still running (its tab was closed and reopened mid-turn): one
     // turn at a time per session, or the two would take over each other's prompts and hand-offs
     if (ownLive && sessionManager.isBusy(chat.agentSessionId!)) {
+      // A message to a busy chat steers the running work: queued for its next turn boundary
+      // (never mid-tool-call), with Interrupt now to stop it and go on with the message at once
+      if (team?.steering && request.prompt.trim() && team.steering.enqueue({ chatId: chat.id, sessionId: chat.agentSessionId }, request.prompt, 'nudge')) {
+        stream.markdown(`_Queued steering note for ${agentName}'s next turn._`);
+        actionRow(stream, [{ title: 'Interrupt now', command: 'relay.steer.interrupt', arguments: [chat.id, request.prompt] }]);
+        return {};
+      }
       stream.markdown(`_${agentName} is still working on your previous message in this chat (see the Team panel). Wait for it to finish, or press Stop there, then send this again._`);
       return {};
     }
@@ -827,16 +863,19 @@ export function registerRelayChatSessions(
     }
     const wrapPacks = (text: string) => (text ? `<knowledge-packs>\n${text}\n</knowledge-packs>\n\n` : '');
     // Hand-offs and workflow stages start new sessions: whole packs, every time
-    const fullBrief = packs.length ? wrapPacks(formatResolvedKnowledge(resolution!, { role: 'builder' })) : pinned.brief;
+    // (recent run receipts on the task's files come with the packs, or alone when no pack matched)
+    const resolved = packs.length > 0 || !!resolution?.recall?.length;
+    const unresolvedPins = packs.length ? '' : pinned.brief;
+    const fullBrief = resolved ? wrapPacks(formatResolvedKnowledge(resolution!, { role: 'builder' })) + unresolvedPins : pinned.brief;
     // The chat's own session: only the packs it was not given in an earlier turn (once per session per turn)
     if (previousSession && previousSession !== session.sessionId) { seenKnowledge.delete(previousSession); }
     const briefs = new Map<string, string>();
     const briefFor = (sessionId: string): string => {
-      if (!packs.length) { return pinned.brief; }
+      if (!resolved) { return pinned.brief; }
       let brief = briefs.get(sessionId);
       if (brief === undefined) {
         const seenAreas = seenKnowledge.get(sessionId) ?? new Set<string>();
-        brief = wrapPacks(formatResolvedKnowledge(resolution!, { role: 'planner', seenAreas }));
+        brief = wrapPacks(formatResolvedKnowledge(resolution!, { role: 'planner', seenAreas })) + unresolvedPins;
         seenKnowledge.set(sessionId, seenAreas);
         briefs.set(sessionId, brief);
       }
@@ -857,6 +896,8 @@ export function registerRelayChatSessions(
     };
     const runSessions = new Set<string>([session.sessionId]);
     joinRun(session.sessionId);
+    // A chat bound to a slice spec: the commit it started from, for its run receipt
+    const specBase = chat.spec && turnCwd ? gitHead(turnCwd) : undefined;
     const knowledgeMeta = packs.map(p => ({ name: p.area.name, title: p.area.title, reason: p.reasons[0] }));
     team?.setWorkMeta?.(session.sessionId, { thoroughness, knowledge: knowledgeMeta });
 
@@ -868,39 +909,62 @@ export function registerRelayChatSessions(
       const before = briefFor(sessionId) + brief;
       return before ? Object.create(request, { prompt: { value: before + request.prompt } }) as vscode.ChatRequest : request;
     };
-    // After the agent's reply: the proposals made in this turn (cards), the run's artifacts,
-    // the team summary after hand-offs, and the Librarian's nudge. Once per request.
+    // After the agent's reply: nothing below it but the buttons of reports the agent wrote on
+    // request. Proposals wait in the Inbox, artifacts in the Cockpit and the Run Theater, the
+    // Librarian's findings in the Knowledge tab and the Dashboard, and a run receipt on the
+    // Plan tab: the chat stays the agent's own reply. Once per request.
     // Markdown only (action rows included): anything else would fold the reply into "Completed N steps"
     let endWritten = false;
     const writeEndOfTurn = async (s: vscode.ChatResponseStream, turn?: { changedFiles: string[] }): Promise<void> => {
       if (endWritten) { return; }
       endWritten = true;
       team?.reports.showButtons(s);
-      team?.review.showCards(s);
       const records = team?.recordsFor(s) ?? [];
       const artifacts = (ledger?.items() ?? [])
         .filter(i => i.artifactPath && (ARTIFACT_KINDS.has(i.kind) || (i.kind === 'check' && i.passed === false)))
         .slice(-4);
       if (artifacts.length) {
-        actionRow(s, artifacts.map(i => ({ title: `Open ${i.kind} (${i.id})`, command: 'relay.ledger.openItem', arguments: [i.artifactPath] })));
         team?.setWorkMeta?.(session.sessionId, {
           thoroughness, knowledge: knowledgeMeta,
           artifacts: artifacts.map(i => ({ id: i.id, kind: i.kind, label: i.summary || i.id, path: i.artifactPath! })),
         });
       }
-      if (records.length) {
-        const card = summaryCard(records);
-        s.markdown(card);
-        recording.turn.summary = card;
-      }
-      await librarianNudge(s, [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)], records);
+      const changed = [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)];
+      const stalePacks = await librarianCheck(changed, records);
+      await writeReceipt(changed, stalePacks);
     };
-    /** The Librarian, after a turn that changed files: one line about a new module without a pack, or packs gone stale. */
-    const librarianNudge = async (s: vscode.ChatResponseStream, files: string[], records: Array<{ round: number }>) => {
+    /**
+     * A chat bound to a slice spec, after a turn that changed files or ran stages, loops or
+     * hand-offs: a run receipt from the ledger and the journal (no text from prompts or
+     * replies), written to disk only. The Roadmap Board's watcher picks it up, and the Plan tab
+     * and the Dashboard offer Open receipt and, once verified, the tick (the user's yes).
+     */
+    const writeReceipt = async (files: string[], stalePacks: string[]) => {
+      const spec = chat.spec;
+      if (!spec || !turnCwd) { return; }
+      const items = ledger?.items() ?? [];
+      const changedFiles = relativeTo(turnCwd, files);
+      if (!changedFiles.length && !items.length) { return; }
+      try {
+        const runId = ledger?.runId ?? `chat-${chat.id.slice(0, 8)}`;
+        const [baseSha, headSha] = [await specBase, await gitHead(turnCwd)];
+        writeRunReceipt(turnCwd, receiptInputFrom({
+          spec, runId, items, events: activeTrace()?.recent(), changedFiles, baseSha, headSha, stalePacks,
+        }));
+      } catch (e) {
+        logError('roadmap: writing the run receipt failed', e);
+      }
+    };
+    /**
+     * The Librarian, after a turn that changed files: new modules without a pack go to the
+     * Knowledge tab and the Dashboard (nothing is written in the chat). Returns the stale packs
+     * (for the run receipt).
+     */
+    const librarianCheck = async (files: string[], records: Array<{ round: number }>): Promise<string[]> => {
       const areas = team && turnCwd ? projectAreas() : [];
       const changedFiles = turnCwd ? relativeTo(turnCwd, files) : [];
       // (a project without knowledge areas is not using packs: no nudges)
-      if (!turnCwd || !changedFiles.length || !areas.length) { return; }
+      if (!turnCwd || !changedFiles.length || !areas.length) { return []; }
       let timer: NodeJS.Timeout | undefined;
       const report = await Promise.race([
         checkLibrarian({
@@ -912,22 +976,9 @@ export function registerRelayChatSessions(
         new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), LIBRARIAN_TIMEOUT_MS); }),
       ]).catch((e): LibrarianReport | undefined => { logError('knowledge librarian: check failed', e); return undefined; })
         .finally(() => clearTimeout(timer));
-      if (!report) { return; }
+      if (!report) { return []; }
       team?.recordUncoveredModules?.(report.uncoveredModules);
-      const m = report.uncoveredModules[0];
-      if (m) {
-        s.markdown(`\n\n_Knowledge Librarian: new module \`${m.modulePath}\` (+${m.addedLines} lines) has no Knowledge Pack._`);
-        actionRow(s, [
-          { title: `Draft pack for ${m.modulePath}…`, command: 'relay.knowledge.draftPack', arguments: [m.modulePath] },
-          { title: 'Ignore', command: 'relay.knowledge.ignoreModule', arguments: [m.modulePath] },
-        ]);
-        return;
-      }
-      const staleAreas = [...new Set(report.staleRefs.map(r => r.area))];
-      if (staleAreas.length) {
-        s.markdown(`\n\n_Knowledge Librarian: code referenced by ${staleAreas.map(a => `\`${a}\``).join(', ')} changed this turn._`);
-        actionRow(s, [{ title: `Refresh ${staleAreas[0]}…`, command: 'relay.refreshKnowledge', arguments: [staleAreas[0]] }]);
-      }
+      return [...new Set(report.staleRefs.map(r => r.area))];
     };
     try {
       // `/feature …` typed, or a workflow picked in the toolbar: its stages run one after another in this turn
@@ -939,7 +990,8 @@ export function registerRelayChatSessions(
         : workflowOf(request.prompt) ?? (pickedWorkflow ? { workflow: pickedWorkflow, request: request.prompt } : undefined);
       // (one message: the picker goes back to no workflow)
       if (wf && state && pickedWorkflow) { refresh(state, { ...selectionsOf(state.groups), [GROUP.workflow]: 'none' }); }
-      const result = wf ? await runWorkflow(wf.workflow, wf.request, {
+      let steeredAtStart = false;
+      let result = wf ? await runWorkflow(wf.workflow, wf.request, {
         sessionManager, runTurn, gates: team!.gates, chatAgent: agentName, chatSessionId: session.sessionId, stream, token,
         cwd: turnCwd,
         autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto' && !isReadOnlyAgent(sessionManager.getSession(id)?.agentName)),
@@ -951,6 +1003,8 @@ export function registerRelayChatSessions(
         quota: team!.quota,
         thoroughness,
         takeSubmittedResult: team!.takeSubmittedResult,
+        trace: { chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
+        steer: () => team?.steering?.takeFor({ chatId: chat.id, runId: ledger?.runId, sessionId: session.sessionId }, 'stage') ?? '',
       }) : await runOnRoutes({
         agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token, effort: minEffort,
         current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
@@ -974,15 +1028,34 @@ export function registerRelayChatSessions(
           onFallback = !!route && !!choice && routes.indexOf(route) > 0;
           if (fullBrief) { team?.pin(s.sessionId, fullBrief); }
           if (!runSessions.has(s.sessionId)) { runSessions.add(s.sessionId); joinRun(s.sessionId); }
-          return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token, { beforeEdits: writeEndOfTurn });
+          // (a note queued while the chat was idle goes with this message, once)
+          const steerNow = steeredAtStart ? '' : team?.steering?.takeFor({ chatId: chat.id, sessionId: s.sessionId }, 'turn-start') ?? '';
+          steeredAtStart = true;
+          const sent = withCatchUp(s.fresh, s.sessionId);
+          return runTurn(s.sessionId, steerNow ? Object.create(sent, { prompt: { value: steerNow + sent.prompt } }) as vscode.ChatRequest : sent, stream, token, {
+            beforeEdits: writeEndOfTurn,
+            trace: { kind: backgroundChats.has(chat.id) ? 'task' : 'chat', chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
+          });
         },
       });
       // (written by the turn just before its edit rows; here if it never got there)
       await writeEndOfTurn(stream, { changedFiles: (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome?.changedFiles ?? [] });
-      const followups = followupsFor(team?.recordsFor(stream) ?? []);
-      if (!followups.length) { return result; }
-      recording.turn.followups = followups.map(f => ({ label: f.label ?? f.prompt, prompt: f.prompt }));
-      return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
+      // A steering note nothing took (sent after the last boundary, or an Interrupt): one more
+      // turn on the chat's session with it, so a note is never lost. Not when VS Code asked this
+      // request to yield: the user's next message then comes as a request of its own (and takes it)
+      const steerTarget = { chatId: chat.id, runId: ledger?.runId, sessionId: session.sessionId };
+      if (team?.steering?.has(steerTarget) && !token.isCancellationRequested && !isYieldRequested(ctx)) {
+        const note = team.steering.takeFor(steerTarget, 'follow-up');
+        stream.markdown(`\n\n---\n\n_Steering note for ${agentName}: continuing with it._\n\n`);
+        router.setAutoApproveNextTurn(session.sessionId, autoApprove(session.sessionId));
+        // (no references: the attachments went with the turn before, to the same session)
+        const followUp = Object.create(request, { prompt: { value: `${note}Continue the work with the steering note above.` }, references: { value: [] } }) as vscode.ChatRequest;
+        result = await runTurn(session.sessionId, followUp, stream, token, {
+          trace: { kind: 'nudge', chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
+        });
+      }
+      // (no follow-up suggestion buttons: the team summary and the reply say what comes next)
+      return result;
     } finally {
       team?.pin(session.sessionId, undefined);
       for (const id of runSessions) { team?.setSessionRunContext?.(id, undefined); }
@@ -1010,9 +1083,6 @@ export function registerRelayChatSessions(
   const participant = vscode.chat.createChatParticipant(RELAY_SESSION_TYPE, sessionHandler);
   participant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
   registerKnowledgeVariables(participant, () => projectAreas());
-  participant.followupProvider = {
-    provideFollowups: result => (result.metadata as { followups?: vscode.ChatFollowup[] } | undefined)?.followups ?? [],
-  };
 
   context.subscriptions.push(
     controller,
@@ -1070,10 +1140,11 @@ export function registerRelayChatSessions(
   return {
     handler: sessionHandler, store, disconnectIdleAgents,
     setTeam: t => { team = t; },
-    runInBackground: async (id, label, agentName, prompt, stream, token) => {
+    runInBackground: async (id, label, agentName, prompt, stream, token, opts) => {
       await store.load();
       const chat = store.ensure(id, label);
       chat.label = label;
+      if (opts?.spec) { chat.spec = opts.spec; }
       chat.renamed = true; // the task's text stays its title
       chat.selections = { ...chat.selections, [GROUP.agent]: agentName, [GROUP.permissions]: 'auto' };
       await store.save(chat);
@@ -1083,7 +1154,12 @@ export function registerRelayChatSessions(
         model: undefined, id: randomUUID(), attempt: 0, enableCommandDetection: false, isParticipantDetected: false,
       } as unknown as vscode.ChatRequest;
       const ctx = { history: [], chatSessionContext: { chatSessionItem: { resource, label }, isUntitled: false } } as unknown as vscode.ChatContext;
-      return await sessionHandler(request, ctx, stream, token) ?? {};
+      backgroundChats.add(id);
+      try {
+        return await sessionHandler(request, ctx, stream, token) ?? {};
+      } finally {
+        backgroundChats.delete(id);
+      }
     },
     listChats: async () => {
       await store.load();
@@ -1126,5 +1202,28 @@ export function registerRelayChatSessions(
     },
     onDidChangeChats: chatsChanged.event,
     preferAgent: (agentName: string) => { preferredAgent = agentName; },
+    bindSpecToNextChat: (spec: string) => { specForNextChat = { spec, at: Date.now() }; },
+    busyChats: () => store.list().filter(c => !!c.agentSessionId && sessionManager.isBusy(c.agentSessionId)),
+    nudge: (targetId, note) => {
+      const chat = store.get(targetId) ?? store.findBySession(targetId);
+      return !!team?.steering?.enqueue(chat ? { chatId: chat.id, sessionId: chat.agentSessionId } : { sessionId: targetId }, note, 'nudge');
+    },
+    interrupt: async (targetId, note) => {
+      await store.load();
+      const chat = store.get(targetId) ?? store.findBySession(targetId);
+      if (!chat) { return 'unknown'; }
+      const target = { chatId: chat.id, sessionId: chat.agentSessionId };
+      // (the same text queued as a nudge when it was sent: it goes once, as the interrupt)
+      team?.steering?.drop(target, note);
+      const sid = chat.agentSessionId;
+      if (!sid || !sessionManager.isBusy(sid) || !team?.steering) { return 'idle'; }
+      team.steering.enqueue(target, note, 'interrupt');
+      // Stop the running turn (its hand-offs stop with it); the chat's handler then runs the note
+      await sessionManager.cancelTurn(sid).catch(e => logError('steering: cancelling the turn failed', e));
+      const until = Date.now() + 5000;
+      while (sessionManager.isBusy(sid) && Date.now() < until) { await new Promise(r => setTimeout(r, 100)); }
+      return 'queued';
+    },
+    activeSpecs: () => new Set(store.list().filter(c => c.spec && c.pendingPrompt !== undefined).map(c => c.spec!)),
   };
 }

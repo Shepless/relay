@@ -23,6 +23,7 @@ export default defineConfig([
       "out/test/usageParse.test.js",
       "out/test/antigravityUsage.test.js",
       "out/test/chatPruning.test.js",
+      "out/test/attachments.test.js",
       "out/test/modelRouting.test.js",
       "out/test/agentNames.test.js",
       "out/test/agentLayers.test.js",
@@ -48,6 +49,10 @@ export default defineConfig([
       "out/test/ensembleRouting.test.js",
       "out/test/reviewLoop.test.js",
       "out/test/swarmLanes.test.js",
+      "out/test/trace.test.js",
+      "out/test/roadmap.test.js",
+      "out/test/steeringConsultSignoff.test.js",
+      "out/test/cockpitTheater.test.js",
     ],
     // The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
     useInstallation: {

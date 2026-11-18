@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { log } from '../utils/Logger';
 import { sendEvent } from '../utils/TelemetryManager';
+import { clipTitle, traceEvent } from '../trace/Trace';
 
 import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
 
@@ -55,6 +56,16 @@ export class PermissionHandler {
   ) {}
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    const started = Date.now();
+    traceEvent('perm.ask', {
+      sessionId: params.sessionId, toolCallId: params.toolCall?.toolCallId, kind: params.toolCall?.kind ?? null,
+      title: clipTitle(params.toolCall?.title), locationsCount: params.toolCall?.locations?.length ?? 0,
+    });
+    // (decisions made in a chat turn are recorded by TurnRouter, which knows how it asked)
+    const decided = (mechanism: string, optionId: string | undefined): void => {
+      const outcome = !optionId || optionId === 'cancelled' ? 'cancelled' : params.options.find(o => o.optionId === optionId)?.kind ?? 'selected';
+      traceEvent('perm.decided', { sessionId: params.sessionId, toolCallId: params.toolCall?.toolCallId, outcome, ms: Date.now() - started, mechanism });
+    };
     if (this.isReadOnly?.(params.sessionId)) {
       // Its answer came as a plan: kept for the turn, then refused like any other request (never
       // allowed: an allow switches the session out of plan mode, into one that edits)
@@ -66,6 +77,7 @@ export class PermissionHandler {
       if (isExitPlanRequest(params)) { this.onExitPlanRefused?.(params.sessionId); }
       log(`requestPermission: refused for a read-only session (${params.toolCall?.title ?? ''})`);
       const reject = pickOption(params.options, 'reject');
+      decided('read-only', reject?.optionId);
       return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };
     }
     await this.prepare?.(params);
@@ -75,12 +87,17 @@ export class PermissionHandler {
 
     const allowOption = autoApprove === 'allowAll' ? pickOption(params.options, 'allow') : undefined;
     if (allowOption) {
+      decided('setting-allowAll', allowOption.optionId);
       sendEvent('permission/requested', { permissionType: title, autoApproved: 'true' });
       return { outcome: { outcome: 'selected', optionId: allowOption.optionId } };
     }
 
     sendEvent('permission/requested', { permissionType: title, autoApproved: 'false' });
-    const answer = (await this.inlinePrompter?.(params)) ?? await this.quickPick(params, title);
+    let answer = await this.inlinePrompter?.(params);
+    if (answer === undefined) {
+      answer = await this.quickPick(params, title);
+      decided('quickpick', answer);
+    }
 
     if (answer === 'cancelled') {
       log('Permission cancelled by user');

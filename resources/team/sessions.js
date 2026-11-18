@@ -1,10 +1,10 @@
 // Relay sessions panel: Relay's chats and sessions started outside Relay, by runner.
 // @ts-check
 (function () {
-  // @ts-ignore acquireVsCodeApi is provided by VS Code
-  const vscode = acquireVsCodeApi();
+  // (its share of the page: the whole page standalone, its own pane in the Cockpit)
+  const vscode = /** @type {any} */ (window).RelayUI.pane("sessions");
   const { esc, icon } = /** @type {any} */ (window).RelayUI;
-  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  const root = /** @type {HTMLElement} */ (vscode.root);
   /** @type {any} */ let state;
   let busy = false;
   let filter = "";
@@ -217,7 +217,7 @@
     input.setSelectionRange(pos, pos);
   });
 
-  window.addEventListener("message", (e) => {
+  vscode.onMessage((e) => {
     if (e.data?.type === "state") {
       state = e.data;
       skew = (e.data.now ?? Date.now()) - Date.now();
