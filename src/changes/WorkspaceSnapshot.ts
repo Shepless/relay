@@ -26,11 +26,19 @@ function git(gitDir: string, root: string, args: string[], input?: string): Prom
  * blocks the user's own git commands).
  */
 function realGit(root: string, args: string[], input?: string): Promise<Buffer> {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  return run(realGitEnv(), root, args, input);
+}
+
+/**
+ * The environment for the work tree's own repository: no inherited repository overrides, and
+ * never the network or a prompt (a partial clone would otherwise fetch a missing blob).
+ */
+function realGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR']) {
     delete env[key];
   }
-  return run(env, root, args, input);
+  return env;
 }
 
 function run(env: NodeJS.ProcessEnv, root: string, args: string[], input?: string): Promise<Buffer> {
@@ -70,6 +78,18 @@ async function committedText(root: string, head: string, rel: string): Promise<s
   }
 }
 
+/** The work tree's own repository around `cwd` and its checked-out commit; undefined outside a repository or before its first commit. */
+export async function gitRepoHead(cwd: string): Promise<{ root: string; head: string } | undefined> {
+  const root = await gitRoot(cwd);
+  const head = root ? await realHead(root) : undefined;
+  return root && head ? { root, head } : undefined;
+}
+
+/** Text of `rel` (forward slashes, relative to `root`) in commit `head`: null when absent, undefined when not text. */
+export function gitCommittedText(root: string, head: string, rel: string): Promise<string | null | undefined> {
+  return committedText(root, head, rel);
+}
+
 function shadowEnv(gitDir: string, root: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_DIR: gitDir, GIT_WORK_TREE: root, GIT_OPTIONAL_LOCKS: '0' };
   for (const key of ['GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR']) {
@@ -80,7 +100,7 @@ function shadowEnv(gitDir: string, root: string): NodeJS.ProcessEnv {
 
 function gitRoot(cwd: string): Promise<string | undefined> {
   return new Promise(resolve => {
-    execFile('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }, (err, out) => {
+    execFile('git', ['rev-parse', '--show-toplevel'], { cwd, env: realGitEnv(), encoding: 'utf8' }, (err, out) => {
       resolve(err ? undefined : out.trim() || undefined);
     });
   });
@@ -258,6 +278,11 @@ export class WorkspaceSnapshot {
     /** The work tree's own repository when it has one, and its commit when the snapshot was taken. */
     private readonly repo?: { head?: string },
   ) {}
+
+  /** The work tree's own repository and the commit it was on when the snapshot was taken (none outside a repository). */
+  get repoAtStart(): { root: string; head: string } | undefined {
+    return this.repo?.head ? { root: this.root, head: this.repo.head } : undefined;
+  }
 
   /**
    * Text files whose content differs from the snapshot. When the work tree's repository moved

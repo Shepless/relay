@@ -13,6 +13,7 @@ import { isHousekeepingPath, type ChangeTracker } from '../changes/ChangeTracker
 import { BaselineContentProvider } from '../changes/ChangesView';
 import { contentBeforeDiffs, countLineChanges } from '../changes/diffUtil';
 import { TurnFileChange, WorkspaceSnapshot, WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
+import { reconcilePendingChanges } from '../changes/ChangeReconciler';
 import { PickedSkill, promptWithSkills, SkillInstructions, SkillSelection } from './SkillSelection';
 import { readSkillBody } from './SkillLibrary';
 import { resolvePromptAttachments } from './Attachments';
@@ -148,6 +149,11 @@ export interface TurnOutcome {
   afterToolsText?: string;
   /** Tool calls the runner started this turn. */
   toolCount?: number;
+  /**
+   * A hand-off's turn: of `changedFiles`, those nothing showed in its block (a shell edit, an
+   * edit written while it was reported). Its caller's end-of-turn diff shows them.
+   */
+  unshownFiles?: string[];
 }
 
 export interface TurnOptions {
@@ -210,12 +216,6 @@ export function registerChatParticipant(
    */
   const attachmentDir = nodePath.join(os.tmpdir(), `relay-attachments-${process.pid}-${randomBytes(4).toString('hex')}`);
   context.subscriptions.push({ dispose: () => rmSync(attachmentDir, { recursive: true, force: true }) });
-  /**
-   * Files a hand-off changed that nothing showed yet (found only by its own workspace
-   * snapshot): named in its result, but shown by its caller's end-of-turn diff, which
-   * otherwise skips a hand-off's files as already shown in its block.
-   */
-  const unshownHandoffFiles = new Set<string>();
 
   const handler: vscode.ChatRequestHandler = (request, _ctx, stream, token) =>
     runTurn(sessionManager.getActiveSessionId(), request, stream, token);
@@ -344,11 +344,22 @@ export function registerChatParticipant(
       // (the files shown so far: edits nobody announced are only found after it)
       const shownSoFar = [...new Set([...state.reportedPaths, ...state.touchedPaths])];
       try { await options.beforeEdits?.(stream, { changedFiles: shownSoFar }); } catch (e) { logError('before-edits writer failed', e); }
-      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId), unshownHandoffFiles).catch(e => logError('workspace diff failed', e));
+      await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId)).catch(e => logError('workspace diff failed', e));
       // One Keep/Undo per edit: what VS Code's chat shows natively leaves Relay's Changes tab
-      await dropProvisional(state, tracker).catch(e => logError('dropping native edits from the Changes tab failed', e));
+      const concurrent = router.hasOtherTurns(sessionId);
+      await dropProvisional(state, tracker, concurrent).catch(e => logError('dropping native edits from the Changes tab failed', e));
       // Files a permission request named but the agent left unchanged (rejected, or never written)
-      await tracker.prune(p => turn.permissionPaths.has(p) || turn.provisional.has(p)).catch(e => logError('prune failed', e));
+      const unchanged = new Set([...turn.permissionPaths, ...provisionalOf(state, tracker, concurrent)]);
+      await tracker.prune(p => unchanged.has(p)).catch(e => logError('prune failed', e));
+      // Earlier turns' pending changes this turn committed (or put back): no longer pending. Not
+      // while another turn runs: its entries can equal their baseline for a moment, before its write
+      if (!options.subagentId && !concurrent) {
+        await reconcilePendingChanges(tracker, { read: readDisk, readDisk }, { turnStart: snapshot?.repoAtStart })
+          .then(gone => { if (gone.length) { log(`[edits] committed or reverted, no longer pending: ${gone.join(', ')}`); } })
+          .catch(e => logError('reconciling pending changes failed', e));
+      }
+      // What is still provisional was shown nowhere: a card, so no edit vanishes
+      await showLeftoverProvisional(state, tracker, concurrent).catch(e => logError('showing leftover edits failed', e));
       log(`[edits] turn ${requestCount} end: shown during the turn=${[...state.reportedPaths].join(', ') || 'none'} `
         + `ChangeTracker entries=${tracker.list().map(([p]) => p).join(', ') || 'none'}`);
       sessionUpdateHandler.removeListener(listener);
@@ -359,19 +370,27 @@ export function registerChatParticipant(
     // A hand-off's changes: what it showed, and the files its edit tools wrote (an agent that
     // writes files itself shows nothing until its caller's turn ends)
     const changed = options.subagentId ? new Set([...state.reportedPaths, ...state.touchedPaths]) : state.reportedPaths;
-    if (handoffSnapshot) {
-      const measured = await handoffSnapshot.changes().catch(e => { logError('hand-off diff failed', e); return []; });
-      for (const c of measured) {
-        const p = vscode.Uri.file(c.path).fsPath;
-        if (isHousekeepingPath(p) || changed.has(p)) { continue; }
-        changed.add(p);
-        unshownHandoffFiles.add(p);
+    let unshownFiles: string[] | undefined;
+    if (options.subagentId) {
+      // (its own hand-offs' files count as shown when they showed them, and are passed on when not)
+      turn.unshownDelegatedPaths.forEach(p => changed.add(p));
+      if (handoffSnapshot) {
+        const measured = await handoffSnapshot.changes().catch(e => { logError('hand-off diff failed', e); return []; });
+        for (const c of measured) {
+          const p = vscode.Uri.file(c.path).fsPath;
+          if (!isHousekeepingPath(p)) { changed.add(p); }
+        }
+        log(`[edits] hand-off ${requestCount}: measured changes=${measured.map(c => c.path).join(', ') || 'none'}`);
       }
-      log(`[edits] hand-off ${requestCount}: measured changes=${measured.map(c => c.path).join(', ') || 'none'}`);
+      // Shown in this block: natively or on a card, written through the client, or by a hand-off of its own
+      const shownInChild = (p: string) => state.reportedPaths.has(p) || turn.written.has(p)
+        || (turn.delegatedPaths.has(p) && !turn.unshownDelegatedPaths.has(p));
+      unshownFiles = [...changed].filter(p => !isHousekeepingPath(p) && !shownInChild(p));
+      if (unshownFiles.length) { log(`[edits] hand-off ${requestCount}: not shown in its block, left to its caller: ${unshownFiles.join(', ')}`); }
     }
     const outcome: TurnOutcome = {
       text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason,
-      afterToolsText: state.lastText.trim(), toolCount: state.toolCount,
+      afterToolsText: state.lastText.trim(), toolCount: state.toolCount, ...(unshownFiles ? { unshownFiles } : {}),
     };
     const reply = textStats(outcome.text);
     traceEvent('turn.end', {
@@ -683,15 +702,11 @@ async function reportUntrackedEdits(
   snapshot: WorkspaceSnapshot | undefined, st: TurnState, tracker: ChangeTracker, replayedUndo: ReplayedEditUndo,
   /** Another turn runs in this window: the workspace diff may hold its edits too. */
   concurrent = false,
-  /** Files hand-offs changed that nothing showed yet (see runTurn): shown here. */
-  unshownHandoffFiles = new Set<string>(),
 ): Promise<void> {
   const { turn } = st;
-  // (a hand-off's files are shown in its block, unless only its snapshot found them: shown here,
-  // or left; either way this turn has dealt with them)
-  const measuredOnly = new Set([...turn.delegatedPaths].filter(p => unshownHandoffFiles.has(p)));
-  // (a hand-off's turn has no snapshot to show them by: left to its own caller)
-  if (snapshot) { measuredOnly.forEach(p => unshownHandoffFiles.delete(p)); }
+  // (a hand-off's files are shown in its block, unless nothing showed them there: shown here.
+  // A hand-off's turn has no snapshot to show them by: it passes them to its own caller)
+  const measuredOnly = new Set([...turn.delegatedPaths].filter(p => turn.unshownDelegatedPaths.has(p)));
   const delegated = (p: string) => turn.delegatedPaths.has(p) && !measuredOnly.has(p);
   // Files wrapped in externalEdit are judged by reportedPaths: a late snapshot shows nothing
   const skip = (p: string) => st.reportedPaths.has(p) || turn.written.has(p) || st.savedByUser.has(p) || delegated(p) || isHousekeepingPath(p);
@@ -738,14 +753,48 @@ async function reportUntrackedEdits(
  * each edit has one Keep/Undo (VS Code's) and keeping it there does not leave it pending in
  * the Changes tab. Entries older than the turn (an earlier diff card) and files that also got a
  * card this turn stay.
+ *
+ * Only what this turn showed is dropped. Anything else stays provisional (hidden from every
+ * count, see ChangeTracker.pending) until a top-level turn ends: then `showLeftoverProvisional`
+ * gives it a card if it is still changed, whether or not a workspace snapshot saw it. A top-level
+ * turn also drops what its hand-offs showed in their blocks, and what the user saved meanwhile.
  */
-async function dropProvisional(st: TurnState, tracker: ChangeTracker): Promise<void> {
+async function dropProvisional(st: TurnState, tracker: ChangeTracker, concurrent: boolean): Promise<void> {
   const { turn } = st;
-  const drop = [...turn.provisional].filter(p => (st.nativePaths.has(p) || turn.written.has(p)) && !st.cardPaths.has(p));
+  const shown = (p: string) => st.nativePaths.has(p) || turn.written.has(p)
+    || (!st.subagentId && (st.savedByUser.has(p) || (turn.delegatedPaths.has(p) && !turn.unshownDelegatedPaths.has(p))));
+  const drop = provisionalOf(st, tracker, concurrent).filter(p => !st.cardPaths.has(p) && shown(p));
   if (!drop.length) { return; }
   log(`[edits] shown natively, not kept in the Changes tab: ${drop.join(', ')}`);
   await Promise.all(drop.map(p => tracker.discard(p)));
   drop.forEach(p => turn.provisional.delete(p));
+}
+
+/**
+ * The provisional entries a turn answers for: those it made, and on a top-level turn every one
+ * its chat's hand-offs left (by owner: they have all finished), plus, with no other turn running,
+ * the files they changed (no owner to tell another chat's entries apart).
+ */
+function provisionalOf(st: TurnState, tracker: ChangeTracker, concurrent: boolean): string[] {
+  // (this chat's own: its hand-offs have finished, whatever another chat is doing)
+  const owner = st.subagentId ? undefined : tracker.ownerOf(st.sessionId)?.key;
+  return tracker.list().filter(([p, e]) => e.provisional
+    && (st.turn.provisional.has(p) || (!st.subagentId && !concurrent && st.turn.delegatedPaths.has(p))
+      || (owner !== undefined && e.owner?.key === owner))).map(([p]) => p);
+}
+
+/**
+ * The end of a top-level turn, after unchanged and committed entries left: a provisional entry
+ * still there was shown nowhere (no workspace snapshot, its diff failed, a file outside it,
+ * ignored or too large). It gets a card and becomes a pending change, so no edit vanishes.
+ */
+async function showLeftoverProvisional(st: TurnState, tracker: ChangeTracker, concurrent: boolean): Promise<void> {
+  if (st.subagentId) { return; }
+  const left = provisionalOf(st, tracker, concurrent).filter(p => !st.cardPaths.has(p));
+  if (!left.length) { return; }
+  log(`[edits] provisional entries shown nowhere, to show on a card: ${left.join(', ')}`);
+  // (unchanged ones leave the tracker; changed ones get a card and stay pending)
+  (await reportEdits(left, st.turn.stream, tracker, st.ending)).forEach(p => { st.reportedPaths.add(p); st.cardPaths.add(p); });
 }
 
 /**

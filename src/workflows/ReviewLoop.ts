@@ -90,6 +90,11 @@ export interface ReviewLoopResult {
   stopped: boolean;
   roundsUsed: number;
   changedFiles: string[];
+  /**
+   * Of `changedFiles`, those no generator block showed (shell edits, edits written while they
+   * were reported, files only the workspace diff found): the caller's turn shows them.
+   */
+  unshownFiles?: string[];
   summary: string;
   lastGeneratorText: string;
   lastCheck?: { command: string; ok: boolean; output: string; durationMs: number };
@@ -289,6 +294,13 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
   const createdSessions: string[] = [];
   const claimed: string[] = [];
   const allChangedFiles = new Set<string>();
+  /**
+   * Files some round changed without its generator's block showing them (a shell edit, an edit
+   * written while it was reported): kept even when a later round shows a further edit of the file.
+   */
+  const unshownAny = new Set<string>();
+  /** Files a block showed in an earlier round (the workspace diff lists them again every round). */
+  const shownBefore = new Set<string>();
 
   const acquireSession = async (role: string, targetAgent: string, shard = 'main'): Promise<string> => {
     const localKey = `${role}\n${shard}\n${targetAgent}`;
@@ -454,16 +466,26 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
 
       // Capture changed files & workspace diff
       const { headSha, diffText, gitFiles } = await captureWorkspaceDiff(opts.cwd, initialSha, baselineDirty);
-      const outcomeRelFiles = (genOutcome.changedFiles ?? []).map(p => {
+      const relOf = (p: string) => {
         if (opts.cwd && nodePath.isAbsolute(p)) {
           const rel = normPath(nodePath.relative(opts.cwd, p));
           if (!rel.startsWith('..')) { return rel; }
         }
         return normPath(p);
-      });
+      };
+      const outcomeRelFiles = (genOutcome.changedFiles ?? []).map(relOf);
       // (measured files only: what an agent says it changed is not evidence)
       const roundFiles = [...new Set([...outcomeRelFiles, ...gitFiles])];
       roundFiles.forEach(f => allChangedFiles.add(f));
+      // (without a block of its own the generator's turn showed its files itself, as a chat turn does)
+      if (genOutcome.unshownFiles !== undefined) {
+        const unshownRel = new Set(genOutcome.unshownFiles.map(relOf));
+        const shownThisRound = new Set(outcomeRelFiles.filter(f => !unshownRel.has(f)));
+        // (the generator's own unshown files, and new ones only the workspace diff found)
+        unshownRel.forEach(f => unshownAny.add(f));
+        roundFiles.filter(f => !shownThisRound.has(f) && !shownBefore.has(f)).forEach(f => unshownAny.add(f));
+        shownThisRound.forEach(f => shownBefore.add(f));
+      }
 
       const diffSummary = genSubmitted?.summary
         || firstSummaryLine(lastGeneratorText)
@@ -780,6 +802,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
   }
 
   const changedFiles = [...allChangedFiles];
+  const unshownFiles = changedFiles.filter(f => unshownAny.has(f));
   const librarian = await checkLibrarian({
     root: opts.cwd ?? '',
     areas,
@@ -812,6 +835,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
     stopped,
     roundsUsed: round,
     changedFiles,
+    ...(unshownFiles.length ? { unshownFiles } : {}),
     summary,
     lastGeneratorText,
     ...(lastCheck ? { lastCheck } : {}),

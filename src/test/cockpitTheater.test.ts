@@ -375,6 +375,41 @@ suite('Cockpit, Run Theater and Roadmap Board', () => {
     }
   });
 
+  test('cockpit page: the Changes tab is never hidden while the Dashboard counts pending files', () => {
+    // A just-enough DOM for cockpit.js: the tab buttons, the badges and the message listener
+    type El = { dataset: Record<string, string>; hidden: boolean; textContent: string; classList: { toggle(): void }; setAttribute(): void };
+    const el = (dataset: Record<string, string>): El => ({ dataset, hidden: false, textContent: '', classList: { toggle: () => {} }, setAttribute: () => {} });
+    const tabs = COCKPIT_TABS.map(t => el({ tabBtn: t }));
+    const badges = COCKPIT_TABS.map(t => el({ badge: t }));
+    const listeners: Array<(e: { data: unknown }) => void> = [];
+    const find = (sel: string): El | null => {
+      const m = /^\[data-(tab-btn|badge)="([^"]+)"\]$/.exec(sel);
+      if (!m) { return null; }
+      return (m[1] === 'badge' ? badges.find(b => b.dataset.badge === m[2]) : tabs.find(b => b.dataset.tabBtn === m[2])) ?? null;
+    };
+    const document = {
+      querySelector: (sel: string) => sel === '[data-tab-btn].active' ? tabs[0] : find(sel),
+      querySelectorAll: (sel: string) => sel === '[data-tab-btn]' ? tabs : [],
+      addEventListener: () => {},
+    };
+    const window = { RelayUI: { getApi: () => ({ postMessage: () => {} }) }, addEventListener: (_: string, l: (e: { data: unknown }) => void) => listeners.push(l) };
+    vm.runInNewContext(fs.readFileSync(nodePath.join(REPO, 'resources', 'cockpit', 'cockpit.js'), 'utf8'), { window, document });
+    const send = (data: unknown) => listeners.forEach(l => l({ data }));
+    const changesTab = tabs.find(t => t.dataset.tabBtn === 'changes')!;
+    const changesBadge = badges.find(b => b.dataset.badge === 'changes')!;
+
+    send({ type: 'state', pane: 'team', dashboard: { changesSummary: { files: 3, chats: 1 } } });
+    assert.strictEqual(changesTab.hidden, false, 'Changes has not posted yet: shown');
+    assert.strictEqual(changesBadge.textContent, '3', 'the Dashboard\'s count until Changes posts its own');
+    send({ type: 'state', pane: 'changes', groups: [] });
+    assert.strictEqual(changesTab.hidden, false, 'the Dashboard still counts pending files: never hidden');
+    send({ type: 'state', pane: 'team', dashboard: { changesSummary: { files: 0, chats: 0 } } });
+    assert.strictEqual(changesTab.hidden, true, 'nothing pending anywhere: hidden');
+    send({ type: 'state', pane: 'changes', groups: [{ files: [{}, {}] }] });
+    assert.strictEqual(changesTab.hidden, false);
+    assert.strictEqual(changesBadge.textContent, '2');
+  });
+
   test('webviews: nonce CSP, no inline handlers, every page script syntax-checks', () => {
     const webview = { cspSource: 'vscode-resource:', asWebviewUri: (u: vscode.Uri) => u } as unknown as vscode.Webview;
     const cockpit = cockpitHtml(webview, vscode.Uri.file(REPO), 'plan');

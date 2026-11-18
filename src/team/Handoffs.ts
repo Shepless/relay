@@ -655,10 +655,10 @@ export class TeamHub implements vscode.Disposable {
         trace: { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn },
         steer: () => this.steering?.takeFor({ chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, sessionId: from.sessionId }, 'review-loop') ?? '',
       });
-      res.changedFiles.forEach(f => {
-        const abs = cwd && !nodePath.isAbsolute(f) ? nodePath.join(cwd, f) : f;
-        turn.delegatedPaths.add(abs);
-      });
+      const absOf = (f: string) => cwd && !nodePath.isAbsolute(f) ? nodePath.join(cwd, f) : f;
+      res.changedFiles.forEach(f => turn.delegatedPaths.add(absOf(f)));
+      // (files no generator block showed: this turn's end-of-turn diff shows them)
+      (res.unshownFiles ?? []).forEach(f => turn.unshownDelegatedPaths.add(absOf(f)));
       const records = this.records.get(turn.stream) ?? [];
       this.records.set(turn.stream, records);
       records.push({
@@ -1027,7 +1027,11 @@ export class TeamHub implements vscode.Disposable {
           traceEvent('handoff.nudge', { ...traceFields(turn.trace), handoff: handoffId, callee: agent, sessionId });
           const result = await this.runTurn(sessionId, nudge, stream, cts.token, { subagentId: blockId, trace: childTrace('nudge') });
           const again = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
-          if (again) { outcome = { ...again, changedFiles: [...new Set([...before.changedFiles, ...again.changedFiles])] }; }
+          if (again) {
+            // (an edit either turn left unshown stays the caller's to show, whatever the other showed)
+            const unshownFiles = [...new Set([...before.unshownFiles ?? [], ...again.unshownFiles ?? []])];
+            outcome = { ...again, changedFiles: [...new Set([...before.changedFiles, ...again.changedFiles])], unshownFiles };
+          }
         }
       }
     } finally {
@@ -1036,6 +1040,7 @@ export class TeamHub implements vscode.Disposable {
       cts.dispose();
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
+    (outcome.unshownFiles ?? []).forEach(p => turn.unshownDelegatedPaths.add(p));
     this.pinned.delete(sessionId);
     // (a detached session's context goes with it; the caller's shared sub-session keeps it for later rounds)
     for (const id of created) { this.sessionRunCtx.delete(id); }

@@ -420,7 +420,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   cockpit.attach('knowledge', knowledgePanel);
   // The Dashboard's summaries of the other tabs (the task queue's is added where the queue is made)
   teamPanel.setDashboardSource('changesSummary', () => {
-    const pending = changeTracker.list();
+    const pending = changeTracker.pending();
     return { files: pending.length, chats: new Set(pending.map(([, c]) => c.owner?.key ?? '')).size };
   }, l => changeTracker.onDidChange(l));
   teamPanel.setDashboardSource('boardSummary', () => roadmapBoard.summary(), l => roadmapBoard.onDidChange(l));
@@ -769,7 +769,10 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const statusBarManager = new StatusBarManager(sessionManager);
 
   // --- Pending changes (Keep / Undo) ---
-  cockpit.attach('changes', registerChangesView(context, changeTracker, fileIO), { live: true });
+  cockpit.attach('changes', registerChangesView(context, changeTracker, fileIO, () => turnRouter.busy(), l => {
+    turnRouter.events.on('end', l);
+    return new vscode.Disposable(() => { turnRouter.events.off('end', l); });
+  }), { live: true });
 
   // --- Commands ---
 

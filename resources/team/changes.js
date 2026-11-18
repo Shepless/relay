@@ -20,7 +20,7 @@
 
   /** @param {any} f */
   function row(f) {
-    const counts = `${f.isNew ? '<span class="chg-new">new</span>' : ""}<span class="chg-add">+${Number(f.added) || 0}</span><span class="chg-del">-${Number(f.removed) || 0}</span>`;
+    const counts = `${f.isNew ? '<span class="chg-new">new</span>' : ""}${f.isDeleted ? '<span class="chg-del">deleted</span>' : ""}<span class="chg-add">+${Number(f.added) || 0}</span><span class="chg-del">-${Number(f.removed) || 0}</span>`;
     return `<li class="chg-row">
       <button class="chg-file" data-act="openDiff" data-path="${esc(f.path)}" title="Open the diff of ${esc(f.path)}">
         <span class="chg-name">${esc(f.name)}</span>${f.dir ? `<span class="chg-dir">${esc(f.dir)}</span>` : ""}

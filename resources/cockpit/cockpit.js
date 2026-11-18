@@ -12,14 +12,20 @@
       document.querySelector("[data-tab-btn].active")
     )?.dataset.tabBtn ?? "";
   let changesCount = -1;
+  /** The pending files the Dashboard counts (its changes summary): the same changes, seen from the team pane. */
+  let dashChangesCount = 0;
 
-  /** Changes has its tab only while it has files, or while it is the tab shown (a focus command opens it). */
+  /**
+   * Changes has its tab only while it has files, or while it is the tab shown (a focus command
+   * opens it). Never hidden while the Dashboard counts pending files, even before Changes posts.
+   */
   function syncChangesTab() {
     const btn = /** @type {HTMLElement | null} */ (
       document.querySelector('[data-tab-btn="changes"]')
     );
     if (btn) {
-      btn.hidden = changesCount === 0 && currentTab !== "changes";
+      btn.hidden =
+        changesCount === 0 && dashChangesCount === 0 && currentTab !== "changes";
     }
   }
 
@@ -95,6 +101,11 @@
     team: (d) => {
       badge("work", (d.work?.running ?? []).length);
       badge("inbox", (d.review ?? []).length);
+      dashChangesCount = Number(d.dashboard?.changesSummary?.files) || 0;
+      if (changesCount < 0) {
+        badge("changes", dashChangesCount);
+      }
+      syncChangesTab();
     },
     changes: (d) => {
       changesCount = (d.groups ?? []).reduce(

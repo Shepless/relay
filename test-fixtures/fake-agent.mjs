@@ -1086,6 +1086,31 @@ class FakeAgent {
       ? oldText.replace("sleep(2)", "sleep(10)")
       : oldText + "# edited\n";
 
+    // An edit tool call that names its file but carries no diff, written while it is reported
+    // (before the chat's snapshot): nothing but Relay's own snapshot of the file knows the change
+    if (/\bblind-edit\b/.test(text)) {
+      await send({
+        sessionUpdate: "tool_call",
+        toolCallId: e1,
+        title: `Edit ${name}`,
+        kind: "edit",
+        status: "pending",
+        locations: [{ path }],
+      });
+      await delay(300);
+      fs.writeFileSync(path, oldText + "# blind edit\n");
+      await send({
+        sessionUpdate: "tool_call_update",
+        toolCallId: e1,
+        status: "completed",
+      });
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Edited blind." },
+      });
+      return { stopReason: "end_turn" };
+    }
+
     // Like Codex: the patch is already applied when the edit tool call arrives
     if (text.startsWith("late-edit")) {
       fs.writeFileSync(path, newText);
