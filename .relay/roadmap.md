@@ -7,7 +7,7 @@ updated: 2026-11-18
 
 Three levels: this file (milestones), a milestone's own roadmap (its slices, in order), and one spec per slice. A milestone gets a sub-roadmap only when it becomes active; until then it stays a few scope bullets.
 
-Each milestone is a `## <version>: <title>` heading followed by `- key: value` metadata bullets (`status`: shipped | active | scoped | horizon; `sub-roadmap`: path, when there is one), then summary bullets.
+Each milestone is a `## <version>: <title>` heading followed by `- key: value` metadata bullets (`status`: shipped | active | scoped | horizon; `branch`: the milestone's feature branch, when it has one; `sub-roadmap`: path, when there is one), then summary bullets.
 
 ## v0.4: Next-Gen Engine, Knowledge Packs & Swarms
 
@@ -26,13 +26,16 @@ Each milestone is a `## <version>: <title>` heading followed by `- key: value` m
 - Mid-flight steering, peer consults and spec sign-off while a run is going.
 - One Cockpit in the secondary sidebar: a four-zone dashboard and an inbox, a live and replay Run Theater fed by the event bus, and an interactive Plan flow graph of milestones, slices and receipts.
 
-## v0.6: Autonomous Verification & Multi-Repo Swarms
+## v0.6: Autonomous Verification, Milestone PRs & Run Theater
 
 - status: scoped
+- branch: milestone/v0.6
 - sub-roadmap: .relay/milestones/v0.6/roadmap.md
 - Session review: detection rules over the journal (empty stages that passed, lost context, wasted rounds) handed to an agent.
 - Verification that runs on its own: acceptance items checked against the run's receipts and the project check.
 - Swarms across several repositories, each lane in its own repo's worktree.
+- Milestone feature branches and isolated slice worktrees that open pull requests into the milestone branch on verification pass, with PR links across Plan, Dashboard and receipts.
+- Run Theater pipeline node graph and side inspector with task headlines, owned lanes, tool calls, models and inline verdicts.
 
 ## v1.0: Standalone Relay Studio
 
