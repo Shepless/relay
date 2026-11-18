@@ -12,10 +12,10 @@ import { claimInstance, getAgentConfigs, releaseInstance, variantName } from '..
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
-import type { Route } from './ModelRouting';
+import type { Route, Thoroughness } from './ModelRouting';
 import { runOnRoutes } from '../chat/TeamTurn';
 import type { QuotaRouter } from './QuotaRouter';
-import { createWorktree, finishWorktree, removeWorktree, Worktree, worktreeBrief } from './Worktrees';
+import { checkLaneViolations, createWorktree, ownsProblem, findLaneOverlaps, finishWorktree, integrateWorktrees, removeWorktree, Worktree, worktreeBrief } from './Worktrees';
 import { askUser, AskRequest } from './AskUser';
 import { firstLine } from '../protocol/ToolNames';
 import type { ReviewInbox } from './ReviewInbox';
@@ -29,6 +29,8 @@ import type { ModelDirectory } from './ModelDirectory';
 import { noteAreas, propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
 import { everyoneAreas } from './AgentKnowledge';
 import { agentOfName, shownName } from '../config/AgentNames';
+import type { LedgerFinding, LedgerItem, RunLedgerStore, RunSessionRegistry } from '../workflows/RunLedger';
+import { runReviewLoop } from '../workflows/ReviewLoop';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 /**
@@ -36,9 +38,12 @@ import { agentOfName, shownName } from '../config/AgentNames';
  * running and is answered as pending, its report fetched later with `/wait` (MCP clients give
  * up on a tool call after a few minutes: Antigravity's after 3).
  */
-interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean; requestId?: string; waitMs?: number }
+interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean; owns?: string[]; requestId?: string; waitMs?: number }
+interface ParallelHandoffRequest { caller: string; handoffs?: Array<{ agent: string; task: string; owns?: string[] }>; integrate?: boolean; requestId?: string; waitMs?: number }
+interface ReviewLoopRequest { caller: string; task?: string; generator?: string; critic?: string; check?: string; maxRounds?: number; thoroughness?: Thoroughness; requestId?: string; waitMs?: number }
 /** `pending`: still running after the wait; `pendingIds` are the hand-offs to wait for again. */
 interface HandoffAnswer { ok: boolean; report: string; pending?: boolean; pendingIds?: string[] }
+interface HandoffOutcomeDetail { answer: HandoffAnswer; worktree?: Worktree; files: string[]; violations: string[] }
 
 /** A hand-off answered as pending: kept until its report is read, its caller's turn ends, or 30 minutes pass. */
 interface InflightHandoff { caller: string; agent: string; startedAt: number; promise: Promise<HandoffAnswer>; result?: HandoffAnswer }
@@ -87,6 +92,10 @@ export class TeamHub implements vscode.Disposable {
   private quota: QuotaRouter | undefined;
   /** Hand-offs started with a `requestId` (see HandoffRequest), by that id. */
   private readonly inflight = new Map<string, InflightHandoff>();
+  /** The run clipboard and session phonebook, when workflows use them. */
+  private runSupport: { registry: RunSessionRegistry; ledgers: RunLedgerStore } | undefined;
+  /** The last `submit_result` of each session, until read. */
+  private readonly submittedResults = new Map<string, LedgerItem>();
 
   constructor(
     private readonly extensionPath: string,
@@ -150,6 +159,12 @@ export class TeamHub implements vscode.Disposable {
     if (brief) { this.pinned.set(sessionId, brief); } else { this.pinned.delete(sessionId); }
   }
 
+  /** What a session's work runs under (thoroughness, effort floor, run): its hand-offs inherit it. */
+  private readonly sessionRunCtx = new Map<string, { thoroughness?: Thoroughness; minEffort?: string; runId?: string }>();
+  setSessionRunContext(sessionId: string, ctx: { thoroughness?: Thoroughness; minEffort?: string; runId?: string } | undefined): void {
+    if (ctx) { this.sessionRunCtx.set(sessionId, ctx); } else { this.sessionRunCtx.delete(sessionId); }
+  }
+
   /** The hand-offs a chat turn made (by its response stream), for its summary card. */
   recordsFor(stream: object): HandoffRecord[] {
     return this.records.get(stream) ?? [];
@@ -174,8 +189,65 @@ export class TeamHub implements vscode.Disposable {
    * to the session id once the agent has created it.
    */
   /** Forget sessions that no longer exist (closed, killed): these lists would only grow. */
+  setRunSupport(support: { registry: RunSessionRegistry; ledgers: RunLedgerStore }): void {
+    this.runSupport = support;
+  }
+
+  /** A session's last `submit_result` (its structured verdict and findings), read once. */
+  takeSubmittedResult(sessionId: string): LedgerItem | undefined {
+    const r = this.submittedResults.get(sessionId);
+    this.submittedResults.delete(sessionId);
+    return r;
+  }
+
+  /** The run a session belongs to: its own, else its caller's (the session that handed off to it). */
+  private runOf(sessionId: string): string | undefined {
+    const reg = this.runSupport?.registry;
+    if (!reg) { return undefined; }
+    const own = reg.lookupSession(sessionId)?.runId;
+    if (own) { return own; }
+    for (const [key, sub] of this.subSessions) {
+      if (sub === sessionId) { const parent = reg.lookupSession(key.split('\n')[0])?.runId; if (parent) { return parent; } }
+    }
+    return undefined;
+  }
+
+  /** `submit_result`: a structured result kept for the caller's run and for whoever runs its turn. */
+  private submitResult(caller: string, args: Record<string, unknown>): HandoffAnswer {
+    const from = this.callers.get(caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+    if (!summary) { return { ok: false, report: 'submit_result requires a non-empty summary.' }; }
+    const kinds = ['scope', 'design', 'review', 'result'] as const;
+    const kind = kinds.find(k => k === args.kind) ?? 'result';
+    const verdict = args.verdict === 'approved' ? 'approved' as const : args.verdict === 'changes-needed' ? 'changes-needed' as const : undefined;
+    const findings: LedgerFinding[] | undefined = Array.isArray(args.findings)
+      ? args.findings.filter((f): f is Record<string, unknown> => !!f && typeof f === 'object' && typeof (f as Record<string, unknown>).message === 'string').map(f => ({
+        message: String(f.message),
+        ...(f.severity === 'must-fix' || f.severity === 'nit' ? { severity: f.severity } : {}),
+        ...(typeof f.file === 'string' ? { file: f.file } : {}),
+        ...(typeof f.line === 'number' ? { line: f.line } : {}),
+      }))
+      : undefined;
+    const files = Array.isArray(args.files) ? args.files.map(String) : undefined;
+    const body = typeof args.body === 'string' && args.body.trim() ? args.body : undefined;
+    const author = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
+    const item = { kind, author, round: 1, summary, body, files, verdict, findings };
+    const runId = this.runOf(from.sessionId);
+    const ledger = runId ? this.runSupport?.ledgers.get(runId) : undefined;
+    const saved: LedgerItem = ledger ? ledger.append(item) : { ...item, id: `${kind}-local`, createdAt: Date.now() };
+    this.submittedResults.set(from.sessionId, saved);
+    return { ok: true, report: ledger ? `Recorded as ${saved.id} on the run clipboard.` : 'Recorded.' };
+  }
+
   private prune(): void {
     const live = (id: string | undefined) => !!id && !!this.sessionManager.getSession(id);
+    if (this.runSupport) {
+      const reg = this.runSupport.registry;
+      for (const sid of [...this.subSessions.values(), ...[...this.callers.values()].map(c => c.sessionId)]) { if (sid && !live(sid)) { reg.forgetSession(sid); } }
+    }
+    for (const sid of this.submittedResults.keys()) { if (!live(sid)) { this.submittedResults.delete(sid); } }
+    for (const sid of this.sessionRunCtx.keys()) { if (!live(sid)) { this.sessionRunCtx.delete(sid); } }
     for (const [id, c] of this.callers) { if (c.sessionId && !live(c.sessionId)) { this.callers.delete(id); } }
     for (const [key, id] of this.subSessions) { if (!live(id) || !live(key.split('\n')[0])) { this.subSessions.delete(key); } }
   }
@@ -211,12 +283,12 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || !['/handoff', '/wait', '/ask', '/roster', '/propose', '/remote'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/loop', '/parallel', '/wait', '/ask', '/roster', '/propose', '/remote', '/result'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string; ids?: unknown };
+    let body: HandoffRequest & ParallelHandoffRequest & ReviewLoopRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string; ids?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
@@ -238,10 +310,13 @@ export class TeamHub implements vscode.Disposable {
         if (!PROPOSAL_KINDS.includes(body.kind!)) { return reply(400, { ok: false, report: 'Unknown proposal.' }); }
         return reply(200, this.propose(body.caller, body.kind!, body.args ?? {}));
       }
+      if (req.url === '/result') { return reply(200, this.submitResult(body.caller, body.args ?? {})); }
       if (req.url === '/wait') {
         const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
         return reply(200, await this.waitFor(body.caller, ids, body.waitMs));
       }
+      if (req.url === '/loop') { return reply(200, await this.startReviewLoop(body)); }
+      if (req.url === '/parallel') { return reply(200, await this.startParallel(body)); }
       reply(200, req.url === '/ask' ? await askUser(this.router, this.callers.get(body.caller)?.sessionId, body.questions) : await this.startHandoff(body));
     } catch (e: any) {
       logError('team: hand-off failed', e);
@@ -249,22 +324,225 @@ export class TeamHub implements vscode.Disposable {
     }
   }
 
-  /** A hand-off; with a `requestId` and `waitMs`, answered as pending when it is still running after `waitMs`. */
-  private async startHandoff(body: HandoffRequest): Promise<HandoffAnswer> {
-    const { requestId, caller, agent } = body;
-    if (!requestId || !validWait(body.waitMs)) { return this.handoff(body); }
+  /** Run an async operation with optional `requestId` + `waitMs` tracking in `inflight`. */
+  private async runWithInflight(caller: string, label: string, requestId: string | undefined, waitMs: number | undefined, work: () => Promise<HandoffAnswer>): Promise<HandoffAnswer> {
+    if (!requestId || !validWait(waitMs)) { return work(); }
     this.pruneInflight();
     if (this.inflight.has(requestId)) { return { ok: false, report: `Hand-off id ${requestId} is already in use.` }; }
     const entry: InflightHandoff = {
-      caller, agent: String(agent), startedAt: Date.now(),
-      promise: this.handoff(body).catch((e: any) => {
+      caller, agent: label, startedAt: Date.now(),
+      promise: work().catch((e: any) => {
         logError('team: hand-off failed', e);
         return { ok: false, report: `Hand-off failed: ${e?.message ?? e}` };
       }),
     };
     void entry.promise.then(r => { entry.result = r; });
     this.inflight.set(requestId, entry);
-    return this.waitFor(caller, [requestId], body.waitMs);
+    return this.waitFor(caller, [requestId], waitMs);
+  }
+
+  /** A hand-off; with a `requestId` and `waitMs`, answered as pending when it is still running after `waitMs`. */
+  private async startHandoff(body: HandoffRequest): Promise<HandoffAnswer> {
+    return this.runWithInflight(body.caller, String(body.agent), body.requestId, body.waitMs, () => this.handoff(body));
+  }
+
+  private async startReviewLoop(body: ReviewLoopRequest): Promise<HandoffAnswer> {
+    const gen = typeof body.generator === 'string' && body.generator.trim() ? body.generator.trim() : 'Coder';
+    const crit = typeof body.critic === 'string' && body.critic.trim() ? body.critic.trim() : 'Reviewer';
+    return this.runWithInflight(body.caller, `${gen}⇄${crit}`, body.requestId, body.waitMs, () => this.reviewLoop(body));
+  }
+
+  private async startParallel(body: ParallelHandoffRequest): Promise<HandoffAnswer> {
+    const names = Array.isArray(body.handoffs) ? body.handoffs.map(h => h?.agent).filter(Boolean).join(' + ') : '';
+    return this.runWithInflight(body.caller, names || 'parallel', body.requestId, body.waitMs, () => this.parallelHandoff(body));
+  }
+
+  private async reviewLoop(body: ReviewLoopRequest): Promise<HandoffAnswer> {
+    const from = this.callers.get(body.caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot hand work off; answer it yourself.' }; }
+    const task = typeof body.task === 'string' ? body.task.trim() : '';
+    if (!task) { return { ok: false, report: 'review_loop requires a non-empty task.' }; }
+    const generator = typeof body.generator === 'string' && body.generator.trim() ? body.generator.trim() : 'Coder';
+    const critic = typeof body.critic === 'string' && body.critic.trim() ? body.critic.trim() : 'Reviewer';
+    const configs = getAgentConfigs();
+    const fromDef = configs[from.agentName]?.definition;
+    // A build-and-review loop edits files and runs the project check: never for a read-only caller
+    if (!!fromDef?.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId)) {
+      return { ok: false, report: `${from.agentName} is read-only and may not start a build-and-review loop.` };
+    }
+    for (const target of [generator, critic]) {
+      if (!fromDef?.handoffs.includes(target) || !configs[target]) {
+        return { ok: false, report: `${from.agentName} may not hand off to "${target}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.` };
+      }
+      const refused = readOnlyHandoffRefusal(
+        fromDef && { ...fromDef, readOnly: fromDef.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId) },
+        configs[target].definition,
+        target,
+      );
+      if (refused) { return { ok: false, report: refused }; }
+    }
+    const turn = this.router.get(from.sessionId);
+    if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
+    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+
+    const runCtx = this.sessionRunCtx.get(from.sessionId);
+    let ledger = runCtx?.runId ? this.runSupport?.ledgers.get(runCtx.runId) : undefined;
+    if (!ledger) { ledger = this.runOf(from.sessionId) ? this.runSupport?.ledgers.get(this.runOf(from.sessionId)!) : undefined; }
+    if (!ledger && this.runSupport) {
+      ledger = this.runSupport.ledgers.create(task, from.sessionId);
+      this.runSupport.registry.bind(ledger.runId, from.agentName, from.sessionId);
+    }
+    const cwd = this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const pinned = this.pinned.get(from.sessionId) ?? '';
+    // An agent may ask for a deeper check than the user chose, never a shallower one
+    const asked = body.thoroughness === 'fast' || body.thoroughness === 'balanced' || body.thoroughness === 'thorough' ? body.thoroughness : undefined;
+    const thoroughness: Thoroughness = deeperThoroughness(runCtx?.thoroughness, asked) ?? 'balanced';
+    const maxRounds = typeof body.maxRounds === 'number' && Number.isFinite(body.maxRounds) ? Math.max(1, Math.min(6, Math.round(body.maxRounds))) : 3;
+
+    const cts = new vscode.CancellationTokenSource();
+    const stopWithCaller = turn.token.onCancellationRequested(() => cts.cancel());
+    const onCallerEnd = (sid: string) => { if (sid === from.sessionId && !cts.token.isCancellationRequested) { cts.cancel(); } };
+    this.router.events.on('end', onCallerEnd);
+    try {
+      const res = await runReviewLoop({
+        task,
+        generator,
+        critic,
+        maxRounds,
+        // (an agent never supplies a shell command: only the project's own check, or none)
+        checkCommand: loopCheck(body.check),
+        // Not in Auto-approve: the user allows the project's check command before it first runs
+        confirmShellCheck: turn.autoApprove ? undefined : async command => {
+          const run = 'Run check';
+          const pick = await vscode.window.showWarningMessage(`Relay: the build-and-review loop wants to run the project check \`${command}\` in ${cwd ?? 'the workspace'}.`, { modal: true }, run);
+          return pick === run;
+        },
+        thoroughness,
+        cwd,
+        sessionManager: this.sessionManager,
+        runTurn: this.runTurn,
+        stream: turn.stream,
+        token: cts.token,
+        ledger,
+        registry: this.runSupport?.registry,
+        quota: this.quota,
+        takeSubmittedResult: sid => this.takeSubmittedResult(sid),
+        autoApprove: sid => { if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sid, true); } },
+        pinned,
+        pin: (sid, brief) => this.pin(sid, brief),
+        toolInvocationToken: turn.toolToken,
+        sessionResource: turn.sessionResource,
+      });
+      res.changedFiles.forEach(f => {
+        const abs = cwd && !nodePath.isAbsolute(f) ? nodePath.join(cwd, f) : f;
+        turn.delegatedPaths.add(abs);
+      });
+      const records = this.records.get(turn.stream) ?? [];
+      this.records.set(turn.stream, records);
+      records.push({
+        from: from.agentName,
+        agent: `${generator}⇄${critic}`,
+        round: res.roundsUsed,
+        status: res.error ? `failed: ${res.error}` : res.stopped ? 'stopped' : res.approved ? 'done' : 'changes-needed',
+        ok: res.ok && res.approved,
+        files: res.changedFiles,
+        report: res.summary,
+        readOnly: false,
+      });
+      return { ok: res.ok, report: res.summary };
+    } finally {
+      this.router.events.off('end', onCallerEnd);
+      stopWithCaller.dispose();
+      cts.dispose();
+    }
+  }
+
+  private async parallelHandoff(body: ParallelHandoffRequest): Promise<HandoffAnswer> {
+    const from = this.callers.get(body.caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot hand work off; answer it yourself.' }; }
+    const items = Array.isArray(body.handoffs) ? body.handoffs : [];
+    if (items.length < 2) { return { ok: false, report: 'handoff_parallel requires at least 2 tasks.' }; }
+    const configs = getAgentConfigs();
+    const fromDef = configs[from.agentName]?.definition;
+    for (const item of items) {
+      if (!item?.agent || !item?.task) { return { ok: false, report: 'Each parallel hand-off requires agent and task.' }; }
+      if (!fromDef?.handoffs.includes(item.agent) || !configs[item.agent]) {
+        return { ok: false, report: `${from.agentName} may not hand off to "${item.agent}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.` };
+      }
+      const refused = readOnlyHandoffRefusal(
+        fromDef && { ...fromDef, readOnly: fromDef.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId) },
+        configs[item.agent].definition,
+        item.agent,
+      );
+      if (refused) { return { ok: false, report: refused }; }
+    }
+    const turn = this.router.get(from.sessionId);
+    if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
+    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+
+    // Pre-validate disjoint lane globs BEFORE creating any worktrees
+    const lanes = items.map((h, i) => ({
+      shardId: `${h.agent}#${i + 1}`,
+      agent: h.agent,
+      owns: Array.isArray(h.owns) ? h.owns.map(String).filter(Boolean) : undefined,
+    }));
+    const badOwns = lanes.map(l => ownsProblem(l.owns)).find(Boolean);
+    if (badOwns) { return { ok: false, report: `Parallel hand-off refused: ${badOwns}.` }; }
+    const overlaps = findLaneOverlaps(lanes);
+    if (overlaps.length > 0) {
+      return {
+        ok: false,
+        report: [
+          'Parallel hand-off refused: overlapping `owns` lanes detected before creating worktrees:',
+          ...overlaps.map(o => `- ${o.laneA} ("${o.patternA}") overlaps ${o.laneB} ("${o.patternB}")`),
+          'Assign strictly disjoint file/directory globs to each writable shard.',
+        ].join('\n'),
+      };
+    }
+
+    const details = await Promise.all(items.map((h, i) => this.handoffDetail({
+      caller: body.caller,
+      agent: h.agent,
+      task: h.task,
+      parallel: true,
+      owns: lanes[i].owns,
+    })));
+
+    let allOk = details.every(d => d.answer.ok && d.violations.length === 0);
+    const sections = details.map((d, i) => `## ${items[i].agent}\n${d.answer.report}`);
+
+    if (body.integrate && !turn.autoApprove) {
+      // Ask mode: never merge into the user's checkout or run a shell check unasked
+      sections.push('## Integration\nSkipped automatic integration because the chat is in Ask mode (not Auto-approve). The worktrees are kept: merge each branch with the `git merge` commands above.');
+    } else if (body.integrate) {
+      if (allOk) {
+        const wtShards = details.flatMap((d, i) => (d.worktree ? [{
+          agent: items[i].agent,
+          worktree: d.worktree,
+          files: d.files,
+          violations: d.violations,
+        }] : []));
+        if (wtShards.length > 0) {
+          const root = wtShards[0].worktree.root;
+          const integrated = await integrateWorktrees(root, wtShards, { token: turn.token, cleanupOnSuccess: true });
+          if (integrated.ok) {
+            integrated.mergedFiles.forEach(f => turn.delegatedPaths.add(nodePath.join(root, f)));
+          } else {
+            allOk = false;
+          }
+          sections.push(`## Integration\n${integrated.summary}`);
+        } else {
+          sections.push('## Integration\nNo writable worktrees required integration.');
+        }
+      } else {
+        allOk = false;
+        sections.push('## Integration\nSkipped automatic integration because one or more shards failed or modified files outside their assigned lane.');
+      }
+    }
+
+    return { ok: allOk, report: sections.join('\n\n') };
   }
 
   /**
@@ -304,21 +582,31 @@ export class TeamHub implements vscode.Disposable {
     }
   }
 
-  private async handoff({ caller, agent, task, parallel }: HandoffRequest): Promise<HandoffAnswer> {
+  private async handoff(req: HandoffRequest): Promise<HandoffAnswer> {
+    return (await this.handoffDetail(req)).answer;
+  }
+
+  private async handoffDetail({ caller, agent, task, parallel, owns }: HandoffRequest): Promise<HandoffOutcomeDetail> {
+    const fail = (report: string): HandoffOutcomeDetail => ({ answer: { ok: false, report }, files: [], violations: [] });
+    if (Array.isArray(owns)) {
+      owns = owns.map(String).filter(Boolean);
+      const bad = ownsProblem(owns);
+      if (bad) { return fail(`Hand-off refused: ${bad}.`); }
+    }
     const from = this.callers.get(caller);
-    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    if (!from?.sessionId) { return fail('Unknown caller session.'); }
     // (a side question only answers: through another agent it could still change things)
-    if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot hand work off; answer it yourself.' }; }
+    if (this.sessionKinds.isSideSession?.(from.sessionId)) { return fail('A side question cannot hand work off; answer it yourself.'); }
     const configs = getAgentConfigs();
     const fromDef = configs[from.agentName]?.definition;
     if (!fromDef?.handoffs.includes(agent) || !configs[agent]) {
-      return { ok: false, report: `${from.agentName} may not hand off to "${agent}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.` };
+      return fail(`${from.agentName} may not hand off to "${agent}". Allowed: ${fromDef?.handoffs.join(', ') || 'none'}.`);
     }
     const refused = readOnlyHandoffRefusal(fromDef && { ...fromDef, readOnly: fromDef.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId) }, configs[agent].definition, agent);
-    if (refused) { return { ok: false, report: refused }; }
+    if (refused) { return fail(refused); }
     const turn = this.router.get(from.sessionId);
-    if (!turn) { return { ok: false, report: 'Hand-offs only work while your chat turn is running.' }; }
-    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+    if (!turn) { return fail('Hand-offs only work while your chat turn is running.'); }
+    if (turn.token.isCancellationRequested) { return fail('The user stopped this turn.'); }
 
     // Round cap: hand-offs to the same agent within this turn of the caller
     const counts = this.rounds.get(turn) ?? new Map<string, number>();
@@ -326,7 +614,7 @@ export class TeamHub implements vscode.Disposable {
     const round = (counts.get(agent) ?? 0) + 1;
     if (round > fromDef.maxRounds) {
       turn.stream.markdown(`\n\n_${from.agentName} reached its limit of ${fromDef.maxRounds} hand-offs to ${agent} this turn (\`max-rounds\`)._\n\n`);
-      return { ok: false, report: `Round limit reached: you have handed off to ${agent} ${fromDef.maxRounds} times this turn (max-rounds: ${fromDef.maxRounds}). Do not hand off to ${agent} again; report where the work stands to the user instead.` };
+      return fail(`Round limit reached: you have handed off to ${agent} ${fromDef.maxRounds} times this turn (max-rounds: ${fromDef.maxRounds}). Do not hand off to ${agent} again; report where the work stands to the user instead.`);
     }
     counts.set(agent, round);
 
@@ -339,7 +627,7 @@ export class TeamHub implements vscode.Disposable {
     const handoffId = crypto.randomUUID();
     this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: runAs, task });
     try {
-      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs, handoffId);
+      return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs, handoffId, owns);
     } finally {
       releaseInstance(runAs);
       this.events.emit('handoff-end', { id: handoffId, from: from.agentName, to: runAs });
@@ -349,17 +637,21 @@ export class TeamHub implements vscode.Disposable {
   private async runHandoff(
     from: { agentName: string; sessionId: string }, agent: string, task: string,
     def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean, runAs: string,
-    handoffId: string,
-  ): Promise<HandoffAnswer> {
+    handoffId: string, owns?: string[],
+  ): Promise<HandoffOutcomeDetail> {
     // In parallel: a session of its own, and an agent that may edit works in its own git worktree
     let worktree: Worktree | undefined;
     if (parallel && !def?.readOnly) {
       let why = 'this folder is not in a git repository';
-      worktree = await createWorktree(this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', agent)
+      worktree = await createWorktree(this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', agent, { owns })
         .catch(e => { logError('team: worktree not created', e); why = String(e?.message ?? e); return undefined; });
       // Without its own checkout it would edit alongside its siblings: refuse rather than risk that
       if (!worktree) {
-        return { ok: false, report: `Agent: ${agent}\nStatus: not started\n\nCould not create a separate git worktree for ${agent} (${why}). A parallel hand-off that may edit files needs one. Hand this task off on its own with the handoff tool instead.` };
+        return {
+          answer: { ok: false, report: `Agent: ${agent}\nStatus: not started\n\nCould not create a separate git worktree for ${agent} (${why}). A parallel hand-off that may edit files needs one. Hand this task off on its own with the handoff tool instead.` },
+          files: [],
+          violations: [],
+        };
       }
     }
     // Where it runs: its own model, else the first fallback whose usage limit is not used up,
@@ -387,9 +679,22 @@ export class TeamHub implements vscode.Disposable {
     from: { agentName: string; sessionId: string }, agent: string, task: string,
     def: AgentDefinition | undefined, turn: NonNullable<ReturnType<TurnRouter['get']>>, round: number, parallel: boolean, runAs: string,
     handoffId: string, worktree: Worktree | undefined, extra: string[], created: string[], onShown: (sessionId: string) => void,
-  ): Promise<HandoffAnswer> {
-    const routes = def && this.quota ? this.quota.routes(def) : [];
-    const choice = def && this.quota && routes.length ? this.quota.choose(def) : undefined;
+  ): Promise<HandoffOutcomeDetail> {
+    const runCtx = this.sessionRunCtx.get(from.sessionId);
+    let routes = def && this.quota ? this.quota.routes(def) : [];
+    // A read-only critic (review, security, audit) runs on a rival model family to its caller's
+    // when one is free: a second family catches what the first is blind to
+    const critic = !!def?.readOnly && /review|security|critic|audit/i.test(agent);
+    const planned = def && this.quota && routes.length
+      ? this.quota.plan(def, { thoroughness: runCtx?.thoroughness, minEffort: runCtx?.minEffort, ...(critic ? { diverseFrom: this.routeOf(from.sessionId) } : {}) })
+      : undefined;
+    // (a rival found on another runner, outside the agent's own routes: tried first)
+    if (planned && !routes.some(r => r.runner === planned.route.runner && (r.model ?? '') === (planned.route.model ?? ''))) {
+      routes = [planned.route, ...routes];
+      planned.index = 0;
+    }
+    const choice = planned;
+    const reason = planned?.reason;
     const runnerOf = (route: Route | undefined) => (!def || !route || route.runner === def.agent ? runAs : (() => {
       const copy = claimInstance(variantName(agent, route.runner), name => this.sessionManager.isAgentBusy(name));
       extra.push(copy);
@@ -400,11 +705,12 @@ export class TeamHub implements vscode.Disposable {
     let sessionId = parallel || firstAs !== runAs ? await detached(firstAs) : await this.subSession(from.sessionId, agent, runAs);
     onShown(sessionId);
     // Which session works for which (the Team panel's work tree)
-    this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round });
+    this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round, owns: worktree?.owns });
     // What the agent is sent (the block shows the task as given)
     // Knowledge pinned for this work goes with every hand-off under it (and theirs)
     const pinned = this.pinned.get(from.sessionId) ?? '';
     if (pinned) { this.pinned.set(sessionId, pinned); }
+    if (runCtx) { this.sessionRunCtx.set(sessionId, runCtx); }
     // (the closing rule first: the task stays the message's last paragraph)
     const prompt = `${pinned}${HANDOFF_CONTRACT}\n\n${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId} on ${firstAs})`);
@@ -417,7 +723,7 @@ export class TeamHub implements vscode.Disposable {
       agentName: agent,
       description: round > 1 ? `Round ${round} · ${firstLine(task, 100)}` : firstLine(task, 100),
       prompt: task,
-      modelName: this.modelLabel(def, sessionId),
+      modelName: this.modelLabel(def, sessionId, reason),
       done: false,
     };
     if (blockId) {
@@ -441,21 +747,22 @@ export class TeamHub implements vscode.Disposable {
     this.router.events.on('end', onCallerEnd);
     try {
       await runOnRoutes({
-        agentName: agent, ownRunner: def?.agent ?? '', routes, choice, sessionManager: this.sessionManager, stream, token: cts.token,
+        agentName: agent, ownRunner: def?.agent ?? '', routes, choice, effort: planned?.effort, sessionManager: this.sessionManager, stream, token: cts.token,
         current: { sessionId, fresh: firstAs !== runAs },
         // A later route on another runner: a session of the agent's copy there
         sessionOn: async route => {
           const as = runnerOf(route);
           if (as === runAs && !parallel && route.runner === def?.agent) { return { sessionId, fresh: false }; }
           const next = await detached(as);
-          this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round });
+          this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round, owns: worktree?.owns });
+          if (runCtx) { this.sessionRunCtx.set(next, runCtx); }
           onShown(next);
           if (turn.autoApprove) { this.router.setAutoApproveNextTurn(next, true); }
           sessionId = next;
           return { sessionId: next, fresh: true };
         },
         run: async session => {
-          if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, session.sessionId) }, true); }
+          if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, session.sessionId, reason) }, true); }
           const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
           const result = await this.runTurn(session.sessionId, request, stream, cts.token, { subagentId: blockId });
           outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
@@ -483,36 +790,52 @@ export class TeamHub implements vscode.Disposable {
     }
     outcome.changedFiles.forEach(p => turn.delegatedPaths.add(p));
     this.pinned.delete(sessionId);
+    // (a detached session's context goes with it; the caller's shared sub-session keeps it for later rounds)
+    for (const id of created) { this.sessionRunCtx.delete(id); }
 
     const status = orphaned ? `stopped: ${shownName(from.agentName)} finished without waiting for it`
       : turn.token.isCancellationRequested ? 'stopped by the user' : outcome.error ? `failed: ${outcome.error}` : 'done';
     const failed = status !== 'done';
     if (blockId) {
       const result = failed ? `${status}${outcome.text ? `\n\n${outcome.text}` : ''}` : outcome.text || '(no message)';
-      pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId), result, done: true, isError: failed }, true);
+      pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId, reason), result, done: true, isError: failed }, true);
     } else {
       stream.markdown(`\n\n#### ↲ ${agent} reported back to ${from.agentName} (${status})\n\n---\n\n`);
     }
     const done = worktree ? await finishWorktree(worktree, agent).catch(e => { logError('team: worktree not finished', e); return undefined; }) : undefined;
     const files = done ? done.files : outcome.changedFiles.map(p => vscode.workspace.asRelativePath(p));
-    this.events.emit('handoff-result', { id: handoffId, toSession: sessionId, ok: !failed, status, files });
+    const violations = worktree?.owns?.length ? checkLaneViolations(files, worktree.owns) : [];
+    const finalStatus = !failed && violations.length
+      ? `failed: lane violation (modified files outside ${worktree!.owns!.join(', ')})`
+      : status;
+    const finalFailed = failed || violations.length > 0;
+    if (blockId && violations.length > 0 && !failed) {
+      pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId, reason), result: `${finalStatus}\n\nOut-of-lane files: ${violations.join(', ')}`, done: true, isError: true }, true);
+    }
+    this.events.emit('handoff-result', { id: handoffId, toSession: sessionId, ok: !finalFailed, status: finalStatus, files });
     const records = this.records.get(stream) ?? [];
     this.records.set(stream, records);
-    records.push({ from: from.agentName, agent, round, status, ok: !failed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
+    records.push({ from: from.agentName, agent, round, status: finalStatus, ok: !finalFailed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
     return {
-      ok: !outcome.error && !turn.token.isCancellationRequested && !orphaned,
-      report: [
-        `Agent: ${agent}`,
-        `Status: ${status}`,
-        `Files changed (measured by the editor): ${files.length ? files.join(', ') : 'none'}`,
-        ...(worktree ? [
-          `Worktree: ${worktree.path}, branch ${worktree.branch} (from ${worktree.base.slice(0, 8)}).${done?.note ? ` ${done.note}` : ''}`,
-          `To take this work: in ${worktree.root} run \`git merge ${worktree.branch}\`, then \`git worktree remove ${worktree.path}\` and \`git branch -d ${worktree.branch}\`.`,
-        ] : []),
-        '',
-        'Report:',
-        outcome.text.trim() || '(no message)',
-      ].join('\n'),
+      worktree,
+      files,
+      violations,
+      answer: {
+        ok: !outcome.error && !turn.token.isCancellationRequested && !orphaned && violations.length === 0,
+        report: [
+          `Agent: ${agent}`,
+          `Status: ${finalStatus}`,
+          `Files changed (measured by the editor): ${files.length ? files.join(', ') : 'none'}`,
+          ...(violations.length ? [`Lane violations (out-of-lane files): ${violations.join(', ')}`] : []),
+          ...(worktree ? [
+            `Worktree: ${worktree.path}, branch ${worktree.branch} (from ${worktree.base.slice(0, 8)}).${done?.note ? ` ${done.note}` : ''}`,
+            `To take this work: in ${worktree.root} run \`git merge ${worktree.branch}\`, then \`git worktree remove ${worktree.path}\` and \`git branch -d ${worktree.branch}\`.`,
+          ] : []),
+          '',
+          'Report:',
+          outcome.text.trim() || '(no message)',
+        ].join('\n'),
+      },
     };
   }
 
@@ -521,13 +844,33 @@ export class TeamHub implements vscode.Disposable {
     const key = `${callerSessionId}\n${agent}`;
     const existing = this.subSessions.get(key);
     if (existing && this.sessionManager.getSession(existing)?.agentName === runAs) { return existing; }
+    // The run's session for this role (a workflow stage, an earlier hand-off), when it is free
+    const runId = this.runOf(callerSessionId);
+    const reg = this.runSupport?.registry;
+    const known = runId ? reg?.get(runId, agent) : undefined;
+    if (known && known !== callerSessionId && this.sessionManager.getSession(known)?.agentName === runAs && !this.router.get(known)) {
+      this.subSessions.set(key, known);
+      return known;
+    }
     const session = await this.sessionManager.createDetachedSession(runAs);
     this.subSessions.set(key, session.sessionId);
+    if (runId) { reg?.bind(runId, agent, session.sessionId); }
     return session.sessionId;
   }
 
   /** "Antigravity · gemini-4-carbon (high)": the session's current model and effort. */
-  private modelLabel(def: AgentDefinition | undefined, sessionId: string): string | undefined {
+  /** The route a session runs on now: its runner and current model. */
+  private routeOf(sessionId: string): Route | undefined {
+    const session = this.sessionManager.getSession(sessionId);
+    if (!session) { return undefined; }
+    const runner = getAgentConfigs()[session.agentName]?.definition?.agent ?? session.agentName;
+    const o = session.configOptions?.find(c => c.category === 'model');
+    const model = o && 'currentValue' in o ? String(o.currentValue) : getAgentConfigs()[session.agentName]?.definition?.model;
+    return { runner, ...(model ? { model } : {}) };
+  }
+
+  /** "Runner · model (effort)", plus why the route was planned (a rival family cross-checking). */
+  private modelLabel(def: AgentDefinition | undefined, sessionId: string, reason?: string): string | undefined {
     const session = this.sessionManager.getSession(sessionId);
     const opt = (category: string) => {
       const o = session?.configOptions?.find(c => c.category === category);
@@ -535,7 +878,7 @@ export class TeamHub implements vscode.Disposable {
     };
     const model = opt('model') ?? def?.model;
     const effort = opt('thought_level') ?? def?.effort;
-    const label = [def?.agent, model && (effort ? `${model} (${effort})` : model)].filter(Boolean).join(' · ');
+    const label = [def?.agent, model && (effort ? `${model} (${effort})` : model), reason].filter(Boolean).join(' · ');
     return label || undefined;
   }
 
@@ -570,6 +913,18 @@ function rosterEntry(name: string, def: AgentDefinition | undefined): { name: st
  * A read-only agent hands work only to other read-only agents: through a writable one it
  * could still edit files or run commands. The refusal to report, or undefined when allowed.
  */
+/** `/loop`'s check: "none", else "auto" (any other string, e.g. a shell command, is ignored). */
+export function loopCheck(check: unknown): 'auto' | 'none' {
+  return typeof check === 'string' && check.trim().toLowerCase() === 'none' ? 'none' : 'auto';
+}
+
+const THOROUGHNESS_RANK: Record<Thoroughness, number> = { fast: 0, balanced: 1, thorough: 2 };
+/** The deeper of the user's thoroughness and the one an agent asked for. */
+export function deeperThoroughness(user: Thoroughness | undefined, asked: Thoroughness | undefined): Thoroughness | undefined {
+  if (!user || !asked) { return user ?? asked; }
+  return THOROUGHNESS_RANK[asked] > THOROUGHNESS_RANK[user] ? asked : user;
+}
+
 export function readOnlyHandoffRefusal(from: { name: string; readOnly: boolean } | undefined, to: { readOnly: boolean } | undefined, toName: string): string | undefined {
   if (!from?.readOnly || to?.readOnly) { return undefined; }
   return `${from.name} is read-only and may only hand off to read-only agents; "${toName}" can change files or run commands. Do not hand this off; describe the change for the user instead.`;

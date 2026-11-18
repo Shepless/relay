@@ -41,6 +41,12 @@ export interface Stage {
   /** The stage a failed gate goes back to (default: this one). */
   onFail?: string;
   maxRounds: number;
+  /** Engine-driven generator + check + critic loop (`loop: review`). */
+  loop?: 'review';
+  /** Primary critic agent when `loop: review` is set (default: `Reviewer`). */
+  critic?: string;
+  /** Project check command (`auto`, `none`, or explicit shell command) when `loop: review` is set. */
+  check?: string;
   /** What the stage's agent is asked to do. */
   instructions: string;
 }
@@ -91,7 +97,7 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
     const lines: string[] = [];
     let inFields = true;
     for (const line of rest) {
-      const kv = inFields ? /^(agent|gate|on-fail|max-rounds)\s*:\s*(.*)$/i.exec(line.trim()) : null;
+      const kv = inFields ? /^(agent|gate|on-fail|max-rounds|loop|critic|check)\s*:\s*(.*)$/i.exec(line.trim()) : null;
       if (kv) { fields[kv[1].toLowerCase()] = kv[2].trim(); continue; }
       if (inFields && !line.trim()) { continue; }
       inFields = false;
@@ -100,6 +106,13 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
     const gate = parseGate(fields.gate);
     if (typeof gate === 'string') { return `${file}: stage "${name}": ${gate}`; }
     const prior = base?.stages.find(s => s.name.toLowerCase() === name.toLowerCase());
+    const loopRaw = fields.loop !== undefined ? unquote(fields.loop).replace(/\s+#.*$/, '').trim().toLowerCase() : undefined;
+    if (loopRaw && loopRaw !== 'review' && loopRaw !== 'none') {
+      return `${file}: stage "${name}": unknown loop "${loopRaw}" (review or none)`;
+    }
+    const loop: Stage['loop'] = loopRaw !== undefined ? (loopRaw === 'review' ? 'review' : undefined) : prior?.loop;
+    const critic = fields.critic !== undefined ? (unquote(fields.critic).replace(/\s+#.*$/, '').trim() || undefined) : prior?.critic;
+    const check = fields.check !== undefined ? (unquote(fields.check).replace(/\s+#.*$/, '').trim() || undefined) : prior?.check;
     const agent = unquote(fields.agent ?? '') || prior?.agent;
     if (!agent) { return `${file}: stage "${name}" has no agent: line`; }
     stages.push({
@@ -107,6 +120,9 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
       gate: fields.gate ? gate : prior?.gate ?? gate,
       onFail: fields['on-fail'] ? unquote(fields['on-fail']) : prior?.onFail,
       maxRounds: Math.max(1, Number.parseInt(fields['max-rounds'] ?? '', 10) || prior?.maxRounds || 3),
+      ...(loop ? { loop } : {}),
+      ...(critic ? { critic } : {}),
+      ...(check ? { check } : {}),
       instructions: lines.join('\n').trim() || prior?.instructions || '',
     });
   }

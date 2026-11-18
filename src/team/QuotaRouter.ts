@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { UsageLimit } from '../core/AgentStatus';
 import type { SubscriptionsTracker } from './SubscriptionsTracker';
 import type { ModelDirectory } from './ModelDirectory';
-import { blockingLimit, chooseRoute, limitsFor, Route, RouteChoice, routeOrder, words } from './ModelRouting';
+import { blockingLimit, chooseRoute, limitsFor, planEnsembleRoutes, planRoute, PlannedRouteChoice, PlanOptions, Route, RouteChoice, routeOrder, RoutingNeed, Thoroughness, words } from './ModelRouting';
 import { getAgentConfigs } from '../config/AgentConfig';
 
 /**
@@ -35,6 +35,33 @@ export class QuotaRouter {
   /** Where an agent's turn should run (the first route not used up), and the routes passed over. */
   choose(def: { agent: string; model?: string; fallbacks?: string[] }): RouteChoice {
     return chooseRoute(this.routes(def), r => (r.model ? this.blockedBy(r.runner, r.model) : this.runnerBlocked(r.runner)));
+  }
+
+  /** Where an agent's turn should run for a need (tier, effort floor, a different family than a generator). */
+  plan(def: { agent: string; model?: string; effort?: string; fallbacks?: string[] }, need?: RoutingNeed): PlannedRouteChoice {
+    return planRoute(this.routes(def), r => this.routeBlocked(r), need, this.planOptions(def));
+  }
+
+  /** Critics for a generator's work: one route, or two of different families when `thorough`. */
+  planCriticEnsemble(def: { agent: string; model?: string; effort?: string; fallbacks?: string[] }, generatorRoute: Route | undefined, thoroughness: Thoroughness = 'balanced', minEffort?: string): PlannedRouteChoice[] {
+    return planEnsembleRoutes(this.routes(def), r => this.routeBlocked(r), { thoroughness, diverseFrom: generatorRoute, minEffort }, this.planOptions(def));
+  }
+
+  private routeBlocked(r: Route): UsageLimit | undefined {
+    return r.model ? this.blockedBy(r.runner, r.model) : this.runnerBlocked(r.runner);
+  }
+
+  /** Catalogs, efforts and the latest models of the other configured runners. */
+  private planOptions(def: { effort?: string }): PlanOptions {
+    const runners = new Set(runnerNames());
+    const entries = this.directory.entries().filter(e => runners.has(e.runner));
+    const latest = entries.filter(e => e.latest);
+    return {
+      catalogLookup: r => this.directory.catalogOf(r),
+      effortsLookup: r => this.directory.effortsOf(r),
+      defaultEffort: def.effort,
+      extraCandidates: [...latest, ...entries.filter(e => !e.latest)].map(e => ({ runner: e.runner, model: e.value })),
+    };
   }
 
   /** A runner's default model is ruled out only by a limit on the whole runner (one naming no model). */
