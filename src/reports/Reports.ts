@@ -16,7 +16,7 @@ function frontMatter(text: string): Record<string, string> {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   const meta: Record<string, string> = {};
   for (const line of (m?.[1] ?? '').split(/\r?\n/)) {
-    const kv = /^([a-z]+)\s*:\s*(.*)$/i.exec(line);
+    const kv = /^([a-z][a-z0-9_-]*)\s*:\s*(.*)$/i.exec(line); // (hyphenated keys: `base-sha`, `check-passed`, ...)
     if (kv) { meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^"(.*)"$/, '$1'); }
   }
   return meta;

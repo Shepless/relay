@@ -1,0 +1,500 @@
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+
+import { parseFrontMatter } from '../utils/FrontMatter';
+import { fingerprint } from '../utils/Logger';
+import { parseList } from '../team/AgentDefinitions';
+import { receiptLine, type RunReceipt } from './Receipts';
+
+/**
+ * A project's roadmap in three levels, all Markdown in its `.relay/`:
+ *
+ * 1. `.relay/roadmap.md`: milestones, each a `## <id>: <title>` heading with `- key: value`
+ *    bullets (`status`, `sub-roadmap`) and then summary bullets.
+ * 2. A milestone's `roadmap.md`: front matter (`title`, `milestone`, `planned-slices`) and one
+ *    checklist line per slice: `- [ ] <spec>.md — <title> (depends: a.md, b.md | lanes: src/x/**)`.
+ * 3. A slice spec: front matter (`title`, `milestone`, `slice`, `issue`, `agreed-hash`, `lanes`)
+ *    and an `## Acceptance` checklist.
+ *
+ * Parsers return errors instead of throwing. A slice's status is derived from evidence (its
+ * checklist tick, run receipts, the agreed hash, running chats), never stored. Nothing here
+ * knows Relay's own repo: every path comes from the caller's workspace root.
+ */
+
+export type MilestoneStatus = 'shipped' | 'active' | 'scoped' | 'horizon';
+export type SliceStatus = 'draft' | 'agreed' | 'drifted' | 'building' | 'verified' | 'shipped';
+export type DerivedMilestoneStatus = MilestoneStatus | 'verified';
+
+const MILESTONE_STATUSES: readonly string[] = ['shipped', 'active', 'scoped', 'horizon'];
+
+export interface ProjectMilestone {
+  id: string;
+  title: string;
+  status?: MilestoneStatus;
+  /** The milestone's own roadmap, relative to the workspace root. */
+  subRoadmap?: string;
+  meta: Record<string, string>;
+  summary: string[];
+  line: number;
+}
+
+export interface ProjectRoadmap { file: string; title: string; updated?: string; milestones: ProjectMilestone[]; errors: string[] }
+
+export interface SliceEntry {
+  /** As written on the line, relative to the milestone's folder. */
+  specFile: string;
+  title: string;
+  checked: boolean;
+  depends: string[];
+  lanes: string[];
+  line: number;
+}
+
+export interface MilestoneRoadmap {
+  file: string;
+  title: string;
+  milestone?: string;
+  plannedSlices?: number;
+  slices: SliceEntry[];
+  /** Slices added beyond `planned-slices` (negative: fewer than planned). */
+  expandedDelta?: number;
+  errors: string[];
+}
+
+export interface AcceptanceItem { checked: boolean; text: string }
+
+export interface SliceSpec {
+  file: string;
+  title: string;
+  milestone?: string;
+  slice?: string;
+  issue?: string;
+  agreedHash?: string;
+  lanes: string[];
+  acceptance: AcceptanceItem[];
+  /** Fingerprint of the body (front matter left out, acceptance ticks ignored). */
+  bodyHash: string;
+  errors: string[];
+}
+
+const posix = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
+/** Undo Markdown escapes in a glob (`resources/\*\*` from a formatter is `resources/**`); run before any slash change, or Worktrees would read the backslashes as separators. */
+const unescapeGlob = (g: string) => g.replace(/\\([*?[\]])/g, '$1');
+const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
+
+// ---- Level 1 ---------------------------------------------------------------
+
+/** `.relay/roadmap.md`: its milestones in order. */
+export function parseProjectRoadmap(text: string, filePath: string): ProjectRoadmap {
+  const { meta, body, errors } = parseFrontMatter(text);
+  const offset = text.slice(0, text.length - body.length).split(/\r?\n/).length - 1;
+  const milestones: ProjectMilestone[] = [];
+  let title = meta.title ?? '';
+  let current: ProjectMilestone | undefined;
+  let inSummary = false;
+  body.split(/\r?\n/).forEach((raw, i) => {
+    const line = offset + i + 1;
+    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
+    if (h1) { title ||= h1[1]; return; }
+    const h2 = /^##\s+(.+?)\s*$/.exec(raw);
+    if (h2) {
+      const m = /^(\S+?):\s+(.+)$/.exec(h2[1]);
+      const id = m ? m[1] : slugOf(h2[1]);
+      if (!id) { errors.push(`line ${line}: a milestone heading without a name`); current = undefined; return; }
+      if (milestones.some(x => x.id === id)) { errors.push(`line ${line}: milestone "${id}" appears twice`); }
+      current = { id, title: (m ? m[2] : h2[1]).trim(), meta: {}, summary: [], line };
+      milestones.push(current);
+      inSummary = false;
+      return;
+    }
+    if (/^#{3,}\s/.test(raw)) { return; }
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(raw);
+    if (!bullet || !current) { return; }
+    // `- key: value` metadata comes first; the first other bullet starts the summary
+    const kv = inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
+    if (!kv) { inSummary = true; current.summary.push(bullet[1].trim()); return; }
+    const key = kv[1];
+    const value = kv[2].trim();
+    current.meta[key] = value;
+    if (key === 'status') {
+      if (MILESTONE_STATUSES.includes(value)) { current.status = value as MilestoneStatus; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
+    } else if (key === 'sub-roadmap') {
+      current.subRoadmap = posix(value.replace(/^`|`$/g, ''));
+    }
+  });
+  return { file: filePath, title, updated: meta.updated, milestones, errors };
+}
+
+// ---- Level 2 ---------------------------------------------------------------
+
+const SLICE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/;
+
+/** A milestone's `roadmap.md`: its slices in build order. */
+export function parseMilestoneRoadmap(text: string, filePath: string): MilestoneRoadmap {
+  const { meta, body, errors } = parseFrontMatter(text);
+  const offset = text.slice(0, text.length - body.length).split(/\r?\n/).length - 1;
+  let title = meta.title ?? '';
+  const slices: SliceEntry[] = [];
+  body.split(/\r?\n/).forEach((raw, i) => {
+    const line = offset + i + 1;
+    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
+    if (h1) { title ||= h1[1]; return; }
+    const m = SLICE_LINE.exec(raw);
+    if (!m) { return; }
+    let rest = m[2].trim();
+    const spec = /^`?([^\s`]+?\.md)`?(?=\s|$)/.exec(rest);
+    if (!spec) { errors.push(`line ${line}: a slice line must start with its spec file (\`name.md\`)`); return; }
+    rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
+    const depends: string[] = [];
+    const lanes: string[] = [];
+    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest);
+    if (tail && /\b(?:depends|lanes)\s*:/.test(tail[1])) {
+      rest = rest.slice(0, tail.index).trim();
+      for (const part of tail[1].split('|')) {
+        const kv = /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/.exec(part);
+        if (!kv) { if (part.trim()) { errors.push(`line ${line}: "${part.trim()}" is not "key: values"`); } continue; }
+        const values = kv[2].split(',').map(v => v.trim().replace(/^`|`$/g, '')).filter(v => v && v.toLowerCase() !== 'none');
+        if (kv[1] === 'depends') { depends.push(...values.map(posix)); } else if (kv[1] === 'lanes') { lanes.push(...values.map(unescapeGlob)); } else { errors.push(`line ${line}: unknown key "${kv[1]}" (depends or lanes)`); }
+      }
+    }
+    const specFile = posix(spec[1]);
+    if (slices.some(s => s.specFile === specFile)) { errors.push(`line ${line}: ${specFile} is listed twice`); }
+    slices.push({ specFile, title: rest || nodePath.posix.basename(specFile, '.md'), checked: m[1] !== ' ', depends, lanes, line });
+  });
+  let plannedSlices: number | undefined;
+  if (meta['planned-slices'] !== undefined) {
+    const n = Number(meta['planned-slices']);
+    if (Number.isInteger(n) && n >= 0) { plannedSlices = n; } else { errors.push(`planned-slices: "${meta['planned-slices']}" is not a whole number`); }
+  }
+  const expandedDelta = plannedSlices ? slices.length - plannedSlices : undefined;
+  return { file: filePath, title, milestone: meta.milestone, plannedSlices, slices, expandedDelta, errors };
+}
+
+// ---- Level 3 ---------------------------------------------------------------
+
+/** A slice spec: its front matter, acceptance list and body fingerprint. */
+export function parseSliceSpec(text: string, filePath: string): SliceSpec {
+  const { meta, body, errors } = parseFrontMatter(text);
+  const acceptance: AcceptanceItem[] = [];
+  let inAcceptance = false;
+  let title = meta.title ?? '';
+  for (const raw of body.split(/\r?\n/)) {
+    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
+    if (h1) { title ||= h1[1]; continue; }
+    const h = /^(#{2,})\s+(.+?)\s*$/.exec(raw);
+    if (h) { if (h[1].length === 2) { inAcceptance = /^acceptance\b/i.test(h[2]); } continue; }
+    if (!inAcceptance) { continue; }
+    const item = /^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(raw);
+    if (item) { acceptance.push({ checked: item[1] !== ' ', text: item[2] }); }
+  }
+  return {
+    file: filePath, title, milestone: meta.milestone, slice: meta.slice, issue: meta.issue,
+    agreedHash: meta['agreed-hash'] || undefined,
+    lanes: parseList(meta.lanes),
+    acceptance,
+    bodyHash: specBodyHash(body),
+    errors,
+  };
+}
+
+/**
+ * The fingerprint `agreed-hash` is compared with: the body without front matter, trimmed,
+ * line endings normalised and acceptance ticks ignored (ticking an item off is progress,
+ * not a change to what was agreed).
+ */
+export function specBodyHash(body: string): string {
+  return fingerprint(body.replace(/\r\n/g, '\n').replace(/^(\s*[-*]\s+)\[[xX]\]/gm, '$1[ ]').trim());
+}
+
+// ---- Derived status and rollup -------------------------------------------------
+
+export interface SliceState extends SliceEntry {
+  /** Spec path relative to the workspace root, `/` separated. */
+  specPath: string;
+  spec?: SliceSpec;
+  status: SliceStatus;
+  unblocked: boolean;
+  receipt?: RunReceipt;
+}
+
+export interface MilestoneState extends Partial<ProjectMilestone> {
+  id: string;
+  title: string;
+  roadmap?: MilestoneRoadmap;
+  /** The milestone roadmap's path relative to the workspace root. */
+  roadmapPath?: string;
+  slices: SliceState[];
+  totalSlices: number;
+  shippedOrVerifiedCount: number;
+  progressPct: number;
+  unblockedSlices: string[];
+  derivedStatus?: DerivedMilestoneStatus;
+}
+
+export interface WorkspaceRoadmap {
+  root: string;
+  project?: ProjectRoadmap;
+  milestones: MilestoneState[];
+  totalSlices: number;
+  shippedOrVerifiedCount: number;
+  progressPct: number;
+  errors: string[];
+}
+
+export interface RoadmapOptions {
+  /** Specs a running chat or task is bound to (spec path relative to the root, its file name, or slug). */
+  activeSpecs?: ReadonlySet<string>;
+  /** Run receipts, newest first (`listRunReceipts`). */
+  receipts?: readonly RunReceipt[];
+  /** Whether a commit is on main (`gitIsAncestorOfMain`). */
+  isAncestorOfMain?: (sha: string) => boolean;
+}
+
+const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
+const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
+
+function read(file: string): string | undefined {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return undefined; }
+}
+
+/**
+ * Why `abs` may not be read or written as part of the roadmap, or undefined when it may: it
+ * must lie inside `<wsRoot>/.relay/`, with no symbolic link at `.relay` or below it (dangling
+ * links included: `lstat` sees them), and the deepest folder that exists must resolve inside
+ * the real `.relay/`. Parts not created yet are fine. Roadmap files name other files, so an
+ * edited roadmap must not lead a read or a write out of the project's `.relay/`.
+ */
+export function outsideRelayReason(wsRoot: string, abs: string): string | undefined {
+  const relayDir = nodePath.resolve(wsRoot, '.relay');
+  const target = nodePath.resolve(abs);
+  const rel = nodePath.relative(relayDir, target);
+  if (!rel || rel === '..' || rel.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(rel)) { return 'is outside .relay/'; }
+  let deepest: string | undefined;
+  let cur = relayDir;
+  for (const part of ['', ...rel.split(nodePath.sep)]) {
+    cur = part ? nodePath.join(cur, part) : cur;
+    let st: fs.Stats;
+    try { st = fs.lstatSync(cur); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') { break; }
+      return 'could not be checked';
+    }
+    if (st.isSymbolicLink()) { return 'goes through a symbolic link'; }
+    if (st.isDirectory()) { deepest = cur; }
+  }
+  if (deepest) {
+    try {
+      const realRelay = fs.realpathSync(relayDir);
+      const real = fs.realpathSync(deepest);
+      if (real !== realRelay && !real.startsWith(realRelay + nodePath.sep)) { return 'leads outside .relay/'; }
+    } catch { return 'could not be checked'; }
+  }
+  return undefined;
+}
+
+/** A roadmap file's text, read only from inside `.relay/` (`outsideRelayReason`); else why not. */
+function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: string } {
+  const outside = outsideRelayReason(wsRoot, abs);
+  if (outside) { return { problem: outside }; }
+  const text = read(abs);
+  return text === undefined ? { problem: 'not found' } : { text };
+}
+
+/** A receipt that proves a slice works: the check passed and the critics approved (or nothing needed review). */
+export function receiptVerified(r: RunReceipt | undefined): boolean {
+  return !!r && r.checkPassed === true && (r.verdict === 'approved' || r.verdict === 'clean');
+}
+
+/**
+ * One slice's status, first that applies: building (a chat or task runs it), shipped (ticked,
+ * or a verified receipt whose run made commits now on main), verified (its latest receipt is),
+ * drifted (agreed, then edited), agreed, draft.
+ */
+export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: SliceSpec | undefined, opts: RoadmapOptions): { status: SliceStatus; receipt?: RunReceipt } {
+  const receipt = opts.receipts?.find(r => r.spec === specPath);
+  const active = opts.activeSpecs;
+  const slug = nodePath.posix.basename(specPath, '.md');
+  if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
+  const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
+  if (entry.checked || (receiptVerified(receipt) && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
+  if (receiptVerified(receipt)) { return { status: 'verified', receipt }; }
+  if (spec?.agreedHash) { return { status: spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted', receipt }; }
+  return { status: 'draft', receipt };
+}
+
+/** A milestone's slices with status, unblocked flags and counts. */
+export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: RoadmapOptions = {}): Omit<MilestoneState, 'id' | 'title'> {
+  const dir = nodePath.dirname(roadmap.file);
+  const slices: SliceState[] = roadmap.slices.map(entry => {
+    const abs = nodePath.resolve(dir, entry.specFile);
+    const specPath = posix(nodePath.relative(root, abs));
+    const { text, problem } = readInRelay(root, abs);
+    const spec = text === undefined ? undefined : parseSliceSpec(text, abs);
+    if (text === undefined) { roadmap.errors.push(`line ${entry.line}: spec ${entry.specFile} ${problem}`); }
+    for (const e of spec?.errors ?? []) { roadmap.errors.push(`${entry.specFile}: ${e}`); }
+    return { ...entry, specPath, spec, ...deriveSliceStatus(entry, specPath, spec, opts), unblocked: false };
+  });
+  const byName = (dep: string) => slices.find(s => s.specFile === dep || s.specPath === dep || nodePath.posix.basename(s.specFile) === nodePath.posix.basename(dep));
+  for (const s of slices) {
+    s.unblocked = s.depends.every(d => {
+      const dep = byName(d);
+      if (!dep) { roadmap.errors.push(`line ${s.line}: depends on ${d}, which is not a slice of this milestone`); }
+      return !!dep && (dep.checked || DONE.has(dep.status));
+    });
+  }
+  const done = slices.filter(s => DONE.has(s.status)).length;
+  const unblockedSlices = slices.filter(s => s.unblocked && !DONE.has(s.status)).map(s => s.specFile);
+  let derivedStatus: DerivedMilestoneStatus | undefined;
+  if (slices.length && slices.every(s => s.status === 'shipped')) { derivedStatus = 'shipped'; } else if (slices.length && done === slices.length) { derivedStatus = 'verified'; } else if (slices.some(s => s.status !== 'draft' && s.status !== 'agreed' && s.status !== 'drifted')) { derivedStatus = 'active'; }
+  return { roadmap, slices, totalSlices: slices.length, shippedOrVerifiedCount: done, progressPct: pct(done, slices.length), unblockedSlices, derivedStatus };
+}
+
+/**
+ * The workspace's roadmap, all three levels, with derived statuses rolled up from slices to
+ * milestones to the project. Milestone roadmaps in `.relay/milestones/*` not linked from the
+ * project roadmap are included too. Missing files give an empty result, never a throw.
+ */
+export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}): WorkspaceRoadmap {
+  const errors: string[] = [];
+  const projectFile = nodePath.join(wsRoot, '.relay', 'roadmap.md');
+  const projectRead = readInRelay(wsRoot, projectFile);
+  const projectText = projectRead.text;
+  if (projectRead.problem && projectRead.problem !== 'not found') { errors.push(`roadmap.md ${projectRead.problem}`); }
+  const project = projectText === undefined ? undefined : parseProjectRoadmap(projectText, projectFile);
+  if (project) { errors.push(...project.errors.map(e => `roadmap.md: ${e}`)); }
+  const milestones: MilestoneState[] = [];
+  const seen = new Set<string>();
+  const add = (base: Partial<ProjectMilestone> & { id: string; title: string }, roadmapAbs?: string) => {
+    let roadmap: MilestoneRoadmap | undefined;
+    if (roadmapAbs) {
+      const { text, problem } = readInRelay(wsRoot, roadmapAbs);
+      if (text === undefined) { errors.push(`${base.id}: sub-roadmap ${posix(nodePath.relative(wsRoot, roadmapAbs))} ${problem}`); } else { roadmap = parseMilestoneRoadmap(text, roadmapAbs); seen.add(nodePath.resolve(roadmapAbs)); }
+    }
+    const rolled = roadmap ? rollUpMilestone(wsRoot, roadmap, opts) : { slices: [], totalSlices: 0, shippedOrVerifiedCount: 0, progressPct: 0, unblockedSlices: [] };
+    const roadmapPath = roadmapAbs ? posix(nodePath.relative(wsRoot, roadmapAbs)) : undefined;
+    if (roadmap) { errors.push(...roadmap.errors.map(e => `${roadmapPath}: ${e}`)); }
+    const declared = base.status;
+    milestones.push({ ...base, ...rolled, roadmapPath, derivedStatus: rolled.totalSlices ? rolled.derivedStatus ?? declared : declared });
+  };
+  for (const m of project?.milestones ?? []) {
+    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : undefined);
+  }
+  const milestonesDir = nodePath.join(wsRoot, '.relay', 'milestones');
+  let extra: string[] = [];
+  try { extra = fs.readdirSync(milestonesDir).filter(n => fs.existsSync(nodePath.join(milestonesDir, n, 'roadmap.md'))).sort(); } catch { /* none */ }
+  for (const n of extra) {
+    const abs = nodePath.resolve(milestonesDir, n, 'roadmap.md');
+    if (seen.has(abs)) { continue; }
+    const text = readInRelay(wsRoot, abs).text ?? '';
+    const fm = parseFrontMatter(text).meta;
+    add({ id: fm.milestone || n, title: fm.title || n }, abs);
+  }
+  const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
+  const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);
+  return { root: wsRoot, project, milestones, totalSlices: total, shippedOrVerifiedCount: done, progressPct: pct(done, total), errors };
+}
+
+/** The slice a spec path (relative to the root) belongs to, and its milestone. */
+export function findSlice(roadmap: WorkspaceRoadmap, specPath: string): { milestone: MilestoneState; slice: SliceState } | undefined {
+  const want = posix(specPath);
+  for (const milestone of roadmap.milestones) {
+    const slice = milestone.slices.find(s => s.specPath === want);
+    if (slice) { return { milestone, slice }; }
+  }
+  return undefined;
+}
+
+/**
+ * Tick (or untick) a slice's line in its milestone roadmap. Only ever called from the user's
+ * click (`relay.roadmap.tickSlice`): a run never ticks a slice by itself. Returns whether the
+ * file changed, or an error.
+ */
+export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string, checked: boolean): { ok: boolean; changed: boolean; error?: string } {
+  const text = read(roadmapFilePath);
+  if (text === undefined) { return { ok: false, changed: false, error: `${roadmapFilePath} not found` }; }
+  const want = posix(specFile);
+  let found = false;
+  let changed = false;
+  const lines = text.split(/(\r?\n)/);
+  for (let i = 0; i < lines.length; i += 2) {
+    const m = /^(\s*[-*]\s+\[)([ xX])(\]\s+`?)([^\s`]+?\.md)(?=[`\s]|$)/.exec(lines[i]);
+    if (!m || posix(m[4]) !== want) { continue; }
+    found = true;
+    const mark = checked ? 'x' : ' ';
+    if ((m[2] !== ' ') !== checked) {
+      lines[i] = `${m[1]}${mark}${lines[i].slice(m[1].length + 1)}`;
+      changed = true;
+    }
+  }
+  if (!found) { return { ok: false, changed: false, error: `${specFile} is not a slice in ${nodePath.basename(roadmapFilePath)}` }; }
+  if (changed) {
+    try { fs.writeFileSync(roadmapFilePath, lines.join('')); } catch (e) { return { ok: false, changed: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+  return { ok: true, changed };
+}
+
+/** Whether `sha` is an ancestor of `main` (or `master`) in the repo at `root`; false on any doubt. */
+export function gitIsAncestorOfMain(root: string): (sha: string) => boolean {
+  const cache = new Map<string, boolean>();
+  return sha => {
+    if (!/^[0-9a-f]{7,40}$/i.test(sha)) { return false; }
+    let hit = cache.get(sha);
+    if (hit === undefined) {
+      hit = ['main', 'master'].some(branch => {
+        try { execFileSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, branch], { timeout: 2000, stdio: 'ignore' }); return true; } catch { return false; }
+      });
+      cache.set(sha, hit);
+    }
+    return hit;
+  };
+}
+
+/** The commit checked out at `root`, or undefined (not a repo, no commits, git missing). */
+export function gitHead(root: string): Promise<string | undefined> {
+  return new Promise(resolve => {
+    execFile('git', ['-C', root, 'rev-parse', 'HEAD'], { timeout: 3000 }, (err, stdout) => {
+      const sha = String(stdout ?? '').trim();
+      resolve(!err && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined);
+    });
+  });
+}
+
+const ICON: Record<SliceStatus, string> = { draft: '○', agreed: '◐', drifted: '△', building: '▶', verified: '✓', shipped: '●' };
+
+/**
+ * The roadmap as a short Markdown summary (the `roadmap_status` tool): milestones with
+ * progress, each slice's status and dependencies, what can start now, and recent receipts.
+ * Structure only: titles and paths from the roadmap files, never spec bodies.
+ */
+export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonly RunReceipt[] = [], maxReceipts = 5): string {
+  if (!roadmap.project && !roadmap.milestones.length) {
+    return 'This project has no roadmap yet (`.relay/roadmap.md` and `.relay/milestones/<id>/roadmap.md`).';
+  }
+  const out: string[] = [`# ${roadmap.project?.title || 'Roadmap'}`, ''];
+  out.push(`${roadmap.shippedOrVerifiedCount}/${roadmap.totalSlices} slices verified or shipped (${roadmap.progressPct}%).`, '');
+  for (const m of roadmap.milestones) {
+    const status = m.derivedStatus ?? 'unplanned';
+    out.push(`## ${m.id}: ${m.title} [${status}]`);
+    if (!m.roadmap) {
+      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet (plan it with Relay: Plan Milestone)._' : '_No milestone roadmap._', '');
+      continue;
+    }
+    const delta = m.roadmap.expandedDelta ? ` (planned ${m.roadmap.plannedSlices}, ${m.roadmap.expandedDelta > 0 ? '+' : ''}${m.roadmap.expandedDelta})` : '';
+    out.push('', `${m.shippedOrVerifiedCount}/${m.totalSlices} done, ${m.progressPct}%${delta}. Roadmap: \`${m.roadmapPath}\``, '');
+    for (const s of m.slices) {
+      const deps = s.depends.length ? `; depends: ${s.depends.join(', ')}` : '';
+      const lanes = s.lanes.length ? `; lanes: ${s.lanes.join(', ')}` : '';
+      const ready = !DONE.has(s.status) && s.status !== 'building' ? (s.unblocked ? '; ready' : '; blocked') : '';
+      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${ready}`);
+    }
+    if (m.unblockedSlices.length) { out.push('', `Can start now: ${m.unblockedSlices.map(f => `\`${f}\``).join(', ')}`); }
+    out.push('');
+  }
+  if (receipts.length) {
+    out.push('## Recent run receipts', '', ...receipts.slice(0, maxReceipts).map(r => `- ${receiptLine(r)}`), '');
+  }
+  if (roadmap.errors.length) {
+    out.push('## Problems in the roadmap files', '', ...roadmap.errors.slice(0, 10).map(e => `- ${e}`), '');
+  }
+  return out.join('\n').trimEnd();
+}

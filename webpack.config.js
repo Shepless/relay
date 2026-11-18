@@ -1,37 +1,81 @@
 //@ts-check
-'use strict';
+"use strict";
 
-const path = require('path');
+const path = require("path");
 
 /** @type {import('webpack').Configuration} */
 const extensionConfig = {
-  target: 'node',
-  mode: 'none',
-  entry: './src/extension.ts',
+  target: "node",
+  mode: "none",
+  entry: "./src/extension.ts",
   output: {
-    path: path.resolve(__dirname, 'dist'),
-    filename: 'extension.js',
-    libraryTarget: 'commonjs2',
+    path: path.resolve(__dirname, "dist"),
+    filename: "extension.js",
+    libraryTarget: "commonjs2",
   },
   externals: {
-    vscode: 'commonjs vscode',
+    vscode: "commonjs vscode",
   },
   resolve: {
-    extensions: ['.ts', '.js'],
+    extensions: [".ts", ".js"],
   },
   module: {
     rules: [
       {
         test: /\.ts$/,
         exclude: /node_modules/,
-        use: [{ loader: 'ts-loader' }],
+        use: [{ loader: "ts-loader" }],
       },
     ],
   },
-  devtool: 'nosources-source-map',
+  devtool: "nosources-source-map",
   infrastructureLogging: {
-    level: 'log',
+    level: "log",
   },
 };
 
-module.exports = [extensionConfig];
+/**
+ * The Plan tab's flow diagram (React + React Flow), a browser bundle loaded by the board editor
+ * and the Cockpit as `resources/roadmap/flow.bundle.js`. No eval-based source maps and no
+ * style-loader: the webview's CSP runs only nonce'd script files, and React Flow's stylesheet
+ * is a file of its own (`resources/roadmap/xyflow.css`).
+ * @type {import('webpack').Configuration}
+ */
+const planFlowConfig = {
+  target: "web",
+  mode: extensionConfig.mode,
+  entry: "./webview/plan/index.tsx",
+  output: {
+    path: path.resolve(__dirname, "resources", "roadmap"),
+    filename: "flow.bundle.js",
+  },
+  resolve: {
+    extensions: [".tsx", ".ts", ".js"],
+  },
+  module: {
+    rules: [
+      {
+        test: /\.tsx?$/,
+        exclude: /node_modules/,
+        use: [
+          {
+            loader: "ts-loader",
+            options: {
+              configFile: path.resolve(__dirname, "webview", "tsconfig.json"),
+              transpileOnly: false,
+            },
+          },
+        ],
+      },
+    ],
+  },
+  // (React reads process.env.NODE_ENV: its production build, whatever the mode)
+  optimization: { nodeEnv: "production" },
+  devtool: false,
+  performance: { hints: false },
+  infrastructureLogging: {
+    level: "log",
+  },
+};
+
+module.exports = [extensionConfig, planFlowConfig];

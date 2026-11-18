@@ -6,3 +6,6 @@ out/
 .vscode-test/
 .DS_Store
 test-fixtures/ws/.relay/agents/
+
+# Built by webpack from webview/ (npm run compile)
+resources/roadmap/flow.bundle.js
