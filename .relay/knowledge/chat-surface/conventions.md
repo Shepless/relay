@@ -1,17 +1,17 @@
 ---
-verified: 2026-11-17
+verified: 2026-11-18
 ---
 
 # Chat surface conventions
 
-How to work on Relay's chat surface. Kept from the retired Chat-Surface agent (read 2026-11-17); any agent that changes this code follows it.
+How to work on Relay's chat surface. Kept from the retired Chat-Surface agent (read 2026-11-17); checked against the working tree on `fa5add6` on 2026-11-18. Any agent that changes this code follows it.
 
 ## What counts as the chat surface
 
 - Everything in `src/chat/` and `src/proposed/`. Proposed API access goes through `src/chat/proposed.ts:1`.
 - The chat parts of `package.json`: `chatSessions`, `chatParticipants`, `languageModelTools`, `languageModelChatProviders`, the chat menus.
-- Other places that touch VS Code's proposed chat APIs: `src/team/AskUser.ts:1`, `src/team/ChatPlacement.ts:1`, and the stream proxy in `src/team/TaskQueue.ts:1`.
-- Key entry points: the turn hooks in `src/chat/RelayChatParticipant.ts:145` (`beforeEdits`: anything drawn after the reply must be markdown only) and the session item controller in `src/chat/RelayChatSessions.ts:251`.
+- Other places that touch VS Code's proposed chat APIs: `src/team/AskUser.ts:1`, `src/team/ChatPlacement.ts:1`, the stream proxy in `src/team/TaskQueue.ts:1`, and the code that builds a chat request by hand with a `sessionResource` (`src/team/Handoffs.ts:490`, `src/workflows/ReviewLoop.ts:359`, `src/workflows/SpecSignoff.ts:268`). The full list is in `proposed-apis.md`.
+- Key entry points: the turn hooks in `src/chat/RelayChatParticipant.ts:143` (`beforeEdits` `:152`: anything drawn after the reply must be markdown only) and the session item controller in `src/chat/RelayChatSessions.ts:284`.
 
 ## Rules
 

@@ -21,13 +21,14 @@ on equal names):
 ---
 name: Reviewer
 description: Reviews a change for bugs and rule breaks
-agent: Antigravity            # an entry of the relay.agents setting
-model: gemini-4-carbon        # a model that agent offers
+agent: Antigravity # an entry of the relay.agents setting
+model: gemini-4-carbon # a model that agent offers
 effort: high
-fallbacks: [gemini-4-argon]   # tried in order when a hand-off hits a usage limit
-handoffs: []                  # agents this one may hand work to
-native-subagents: false       # optional: no subagents of its runner's own (Claude Code's Agent tool)
+fallbacks: [gemini-4-argon] # tried in order when a hand-off hits a usage limit
+handoffs: [] # agents this one may hand work to
+native-subagents: false # optional: no subagents of its runner's own (Claude Code's Agent tool)
 ---
+
 You review diffs for bugs...
 ```
 

@@ -19,6 +19,6 @@ min-effort: medium
 - `sources.md`: Sources (~79 tokens)
 - `suites.md`: Test suites (~1.1k tokens)
 - `ui-screenshots.md`: The UI screenshot runner (~453 tokens)
-- `writing-tests.md`: Writing a test (~658 tokens)
+- `writing-tests.md`: Writing a test (~849 tokens)
 
-About 3.6k tokens in all.
+About 3.8k tokens in all.

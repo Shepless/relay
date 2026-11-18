@@ -13,11 +13,11 @@ src/chat and src/proposed: VS Code proposed chat APIs, the Relay chat session ty
 
 ## Contents
 
-- `architecture.md`: Chat surface: files and flows (~1.4k tokens)
-- `conventions.md`: Chat surface conventions (~646 tokens)
-- `known-issues.md`: Fragile points and VS Code quirks (~1.3k tokens)
-- `notes.md`: Notes (~377 tokens)
-- `proposed-apis.md`: Proposed VS Code chat APIs (~954 tokens)
-- `sources.md`: Sources (~93 tokens)
+- `architecture.md`: Chat surface: files and flows (~2.6k tokens)
+- `conventions.md`: Chat surface conventions (~715 tokens)
+- `known-issues.md`: Fragile points and VS Code quirks (~2.3k tokens)
+- `notes.md`: Notes (~19 tokens)
+- `proposed-apis.md`: Proposed VS Code chat APIs (~1.7k tokens)
+- `sources.md`: Sources (~205 tokens)
 
-About 4.8k tokens in all.
+About 7.6k tokens in all.
