@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import type { AgentForm } from '../team/AgentEditor';
 import * as vscode from 'vscode';
 
@@ -61,7 +62,11 @@ suite('Chat participant e2e (fake agent)', function () {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(target));
   });
 
-  suiteTeardown(resetFixture);
+  suiteTeardown(() => {
+    resetFixture();
+    // (a backstop for the Knowledge Pack test: its own finally removes it)
+    fs.rmSync(nodePath.join(nodePath.dirname(target), '.relay', 'knowledge'), { recursive: true, force: true });
+  });
 
   test('approved agent-side edit: diff card, Keep/Undo, undo restores', async () => {
     const parts = await runTurn(api, target, 'allow-once');
@@ -430,5 +435,57 @@ suite('Chat participant e2e (fake agent)', function () {
     } finally {
       fs.rmSync(file, { force: true });
     }
+  });
+
+  test('a Relay chat gets the Knowledge Pack its task matches without a #tag, once per session', async () => {
+    const chatId = `knowledge-chat-${Date.now()}`;
+    const knowledgeRoot = nodePath.join(nodePath.dirname(target), '.relay', 'knowledge');
+    const packDir = nodePath.join(knowledgeRoot, 'hello-domain');
+    const ask = async (prompt: string) => {
+      const parts: Part[] = [];
+      const result = await api.relaySessionHandler(
+        { prompt } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Fake Agent', name: 'Fake Agent' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } },
+            { id: 'thoroughness', name: 'Thoroughness', items: [], selected: { id: 'balanced', name: 'Balanced' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), new vscode.CancellationTokenSource().token,
+      );
+      const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
+      return { result, text };
+    };
+    fs.mkdirSync(packDir, { recursive: true });
+    try {
+      fs.writeFileSync(nodePath.join(packDir, 'README.md'),
+        '---\ntitle: Hello domain\ndescription: Sleep timing invariants for hello.py\nmin-effort: medium\n---\n\n# Hello domain\n');
+      fs.writeFileSync(nodePath.join(packDir, 'conventions.md'),
+        '# Conventions\n\nThe entry point is `hello.py:1`; its sleep is the timing invariant.\n');
+      // (the task names `hello.py:5`, a code reference; its last paragraph names no file, so the fake agent only answers)
+      const first = await ask('Why does `hello.py:5` sleep for two seconds?\n\nAnswer in one line.');
+      assert.ok(!(first.result as { errorDetails?: unknown })?.errorDetails, 'the first turn ran');
+      assert.ok(first.text.includes('_Knowledge: Hello domain (`code-ref`)_'), `the pack was matched with no #tag: ${first.text}`);
+      assert.ok(!first.text.includes('#hello-domain'), 'nothing was pinned');
+      // The same chat and session again: the pack is matched again, its text not re-sent (seenKnowledge)
+      const second = await ask('Could `hello.py:6` print before the sleep?\n\nAnswer in one line.');
+      assert.ok(!(second.result as { errorDetails?: unknown })?.errorDetails, 'the second turn ran');
+      assert.ok(second.text.includes('_Knowledge: Hello domain (`code-ref`)_'), `matched in the second turn too: ${second.text}`);
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length === 2), 10_000, 'both turns saved');
+      assert.strictEqual(chat.pendingPrompt, undefined, 'the second turn finished');
+      assert.strictEqual(fs.readFileSync(target, 'utf8'), ORIGINAL, 'no file was edited');
+    } finally {
+      fs.rmSync(knowledgeRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('the knowledge and run ledger commands are registered and safe without a target', async () => {
+    const commands = await vscode.commands.getCommands(true);
+    for (const id of ['relay.knowledge.pin', 'relay.knowledge.draftPack', 'relay.knowledge.ignoreModule', 'relay.ledger.openItem']) {
+      assert.ok(commands.includes(id), `${id} is registered`);
+    }
+    await vscode.commands.executeCommand('relay.knowledge.ignoreModule', 'src/experimental');
+    // (a file that does not exist: nothing opens, nothing throws)
+    await vscode.commands.executeCommand('relay.ledger.openItem', '/nonexistent/safe-noop.md');
   });
 });

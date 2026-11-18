@@ -3,10 +3,11 @@ import * as vscode from 'vscode';
 import type { SessionManager } from '../core/SessionManager';
 import type { HandoffRecord } from '../team/Handoffs';
 import type { QuotaRouter } from '../team/QuotaRouter';
-import { describeSkip, RATE_LIMIT, Route, RouteChoice, routeLabel } from '../team/ModelRouting';
+import { describeSkip, effortAtLeast, RATE_LIMIT, Route, RouteChoice, routeLabel, type Thoroughness } from '../team/ModelRouting';
 import type { TurnOutcome } from './RelayChatParticipant';
 import { log, logError } from '../utils/Logger';
 import type { GateCards, WorkflowDeps } from '../workflows/WorkflowRunner';
+import type { LedgerItem, RunLedgerStore, RunSessionRegistry } from '../workflows/RunLedger';
 
 /** What a chat turn needs from the team (set once the hand-off hub and usage tracking exist). */
 export interface TeamServices {
@@ -22,6 +23,21 @@ export interface TeamServices {
   /** Proposals made in a turn (notes, agents, knowledge): their cards are shown when it ends. */
   review: { showCards(stream: vscode.ChatResponseStream): void };
   recordsFor(stream: object): HandoffRecord[];
+  // The fields below are optional until the extension wires them (callers without them still work)
+  /** Run ledgers: one per chat turn, shared by its hand-offs, review loops and workflow stages. */
+  ledgers?: RunLedgerStore;
+  /** Which session plays which role in a run, so a later stage or round reuses it. */
+  registry?: RunSessionRegistry;
+  /** What a session's work runs under (its hand-offs inherit it); undefined clears it. */
+  setSessionRunContext?(sessionId: string, ctx: { thoroughness?: Thoroughness; minEffort?: string; runId?: string } | undefined): void;
+  /** What the Work view shows for a chat's work: its thoroughness, matched knowledge and artifacts. */
+  setWorkMeta?(rootSessionId: string, meta: { thoroughness?: Thoroughness; knowledge?: Array<{ name: string; title: string; reason?: string }>; artifacts?: Array<{ id: string; kind: string; label: string; path: string }> }): void;
+  /** Modules the user chose not to have a Knowledge Pack for (the Librarian stays quiet about them). */
+  ignoredModules?(): string[];
+  /** New modules without a Knowledge Pack found at the end of a turn (for the Team panel). */
+  /** A session's last `submit_result`, read once (workflows take theirs so none pile up). */
+  takeSubmittedResult?(sessionId: string): LedgerItem | undefined;
+  recordUncoveredModules?(modules: Array<{ modulePath: string; addedLines: number; files: string[] }>): void;
 }
 
 /** Where a turn runs: the route, and the session on that route's runner. */
@@ -43,6 +59,11 @@ export async function runOnRoutes(opts: {
   ownRunner: string;
   routes: Route[];
   choice?: RouteChoice;
+  /**
+   * An effort floor (a Knowledge Pack's `min-effort`, a planned route's effort): a session
+   * whose runner offers an effort option is raised to at least this, never lowered.
+   */
+  effort?: string;
   sessionManager: SessionManager;
   stream: vscode.ChatResponseStream;
   token: vscode.CancellationToken;
@@ -51,7 +72,10 @@ export async function runOnRoutes(opts: {
   current: RouteSession;
 }): Promise<vscode.ChatResult> {
   const { agentName, ownRunner, stream, token, sessionManager } = opts;
-  if (!opts.routes.length) { return opts.run(opts.current, undefined); }
+  if (!opts.routes.length) {
+    await raiseEffort(sessionManager, opts.current.sessionId, opts.effort, agentName);
+    return opts.run(opts.current, undefined);
+  }
   const start = opts.choice?.index ?? 0;
   if (start > 0 && opts.choice) { stream.markdown(`${describeSkip(agentName, opts.choice, ownRunner)}\n\n`); }
   let result: vscode.ChatResult = {};
@@ -69,11 +93,30 @@ export async function runOnRoutes(opts: {
         await sessionManager.setModel(session.sessionId, route.model).catch(e => logError(`${agentName}: model ${route.model} not set`, e));
       }
     }
+    // (after the model: a model switch can reset or change the efforts offered)
+    await raiseEffort(sessionManager, session.sessionId, opts.effort, agentName);
     result = await opts.run(session, route);
     const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
     if (!outcome?.error || !RATE_LIMIT.test(outcome.error) || token.isCancellationRequested) { break; }
   }
   return result;
+}
+
+/**
+ * Raise a session's effort (`thought_level`) to at least `floor`, snapped to a value its
+ * runner offers. Never lowers the user's or the agent's pick; a runner with no effort
+ * option is left as it is. Effort is not a permission, so a read-only agent gets it too.
+ */
+export async function raiseEffort(sessionManager: SessionManager, sessionId: string, floor: string | undefined, agentName: string): Promise<void> {
+  if (!floor) { return; }
+  const opt = sessionManager.getSession(sessionId)?.configOptions?.find(o => o.category === 'thought_level');
+  if (!opt || opt.type !== 'select') { return; }
+  const offered = opt.options.flatMap(o => ('group' in o ? o.options : [o])).map(o => String(o.value)).filter(v => v !== 'default');
+  const current = 'currentValue' in opt && opt.currentValue !== 'default' ? String(opt.currentValue) : undefined;
+  const wanted = effortAtLeast(current, floor, offered);
+  if (!wanted || wanted.toLowerCase() === current?.toLowerCase()) { return; }
+  log(`${agentName}: effort raised to ${wanted} (floor ${floor})`);
+  await sessionManager.setOptionByCategory(sessionId, 'thought_level', wanted).catch(e => logError(`${agentName}: effort ${wanted} not set`, e));
 }
 
 /** What a fresh session on another runner is told first: the conversation so far (the latest turns). */

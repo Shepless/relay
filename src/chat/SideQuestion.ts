@@ -27,6 +27,15 @@ export interface SideQuestionDeps {
 }
 
 /**
+ * The chat a side question is about when none was given: the latest worked-in one, counting a
+ * chat in its first turn (its turn is only added to `turns` when it ends).
+ */
+export function latestActiveChat(chats: StoredChat[]): StoredChat | undefined {
+  return chats.filter(c => !c.archived && !c.external && (c.turns.length > 0 || !!c.pendingPrompt || !!c.agentSessionId))
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+}
+
+/**
  * Side questions: a pane beside a Relay chat for asking about the work while it
  * runs ("where are you up to?"), without interrupting the chat. Each question
  * goes to the chat's own agent (any runner: Claude Code, Antigravity, ...). When the
@@ -57,7 +66,10 @@ export class SideQuestions implements vscode.Disposable {
     return this.sideSessions.has(sessionId);
   }
 
-  /** Open the pane for a chat (the chat input button passes `{ sessionResource }`). */
+  /**
+   * Open the pane for a chat: a `relay:/<id>` URI (editor title, toolbar picker), `{ sessionResource }`,
+   * a chat id (Team panel), or nothing (keybinding, palette: the latest chat, even mid first turn).
+   */
   async open(arg?: { sessionResource?: vscode.Uri } | vscode.Uri | string): Promise<void> {
     try {
       await this.openPane(arg);
@@ -73,7 +85,7 @@ export class SideQuestions implements vscode.Disposable {
     const chat = (id && this.deps.chat(id)) || this.deps.latestChat();
     log(`side question: open (arg ${resource ? resource.toString() : typeof arg}, chat ${chat?.id ?? 'none'}, pane ${this.panel ? 'open' : 'new'})`);
     if (!chat) {
-      void vscode.window.showInformationMessage('Relay: open a chat first, then ask a side question about it.');
+      void vscode.window.showInformationMessage('Relay: send a message in a Relay chat first, then ask a side question while it works.');
       return;
     }
     this.chatId = chat.id;
@@ -159,13 +171,18 @@ export class SideQuestions implements vscode.Disposable {
     const parts = [
       'This is a side question from the user, asked in a separate pane while the main chat carries on. '
       + 'Answer it briefly from what you already know. Do not change any files, run anything that changes state, '
-      + 'or start new work: this copy of the conversation is thrown away after your answer.',
+      + 'or start new work: this copy of the conversation is thrown away after your answer. '
+      + 'Do not enter plan-file workflows, write plan files, or call ExitPlanMode: answer directly in plain text.',
     ];
     const team = this.deps.lanes().filter(l => l.status !== 'idle' || l.plan?.length).map(teamLine);
     if (team.length) { parts.push(`Team status in Relay right now:\n${team.join('\n')}`); }
     if (needsTranscript && chat.turns.length) {
       const turns = chat.turns.slice(-6).map(t => `User: ${clip(t.prompt, 1500)}\nAgent: ${clip(t.response, 3000)}`);
       parts.push(`The main chat's latest turns:\n${turns.join('\n\n')}`);
+    }
+    // (the running turn is only added to `turns` when it ends: without this a first turn is invisible)
+    if (needsTranscript && chat.pendingPrompt) {
+      parts.push(`The main chat's current in-progress request:\nUser: ${clip(chat.pendingPrompt, 1500)}`);
     }
     if (earlier.length) {
       parts.push(`Earlier side questions:\n${earlier.slice(-3).map(x => `Q: ${x.question}\nA: ${clip(x.answer, 1500)}`).join('\n\n')}`);

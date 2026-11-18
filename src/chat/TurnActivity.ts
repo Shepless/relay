@@ -47,6 +47,11 @@ export class TurnActivity {
   }
 
   /** Any session update from the agent ends a silence. */
+  /** Whether the turn has seen this tool call. */
+  has(toolCallId: string): boolean {
+    return this.tools.has(toolCallId);
+  }
+
   touch(): void {
     this.lastUpdate = this.now();
     this.endWaiting();

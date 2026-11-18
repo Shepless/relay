@@ -1,11 +1,14 @@
 import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
+import * as nodePath from 'node:path';
 
 import type { SessionInfo, SessionManager } from '../core/SessionManager';
 import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
-import type { ChatTurnRunner } from './RelayChatParticipant';
+import type { ChatTurnRunner, TurnOutcome } from './RelayChatParticipant';
 import type { TurnRouter } from './TurnRouter';
 import { SkillSelection, skillsLabel } from './SkillSelection';
+import { KnowledgeSelection, knowledgeLabel } from './KnowledgeSelection';
+import { registerKnowledgeVariables } from './proposed';
 import { RelayChatStore, StoredChat, StoredTurn } from './RelayChatStore';
 import { ChatImporter } from './ChatImporter';
 import { GROUP } from './ChatGroups';
@@ -18,7 +21,12 @@ import type { ModelDirectory } from '../team/ModelDirectory';
 import { log, logError } from '../utils/Logger';
 import { catchUp, followupsFor, runOnRoutes, summaryCard, TeamServices } from './TeamTurn';
 import { getWorkflows, workflowOf } from '../workflows/Workflows';
-import { pinnedKnowledge } from '../team/AgentKnowledge';
+import { pinnedKnowledge, projectAreas } from '../team/AgentKnowledge';
+import { defaultVsCodeLspBridge, formatResolvedKnowledge, resolveKnowledge, type KnowledgeResolution } from '../team/KnowledgeResolver';
+import { checkLibrarian, type LibrarianReport } from '../team/Librarian';
+import type { Thoroughness } from '../team/ModelRouting';
+import type { RunLedger } from '../workflows/RunLedger';
+import { actionRow } from './ActionRow';
 import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
 
@@ -35,6 +43,28 @@ const PERMISSION_ITEMS: Item[] = [
   { id: 'auto', name: 'Auto-approve', description: 'Approve every agent request without asking', default: true },
   { id: 'ask', name: 'Ask', description: 'Confirm each file edit or command' },
 ];
+
+// (name only, detail in the tooltip: a description or icon would replace the name on the
+// highlighted row; `pick` falls back to the first, so Balanced is the default)
+const THOROUGHNESS_ITEMS: Item[] = [
+  { id: 'balanced', name: 'Balanced', default: true, tooltip: 'Project check + 1 rival-family critic review (default)' },
+  { id: 'fast', name: 'Fast', tooltip: 'Fastest: project check gate only unless a pack requires specialist review' },
+  { id: 'thorough', name: 'Thorough', tooltip: 'Deepest: project check + 2-family ensemble critic review' },
+];
+
+const THOROUGHNESS = new Set<string>(THOROUGHNESS_ITEMS.map(i => i.id));
+
+/** Ledger items worth a button at the end of a turn: designs, scopes, reviews and failed checks. */
+const ARTIFACT_KINDS = new Set<string>(['design', 'scope', 'review']);
+
+/** The Librarian's checks are git calls: never hold a turn's end longer than this for them. */
+const LIBRARIAN_TIMEOUT_MS = 5000;
+
+/** `files` (absolute or relative) relative to `root`, without those outside it. */
+function relativeTo(root: string, files: string[]): string[] {
+  return [...new Set(files.map(f => (nodePath.isAbsolute(f) ? nodePath.relative(root, f) : f).replace(/\\/g, '/'))
+    .filter(f => f && !f.startsWith('..') && !nodePath.isAbsolute(f)))];
+}
 
 function chatResource(id: string): vscode.Uri {
   return vscode.Uri.from({ scheme: RELAY_SESSION_TYPE, path: `/${id}` });
@@ -153,6 +183,16 @@ function agentChoices(session: SessionInfo | undefined) {
  * toolbar has pickers for the agent, its model, reasoning effort, mode and
  * permission policy. Requests are served by the regular agent protocol chat handler.
  */
+/** Pack names the prompt references through the `#` completions (`relay.knowledge:<name>`). */
+function referencedPacks(references: readonly vscode.ChatPromptReference[] | undefined): string[] {
+  const names: string[] = [];
+  for (const ref of references ?? []) {
+    if (ref.id?.startsWith('relay.knowledge:')) { names.push(ref.id.slice('relay.knowledge:'.length)); }
+    else if (typeof ref.value === 'string' && /^#[\w-]+$/.test(ref.value)) { names.push(ref.value.slice(1)); }
+  }
+  return names.filter(Boolean);
+}
+
 export function registerRelayChatSessions(
   context: vscode.ExtensionContext,
   sessionManager: SessionManager,
@@ -161,6 +201,7 @@ export function registerRelayChatSessions(
   runTurn: ChatTurnRunner,
   skills: SkillSelection,
   directory: ModelDirectory,
+  knowledgePins: KnowledgeSelection = new KnowledgeSelection(),
 ): {
   handler: vscode.ChatRequestHandler;
   store: RelayChatStore;
@@ -269,7 +310,7 @@ export function registerRelayChatSessions(
     const agent = pick(agentItems, previous[GROUP.agent], fallback);
     const groups: Group[] = [{
       id: GROUP.agent, name: 'Agent', icon: new vscode.ThemeIcon('hubot'), items: agentItems, selected: agent,
-      commands: [{ title: 'New Agent…', command: 'relay.newAgent' }, { title: 'Edit Agent…', command: 'relay.editAgent' }],
+      commands: [{ title: 'New Agent…', command: 'relay.newAgent' }, { title: 'Edit Agent…', command: 'relay.editAgent' }, { title: 'Ask a Side Question…', command: 'relay.sideQuestion' }],
     }];
 
     // Model / effort / mode are only known once the selected agent is connected.
@@ -318,6 +359,29 @@ export function registerRelayChatSessions(
           { title: 'Choose Skills…', command: 'relay.skills.choose', arguments: [agent.id] },
           { title: 'New Skill…', command: 'relay.skills.new' },
           { title: 'Add Skill Files…', command: 'relay.skills.addPath' },
+        ],
+      });
+    }
+
+    // How hard the team checks the work (project check, rival critics); Relay's own, never
+    // applied to the runner. Saved with the chat like the other picks
+    groups.push({
+      id: GROUP.thoroughness, name: 'Thoroughness', icon: new vscode.ThemeIcon('verified-outline'), items: THOROUGHNESS_ITEMS,
+      selected: pick(THOROUGHNESS_ITEMS, previous[GROUP.thoroughness], 'balanced'),
+    });
+
+    // Knowledge Packs pinned onto every turn (all chats share the pins); without pins the
+    // packs are resolved from the task. Shown only when the project has packs or pins
+    const areas = team ? projectAreas() : [];
+    if (areas.length > 0 || knowledgePins.get().length > 0) {
+      const validPins = knowledgePins.get().filter(n => !areas.length || areas.some(a => a.name === n));
+      const none: Item = { id: 'none', name: validPins.length ? 'No pinned packs' : 'Knowledge', description: 'Resolve Knowledge Packs automatically from the task' };
+      const items = validPins.length ? [none, { id: 'pinned', name: knowledgeLabel(validPins), description: validPins.map(n => `#${n}`).join(', ') }] : [none];
+      groups.push({
+        id: GROUP.knowledge, name: 'Knowledge', icon: new vscode.ThemeIcon('pinned'), items, selected: items[items.length - 1],
+        commands: [
+          { title: 'Pin Knowledge Packs…', command: 'relay.knowledge.pin' },
+          { title: 'Draft Knowledge Pack…', command: 'relay.knowledge.draftPack' },
         ],
       });
     }
@@ -424,6 +488,9 @@ export function registerRelayChatSessions(
       const agentName = selected[GROUP.agent];
       if (changed.includes(GROUP.skills) && selected[GROUP.skills] === 'none' && agentName) {
         skills.set(agentName, []);
+      }
+      if (changed.includes(GROUP.knowledge) && selected[GROUP.knowledge] === 'none') {
+        knowledgePins.clear();
       }
       const session = agentName ? sessionForPicks(state, agentName) : undefined;
       if (session) {
@@ -633,6 +700,12 @@ export function registerRelayChatSessions(
   }, 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(idleTimer) });
 
+  /**
+   * Knowledge Packs already given in full to each agent session: a later turn in the same
+   * chat does not paste them again (a new session, e.g. on another runner, gets them again).
+   */
+  const seenKnowledge = new Map<string, Set<string>>();
+
   // Bind the chat to its agent session, apply the toolbar selections, then
   // hand over to the regular agent protocol handler and save the turn
   const sessionHandler: vscode.ChatRequestHandler = async (request, ctx, stream, token) => {
@@ -733,30 +806,128 @@ export function registerRelayChatSessions(
     let ranOn = runAs;
     const extra: string[] = []; // copies claimed on other runners for a fallback, released at the end
     let onFallback = false;
+    const turnCwd = chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    // Knowledge for this turn: areas pinned with #area, and the packs the task matches (files
+    // it names, language servers, git history, the packs' words). The chat's agent, its
+    // hand-offs and a workflow's stages all get them
+    // Packs pinned in the toolbar or Knowledge view, and #pack references picked in the prompt
+    const explicitAreas = [...new Set([...knowledgePins.get(), ...referencedPacks(request.references)])];
+    const pinText = explicitAreas.length ? `${explicitAreas.map(n => `#${n}`).join(' ')} ${request.prompt}` : request.prompt;
+    const pinned = team ? pinnedKnowledge(pinText) : { areas: [], brief: '' };
+    const resolution: KnowledgeResolution | undefined = team
+      ? await resolveKnowledge({ root: turnCwd, areas: projectAreas(), taskText: request.prompt, explicitAreas, lsp: defaultVsCodeLspBridge })
+        .catch(e => { logError('knowledge: resolving packs failed', e); return undefined; })
+      : undefined;
+    const packs = resolution?.packs ?? [];
+    // (one line: the matched packs include the #area ones)
+    if (packs.length) {
+      stream.markdown(`_Knowledge: ${packs.map(p => `${p.area.title} (\`${p.reasons[0]}\`)`).join(' · ')}_\n\n`);
+    } else if (pinned.areas.length) {
+      stream.markdown(`_Knowledge pinned: ${pinned.areas.map(a => `${a.title} (\`${a.name}\`)`).join(', ')}_\n\n`);
+    }
+    const wrapPacks = (text: string) => (text ? `<knowledge-packs>\n${text}\n</knowledge-packs>\n\n` : '');
+    // Hand-offs and workflow stages start new sessions: whole packs, every time
+    const fullBrief = packs.length ? wrapPacks(formatResolvedKnowledge(resolution!, { role: 'builder' })) : pinned.brief;
+    // The chat's own session: only the packs it was not given in an earlier turn (once per session per turn)
+    if (previousSession && previousSession !== session.sessionId) { seenKnowledge.delete(previousSession); }
+    const briefs = new Map<string, string>();
+    const briefFor = (sessionId: string): string => {
+      if (!packs.length) { return pinned.brief; }
+      let brief = briefs.get(sessionId);
+      if (brief === undefined) {
+        const seenAreas = seenKnowledge.get(sessionId) ?? new Set<string>();
+        brief = wrapPacks(formatResolvedKnowledge(resolution!, { role: 'planner', seenAreas }));
+        seenKnowledge.set(sessionId, seenAreas);
+        briefs.set(sessionId, brief);
+      }
+      return brief;
+    };
+
+    // How hard the team checks this work, and the effort its packs ask for at least
+    const pickedThoroughness = selected[GROUP.thoroughness];
+    const thoroughness: Thoroughness = pickedThoroughness && THOROUGHNESS.has(pickedThoroughness) ? pickedThoroughness as Thoroughness : 'balanced';
+    const minEffort = resolution?.minEffort;
+    // The run clipboard for this turn: its hand-offs, review loops and workflow stages share it
+    let ledger: RunLedger | undefined;
+    try { ledger = team?.ledgers?.create(request.prompt, session.sessionId); } catch (e) { logError('run ledger: creating failed', e); }
+    const runContext = { thoroughness, minEffort, runId: ledger?.runId };
+    const joinRun = (sessionId: string) => {
+      if (ledger) { team?.registry?.bind(ledger.runId, agentName, sessionId); }
+      team?.setSessionRunContext?.(sessionId, runContext);
+    };
+    const runSessions = new Set<string>([session.sessionId]);
+    joinRun(session.sessionId);
+    const knowledgeMeta = packs.map(p => ({ name: p.area.name, title: p.area.title, reason: p.reasons[0] }));
+    team?.setWorkMeta?.(session.sessionId, { thoroughness, knowledge: knowledgeMeta });
+
     // A session new to this chat (another runner's) is given the conversation so far
-    // Knowledge pinned with #area: the chat's agent, its hand-offs and a workflow's stages all get it
-    const pinned = team ? pinnedKnowledge(request.prompt) : { areas: [], brief: '' };
-    if (pinned.areas.length) { stream.markdown(`_Knowledge pinned: ${pinned.areas.map(a => `${a.title} (\`${a.name}\`)`).join(', ')}_\n\n`); }
     const withCatchUp = (fresh: boolean, sessionId: string) => {
       // A new session gets the conversation so far; the original one back from another runner, what it missed
       const brief = fresh && chat.turns.length ? catchUp(chat.turns, agentName)
         : missed.length && sessionId === previousSession ? catchUp(missed, agentName, 'missed') : '';
-      const before = pinned.brief + brief;
+      const before = briefFor(sessionId) + brief;
       return before ? Object.create(request, { prompt: { value: before + request.prompt } }) as vscode.ChatRequest : request;
     };
-    // After the agent's reply: the proposals made in this turn (cards) and, after hand-offs,
-    // the team summary. Once per request.
+    // After the agent's reply: the proposals made in this turn (cards), the run's artifacts,
+    // the team summary after hand-offs, and the Librarian's nudge. Once per request.
+    // Markdown only (action rows included): anything else would fold the reply into "Completed N steps"
     let endWritten = false;
-    const writeEndOfTurn = (s: vscode.ChatResponseStream) => {
+    const writeEndOfTurn = async (s: vscode.ChatResponseStream, turn?: { changedFiles: string[] }): Promise<void> => {
       if (endWritten) { return; }
       endWritten = true;
       team?.reports.showButtons(s);
       team?.review.showCards(s);
       const records = team?.recordsFor(s) ?? [];
-      if (!records.length) { return; }
-      const card = summaryCard(records);
-      s.markdown(card);
-      recording.turn.summary = card;
+      const artifacts = (ledger?.items() ?? [])
+        .filter(i => i.artifactPath && (ARTIFACT_KINDS.has(i.kind) || (i.kind === 'check' && i.passed === false)))
+        .slice(-4);
+      if (artifacts.length) {
+        actionRow(s, artifacts.map(i => ({ title: `Open ${i.kind} (${i.id})`, command: 'relay.ledger.openItem', arguments: [i.artifactPath] })));
+        team?.setWorkMeta?.(session.sessionId, {
+          thoroughness, knowledge: knowledgeMeta,
+          artifacts: artifacts.map(i => ({ id: i.id, kind: i.kind, label: i.summary || i.id, path: i.artifactPath! })),
+        });
+      }
+      if (records.length) {
+        const card = summaryCard(records);
+        s.markdown(card);
+        recording.turn.summary = card;
+      }
+      await librarianNudge(s, [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)], records);
+    };
+    /** The Librarian, after a turn that changed files: one line about a new module without a pack, or packs gone stale. */
+    const librarianNudge = async (s: vscode.ChatResponseStream, files: string[], records: Array<{ round: number }>) => {
+      const areas = team && turnCwd ? projectAreas() : [];
+      const changedFiles = turnCwd ? relativeTo(turnCwd, files) : [];
+      // (a project without knowledge areas is not using packs: no nudges)
+      if (!turnCwd || !changedFiles.length || !areas.length) { return; }
+      let timer: NodeJS.Timeout | undefined;
+      const report = await Promise.race([
+        checkLibrarian({
+          root: turnCwd, areas, changedFiles,
+          reviewRounds: Math.max(0, ...records.map(r => r.round)),
+          matchedAreas: packs.map(p => p.area.name),
+          ignoredModules: team?.ignoredModules?.(),
+        }),
+        new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), LIBRARIAN_TIMEOUT_MS); }),
+      ]).catch((e): LibrarianReport | undefined => { logError('knowledge librarian: check failed', e); return undefined; })
+        .finally(() => clearTimeout(timer));
+      if (!report) { return; }
+      team?.recordUncoveredModules?.(report.uncoveredModules);
+      const m = report.uncoveredModules[0];
+      if (m) {
+        s.markdown(`\n\n_Knowledge Librarian: new module \`${m.modulePath}\` (+${m.addedLines} lines) has no Knowledge Pack._`);
+        actionRow(s, [
+          { title: `Draft pack for ${m.modulePath}…`, command: 'relay.knowledge.draftPack', arguments: [m.modulePath] },
+          { title: 'Ignore', command: 'relay.knowledge.ignoreModule', arguments: [m.modulePath] },
+        ]);
+        return;
+      }
+      const staleAreas = [...new Set(report.staleRefs.map(r => r.area))];
+      if (staleAreas.length) {
+        s.markdown(`\n\n_Knowledge Librarian: code referenced by ${staleAreas.map(a => `\`${a}\``).join(', ')} changed this turn._`);
+        actionRow(s, [{ title: `Refresh ${staleAreas[0]}…`, command: 'relay.refreshKnowledge', arguments: [staleAreas[0]] }]);
+      }
     };
     try {
       // `/feature …` typed, or a workflow picked in the toolbar: its stages run one after another in this turn
@@ -770,13 +941,18 @@ export function registerRelayChatSessions(
       if (wf && state && pickedWorkflow) { refresh(state, { ...selectionsOf(state.groups), [GROUP.workflow]: 'none' }); }
       const result = wf ? await runWorkflow(wf.workflow, wf.request, {
         sessionManager, runTurn, gates: team!.gates, chatAgent: agentName, chatSessionId: session.sessionId, stream, token,
-        cwd: chat.sessionCwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+        cwd: turnCwd,
         autoApprove: id => router.setAutoApproveNextTurn(id, selected[GROUP.permissions] === 'auto' && !isReadOnlyAgent(sessionManager.getSession(id)?.agentName)),
         work: team!.work,
-        pinned: pinned.brief || undefined,
+        pinned: fullBrief || undefined,
         pin: (id, brief) => team!.pin(id, brief),
+        ledger,
+        registry: team!.registry,
+        quota: team!.quota,
+        thoroughness,
+        takeSubmittedResult: team!.takeSubmittedResult,
       }) : await runOnRoutes({
-        agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token,
+        agentName, ownRunner: def?.agent ?? '', routes, choice, sessionManager, stream, token, effort: minEffort,
         current: { sessionId: session.sessionId, fresh: !!previousSession && session.sessionId !== previousSession },
         // A later fallback on another runner: the chat moves to the agent's copy there
         sessionOn: async route => {
@@ -796,18 +972,20 @@ export function registerRelayChatSessions(
         },
         run: (s, route) => {
           onFallback = !!route && !!choice && routes.indexOf(route) > 0;
-          if (pinned.brief) { team?.pin(s.sessionId, pinned.brief); }
+          if (fullBrief) { team?.pin(s.sessionId, fullBrief); }
+          if (!runSessions.has(s.sessionId)) { runSessions.add(s.sessionId); joinRun(s.sessionId); }
           return runTurn(s.sessionId, withCatchUp(s.fresh, s.sessionId), stream, token, { beforeEdits: writeEndOfTurn });
         },
       });
       // (written by the turn just before its edit rows; here if it never got there)
-      writeEndOfTurn(stream);
+      await writeEndOfTurn(stream, { changedFiles: (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome?.changedFiles ?? [] });
       const followups = followupsFor(team?.recordsFor(stream) ?? []);
       if (!followups.length) { return result; }
       recording.turn.followups = followups.map(f => ({ label: f.label ?? f.prompt, prompt: f.prompt }));
       return { ...result, metadata: { ...(result.metadata ?? {}), followups } };
     } finally {
       team?.pin(session.sessionId, undefined);
+      for (const id of runSessions) { team?.setSessionRunContext?.(id, undefined); }
       releaseInstance(runAs);
       extra.forEach(releaseInstance);
       recording.stop();
@@ -818,7 +996,7 @@ export function registerRelayChatSessions(
         external: false, // continued in Relay: now one of Relay's sessions
         archived: false,
         // (a workflow is for one message: never kept with the chat)
-        selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([k, v]) => v && k !== GROUP.workflow)) as Record<string, string> : chat.selections,
+        selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([k, v]) => v && k !== GROUP.workflow && k !== GROUP.knowledge)) as Record<string, string> : chat.selections,
       });
       chat.turns.push(recording.turn);
       chat.pendingPrompt = undefined;
@@ -831,6 +1009,7 @@ export function registerRelayChatSessions(
   /** Rebuild the chat history shown when a saved chat is opened. */
   const participant = vscode.chat.createChatParticipant(RELAY_SESSION_TYPE, sessionHandler);
   participant.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
+  registerKnowledgeVariables(participant, () => projectAreas());
   participant.followupProvider = {
     provideFollowups: result => (result.metadata as { followups?: vscode.ChatFollowup[] } | undefined)?.followups ?? [],
   };
@@ -871,9 +1050,11 @@ export function registerRelayChatSessions(
   const events = ['agent-connected', 'active-session-changed', 'config-options-changed', 'model-changed', 'mode-changed', 'available-commands-changed'];
   for (const event of events) { sessionManager.on(event, onOptionsChanged); }
   skills.on('changed', onOptionsChanged);
+  knowledgePins.on('changed', onOptionsChanged);
   context.subscriptions.push({ dispose: () => {
     events.forEach(e => sessionManager.off(e, onOptionsChanged));
     skills.off('changed', onOptionsChanged);
+    knowledgePins.off('changed', onOptionsChanged);
   } });
 
   // From the picker VS Code passes `{ inputState, sessionResource }` instead of our arguments

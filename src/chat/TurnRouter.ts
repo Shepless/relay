@@ -41,6 +41,10 @@ export interface ActiveTurn {
   delegatedPaths: Set<string>;
   /** A read-only agent's plan, kept from the exit-plan request Relay refused: the turn's answer if the runner then cancels it. */
   keptPlan?: string;
+  /** The plan file Claude Code wrote this turn (`~/.claude/plans/*.md`): newer runners put the plan there, not in the exit-plan request. */
+  planFile?: string;
+  /** Relay refused this turn's exit-plan request (a read-only session). */
+  exitPlanRefused?: boolean;
 }
 
 /**
@@ -110,6 +114,18 @@ export class TurnRouter {
   planResult(sessionId: string, text: string): void {
     const turn = this.turns.get(sessionId);
     if (turn) { turn.keptPlan = text.slice(0, 200_000); }
+  }
+
+  /** The plan file a turn's runner wrote (the last one wins). */
+  notePlanFile(sessionId: string, filePath: string): void {
+    const turn = this.turns.get(sessionId);
+    if (turn) { turn.planFile = filePath; }
+  }
+
+  /** A turn's exit-plan request was refused: its plan file becomes the answer if the runner then cancels. */
+  noteExitPlanRefused(sessionId: string): void {
+    const turn = this.turns.get(sessionId);
+    if (turn) { turn.exitPlanRefused = true; }
   }
 
   /** Resolve every pending permission prompt of a session as cancelled. */

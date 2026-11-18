@@ -15,15 +15,26 @@ export function pickOption(options: PermissionOption[], kind: 'allow' | 'reject'
   return options.find(o => o.kind === `${kind}_once`) ?? options.find(o => o.kind.startsWith(kind));
 }
 
+type ClaudeCall = NonNullable<RequestPermissionRequest['toolCall']> & { _meta?: { claudeCode?: { toolName?: unknown } } };
+
+/** Claude Code's exit-plan request: known only by the tool name with the switch_mode kind, never by the title. */
+export function isExitPlanRequest(params: RequestPermissionRequest): boolean {
+  const call = params.toolCall as ClaudeCall | undefined;
+  return call?.kind === 'switch_mode' && call._meta?.claudeCode?.toolName === 'ExitPlanMode';
+}
+
 /**
  * The plan of Claude Code's exit-plan request (its read-only agents answer with a plan), else
- * undefined. Known only by the tool name with the switch_mode kind, never by the title.
+ * undefined: `rawInput.plan`, or (newer runners send no plan there) the request's text content.
  */
 export function exitPlanText(params: RequestPermissionRequest): string | undefined {
-  const call = params.toolCall as (typeof params.toolCall & { _meta?: { claudeCode?: { toolName?: unknown } } }) | undefined;
-  if (call?.kind !== 'switch_mode' || call._meta?.claudeCode?.toolName !== 'ExitPlanMode') { return undefined; }
-  const plan = (call.rawInput as { plan?: unknown } | undefined)?.plan;
-  return typeof plan === 'string' && plan.trim() ? plan : undefined;
+  if (!isExitPlanRequest(params)) { return undefined; }
+  const call = params.toolCall as ClaudeCall;
+  const rawPlan = (call.rawInput as { plan?: unknown } | undefined)?.plan;
+  if (typeof rawPlan === 'string') { return rawPlan.trim() ? rawPlan : undefined; }
+  if (rawPlan !== undefined || !Array.isArray(call.content)) { return undefined; }
+  const texts = call.content.flatMap(c => (c.type === 'content' && c.content.type === 'text' && c.content.text.trim() ? [c.content.text] : []));
+  return texts.length ? texts.join('\n\n') : undefined;
 }
 
 /**
@@ -39,6 +50,8 @@ export class PermissionHandler {
     private readonly isReadOnly?: (sessionId: string) => boolean,
     /** A read-only session's plan, from the exit-plan request it is refused (the turn's answer). */
     private readonly keepPlan?: (sessionId: string, text: string) => void,
+    /** A read-only session's exit-plan request was refused (its plan may be in a file it wrote). */
+    private readonly onExitPlanRefused?: (sessionId: string) => void,
   ) {}
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -50,6 +63,7 @@ export class PermissionHandler {
         this.keepPlan?.(params.sessionId, plan);
         log(`requestPermission: kept the plan of a read-only session (${plan.length} chars)`);
       }
+      if (isExitPlanRequest(params)) { this.onExitPlanRefused?.(params.sessionId); }
       log(`requestPermission: refused for a read-only session (${params.toolCall?.title ?? ''})`);
       const reject = pickOption(params.options, 'reject');
       return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };

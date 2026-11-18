@@ -113,6 +113,9 @@ export type AgentConnectionError =
  * Internally we still use agent sessions for protocol compliance, but the
  * user-facing model is: pick an agent → chat.
  */
+/** Read-only sessions run in plan mode: their answer belongs in the chat, not in a plan file. */
+const READ_ONLY_ANSWER = "Relay runs read-only sessions in cautious/plan mode to block code edits: give your full answer directly in chat (and call Relay's propose_*, mark_verified, submit_result, or ask_user tools directly when needed) rather than writing a plan file or calling ExitPlanMode.";
+
 export class SessionManager extends EventEmitter {
   private sessions: Map<string, SessionInfo> = new Map();
   private activeSessionId: string | null = null;
@@ -739,10 +742,11 @@ export class SessionManager extends EventEmitter {
     if (def && !this.instructed.has(sessionId)) {
       const knowledge = knowledgeFor(def);
       const rules = rulesForAgents();
+      const readOnly = !!(session.readOnly || def.readOnly);
       const parts = [
         rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
-        def.instructions || !def.nativeSubagents
-          ? `<agent-instructions name="${def.name}">\n${[def.instructions, def.nativeSubagents ? '' : NO_NATIVE_SUBAGENTS].filter(Boolean).join('\n\n')}\n</agent-instructions>` : '',
+        def.instructions || !def.nativeSubagents || readOnly
+          ? `<agent-instructions name="${def.name}">\n${[def.instructions, def.nativeSubagents ? '' : NO_NATIVE_SUBAGENTS, readOnly ? READ_ONLY_ANSWER : ''].filter(Boolean).join('\n\n')}\n</agent-instructions>` : '',
         knowledge ? `<agent-knowledge>\n${knowledge}\n</agent-knowledge>` : '',
       ].filter(Boolean);
       if (parts.length) { text = `${parts.join('\n\n')}\n\n${text}`; }

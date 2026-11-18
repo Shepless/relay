@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { actionRow } from './ActionRow';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import type { SessionManager } from '../core/SessionManager';
@@ -81,6 +82,8 @@ interface TurnState {
   text: string;
   /** Its messages since the last tool call: the final message (a hand-off's report). */
   lastText: string;
+  /** Tool calls not shown (Claude Code's plan-file writes and exit-plan requests: housekeeping). */
+  hiddenTools?: Set<string>;
   /** Set when the turn runs as a hand-off: tool calls nest in that subagent block, text is collected. */
   subagentId?: string;
   /**
@@ -140,9 +143,10 @@ export interface TurnOptions {
   /**
    * Written just before the turn's end-of-turn edit rows: what follows the agent's reply
    * (the team summary, proposal cards). There it stays next to the reply, which VS Code then
-   * keeps in view instead of folding it into "Completed N steps".
+   * keeps in view instead of folding it into "Completed N steps". Awaited (it may check
+   * the turn's changes); it must write markdown only, for the same reason.
    */
-  beforeEdits?: (stream: vscode.ChatResponseStream) => void;
+  beforeEdits?: (stream: vscode.ChatResponseStream, turn: { changedFiles: string[] }) => void | Promise<void>;
 }
 
 /** Run a chat request against a given agent session. */
@@ -279,8 +283,10 @@ export function registerChatParticipant(
         // A read-only agent answered with a plan and was cancelled when Relay refused to leave
         // plan mode: the plan is its answer (not when you stopped the turn)
         // (delivered as the agent's message: shown, kept in the transcript, and the turn's result)
-        if (res.stopReason === 'cancelled' && turn.keptPlan && !token.isCancellationRequested) {
-          sessionUpdateHandler.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${turn.keptPlan}` } } });
+        // (newer Claude Code writes the plan to ~/.claude/plans/<slug>.md and sends an empty exit-plan request)
+        const rescued = res.stopReason === 'cancelled' && !token.isCancellationRequested ? await rescuedPlan(turn, state.lastText) : undefined;
+        if (rescued) {
+          sessionUpdateHandler.handleUpdate({ sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\n${rescued}` } } });
           stopReason = 'end_turn';
         }
         if (res.stopReason === 'refusal') { stream.markdown('\n\n_The agent refused this request._'); }
@@ -299,7 +305,9 @@ export function registerChatParticipant(
       // externalEdit must settle before the response completes
       await Promise.allSettled([...state.work, ...[...state.externalResults.values()].flat().map(b => b.accepted)]);
       savedSub.dispose();
-      try { options.beforeEdits?.(stream); } catch (e) { logError('before-edits writer failed', e); }
+      // (the files shown so far: edits nobody announced are only found after it)
+      const shownSoFar = [...new Set([...state.reportedPaths, ...state.touchedPaths])];
+      try { await options.beforeEdits?.(stream, { changedFiles: shownSoFar }); } catch (e) { logError('before-edits writer failed', e); }
       await reportUntrackedEdits(snapshot, state, tracker, replayedUndo, router.hasOtherTurns(sessionId), unshownHandoffFiles).catch(e => logError('workspace diff failed', e));
       // One Keep/Undo per edit: what VS Code's chat shows natively leaves Relay's Changes tab
       await dropProvisional(state, tracker).catch(e => logError('dropping native edits from the Changes tab failed', e));
@@ -354,6 +362,26 @@ async function readInstructions(picked: PickedSkill[], stream: vscode.ChatRespon
   return read.filter(s => s !== undefined);
 }
 
+
+/** A plan file Claude Code writes in plan mode (`~/.claude/plans/*.md`). */
+export function isClaudePlanFile(filePath: string, home = os.homedir()): boolean {
+  const norm = (p: string) => p.replace(/\\/g, '/');
+  const dir = `${norm(home).replace(/\/$/, '')}/.claude/plans/`;
+  const p = norm(filePath);
+  return p.startsWith(dir) && /\.md$/i.test(p) && !p.slice(dir.length).includes('/');
+}
+
+/**
+ * A read-only turn's answer when the runner was cancelled after Relay refused its exit-plan
+ * request: the plan it sent, else the plan file it wrote. Undefined when there is none, or
+ * when the chat already shows it.
+ */
+export async function rescuedPlan(turn: Pick<ActiveTurn, 'keptPlan' | 'exitPlanRefused' | 'planFile'>, shownText: string): Promise<string | undefined> {
+  let rescued = turn.keptPlan;
+  if (!rescued && turn.exitPlanRefused && turn.planFile) { rescued = await fs.readFile(turn.planFile, 'utf8').catch(() => undefined); }
+  const text = rescued?.trim();
+  return text && !shownText.includes(text.slice(0, 80)) ? text : undefined;
+}
 function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, tracker: ChangeTracker): void {
   const { stream } = st.turn;
   if (u.sessionUpdate !== 'agent_thought_chunk') { st.thinking = false; }
@@ -389,6 +417,14 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
         renderNativeBlock(u, status, st);
         break;
       }
+      // Claude Code's plan file (~/.claude/plans/*.md) and its exit-plan request: remembered for the
+      // turn (a read-only agent's answer may be in that file), never shown as an edit or a dead "Approve Plan" row
+      const planFiles = [...(u.locations ?? []).map(l => l.path), ...(u.content ?? []).flatMap(c => (c.type === 'diff' ? [c.path] : []))].filter(p => isClaudePlanFile(p));
+      planFiles.forEach(p => router.notePlanFile(st.sessionId, p));
+      if (planFiles.length || cc?.toolName === 'ExitPlanMode' || st.hiddenTools?.has(u.toolCallId)) {
+        (st.hiddenTools ??= new Set()).add(u.toolCallId);
+        if (!st.activity.has(u.toolCallId)) { break; }
+      }
       if (!cc?.parentToolUseId && !isUpdate) { st.lastText = ''; }
       const parentBlock = cc?.parentToolUseId ? st.nativeBlocks.get(cc.parentToolUseId) : undefined;
       // A step needs its block drawn first, to nest in it
@@ -398,7 +434,7 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       st.activity.tool(u.toolCallId, u.title, status, isUpdate, RELAY_TOOL.test(u.title ?? ''), inBlock);
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
-      if (u.content?.some(c => c.type === 'diff')) { st.diffs.set(u.toolCallId, u.content); }
+      if (u.content?.some(c => c.type === 'diff' && !isHousekeepingPath(c.path))) { st.diffs.set(u.toolCallId, u.content); }
       // Paths often arrive only in later updates (Claude sends empty locations first)
       const tool: ToolCallInfo = { ...u, kind: u.kind ?? st.kinds.get(u.toolCallId) };
       if (tool.kind && EDIT_KINDS.has(tool.kind)) {

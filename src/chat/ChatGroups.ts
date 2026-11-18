@@ -7,4 +7,6 @@ export const GROUP = {
   permissions: 'permissions',
   skills: 'skills',
   workflow: 'workflow',
+  thoroughness: 'thoroughness',
+  knowledge: 'knowledge',
 } as const;

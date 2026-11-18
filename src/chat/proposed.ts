@@ -247,3 +247,37 @@ export function pushTodoList(stream: vscode.ChatResponseStream, id: string, entr
   if (subagentId) { part.subAgentInvocationId = subagentId; }
   stream.push(part);
 }
+
+/**
+ * `#` completions for the project's Knowledge Packs in a participant's input
+ * (proposed `participantVariableProvider`). A picked pack arrives as a prompt
+ * reference with id `relay.knowledge:<name>`. Does nothing where the proposal is missing.
+ */
+export function registerKnowledgeVariables(
+  participant: vscode.ChatParticipant,
+  listPacks: () => Array<{ name: string; title: string; description?: string }>,
+): void {
+  const Item = (vscode as any).ChatCompletionItem;
+  const Level = (vscode as any).ChatVariableLevel;
+  if (typeof Item !== 'function') { return; }
+  try {
+    (participant as any).participantVariableProvider = {
+      triggerCharacters: ['#'],
+      provider: {
+        provideCompletionItems(query: string) {
+          const q = (query ?? '').trim().toLowerCase();
+          return listPacks()
+            .filter(p => !q || p.name.toLowerCase().includes(q) || p.title.toLowerCase().includes(q) || (p.description ?? '').toLowerCase().includes(q))
+            .map(p => {
+              const item = new Item(`relay.knowledge:${p.name}`, p.name, [{ level: Level?.Full ?? 3, value: `#${p.name}`, description: p.title }]);
+              item.fullName = p.title;
+              item.detail = p.description || 'Knowledge Pack';
+              item.icon = new vscode.ThemeIcon('book');
+              item.insertText = p.name;
+              return item;
+            });
+        },
+      },
+    };
+  } catch { /* proposal unavailable */ }
+}
