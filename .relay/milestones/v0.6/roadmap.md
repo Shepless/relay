@@ -10,9 +10,9 @@ Slices in build order. Each line: spec file — title (depends: specs that must 
 
 - [ ] 01-session-review-rules.md — Session Review Rules (depends: none | lanes: src/trace/\*\*, src/test/sessionReview.test.ts, .vscode-test.mjs)
 - [ ] 02-session-review-handoff.md — Session Review Digest Handed to an Agent (depends: 01-session-review-rules.md | lanes: src/team/**, src/workflows/WorkflowRunner.ts, src/extension.ts, resources/handoff-mcp.js, package.json, src/test/**, .vscode-test.mjs)
-- [ ] 03-acceptance-evidence.md — Acceptance Evidence in Receipts and Derived Status (depends: none | lanes: src/roadmap/\*\*, eslint.config.mjs, src/test/verification.test.ts, src/test/roadmap.test.ts, .vscode-test.mjs)
-- [ ] 04-acceptance-verifier.md — Acceptance Verifier Engine (depends: 03-acceptance-evidence.md | lanes: src/workflows/**, src/team/Handoffs.ts, src/trace/Trace.ts, resources/handoff-mcp.js, src/test/**, .vscode-test.mjs)
-- [ ] 05-verify-on-turn-end.md — Verification at the End of a Slice Run (depends: 03-acceptance-evidence.md, 04-acceptance-verifier.md | lanes: src/chat/**, src/roadmap/**, webview/**, package.json, test-fixtures/**, src/test/\*\*, .vscode-test.mjs)
+- [x] 03-acceptance-evidence.md — Acceptance Evidence in Receipts and Derived Status (depends: none | lanes: src/roadmap/\*\*, eslint.config.mjs, src/test/verification.test.ts, src/test/roadmap.test.ts, .vscode-test.mjs)
+- [x] 04-acceptance-verifier.md — Acceptance Verifier Engine (depends: 03-acceptance-evidence.md | lanes: src/workflows/**, src/team/Handoffs.ts, src/trace/Trace.ts, resources/handoff-mcp.js, src/test/**, .vscode-test.mjs)
+- [x] 05-verify-on-turn-end.md — Verification at the End of a Slice Run (depends: 03-acceptance-evidence.md, 04-acceptance-verifier.md | lanes: src/chat/**, src/roadmap/**, webview/**, package.json, test-fixtures/**, src/test/\*\*, .vscode-test.mjs)
 - [ ] 06-multi-repo-worktrees.md — Multi-Repo Worktrees and Integration (depends: none | lanes: src/team/Worktrees.ts, src/test/multiRepoSwarm.test.ts, src/test/swarmLanes.test.ts, .vscode-test.mjs)
 - [ ] 07-multi-repo-swarm.md — Parallel Hand-Offs across Repositories (depends: 06-multi-repo-worktrees.md | lanes: src/team/**, resources/handoff-mcp.js, test-fixtures/**, src/test/\*\*)
 - [ ] 08-multi-repo-receipts.md — Receipts and Checks for Multi-Repo Runs (depends: 03-acceptance-evidence.md, 05-verify-on-turn-end.md, 07-multi-repo-swarm.md, 09-tree-stamped-evidence.md | lanes: src/roadmap/**, src/chat/**, src/workflows/**, src/team/Handoffs.ts, src/test/**)

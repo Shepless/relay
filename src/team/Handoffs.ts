@@ -13,7 +13,7 @@ import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed'
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
 import { clipTitle, textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
-import type { Route, Thoroughness } from './ModelRouting';
+import { formatSessionModelLabel, type Route, type Thoroughness } from './ModelRouting';
 import { runOnRoutes } from '../chat/TeamTurn';
 import type { QuotaRouter } from './QuotaRouter';
 import { checkLaneViolations, createWorktree, ownsProblem, findLaneOverlaps, finishWorktree, integrateWorktrees, removeWorktree, Worktree, worktreeBrief } from './Worktrees';
@@ -29,10 +29,11 @@ import type { RemoteTool } from '../remotes/RemoteTool';
 import type { ModelDirectory } from './ModelDirectory';
 import { noteAreas, propose, PROPOSAL_KINDS, ProposalKind, runnerChoices } from './Proposals';
 import { everyoneAreas } from './AgentKnowledge';
-import { agentOfName, shownName } from '../config/AgentNames';
+import { agentOfName, parseName, shownName } from '../config/AgentNames';
 import type { LedgerFinding, LedgerItem, RunLedgerStore, RunSessionRegistry } from '../workflows/RunLedger';
 import { runReviewLoop } from '../workflows/ReviewLoop';
 import { runSpecSignoff } from '../workflows/SpecSignoff';
+import { acceptanceClaimsFrom } from '../workflows/AcceptanceVerify';
 import type { SteeringMailbox } from './Steering';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
@@ -240,8 +241,10 @@ export class TeamHub implements vscode.Disposable {
     const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
     if (!summary) { return { ok: false, report: 'submit_result requires a non-empty summary.' }; }
     const kinds = ['scope', 'design', 'review', 'result'] as const;
-    const kind = kinds.find(k => k === args.kind) ?? 'result';
-    const verdict = args.verdict === 'approved' ? 'approved' as const : args.verdict === 'changes-needed' ? 'changes-needed' as const : undefined;
+    // (an `acceptance` list makes the item an acceptance answer, with no verdict: it never counts as a critic's review)
+    const acceptance = Array.isArray(args.acceptance) && args.acceptance.length ? acceptanceClaimsFrom(args.acceptance) : undefined;
+    const kind = acceptance ? 'acceptance' as const : kinds.find(k => k === args.kind) ?? 'result';
+    const verdict = acceptance ? undefined : args.verdict === 'approved' ? 'approved' as const : args.verdict === 'changes-needed' ? 'changes-needed' as const : undefined;
     const findings: LedgerFinding[] | undefined = Array.isArray(args.findings)
       ? args.findings.filter((f): f is Record<string, unknown> => !!f && typeof f === 'object' && typeof (f as Record<string, unknown>).message === 'string').map(f => ({
         message: String(f.message),
@@ -253,7 +256,7 @@ export class TeamHub implements vscode.Disposable {
     const files = Array.isArray(args.files) ? args.files.map(String) : undefined;
     const body = typeof args.body === 'string' && args.body.trim() ? args.body : undefined;
     const author = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
-    const item = { kind, author, round: 1, summary, body, files, verdict, findings };
+    const item = { kind, author, round: 1, summary, body, files, verdict, findings, ...(acceptance ? { acceptance } : {}) };
     const runId = this.runOf(from.sessionId);
     const ledger = runId ? this.runSupport?.ledgers.get(runId) : undefined;
     const saved: LedgerItem = ledger ? ledger.append(item) : { ...item, id: `${kind}-local`, createdAt: Date.now() };
@@ -916,18 +919,15 @@ export class TeamHub implements vscode.Disposable {
     handoffId: string, worktree: Worktree | undefined, extra: string[], created: string[], onShown: (sessionId: string) => void,
   ): Promise<HandoffOutcomeDetail> {
     const runCtx = this.sessionRunCtx.get(from.sessionId);
-    let routes = def && this.quota ? this.quota.routes(def) : [];
+    const routes = def && this.quota ? this.quota.routes(def) : [];
     // A read-only critic (review, security, audit) runs on a rival model family to its caller's
     // when one is free: a second family catches what the first is blind to
     const critic = !!def?.readOnly && /review|security|critic|audit/i.test(agent);
     const planned = def && this.quota && routes.length
       ? this.quota.plan(def, { thoroughness: runCtx?.thoroughness, minEffort: runCtx?.minEffort, ...(critic ? { diverseFrom: this.routeOf(from.sessionId) } : {}) })
       : undefined;
-    // (a rival found on another runner, outside the agent's own routes: tried first)
-    if (planned && !routes.some(r => r.runner === planned.route.runner && (r.model ?? '') === (planned.route.model ?? ''))) {
-      routes = [planned.route, ...routes];
-      planned.index = 0;
-    }
+    // (a rival found on another runner, outside the agent's own routes, is tried first:
+    // `runOnRoutes` starts on the planned route, then the agent's routes not used up)
     const choice = planned;
     const reason = planned?.reason;
     const runnerOf = (route: Route | undefined) => (!def || !route || route.runner === def.agent ? runAs : (() => {
@@ -938,6 +938,7 @@ export class TeamHub implements vscode.Disposable {
     const firstAs = runnerOf(choice?.route);
     const detached = async (as: string) => { const id = (await this.sessionManager.createDetachedSession(as, worktree?.cwd)).sessionId; created.push(id); return id; };
     let sessionId = parallel || firstAs !== runAs ? await detached(firstAs) : await this.subSession(from.sessionId, agent, runAs);
+    let currentAs = firstAs; // (who `sessionId` runs as: a later route on the same runner reuses it)
     onShown(sessionId);
     // Which session works for which (the Team panel's work tree)
     this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round, owns: worktree?.owns });
@@ -974,7 +975,7 @@ export class TeamHub implements vscode.Disposable {
     if (blockId) {
       pushSubagent(stream, blockId, block, false);
     } else {
-      stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${[`**${agent}**`, round > 1 ? `round ${round}` : '', def?.agent, block.modelName].filter(Boolean).join(' · ')}\n\n${quote(task)}\n\n`);
+      stream.markdown(`\n\n---\n\n#### ↳ ${from.agentName} handed off to ${[`**${agent}**`, round > 1 ? `round ${round}` : '', block.modelName ?? def?.agent].filter(Boolean).join(' · ')}\n\n${quote(task)}\n\n`);
     }
 
     let outcome: TurnOutcome = { text: '', changedFiles: [] };
@@ -993,11 +994,26 @@ export class TeamHub implements vscode.Disposable {
     try {
       await runOnRoutes({
         agentName: agent, ownRunner: def?.agent ?? '', routes, choice, effort: planned?.effort, sessionManager: this.sessionManager, stream, token: cts.token,
+        // (the block's header shows why a route was picked; prose only for real usage limits)
+        suppressReorderNotice: !!blockId,
         current: { sessionId, fresh: firstAs !== runAs },
         // A later route on another runner: a session of the agent's copy there
         sessionOn: async route => {
+          // (the agent's own runner: the caller's session with it, even when the turn started on a
+          // rival's runner; never that runner's session, which cannot take this route's model)
+          if (!parallel && def && route.runner === def.agent) {
+            if (currentAs !== runAs) {
+              sessionId = await this.subSession(from.sessionId, agent, runAs);
+              currentAs = runAs;
+              this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: runAs, task, round, owns: worktree?.owns });
+              if (runCtx) { this.sessionRunCtx.set(sessionId, runCtx); }
+              if (pinned) { this.pinned.set(sessionId, pinned); }
+              onShown(sessionId);
+              if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
+            }
+            return { sessionId, fresh: false };
+          }
           const as = runnerOf(route);
-          if (as === runAs && !parallel && route.runner === def?.agent) { return { sessionId, fresh: false }; }
           const next = await detached(as);
           this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round, owns: worktree?.owns });
           traceEvent('handoff.session', { ...traceFields(turn.trace), handoff: handoffId, callee: agent, as, sessionId: next, reused: false, worktree: !!worktree, round, fallback: true });
@@ -1005,6 +1021,7 @@ export class TeamHub implements vscode.Disposable {
           onShown(next);
           if (turn.autoApprove) { this.router.setAutoApproveNextTurn(next, true); }
           sessionId = next;
+          currentAs = as;
           return { sessionId: next, fresh: true };
         },
         run: async session => {
@@ -1118,28 +1135,20 @@ export class TeamHub implements vscode.Disposable {
     return session.sessionId;
   }
 
-  /** "Antigravity · gemini-4-carbon (high)": the session's current model and effort. */
   /** The route a session runs on now: its runner and current model. */
   private routeOf(sessionId: string): Route | undefined {
     const session = this.sessionManager.getSession(sessionId);
     if (!session) { return undefined; }
-    const runner = getAgentConfigs()[session.agentName]?.definition?.agent ?? session.agentName;
+    // (an instance not registered yet, `Reviewer@Claude Code#2`, still names its runner)
+    const runner = getAgentConfigs()[session.agentName]?.definition?.agent ?? parseName(session.agentName).runner ?? session.agentName;
     const o = session.configOptions?.find(c => c.category === 'model');
     const model = o && 'currentValue' in o ? String(o.currentValue) : getAgentConfigs()[session.agentName]?.definition?.model;
     return { runner, ...(model ? { model } : {}) };
   }
 
-  /** "Runner · model (effort)", plus why the route was planned (a rival family cross-checking). */
+  /** "Runner · model (effort)" of the session's real runner, plus why the route was planned (a rival family cross-checking). */
   private modelLabel(def: AgentDefinition | undefined, sessionId: string, reason?: string): string | undefined {
-    const session = this.sessionManager.getSession(sessionId);
-    const opt = (category: string) => {
-      const o = session?.configOptions?.find(c => c.category === category);
-      return o && 'currentValue' in o ? String(o.currentValue) : undefined;
-    };
-    const model = opt('model') ?? def?.model;
-    const effort = opt('thought_level') ?? def?.effort;
-    const label = [def?.agent, model && (effort ? `${model} (${effort})` : model), reason].filter(Boolean).join(' · ');
-    return label || undefined;
+    return formatSessionModelLabel(this.sessionManager, sessionId, def, reason);
   }
 
   dispose(): void {

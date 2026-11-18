@@ -490,4 +490,66 @@ suite('Steering, consult and spec sign-off', () => {
     }
     assert.match(String(parseWorkflow('## S\nagent: A\nloop: magic\nGo.', 'bad.md', 'project')), /review, signoff or none/);
   });
+
+  test('runSpecSignoff: author and critics are routed by quota, run at their planned effort and show their real runner and model', async () => {
+    const root = tmp();
+    fs.mkdirSync(nodePath.join(root, '.relay'), { recursive: true });
+    const rel = '.relay/specs/routed.md';
+    const sessions = new Map<string, { agentName: string; configOptions: Array<Record<string, unknown>> }>();
+    const efforts: Array<[string, string]> = [];
+    const models: Array<[string, string]> = [];
+    let seq = 0;
+    const select = (category: string, currentValue: string, values: string[]) => ({ id: category, category, type: 'select', currentValue, options: values.map(value => ({ value, name: value })) });
+    const sm = {
+      isAgentBusy: () => false,
+      createDetachedSession: async (agentName: string) => {
+        const sessionId = `rt-${++seq}`;
+        sessions.set(sessionId, { agentName, configOptions: [select('model', 'default', ['big', 'small', 'rival']), select('thought_level', 'low', ['low', 'high'])] });
+        return { sessionId };
+      },
+      getSession: (id: string) => sessions.get(id),
+      setModel: async (id: string, m: string) => { models.push([sessions.get(id)!.agentName, m]); sessions.get(id)!.configOptions[0].currentValue = m; },
+      setOptionByCategory: async (id: string, _c: string, v: string) => { efforts.push([sessions.get(id)!.agentName, v]); sessions.get(id)!.configOptions[1].currentValue = v; return true; },
+      markReadOnly: () => true,
+      setCautiousMode: async () => 'readonly',
+      enforceReadOnly: async () => undefined,
+      closeSession: async () => undefined,
+    };
+    const defs: Record<string, { agent: string; model?: string; readOnly: boolean; effort?: string }> = {
+      Author: { agent: 'R', model: 'big', readOnly: true, effort: 'low' },
+      Critic: { agent: 'R', model: 'big', readOnly: true, effort: 'low' },
+    };
+    const weekly = { label: 'Weekly', usedPercent: 100 };
+    const needs: Array<{ agent: string; need: unknown }> = [];
+    const quota = {
+      routes: (def: { agent: string; model?: string }) => [{ runner: def.agent, model: def.model }, { runner: 'R', model: 'small' }],
+      plan: (def: { agent: string }, need: { diverseFrom?: unknown }) => {
+        const agent = Object.entries(defs).find(([, d]) => d === def)![0];
+        needs.push({ agent, need });
+        return agent === 'Author'
+          ? { index: 1, route: { runner: 'R', model: 'small' }, skipped: [{ route: { runner: 'R', model: 'big' }, limit: weekly }], provider: 'Other', effort: 'high' }
+          : { index: 0, route: { runner: 'R2', model: 'rival' }, skipped: [], provider: 'Other', effort: 'high', reason: 'cross-checking small (Other)' };
+      },
+    };
+    const notes: string[] = [];
+    const stream = { markdown: (t: string) => { notes.push(t); } } as unknown as vscode.ChatResponseStream;
+    const res = await runSpecSignoff({
+      request: 'Spec it', wsRoot: root, specPath: rel, author: 'Author', critics: ['Critic'],
+      agentDef: name => defs[name], sessionManager: sm as never, quota: quota as never, stream, token: noopToken,
+      runTurn: async sid => (sessions.get(sid!)!.agentName === 'Author'
+        ? reply(`File: ${rel}\n\`\`\`markdown\n---\ntitle: X\n---\nbody\n\`\`\``)
+        : reply('VERDICT: APPROVED')),
+    });
+    assert.strictEqual(res.approved, true, res.summary);
+    assert.deepStrictEqual(needs.map(n => n.agent), ['Author', 'Critic']);
+    assert.deepStrictEqual((needs[1].need as { diverseFrom?: unknown }).diverseFrom, { runner: 'R', model: 'small' }, "the critic cross-checks the author's real route");
+    assert.deepStrictEqual(models, [['Author', 'small'], ['Critic@R2', 'rival']]);
+    assert.deepStrictEqual(efforts, [['Author', 'high'], ['Critic@R2', 'high']]);
+    const text = notes.join('');
+    assert.match(text, /Author: big \(Weekly at 100%\) is used up, so this turn runs on \*\*small\*\*/);
+    assert.match(text, /↳ Author · Draft spec · R · small \(high\)/);
+    assert.match(text, /↳ Critic · Spec objections · R2 · rival \(high\) · cross-checking small \(Other\)/);
+    assert.doesNotMatch(text, /Critic: .*used up/, 'a rival picked on purpose is not called used up');
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 });

@@ -18,7 +18,10 @@ function isRunning(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-suite('Agent terminals (TerminalHandler)', () => {
+suite('Agent terminals (TerminalHandler)', function () {
+  // (each test starts real processes, several through `process.execPath`: VS Code's own Electron
+  // binary run as Node, whose start alone can pass Mocha's 2 s default on a loaded machine)
+  this.timeout(20_000);
   const terminals = new TerminalHandler();
   suiteTeardown(() => terminals.dispose());
 

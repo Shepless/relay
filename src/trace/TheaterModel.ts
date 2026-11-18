@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 
+import { createRunKeyResolver } from './RunKey';
 import type { TraceEvent } from './Trace';
 
 /**
@@ -140,21 +141,18 @@ function timelineLabel(ev: TraceEvent): string {
   }
 }
 
-/** The event types the theater draws; everything else (prompt.*, route.*, unknown) is counted and skipped. */
-const DRAWN = new Set(['turn.start', 'turn.end', 'turn.cancel', 'handoff.request', 'handoff.session', 'handoff.result', 'handoff.refused', 'handoff.nudge',
-  'consult.request', 'consult.result', 'loop.round', 'wf.start', 'wf.stage.start', 'wf.stage.end', 'wf.end', 'perm.ask', 'perm.decided', 'steer', 'steer.delivered', 'spec.signoff']);
-
 /**
  * Rebuild runs from events (oldest first). A run is keyed by its ledger run id, else its chat,
- * else its session; events without those (permissions, prompt ends) find their run through the
- * session they name. Hand-off and consult turns go in the lane of the hand-off that started them.
+ * else its session (`createRunKeyResolver`, shared with the session review); events without
+ * those (permissions, prompt ends) find their run through the session they name. Event types the
+ * resolver does not group (prompt.*, route.*, unknown) are counted and skipped. Hand-off and
+ * consult turns go in the lane of the hand-off that started them.
  */
 export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOptions = {}): TheaterModel {
   const live = opts.live ?? true;
   const limit = opts.timelineLimit ?? 150;
   const runs = new Map<string, TheaterRun>();
-  const chatRun = new Map<string, string>();
-  const sessionRun = new Map<string, string>();
+  const runKey = createRunKeyResolver();
   /** Open turns by session, newest last. */
   const openTurns = new Map<string, TheaterTurn[]>();
   const lanes = new Map<string, TheaterLane>();
@@ -163,35 +161,31 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
   const workflows = new Map<string, TheaterWorkflow>();
   const permsByCall = new Map<string, { perm: TheaterPerm; run: TheaterRun }>();
 
-  const runFor = (ev: Record<string, unknown>, create: boolean): TheaterRun | undefined => {
-    const runId = str(ev.runId);
-    const chatId = str(ev.chatId);
-    const sessionId = str(ev.sessionId) ?? str(ev.callerSession) ?? str(ev.parentSession);
-    let key = runId ?? (chatId ? chatRun.get(chatId) ?? chatId : undefined) ?? (sessionId ? sessionRun.get(sessionId) : undefined);
-    if (!key && sessionId && create) { key = `session:${sessionId}`; }
+  const runFor = (ev: TraceEvent): TheaterRun | undefined => {
+    const key = runKey(ev);
     if (!key) { return undefined; }
+    const f = ev as Record<string, unknown>;
+    const runId = str(f.runId);
+    const chatId = str(f.chatId);
     let run = runs.get(key);
-    if (!run && !create) { return undefined; }
     if (!run) {
-      const t = str(ev.t) ?? new Date(0).toISOString();
+      const t = str(f.t) ?? new Date(0).toISOString();
       run = { id: key, runId, chatId, label: '', startedAt: t, lastAt: t, active: false, turns: [], workflows: [], rounds: [], steers: [], perms: { asked: 0, pending: 0 }, timeline: [], eventCount: 0 };
       runs.set(key, run);
     }
-    if (chatId) { run.chatId ??= chatId; chatRun.set(chatId, key); }
+    if (chatId) { run.chatId ??= chatId; }
     if (runId) { run.runId ??= runId; }
-    if (str(ev.spec)) { run.spec ??= str(ev.spec); }
-    if (sessionId) { sessionRun.set(sessionId, key); }
+    if (str(f.spec)) { run.spec ??= str(f.spec); }
     return run;
   };
 
   const openTurn = (sessionId: string | undefined) => (sessionId ? openTurns.get(sessionId)?.at(-1) : undefined);
 
   for (const ev of events) {
-    if (!ev || typeof ev.type !== 'string' || !DRAWN.has(ev.type)) { continue; }
+    const run = runFor(ev);
+    if (!run) { continue; }
     const f = ev as Record<string, unknown>;
     const sessionId = str(f.sessionId);
-    const run = runFor(f, ev.type === 'turn.start' || ev.type === 'handoff.request' || ev.type === 'wf.start' || ev.type === 'steer' || ev.type === 'consult.request' || ev.type === 'loop.round');
-    if (!run) { continue; }
     run.eventCount++;
     run.lastAt = ev.t;
     run.timeline.push({ t: ev.t, type: ev.type, label: timelineLabel(ev) });

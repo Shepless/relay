@@ -14,7 +14,7 @@ import type { AgentDefinition } from '../team/AgentDefinitions';
 import { knowledgeDirs, listAreas, type KnowledgeArea } from '../team/Knowledge';
 import { formatResolvedKnowledge, resolveKnowledge, type KnowledgeResolution, type ResolvedPack } from '../team/KnowledgeResolver';
 import { checkLibrarian, type LibrarianReport } from '../team/Librarian';
-import { effortAtLeast, type PlannedRouteChoice, type Route, type Thoroughness } from '../team/ModelRouting';
+import { describeSkip, effortAtLeast, executionRoutes, formatSessionModelLabel, routeLabel, runWithRateLimitRetry, type PlannedRouteChoice, type Route, type Thoroughness } from '../team/ModelRouting';
 import type { QuotaRouter } from '../team/QuotaRouter';
 import { firstLine } from '../protocol/ToolNames';
 import { log } from '../utils/Logger';
@@ -385,6 +385,39 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
     return outcome;
   };
 
+  /**
+   * One agent's turn on its planned route, then, when a usage limit stops it mid-turn, on its
+   * other routes not known to be used up, in priority order (`executionRoutes`): the session of
+   * the agent's copy on each route's runner, set to the route's model and effort. A real quota
+   * skip is told in the chat; a route picked on purpose shows only in the block's header.
+   * `promptFor` builds the prompt for the session that runs it (each has seen different items).
+   */
+  const runRouted = async (p: {
+    role: string; def?: AgentDefinition; choice?: PlannedRouteChoice; shard: string;
+    sessionId: string; route?: Route; description: string; linkTask: string;
+    promptFor: (sessionId: string) => string;
+  }): Promise<{ outcome: TurnOutcome; sessionId: string; route?: Route }> => {
+    const ownRunner = p.def?.agent ?? '';
+    const notice = p.choice ? describeSkip(p.role, p.choice, ownRunner, { suppressPureReorder: true }) : '';
+    if (notice) { emitMarkdown(opts.stream, `\n\n${notice}\n\n`); }
+    const routes = p.def && p.choice && opts.quota ? executionRoutes(opts.quota.routes(p.def), p.choice) : [];
+    let sessionId = p.sessionId;
+    const ran = await runWithRateLimitRetry<TurnOutcome>(routes, async (route, attempt) => {
+      if (attempt > 0 && route) {
+        const target = p.def && route.runner !== p.def.agent ? variantName(p.role, route.runner) : p.role;
+        sessionId = await acquireSession(p.role, target, p.shard);
+        await applyRouteSettings(sessionId, route, effortAtLeast(p.def?.effort, currentMinEffort));
+        opts.onSessionLinked?.(sessionId, p.role, p.linkTask, round);
+      }
+      const label = formatSessionModelLabel(opts.sessionManager, sessionId, p.def, attempt === 0 ? p.choice?.reason : undefined, route ?? p.route);
+      return runAgentTurn(sessionId, p.role, p.description, p.promptFor(sessionId), label);
+    }, {
+      cancelled: () => opts.token.isCancellationRequested,
+      onRetry: route => emitMarkdown(opts.stream, `\n\n_${p.role} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`),
+    });
+    return { outcome: ran.outcome, sessionId, route: ran.route ?? p.route };
+  };
+
   let round = 0;
   let failures = 0;
   let approved = false;
@@ -414,45 +447,49 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
       const genChoice = genDef && opts.quota
         ? opts.quota.plan(genDef, { thoroughness, minEffort: currentMinEffort })
         : undefined;
-      const genRoute: Route | undefined = genChoice?.route ?? (genDef ? { runner: genDef.agent, model: genDef.model } : undefined);
+      let genRoute: Route | undefined = genChoice?.route ?? (genDef ? { runner: genDef.agent, model: genDef.model } : undefined);
       const genTarget = genDef && genRoute && genRoute.runner !== genDef.agent
         ? variantName(generatorName, genRoute.runner)
         : generatorName;
       const genEffort = genChoice?.effort ?? effortAtLeast(genDef?.effort, currentMinEffort);
 
       opts.onProgress?.({ round, maxRounds, phase: 'generate', agent: generatorName });
-      const genSessionId = await acquireSession(generatorName, genTarget, 'main');
+      let genSessionId = await acquireSession(generatorName, genTarget, 'main');
       await applyRouteSettings(genSessionId, genRoute, genEffort);
       opts.onSessionLinked?.(genSessionId, generatorName, opts.task, round);
 
       const allPackNames = knowledgeRes.packs.map(p => p.area.name);
-      const unseenGenNames = ledger.unseenKnowledgeAreas(genSessionId, allPackNames);
-      const genKnowledge = unseenGenNames.length
-        ? formatResolvedKnowledge({ ...knowledgeRes, packs: knowledgeRes.packs.filter(p => unseenGenNames.includes(p.area.name)) }, { role: 'builder' })
-        : '';
-
       const genJob = round === 1
         ? `Implement the requested task cleanly and completely. When done, briefly summarize what you changed (or call submit_result).\n\nTask:\n${opts.task}`
         : `Fix every failure and review finding from round ${round - 1} without breaking existing behavior. Summarize your fixes when done.`;
-      const genPacket = ledger.contextPacket({
-        sessionId: genSessionId,
-        job: genJob,
-        feedback: pendingFeedback,
-        resolvedKnowledgeText: genKnowledge,
-        knowledgeAreaNames: unseenGenNames,
-      });
+      const feedback = pendingFeedback;
       pendingFeedback = undefined;
       // (between rounds: the user's note goes first, so it reads as the newest instruction)
       const steering = opts.steer?.() ?? '';
+      // (per session: one on a fallback route has not seen what the first one was sent)
+      const genPromptFor = (sid: string) => {
+        const unseenGenNames = ledger.unseenKnowledgeAreas(sid, allPackNames);
+        const genKnowledge = unseenGenNames.length
+          ? formatResolvedKnowledge({ ...knowledgeRes, packs: knowledgeRes.packs.filter(p => unseenGenNames.includes(p.area.name)) }, { role: 'builder' })
+          : '';
+        const genPacket = ledger.contextPacket({
+          sessionId: sid,
+          job: genJob,
+          feedback,
+          resolvedKnowledgeText: genKnowledge,
+          knowledgeAreaNames: unseenGenNames,
+        });
+        return `${opts.pinned ?? ''}${steering}${genPacket}`;
+      };
       log(`reviewLoop: round ${round}/${maxRounds} generator ${generatorName} (${genTarget})`);
 
-      const genOutcome = await runAgentTurn(
-        genSessionId,
-        generatorName,
-        `Round ${round} · generate`,
-        `${opts.pinned ?? ''}${steering}${genPacket}`,
-        genRoute?.model,
-      );
+      const genRan = await runRouted({
+        role: generatorName, def: genDef, choice: genChoice, shard: 'main', sessionId: genSessionId, route: genRoute,
+        description: `Round ${round} · generate`, linkTask: opts.task, promptFor: genPromptFor,
+      });
+      const genOutcome = genRan.outcome;
+      genSessionId = genRan.sessionId;
+      genRoute = genRan.route;
       if (opts.token.isCancellationRequested) {
         stopped = true;
         break;
@@ -634,9 +671,9 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
         return { spec, route, targetAgent, sessionId };
       }));
 
-      const criticJobsWithPrompts = preparedCritics.map(item => {
+      const criticPromptFor = (sessionId: string) => {
         const packNames = knowledgeRes.packs.map(p => p.area.name);
-        const unseenNames = ledger.unseenKnowledgeAreas(item.sessionId, packNames);
+        const unseenNames = ledger.unseenKnowledgeAreas(sessionId, packNames);
         const criticKnowledge = unseenNames.length
           ? formatResolvedKnowledge({ ...knowledgeRes, packs: knowledgeRes.packs.filter(p => unseenNames.includes(p.area.name)) }, { role: 'critic' })
           : '';
@@ -649,14 +686,15 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
           'OR end your reply with one line: "VERDICT: APPROVED" when it is ready, or "VERDICT: CHANGES NEEDED" followed by specific actionable findings.',
         ].join('\n');
         const packet = ledger.contextPacket({
-          sessionId: item.sessionId,
+          sessionId,
           job: criticJob,
           inlineKinds: ['scope', 'design', 'diff', 'check'],
           resolvedKnowledgeText: criticKnowledge,
           knowledgeAreaNames: unseenNames,
         });
-        return { ...item, prompt: `${opts.pinned ?? ''}${packet}` };
-      });
+        return `${opts.pinned ?? ''}${packet}`;
+      };
+      const criticJobsWithPrompts = preparedCritics.map(item => ({ ...item, prompt: criticPromptFor(item.sessionId) }));
 
       opts.onProgress?.({
         round,
@@ -671,15 +709,14 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
           ? `${c.spec.baseAgent} (${c.spec.choice.provider})`
           : c.spec.baseAgent;
         log(`reviewLoop: round ${round}/${maxRounds} critic ${label} (${c.targetAgent})`);
-        const outcome = await runAgentTurn(
-          c.sessionId,
-          c.spec.baseAgent,
-          `Round ${round} · review`,
-          c.prompt,
-          c.route?.model,
-        );
-        const submitted = opts.takeSubmittedResult?.(c.sessionId);
-        return { ...c, label, outcome, submitted };
+        const ran = await runRouted({
+          role: c.spec.baseAgent, def: c.spec.def, choice: c.spec.choice, shard: c.spec.shard, sessionId: c.sessionId, route: c.route,
+          description: `Round ${round} · review`, linkTask: `Review: ${opts.task}`,
+          // (the prompt built before the critics ran for the first session; a fallback's is its own)
+          promptFor: sid => (sid === c.sessionId ? c.prompt : criticPromptFor(sid)),
+        });
+        const submitted = opts.takeSubmittedResult?.(ran.sessionId);
+        return { ...c, sessionId: ran.sessionId, route: ran.route, label, outcome: ran.outcome, submitted };
       }));
 
       if (opts.token.isCancellationRequested) {

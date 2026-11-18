@@ -300,24 +300,54 @@ function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: st
   return text === undefined ? { problem: 'not found' } : { text };
 }
 
-/** A receipt that proves a slice works: the check passed and the critics approved (or nothing needed review). */
-export function receiptVerified(r: RunReceipt | undefined): boolean {
-  return !!r && r.checkPassed === true && (r.verdict === 'approved' || r.verdict === 'clean');
+/**
+ * A spec read and parsed from inside the project's `.relay/` (`outsideRelayReason`); else why
+ * not. `specPath` is relative to the workspace root (or absolute).
+ */
+export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | string {
+  const abs = nodePath.resolve(wsRoot, specPath);
+  const { text, problem } = readInRelay(wsRoot, abs);
+  return text === undefined ? `${posix(specPath)} ${problem}` : parseSliceSpec(text, abs);
+}
+
+/**
+ * A receipt that proves a slice works: the check passed and the critics approved (or nothing
+ * needed review); and, when it holds acceptance results judged against the spec's current
+ * body, every item met. Results judged against an older body are ignored. Acceptance results
+ * only add a condition: they never stand in for the critics' approval.
+ */
+export function receiptVerified(r: RunReceipt | undefined, spec?: Pick<SliceSpec, 'bodyHash'>): boolean {
+  if (!r || r.checkPassed !== true || (r.verdict !== 'approved' && r.verdict !== 'clean')) { return false; }
+  const acc = r.acceptance;
+  if (acc && spec && acc.spec === spec.bodyHash) { return acc.met === acc.total; }
+  return true;
+}
+
+/**
+ * Whether a receipt is evidence a slice can be judged by: it lists changed files, has a check
+ * outcome, a verdict other than `unreviewed`, or acceptance results. A turn that only asked or
+ * answered is not, so it cannot take `verified` away; one that changed files is, since its
+ * changes landed after any review.
+ */
+export function receiptIsEvidence(r: RunReceipt): boolean {
+  return r.files.length > 0 || r.checkPassed !== undefined || r.verdict !== 'unreviewed' || !!r.acceptance;
 }
 
 /**
  * One slice's status, first that applies: building (a chat or task runs it), shipped (ticked,
- * or a verified receipt whose run made commits now on main), verified (its latest receipt is),
- * drifted (agreed, then edited), agreed, draft.
+ * or a verified receipt whose run made commits now on main), verified (its newest evidence
+ * receipt is, `receiptIsEvidence`), drifted (agreed, then edited), agreed, draft. Reads no
+ * file and starts no process: it works from the receipts already given.
  */
 export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: SliceSpec | undefined, opts: RoadmapOptions): { status: SliceStatus; receipt?: RunReceipt } {
-  const receipt = opts.receipts?.find(r => r.spec === specPath);
+  const receipt = opts.receipts?.find(r => r.spec === specPath && receiptIsEvidence(r));
   const active = opts.activeSpecs;
   const slug = nodePath.posix.basename(specPath, '.md');
   if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
   const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
-  if (entry.checked || (receiptVerified(receipt) && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
-  if (receiptVerified(receipt)) { return { status: 'verified', receipt }; }
+  const verified = receiptVerified(receipt, spec);
+  if (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
+  if (verified) { return { status: 'verified', receipt }; }
   if (spec?.agreedHash) { return { status: spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted', receipt }; }
   return { status: 'draft', receipt };
 }
@@ -485,7 +515,8 @@ export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonl
       const deps = s.depends.length ? `; depends: ${s.depends.join(', ')}` : '';
       const lanes = s.lanes.length ? `; lanes: ${s.lanes.join(', ')}` : '';
       const ready = !DONE.has(s.status) && s.status !== 'building' ? (s.unblocked ? '; ready' : '; blocked') : '';
-      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${ready}`);
+      const acc = s.receipt?.acceptance ? `; acceptance ${s.receipt.acceptance.met}/${s.receipt.acceptance.total}` : '';
+      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${acc}${ready}`);
     }
     if (m.unblockedSlices.length) { out.push('', `Can start now: ${m.unblockedSlices.map(f => `\`${f}\``).join(', ')}`); }
     out.push('');

@@ -29,7 +29,7 @@ export default defineConfig(
   },
   {
     // The run journal and run receipts stay on this machine: no network modules there
-    files: ["src/trace/**/*.ts", "src/roadmap/Receipts.ts"],
+    files: ["src/trace/**/*.ts", "src/roadmap/Receipts.ts", "src/roadmap/Verification.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -45,6 +45,19 @@ export default defineConfig(
         "node:tls",
         "node:http2",
         "node:dgram",
+      ],
+    },
+  },
+  {
+    // Acceptance checks are pure: besides no network, no vscode, no file access, no processes
+    // (this block replaces the one above for this file, so it repeats the network modules)
+    files: ["src/roadmap/Verification.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        "http", "https", "net", "tls", "http2", "dgram",
+        "node:http", "node:https", "node:net", "node:tls", "node:http2", "node:dgram",
+        "vscode", "fs", "node:fs", "fs/promises", "node:fs/promises", "child_process", "node:child_process",
       ],
     },
   },

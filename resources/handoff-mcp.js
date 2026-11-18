@@ -634,6 +634,26 @@ const SUBMIT_RESULT = {
           required: ["message"],
         },
       },
+      acceptance: {
+        type: "array",
+        maxItems: 100,
+        description:
+          "Only when asked to verify a spec's acceptance items: one entry per item, with its number, whether it is met, " +
+          "and up to five project-relative paths of the files (code or tests) that show it. Recorded with no verdict.",
+        items: {
+          type: "object",
+          properties: {
+            item: { type: "integer", minimum: 1 },
+            met: { type: "boolean" },
+            evidence: {
+              type: "array",
+              maxItems: 5,
+              items: { type: "string", maxLength: 200 },
+            },
+          },
+          required: ["item", "met"],
+        },
+      },
     },
     required: ["summary"],
   },

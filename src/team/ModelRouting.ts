@@ -1,4 +1,5 @@
 import type { UsageLimit } from '../core/AgentStatus';
+import { parseName } from '../config/AgentNames';
 
 /**
  * Which model an agent's turn runs on: its file's model, else the first of its
@@ -86,9 +87,106 @@ export function routeLabel(route: Route, ownRunner: string): string {
 /** Errors that mean "this model or account is out of quota for now". */
 export const RATE_LIMIT = /rate.?limit|usage limit|quota|429|too many requests|overloaded|resource.?exhausted|limit reached|out of (?:extra )?usage/i;
 
-export function describeSkip(agent: string, choice: RouteChoice, ownRunner: string): string {
-  const why = choice.skipped.map(s => `${routeLabel(s.route, ownRunner)} (${s.limit.label} at ${Math.round(s.limit.usedPercent)}%)`).join(', ');
-  return `_${agent}: ${why} ${choice.skipped.length > 1 ? 'are' : 'is'} used up, so this turn runs on **${routeLabel(choice.route, ownRunner)}**._`;
+/** A route's identity: its runner and model (case-insensitive). */
+export const routeKey = (r: Route) => `${r.runner}\n${(r.model ?? '').toLowerCase()}`;
+
+/** Each skipped route once (the first limit seen for it). */
+function uniqueSkipped(skipped: RouteChoice['skipped']): RouteChoice['skipped'] {
+  const seen = new Set<string>();
+  return skipped.filter(s => !seen.has(routeKey(s.route)) && !!seen.add(routeKey(s.route)));
+}
+
+/**
+ * The chat notice for where a turn runs, or '' when there is nothing to say. "Used up" is
+ * said only of routes a usage limit really blocked; a route picked on purpose (a rival
+ * family, a fast tier: `reason`) is never called used up. `suppressPureReorder`: a picked
+ * route with nothing skipped says nothing (a subagent block's header already shows why).
+ */
+export function describeSkip(
+  agent: string,
+  choice: RouteChoice & { reason?: string; fallbackReason?: string },
+  ownRunner: string,
+  options: { suppressPureReorder?: boolean } = {},
+): string {
+  const skipped = uniqueSkipped(choice.skipped);
+  const running = `**${routeLabel(choice.route, ownRunner)}**`;
+  if (!skipped.length) {
+    return choice.reason && !options.suppressPureReorder ? `_${agent}: running on ${running} (${choice.reason})._` : '';
+  }
+  const whyBlocked = skipped.map(s => `${routeLabel(s.route, ownRunner)} (${s.limit.label} at ${Math.round(s.limit.usedPercent)}%)`).join(', ');
+  const verb = skipped.length > 1 ? 'are' : 'is';
+  // Every route blocked: the turn tries its chosen route anyway (often the first)
+  if (skipped.some(s => routeKey(s.route) === routeKey(choice.route))) {
+    return `_${agent}: every configured route is at its usage limit (${whyBlocked}); trying ${running} anyway._`;
+  }
+  if (choice.reason) { return `_${agent}: ${whyBlocked} ${verb} used up; running on ${running} (${choice.reason})._`; }
+  if (choice.fallbackReason) { return `_${agent}: ${whyBlocked} ${verb} used up (${choice.fallbackReason}), so this turn runs on ${running}._`; }
+  return `_${agent}: ${whyBlocked} ${verb} used up, so this turn runs on ${running}._`;
+}
+
+/**
+ * The order a turn tries routes in when a usage limit stops it mid-turn: the chosen route
+ * first (it may be outside `routes`: a rival on another runner), then the other routes in
+ * priority order, each once. Routes already known to be blocked are left out, since a
+ * retry there would fail the same way; when every route was blocked, only the chosen one.
+ */
+export function executionRoutes(routes: Route[], choice?: RouteChoice): Route[] {
+  if (!routes.length) { return []; }
+  if (!choice) { return routes; }
+  const chosen = routeKey(choice.route);
+  const blocked = new Set(choice.skipped.map(s => routeKey(s.route)));
+  if (blocked.has(chosen)) { return [choice.route]; }
+  const seen = new Set<string>([chosen]);
+  return [choice.route, ...routes.filter(r => !blocked.has(routeKey(r)) && !seen.has(routeKey(r)) && !!seen.add(routeKey(r)))];
+}
+
+/** What a label needs of a session manager (a test's fake may have no `getSession`). */
+export interface SessionLookup {
+  getSession?(sessionId: string): { agentName: string; configOptions?: readonly object[] | null } | undefined;
+}
+
+/**
+ * "Claude Code · opus (high) · cross-checking gpt-5 (OpenAI)": the runner the session really
+ * runs on (a runner copy, `Reviewer@Claude Code#2`, names it; never the agent's home runner),
+ * its current model and effort, and why the route was planned. `route`: the planned route, for
+ * a session that reports no model. The agent's own model and effort count only on its own runner.
+ */
+export function formatSessionModelLabel(
+  sessions: SessionLookup | undefined, sessionId: string | undefined,
+  fallbackDef?: { agent?: string; model?: string; effort?: string }, reason?: string, route?: Route,
+): string | undefined {
+  const info = sessionId && typeof sessions?.getSession === 'function' ? sessions.getSession(sessionId) : undefined;
+  const runner = info ? parseName(info.agentName).runner ?? fallbackDef?.agent ?? route?.runner : route?.runner ?? fallbackDef?.agent;
+  const opt = (category: string) => {
+    const o = info?.configOptions?.find(c => (c as { category?: unknown }).category === category) as { currentValue?: unknown } | undefined;
+    return o && o.currentValue !== undefined && o.currentValue !== null ? String(o.currentValue) : undefined;
+  };
+  const home = !!runner && runner === fallbackDef?.agent;
+  const model = opt('model') ?? route?.model ?? (home ? fallbackDef?.model : undefined);
+  const effort = opt('thought_level') ?? (home ? fallbackDef?.effort : undefined);
+  const label = [runner, model && (effort ? `${model} (${effort})` : model), reason].filter(Boolean).join(' · ');
+  return label || undefined;
+}
+
+/**
+ * Run a turn on `routes` in order (see `executionRoutes`), moving to the next only when the
+ * turn failed on a usage limit (`RATE_LIMIT`) and was not cancelled. `onRetry` runs before
+ * each later route (a notice in the chat). Returns the last outcome and the route it ran on.
+ */
+export async function runWithRateLimitRetry<T extends { error?: string }>(
+  routes: Route[],
+  run: (route: Route | undefined, attempt: number) => Promise<T>,
+  opts: { cancelled?: () => boolean; onRetry?: (route: Route, attempt: number) => void } = {},
+): Promise<{ outcome: T; route: Route | undefined }> {
+  let route: Route | undefined = routes[0];
+  let outcome = await run(route, 0);
+  for (let i = 1; i < routes.length; i++) {
+    if (!outcome.error || !RATE_LIMIT.test(outcome.error) || opts.cancelled?.()) { break; }
+    route = routes[i];
+    opts.onRetry?.(route, i);
+    outcome = await run(route, i);
+  }
+  return { outcome, route };
 }
 
 // ---- Smart and ensemble routing ----------------------------------------------
@@ -152,8 +250,6 @@ export function effortAtLeast(current: string | undefined, floor: string | undef
   return supported.find(e => rank(e) >= rank(target)) ?? supported[supported.length - 1];
 }
 
-const routeKey = (r: Route) => `${r.runner}\n${(r.model ?? '').toLowerCase()}`;
-
 /**
  * Where a turn runs, in three passes: the tier (fast models first for a fast job, unless
  * its effort floor is high), a different model family than `diverseFrom` (a critic should
@@ -180,9 +276,12 @@ export function planRoute(routes: Route[], blockedBy: (route: Route) => UsageLim
     }
     const fallbackReason = rivals.length ? 'rival-family routes out of quota' : 'single model family available';
     const choice = chooseRoute(ordered, r => blocked(r, routes.indexOf(r)));
-    return finish({ ...choice, skipped: [...skipped, ...choice.skipped] }, { fallbackReason });
+    return finish({ ...choice, skipped: uniqueSkipped([...skipped, ...choice.skipped]) }, { fallbackReason });
   }
-  return finish(chooseRoute(ordered, r => blocked(r, routes.indexOf(r))));
+  const choice = chooseRoute(ordered, r => blocked(r, routes.indexOf(r)));
+  // (a fast model put ahead of the agent's own: say so, so a later route is never read as a quota skip)
+  const promoted = fast && isFastTierModel(choice.route.model) && !!routes[0] && routeKey(choice.route) !== routeKey(routes[0]) && !isFastTierModel(routes[0].model);
+  return finish(choice, promoted ? { reason: 'fast tier' } : {});
 }
 
 /**
@@ -194,14 +293,19 @@ export function planEnsembleRoutes(routes: Route[], blockedBy: (route: Route) =>
   if (need.thoroughness !== 'thorough') { return [first]; }
   const seen = new Set<string>();
   const pool = [...routes, ...(opts.extraCandidates ?? [])].filter(r => !seen.has(routeKey(r)) && !!seen.add(routeKey(r)));
+  // (second-family routes passed over for their usage limit are recorded as skipped)
+  const skipped: RouteChoice['skipped'] = [];
   const second = pool.find(r => {
     const p = modelProviderOf(r, opts.catalogLookup);
-    return p !== first.provider && p !== 'Other' && !blockedBy(r);
+    if (p === first.provider || p === 'Other') { return false; }
+    const limit = blockedBy(r);
+    if (limit) { skipped.push({ route: r, limit }); }
+    return !limit;
   });
   if (!second) { return [{ ...first, fallbackReason: first.fallbackReason ?? 'single model family available' }]; }
   const effort = effortAtLeast(opts.defaultEffort, need.minEffort, opts.effortsLookup?.(second.runner));
   return [first, {
-    index: Math.max(0, routes.findIndex(r => routeKey(r) === routeKey(second))), route: second, skipped: [],
+    index: Math.max(0, routes.findIndex(r => routeKey(r) === routeKey(second))), route: second, skipped,
     provider: modelProviderOf(second, opts.catalogLookup), ...(effort ? { effort } : {}), reason: 'second model family for a thorough check',
   }];
 }

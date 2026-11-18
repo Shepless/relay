@@ -51,8 +51,12 @@ export default defineConfig([
       "out/test/swarmLanes.test.js",
       "out/test/trace.test.js",
       "out/test/roadmap.test.js",
+      "out/test/verification.test.js",
+      "out/test/acceptanceVerify.test.js",
+      "out/test/sliceRun.test.js",
       "out/test/steeringConsultSignoff.test.js",
       "out/test/cockpitTheater.test.js",
+      "out/test/sessionReview.test.js",
     ],
     // The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
     useInstallation: {

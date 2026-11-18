@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { SessionManager } from '../core/SessionManager';
 import type { HandoffRecord } from '../team/Handoffs';
 import type { QuotaRouter } from '../team/QuotaRouter';
-import { describeSkip, effortAtLeast, RATE_LIMIT, Route, RouteChoice, routeLabel, type Thoroughness } from '../team/ModelRouting';
+import { describeSkip, effortAtLeast, executionRoutes, RATE_LIMIT, Route, RouteChoice, routeLabel, type Thoroughness } from '../team/ModelRouting';
 import type { TurnOutcome } from './RelayChatParticipant';
 import { log, logError } from '../utils/Logger';
 import type { GateCards, WorkflowDeps } from '../workflows/WorkflowRunner';
@@ -51,17 +51,21 @@ export interface RouteSession {
 }
 
 /**
- * Run a turn on the agent's routes: from the first whose usage limit is not used up
- * (its own model, else the first fallback, on any runner), moving to the next route when
- * the turn still fails on a usage limit. `sessionOn` gives the session for a route (the
- * current one on the agent's own runner; another runner's copy of the agent otherwise).
+ * Run a turn on the agent's routes: from the planned one (`choice`: the first not used up,
+ * or one picked on purpose, a rival family or a fast tier), moving through the other routes
+ * not known to be used up, in priority order, when the turn still fails on a usage limit
+ * (`executionRoutes`). `sessionOn` gives the session for a route (the current one on the
+ * agent's own runner; another runner's copy of the agent otherwise); its index is the
+ * route's position in that order.
  * `routes` empty: just `run` on the current session (the user picked a model themselves).
  */
 export async function runOnRoutes(opts: {
   agentName: string;
   ownRunner: string;
   routes: Route[];
-  choice?: RouteChoice;
+  choice?: RouteChoice & { reason?: string; fallbackReason?: string };
+  /** A subagent block's header already shows why the route was picked: no notice for a pure re-ordering. */
+  suppressReorderNotice?: boolean;
   /**
    * An effort floor (a Knowledge Pack's `min-effort`, a planned route's effort): a session
    * whose runner offers an effort option is raised to at least this, never lowered.
@@ -79,17 +83,19 @@ export async function runOnRoutes(opts: {
     await raiseEffort(sessionManager, opts.current.sessionId, opts.effort, agentName);
     return opts.run(opts.current, undefined);
   }
-  const start = opts.choice?.index ?? 0;
-  if (start > 0 && opts.choice) { stream.markdown(`${describeSkip(agentName, opts.choice, ownRunner)}\n\n`); }
+  const ordered = executionRoutes(opts.routes, opts.choice);
+  // ("used up" only for routes a limit really blocked; nothing when the first route runs)
+  const notice = opts.choice ? describeSkip(agentName, opts.choice, ownRunner, { suppressPureReorder: opts.suppressReorderNotice }) : '';
+  if (notice) { stream.markdown(`${notice}\n\n`); }
   let result: vscode.ChatResult = {};
-  for (let i = start; i < opts.routes.length; i++) {
-    const route = opts.routes[i]!;
-    if (i > start) { stream.markdown(`\n\n_${agentName} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`); }
-    const session = i === start ? opts.current : await opts.sessionOn(route, i);
-    // (the start route's model too: a hand-off or an earlier fallback may have changed the session's)
+  for (let i = 0; i < ordered.length; i++) {
+    const route = ordered[i]!;
+    if (i > 0) { stream.markdown(`\n\n_${agentName} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`); }
+    const session = i === 0 ? opts.current : await opts.sessionOn(route, i);
+    // (the first route's model too: a hand-off or an earlier fallback may have changed the session's)
     // (never a model the session's runner does not offer: another runner's model is reached by
     // its own session, Agent@Runner, never set on this one)
-    if (route.model && (i > start || session.fresh || sessionModel(sessionManager, session.sessionId) !== route.model.toLowerCase())) {
+    if (route.model && (i > 0 || session.fresh || sessionModel(sessionManager, session.sessionId) !== route.model.toLowerCase())) {
       if (offersModel(sessionManager, session.sessionId, route.model) === false) {
         log(`${agentName}: model ${route.model} (${route.runner}) not offered by its session; left on ${sessionModel(sessionManager, session.sessionId) ?? 'its model'}`);
       } else {

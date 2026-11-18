@@ -17,7 +17,7 @@ export interface TurnTrace {
   chatId?: string;
   /** The run ledger's id (one user request across stages, hand-offs and loops). */
   runId?: string;
-  kind?: 'chat' | 'task' | 'handoff' | 'nudge' | 'review-loop' | 'workflow' | 'side' | 'consult';
+  kind?: 'chat' | 'task' | 'handoff' | 'nudge' | 'review-loop' | 'workflow' | 'side' | 'consult' | 'verify';
   /** The caller's session (hand-offs, loops) and its turn number. */
   parentSession?: string;
   parentTurn?: number;

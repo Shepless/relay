@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { blockingLimit, chooseRoute, limitsFor, parseRoute, routeEntry, routeOrder, words } from '../team/ModelRouting';
+import { blockingLimit, chooseRoute, describeSkip, executionRoutes, limitsFor, parseRoute, routeEntry, routeOrder, words, type Route } from '../team/ModelRouting';
 import type { UsageLimit } from '../core/AgentStatus';
 
 const set = (...texts: string[]) => new Set(texts.flatMap(words));
@@ -62,5 +62,61 @@ suite('Fallback routes (any runner)', () => {
     assert.strictEqual(choice.skipped.length, 1);
     // Every route used up: the first is kept (its runner says what is wrong)
     assert.strictEqual(chooseRoute(routes, () => used).index, 0);
+  });
+});
+
+suite('Route notices and retry order (describeSkip, executionRoutes)', () => {
+  const opus: Route = { runner: 'Claude', model: 'opus' };
+  const sonnet: Route = { runner: 'Claude', model: 'sonnet' };
+  const gemini: Route = { runner: 'Antigravity', model: 'gemini-4-carbon' };
+  const gpt: Route = { runner: 'Codex', model: 'gpt-6' };
+  const used = (usedPercent = 100) => limit('Weekly', usedPercent) as UsageLimit;
+
+  test('"is" for one route used up, "are" for two', () => {
+    assert.strictEqual(describeSkip('Lead', { index: 1, route: sonnet, skipped: [{ route: opus, limit: used() }] }, 'Claude'),
+      '_Lead: opus (Weekly at 100%) is used up, so this turn runs on **sonnet**._');
+    assert.strictEqual(describeSkip('Lead', { index: 2, route: gemini, skipped: [{ route: opus, limit: used(99.6) }, { route: sonnet, limit: used() }] }, 'Claude'),
+      '_Lead: opus (Weekly at 100%), sonnet (Weekly at 100%) are used up, so this turn runs on **gemini-4-carbon on Antigravity**._');
+  });
+
+  test('nothing skipped past the first route: silent under suppressPureReorder, and never "used up"', () => {
+    const picked = { index: 2, route: gemini, skipped: [], reason: 'cross-checking opus (Anthropic)' };
+    assert.strictEqual(describeSkip('Reviewer', picked, 'Claude', { suppressPureReorder: true }), '');
+    const shown = describeSkip('Reviewer', picked, 'Claude');
+    assert.strictEqual(shown, '_Reviewer: running on **gemini-4-carbon on Antigravity** (cross-checking opus (Anthropic))._');
+    assert.doesNotMatch(shown, /used up/);
+    assert.strictEqual(describeSkip('Lead', { index: 1, route: sonnet, skipped: [] }, 'Claude'), '', 'no reason: nothing to say');
+    assert.strictEqual(describeSkip('Lead', { index: 1, route: sonnet, skipped: [] }, 'Claude', { suppressPureReorder: true }), '');
+  });
+
+  test('a rival whose first pick was used up names the limit and the reason, even under suppressPureReorder', () => {
+    const choice = { index: 3, route: gpt, skipped: [{ route: gemini, limit: used() }], reason: 'cross-checking opus (Anthropic)' };
+    assert.strictEqual(describeSkip('Reviewer', choice, 'Claude', { suppressPureReorder: true }),
+      '_Reviewer: gemini-4-carbon on Antigravity (Weekly at 100%) is used up; running on **gpt-6 on Codex** (cross-checking opus (Anthropic))._');
+  });
+
+  test('a fallback reason is given when the rivals were used up', () => {
+    const choice = { index: 1, route: sonnet, skipped: [{ route: gemini, limit: used() }], fallbackReason: 'rival-family routes out of quota' };
+    assert.strictEqual(describeSkip('Reviewer', choice, 'Claude'),
+      '_Reviewer: gemini-4-carbon on Antigravity (Weekly at 100%) is used up (rival-family routes out of quota), so this turn runs on **sonnet**._');
+  });
+
+  test('every route blocked (index 0): says so and tries the first anyway', () => {
+    const choice = { index: 0, route: opus, skipped: [{ route: opus, limit: used() }, { route: sonnet, limit: used() }] };
+    assert.strictEqual(describeSkip('Lead', choice, 'Claude'),
+      '_Lead: every configured route is at its usage limit (opus (Weekly at 100%), sonnet (Weekly at 100%)); trying **opus** anyway._');
+  });
+
+  test('executionRoutes: the chosen route first, then the unblocked ones in order, each once', () => {
+    const routes = [opus, sonnet, gemini, { ...sonnet, model: 'SONNET' }];
+    assert.deepStrictEqual(executionRoutes(routes, { index: 2, route: gemini, skipped: [{ route: opus, limit: used() }] }), [gemini, sonnet]);
+    assert.deepStrictEqual(executionRoutes(routes, { index: 0, route: gpt, skipped: [] }), [gpt, opus, sonnet, gemini], 'a chosen rival outside the routes comes first');
+    assert.deepStrictEqual(executionRoutes(routes), routes, 'no choice: the routes as they are');
+    assert.deepStrictEqual(executionRoutes([], { index: 0, route: opus, skipped: [] }), []);
+  });
+
+  test('executionRoutes: every route blocked leaves only the chosen one', () => {
+    const choice = { index: 0, route: opus, skipped: [{ route: opus, limit: used() }, { route: sonnet, limit: used() }] };
+    assert.deepStrictEqual(executionRoutes([opus, sonnet], choice), [opus]);
   });
 });

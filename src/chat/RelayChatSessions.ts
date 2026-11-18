@@ -28,7 +28,9 @@ import type { Thoroughness } from '../team/ModelRouting';
 import type { RunLedger } from '../workflows/RunLedger';
 import { actionRow } from './ActionRow';
 import { gitHead } from '../roadmap/Roadmap';
-import { receiptInputFrom, writeRunReceipt } from '../roadmap/Receipts';
+import { autoVerifyOn, checkRunsUnasked, finishSliceRun } from '../roadmap/SliceRun';
+import { runAcceptanceVerification } from '../workflows/AcceptanceVerify';
+import { silentStream } from './SilentStream';
 import { activeTrace } from '../trace/Trace';
 import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
@@ -916,9 +918,11 @@ export function registerRelayChatSessions(
     // Plan tab: the chat stays the agent's own reply. Once per request.
     // Markdown only (action rows included): anything else would fold the reply into "Completed N steps"
     // (a follow-up turn on the same request, a steering note or a summary nudge, may call it
-    // again: only files it has not seen yet run the Librarian and the receipt again)
+    // again: only files it has not seen yet run the Librarian again; the run receipt is written once, at the request's end)
     let endWritten = false;
     const endFiles = new Set<string>();
+    /** Packs the Librarian found stale during this request (for its run receipt, written once at its end). */
+    const stalePacksSeen = new Set<string>();
     const writeEndOfTurn = async (s: vscode.ChatResponseStream, turn?: { changedFiles: string[] }): Promise<void> => {
       const records = team?.recordsFor(s) ?? [];
       const changed = [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)];
@@ -928,8 +932,7 @@ export function registerRelayChatSessions(
         // (reports a follow-up wrote get their buttons; showButtons forgets those it drew)
         team?.reports.showButtons(s);
         if (!fresh.length) { return; }
-        const stalePacks = await librarianCheck([...endFiles], records);
-        await writeReceipt([...endFiles], stalePacks);
+        (await librarianCheck([...endFiles], records)).forEach(p => stalePacksSeen.add(p));
         return;
       }
       endWritten = true;
@@ -943,8 +946,7 @@ export function registerRelayChatSessions(
           artifacts: artifacts.map(i => ({ id: i.id, kind: i.kind, label: i.summary || i.id, path: i.artifactPath! })),
         });
       }
-      const stalePacks = await librarianCheck(changed, records);
-      await writeReceipt(changed, stalePacks);
+      (await librarianCheck(changed, records)).forEach(p => stalePacksSeen.add(p));
     };
     const steerTarget = { chatId: chat.id, runId: ledger?.runId, sessionId: session.sessionId };
     /** A steering note will get a follow-up turn on this request (see below the turn). */
@@ -959,25 +961,56 @@ export function registerRelayChatSessions(
     };
     /**
      * A chat bound to a slice spec, after a turn that changed files or ran stages, loops or
-     * hand-offs: a run receipt from the ledger and the journal (no text from prompts or
-     * replies), written to disk only. The Roadmap Board's watcher picks it up, and the Plan tab
-     * and the Dashboard offer Open receipt and, once verified, the tick (the user's yes).
+     * hand-offs: the acceptance check when due, then one run receipt from the ledger and the
+     * journal (no text from prompts or replies), written to disk only (`finishSliceRun`). The
+     * Roadmap Board's watcher picks it up, and the Plan tab and the Dashboard offer Open receipt
+     * and, once verified, the tick (the user's yes). In the chat: Markdown lines only, since
+     * they follow the agent's reply; the verifier's own turn is drawn nowhere (a silent stream)
+     * and shows in the Run Theater through the journal. The chat's `pendingPrompt` is still
+     * set meanwhile, so the slice reads `building`.
      */
-    const writeReceipt = async (files: string[], stalePacks: string[]) => {
+    const writeReceipt = async (s: vscode.ChatResponseStream, files: string[], stalePacks: string[]) => {
       const spec = chat.spec;
       if (!spec || !turnCwd) { return; }
-      const items = ledger?.items() ?? [];
-      const changedFiles = relativeTo(turnCwd, files);
-      if (!changedFiles.length && !items.length) { return; }
-      try {
-        const runId = ledger?.runId ?? `chat-${chat.id.slice(0, 8)}`;
-        const [baseSha, headSha] = [await specBase, await gitHead(turnCwd)];
-        writeRunReceipt(turnCwd, receiptInputFrom({
-          spec, runId, items, events: activeTrace()?.recent(), changedFiles, baseSha, headSha, stalePacks,
-        }));
-      } catch (e) {
-        logError('roadmap: writing the run receipt failed', e);
-      }
+      const cwd = turnCwd;
+      const builderRoute = choice?.route ?? (def ? { runner: def.agent, ...(def.model ? { model: def.model } : {}) } : undefined);
+      const done = await finishSliceRun({
+        wsRoot: cwd, spec,
+        runId: ledger?.runId ?? `chat-${chat.id.slice(0, 8)}`,
+        items: () => ledger?.items() ?? [],
+        events: () => activeTrace()?.recent() ?? [],
+        changedFiles: relativeTo(cwd, files),
+        baseSha: await specBase,
+        headSha: () => gitHead(cwd),
+        stalePacks,
+        cancelled: () => token.isCancellationRequested,
+        thoroughness,
+        // (the stricter value wins: a workspace can turn it off, never on against the user's off)
+        autoVerify: autoVerifyOn(vscode.workspace.getConfiguration('relay').inspect<boolean>('roadmap.autoVerify')),
+        say: text => s.markdown(text),
+        verify: req => runAcceptanceVerification({
+          specPath: req.spec, wsRoot: req.wsRoot, changedFiles: req.changedFiles, builderRoute,
+          sessionManager, runTurn, stream: silentStream(), token, ledger, quota: team?.quota,
+          takeSubmittedResult: team?.takeSubmittedResult ? sid => team?.takeSubmittedResult?.(sid) : undefined,
+          // Not in Auto-approve: the user allows the project's check command before it runs.
+          // Decided from the session as connected now, not from `selected` (built before the
+          // runner connected, when a runner with its own modes still showed Relay's Permissions)
+          confirmShellCheck: checkRunsUnasked({
+            pick: selected[GROUP.permissions],
+            runnerHasModes: agentChoices(sessionManager.getSession(session.sessionId)).some(c => c.id === GROUP.mode),
+            readOnly: !!def?.readOnly || isReadOnlyAgent(sessionManager.getSession(session.sessionId)?.agentName) || !!sessionManager.getSession(session.sessionId)?.readOnly,
+            background: backgroundChats.has(chat.id),
+          }) ? undefined : async command => {
+            const run = 'Run check';
+            const pick = await vscode.window.showWarningMessage(`Relay: acceptance verification wants to run the project check \`${command}\` in ${cwd}.`, { modal: true }, run);
+            return pick === run;
+          },
+          trace: { chatId: chat.id, runId: ledger?.runId, spec, parentSession: session.sessionId },
+        }),
+      });
+      if (done.error) { logError('roadmap: finishing the slice run failed', done.error); }
+      // (the chat's line points here: the engine's reason, which holds names and paths only)
+      if (done.verification?.error) { logError(`roadmap: acceptance verification of ${spec} failed`, done.verification.error); }
     };
     /**
      * The Librarian, after a turn that changed files: new modules without a pack go to the
@@ -1051,7 +1084,9 @@ export function registerRelayChatSessions(
           return { sessionId: session.sessionId, fresh: true };
         },
         run: (s, route) => {
-          onFallback = !!route && !!choice && routes.indexOf(route) > 0;
+          // (on a fallback whenever it runs off the agent's own runner and model: the route order
+          // is the planned one, so a position in `routes` says nothing)
+          onFallback = !!route && !!def && (route.runner !== def.agent || (route.model ?? '').toLowerCase() !== (def.model ?? '').toLowerCase());
           if (fullBrief) { team?.pin(s.sessionId, fullBrief); }
           if (!runSessions.has(s.sessionId)) { runSessions.add(s.sessionId); joinRun(s.sessionId); }
           // (a note queued while the chat was idle goes with this message, once)
@@ -1115,6 +1150,11 @@ export function registerRelayChatSessions(
       }
       // (written by the turn just before its edit rows; here if it never got there)
       await writeEndOfTurn(stream, { changedFiles: outcomeOf(result)?.changedFiles ?? [] });
+      // The run receipt (and the acceptance check), once per request and only now: every turn
+      // of it has closed, so its edits nobody announced are known and the receipt the run
+      // writes is never taken for one of the agent's edits; the verifier's turn comes after
+      // the builder's in the journal. Markdown only, like everything after the reply.
+      await writeReceipt(stream, [...endFiles], [...stalePacksSeen]);
       // (no follow-up suggestion buttons: the team summary and the reply say what comes next)
       return result;
     } finally {

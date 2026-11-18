@@ -3,13 +3,15 @@ import * as nodePath from 'node:path';
 
 import { listItem, parseFrontMatter, yamlValue } from '../utils/FrontMatter';
 import { parseList } from '../team/AgentDefinitions';
+import { ACCEPTANCE_REASONS, ACCEPTANCE_STATUSES, type AcceptanceResult } from './Verification';
 
 /**
  * Run receipts: what a run started from a slice spec did, as a report in the project's
  * `.relay/reports/` (`kind: receipt`), so a slice's status can be derived from evidence and
  * later turns can recall recent runs on the same files. A receipt holds only structure:
  * the spec path, run id, commits, check outcome, verdicts, rounds, file paths, item and event
- * counts. Never prompt text, reply text, ledger summaries or file contents.
+ * counts, and acceptance results by item number and text fingerprint. Never prompt text, reply
+ * text, ledger summaries, file contents or an acceptance item's text.
  */
 
 export type ReceiptVerdict = 'approved' | 'changes-needed' | 'unreviewed' | 'clean';
@@ -32,10 +34,14 @@ export interface RunReceipt {
   rounds: number;
   files: string[];
   stalePacks: string[];
+  /** Acceptance items met, of all, and the spec body hash they were judged against (absent in v0.5 receipts). */
+  acceptance?: ReceiptAcceptance;
 }
 
+export interface ReceiptAcceptance { met: number; total: number; spec: string }
+
 /** What a receipt is written from (`receiptInputFrom` builds it from the ledger and the journal). */
-export interface ReceiptInput extends Omit<RunReceipt, 'file' | 'date' | 'title'> {
+export interface ReceiptInput extends Omit<RunReceipt, 'file' | 'date' | 'title' | 'acceptance'> {
   title?: string;
   date?: Date;
   /** Ledger items by kind (`check: 2`, `review: 3`, ...). */
@@ -46,7 +52,15 @@ export interface ReceiptInput extends Omit<RunReceipt, 'file' | 'date' | 'title'
   critics?: Array<{ author: string; verdict: string; round: number }>;
   /** Journal events of this run by type. */
   eventCounts?: Record<string, number>;
+  /** Acceptance results (`checkAcceptance`), the spec body hash they were judged against, and the verifier's agent name. */
+  acceptance?: ReceiptAcceptanceInput;
 }
+
+export interface ReceiptAcceptanceInput { spec: string; results: readonly AcceptanceResult[]; verifier?: string }
+
+/** A spec body fingerprint as `fingerprint()` writes it. */
+const SPEC_HASH = /^\d+c#[0-9a-f]{8}$/;
+
 
 /** The fields of a ledger item a receipt may read (structure only: never `summary` or `body`). */
 export interface ReceiptLedgerItem { kind: string; author: string; round: number; files?: string[]; baseSha?: string; headSha?: string; passed?: boolean; verdict?: string }
@@ -68,6 +82,7 @@ export function reportsDirOf(wsRoot: string): string {
 export function receiptInputFrom(run: {
   spec: string; runId: string; items: readonly ReceiptLedgerItem[]; events?: ReadonlyArray<{ type: string; runId?: unknown }>;
   changedFiles?: string[]; baseSha?: string; headSha?: string; stalePacks?: string[]; title?: string;
+  acceptance?: ReceiptAcceptanceInput;
 }): ReceiptInput {
   const items = run.items;
   const itemCounts: Record<string, number> = {};
@@ -100,10 +115,13 @@ export function receiptInputFrom(run: {
     checks: { run: checks.length, passed: checks.filter(c => c.passed).length },
     critics: [...latestByAuthor.values()].map(r => ({ author: r.author, verdict: r.verdict!, round: r.round })),
     eventCounts,
+    ...(run.acceptance ? { acceptance: run.acceptance } : {}),
   };
 }
 
 const cell = (s: string) => s.replace(/[|\r\n]+/g, ' ').trim();
+/** A table cell in backticks: no `|`, newline or backtick can leave it. */
+const codeCell = (s: string) => `\`${cell(s).replace(/[`\u0000-\u001f\u007f]/g, '')}\``;
 const list = (xs: string[]) => `[${xs.map(listItem).filter(Boolean).join(', ')}]`;
 
 /** Write a receipt to `<wsRoot>/.relay/reports/<date>-receipt-<slug>.md`; returns its path (never overwrites one). */
@@ -117,6 +135,9 @@ export function writeRunReceipt(wsRoot: string, input: ReceiptInput): string {
   let file = nodePath.join(dir, `${base}.md`);
   for (let n = 2; fs.existsSync(file); n++) { file = nodePath.join(dir, `${base}-${n}.md`); }
   const sha = (s?: string) => (s && SHA.test(s) ? s : 'none');
+  // (results for a malformed spec hash could never be matched to a spec: left out)
+  const acc = input.acceptance && SPEC_HASH.test(input.acceptance.spec) ? input.acceptance : undefined;
+  const accResults = acc?.results ?? [];
   const head = [
     '---',
     `title: ${yamlValue(title)}`,
@@ -131,6 +152,11 @@ export function writeRunReceipt(wsRoot: string, input: ReceiptInput): string {
     `rounds: ${Math.max(0, Math.floor(input.rounds))}`,
     `files: ${list(input.files)}`,
     `stale-packs: ${list(input.stalePacks)}`,
+    ...(acc ? [
+      `acceptance-met: ${accResults.filter(r => r.status === 'met').length}`,
+      `acceptance-total: ${accResults.length}`,
+      `acceptance-spec: ${acc.spec}`,
+    ] : []),
     '---',
   ];
   const checks = input.checks;
@@ -156,6 +182,18 @@ export function writeRunReceipt(wsRoot: string, input: ReceiptInput): string {
   table('Critics', ['Critic', 'Verdict (round)'], (input.critics ?? []).map(c => [c.author, `${c.verdict} (${c.round})`]));
   table('Journal events', ['Type', 'Count'], Object.entries(input.eventCounts ?? {}).sort());
   table('Changed files', ['File', ''], input.files.map(f => [`\`${f}\``, '']));
+  if (acc) {
+    const verifier = cell(acc.verifier ?? '').replace(/[`\s]+/g, ' ').trim() || 'none';
+    body.push('', '## Acceptance', '', `Judged against spec body \`${acc.spec}\`.`, '',
+      '| Item | Hash | Status | Reason | Evidence | Verifier |', '| --- | --- | --- | --- | --- | --- |',
+      ...accResults.map(r => {
+        const status = ACCEPTANCE_STATUSES.includes(r.status) ? r.status : 'unknown';
+        const reason = r.reason && ACCEPTANCE_REASONS.includes(r.reason) ? r.reason : '—';
+        const hash = SPEC_HASH.test(r.hash) ? `\`${r.hash}\`` : '—';
+        const evidence = r.evidence.slice(0, 5).map(codeCell).join(', ') || '—';
+        return `| ${Math.max(0, Math.floor(Number(r.n) || 0))} | ${hash} | ${status} | ${reason} | ${evidence} | ${verifier} |`;
+      }));
+  }
   fs.writeFileSync(file, `${head.join('\n')}\n${body.join('\n')}\n`);
   return file;
 }
@@ -167,6 +205,7 @@ export function parseRunReceipt(text: string, file?: string): RunReceipt | undef
   const sha = (s?: string) => (s && SHA.test(s) ? s : undefined);
   const verdict = (['approved', 'changes-needed', 'unreviewed', 'clean'] as const).find(v => v === meta.verdict) ?? 'unreviewed';
   const rounds = Number.parseInt(meta.rounds ?? '0', 10);
+  const acceptance = parseAcceptance(meta);
   return {
     file,
     title: meta.title ?? '',
@@ -180,7 +219,19 @@ export function parseRunReceipt(text: string, file?: string): RunReceipt | undef
     rounds: Number.isFinite(rounds) ? rounds : 0,
     files: parseList(meta.files).map(posix),
     stalePacks: parseList(meta['stale-packs']),
+    // (only when present, so a v0.5 receipt reads back exactly as before)
+    ...(acceptance ? { acceptance } : {}),
   };
+}
+
+/** The acceptance counts from front matter, or undefined when absent or malformed (then ignored, as in v0.5). */
+function parseAcceptance(meta: Record<string, string>): ReceiptAcceptance | undefined {
+  const count = (v?: string) => (v !== undefined && /^\d{1,6}$/.test(v) ? Number(v) : undefined);
+  const met = count(meta['acceptance-met']);
+  const total = count(meta['acceptance-total']);
+  const spec = meta['acceptance-spec'];
+  if (met === undefined || total === undefined || met > total || !spec || !SPEC_HASH.test(spec)) { return undefined; }
+  return { met, total, spec };
 }
 
 /** The project's receipts, newest first (by date, then last written). Unreadable files are skipped. */
@@ -201,9 +252,10 @@ export function listRunReceipts(wsRoot: string): RunReceipt[] {
   return out.sort((a, b) => b.r.date.localeCompare(a.r.date) || b.mtime - a.mtime || nodePath.basename(b.r.file ?? '').localeCompare(nodePath.basename(a.r.file ?? ''))).map(x => x.r);
 }
 
-/** One line for recall: date, spec, verdict, check, a few files. */
+/** One line for recall: date, spec, verdict, check, acceptance met of total, a few files. */
 export function receiptLine(r: RunReceipt): string {
   const files = r.files.slice(0, 3).map(f => `\`${f}\``).join(', ') + (r.files.length > 3 ? ` (+${r.files.length - 3})` : '');
   const check = r.checkPassed === undefined ? 'no check' : r.checkPassed ? 'check passed' : 'check failed';
-  return `${r.date} · ${r.spec} · ${r.verdict} · ${check}${files ? ` · ${files}` : ''}`;
+  const acceptance = r.acceptance ? ` · acceptance ${r.acceptance.met}/${r.acceptance.total}` : '';
+  return `${r.date} · ${r.spec} · ${r.verdict} · ${check}${acceptance}${files ? ` · ${files}` : ''}`;
 }

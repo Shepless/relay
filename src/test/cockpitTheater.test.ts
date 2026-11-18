@@ -215,6 +215,38 @@ suite('Cockpit, Run Theater and Roadmap Board', () => {
     }
   });
 
+  test('roadmap board model: a receipt\'s acceptance counts reach the inspector, with no undefined field', () => {
+    const root = tmp('relay-board-acc-');
+    const w = (rel: string, text: string) => { const p = nodePath.join(root, rel); fs.mkdirSync(nodePath.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+    w('.relay/milestones/v1/roadmap.md', '---\ntitle: V1\nmilestone: v1\n---\n\n- [ ] 01-a.md — A (depends: none)\n- [ ] 02-b.md — B (depends: none)\n');
+    w('.relay/milestones/v1/01-a.md', '---\ntitle: A\n---\n\n## Acceptance\n\n- [ ] one\n- [ ] two\n');
+    w('.relay/milestones/v1/02-b.md', '---\ntitle: B\n---\n\n## Acceptance\n\n- [ ] three\n');
+    try {
+      const ws = loadWorkspaceRoadmap(root, {
+        receipts: [
+          // (no file and no check outcome: those fields are left out, not undefined)
+          { title: 'r', date: '2026-11-18', spec: '.relay/milestones/v1/01-a.md', run: 'run-1', verdict: 'approved', rounds: 1, files: ['x'], stalePacks: [], acceptance: { met: 1, total: 2, spec: '10c#0123abcd' } },
+          { title: 'r', date: '2026-11-18', spec: '.relay/milestones/v1/02-b.md', run: 'run-2', verdict: 'approved', checkPassed: true, rounds: 1, files: ['y'], stalePacks: [], file: nodePath.join(root, '.relay/reports/b.md') },
+        ],
+      });
+      const [a, b] = roadmapBoardModel(ws).milestones[0].slices;
+      assert.deepStrictEqual(a.receipt, { date: '2026-11-18', run: 'run-1', verdict: 'approved', rounds: 1, files: 1, acceptance: { met: 1, total: 2 } });
+      assert.strictEqual(b.receipt?.acceptance, undefined, 'a v0.5 receipt has no counts');
+      assert.ok(!('acceptance' in (b.receipt ?? {})));
+      const undefinedField = (v: unknown, at: string): string | undefined => {
+        if (v === undefined) { return at; }
+        if (v && typeof v === 'object') {
+          for (const [k, x] of Object.entries(v)) { const hit = undefinedField(x, `${at}.${k}`); if (hit) { return hit; } }
+        }
+        return undefined;
+      };
+      for (const s of [a, b]) { assert.strictEqual(undefinedField(s.receipt, 'receipt'), undefined); }
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(a.receipt)), a.receipt, 'crosses to the page unchanged');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('plan flow graph: collapsed milestones on a left-to-right spine', () => {
     const board = flowBoard();
     const { nodes, edges } = buildPlanFlowGraph(board, new Set());
@@ -430,6 +462,7 @@ suite('Cockpit, Run Theater and Roadmap Board', () => {
     const bundle = fs.readFileSync(nodePath.join(REPO, 'resources', 'roadmap', 'flow.bundle.js'), 'utf8');
     assert.ok(!/\beval\(|new Function\(/.test(bundle), 'nothing the CSP would refuse');
     assert.ok(!/createElement\(["']style["']\)/.test(bundle), 'no style tags injected at run time');
+    assert.ok(bundle.includes('Acceptance verified: '), 'the bundle is built from the current inspector (its acceptance line)');
     for (const html of [cockpit, webviewHtml(webview, vscode.Uri.file(REPO), { title: 't', styles: [], scripts: [['theater', 'theater.js']], body: '' })]) {
       assert.ok(html.includes("default-src 'none'"));
       assert.ok(/script-src 'nonce-[^']+'/.test(html));

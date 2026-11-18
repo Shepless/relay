@@ -10,7 +10,8 @@ import { claimInstance, getAgentConfigs, releaseInstance, variantName } from '..
 import { knowledgeDirs, listAreas, type KnowledgeArea } from '../team/Knowledge';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
 import type { QuotaRouter } from '../team/QuotaRouter';
-import type { Route } from '../team/ModelRouting';
+import { describeSkip, effortAtLeast, executionRoutes, formatSessionModelLabel, routeLabel, runWithRateLimitRetry, type PlannedRouteChoice, type Route } from '../team/ModelRouting';
+import { raiseEffort } from '../chat/TeamTurn';
 import { firstLine } from '../protocol/ToolNames';
 import { log } from '../utils/Logger';
 import { parseFrontMatter } from '../utils/FrontMatter';
@@ -242,7 +243,8 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
 
   const claimed: string[] = [];
   const created: string[] = [];
-  const sessionFor = async (agent: string, route?: Route): Promise<string> => {
+  const minEffort = knowledge?.minEffort;
+  const sessionFor = async (agent: string, route?: Route, effort?: string): Promise<string> => {
     const def = defOf(agent);
     const target = def && route && route.runner !== def.agent ? variantName(agent, route.runner) : agent;
     const as = claimInstance(target, n => opts.sessionManager.isAgentBusy?.(n) ?? false);
@@ -254,15 +256,17 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
     await opts.sessionManager.setCautiousMode(id).catch(() => undefined);
     await opts.sessionManager.enforceReadOnly(id);
     if (route?.model && typeof opts.sessionManager.setModel === 'function') { await opts.sessionManager.setModel(id, route.model).catch(() => undefined); }
+    // (after the model: a model switch can change the efforts offered; never lowered)
+    if (effort && typeof opts.sessionManager.getSession === 'function') { await raiseEffort(opts.sessionManager, id, effort, agent); }
     return id;
   };
   let round = 0;
-  const turn = async (sessionId: string, agent: string, description: string, prompt: string): Promise<TurnOutcome> => {
+  const turn = async (sessionId: string, agent: string, description: string, prompt: string, modelName?: string): Promise<TurnOutcome> => {
     opts.autoApprove?.(sessionId);
     opts.takeSubmittedResult?.(sessionId);
     const blockId = hasSubagentParts() && typeof (opts.stream as { push?: unknown }).push === 'function' ? `signoff-${crypto.randomUUID()}` : undefined;
-    const block: SubagentState = { agentName: agent, description, prompt: firstLine(opts.request, 200), done: false };
-    if (blockId) { pushSubagent(opts.stream, blockId, block, false); } else { opts.stream.markdown(`\n\n#### ↳ ${agent} · ${description}\n\n`); }
+    const block: SubagentState = { agentName: agent, description, prompt: firstLine(opts.request, 200), modelName, done: false };
+    if (blockId) { pushSubagent(opts.stream, blockId, block, false); } else { opts.stream.markdown(`\n\n#### ↳ ${agent} · ${description}${modelName ? ` · ${modelName}` : ''}\n\n`); }
     const req = {
       prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: opts.toolInvocationToken,
       sessionResource: opts.sessionResource, model: undefined, id: crypto.randomUUID(),
@@ -273,19 +277,50 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
     return outcome;
   };
 
+  /** The effort a sign-off session runs at: its planned one, else the agent's raised to the packs' floor. */
+  const effortOf = (agent: string, planned?: PlannedRouteChoice) => planned?.effort ?? effortAtLeast(defOf(agent)?.effort, minEffort);
+  /**
+   * A sign-off turn on its planned route, then, when a usage limit stops it mid-turn, on the
+   * agent's other routes not known to be used up (a fresh read-only session each). A real quota
+   * skip is told once (`notice`); a route picked on purpose shows only in the block's header.
+   * `prompt` may depend on the attempt: a retry runs in a fresh session that has seen nothing yet.
+   */
+  const routedTurn = async (agent: string, planned: PlannedRouteChoice | undefined, sessionId: string, description: string, prompt: string | ((attempt: number) => string), notice: boolean): Promise<{ outcome: TurnOutcome; sessionId: string; route?: Route }> => {
+    const def = defOf(agent);
+    const ownRunner = def?.agent ?? '';
+    const text = notice && planned ? describeSkip(agent, planned, ownRunner, { suppressPureReorder: true }) : '';
+    if (text) { opts.stream.markdown(`\n\n${text}\n\n`); }
+    const routes = def && planned && opts.quota ? executionRoutes(opts.quota.routes(def), planned) : [];
+    let sid = sessionId;
+    const ran = await runWithRateLimitRetry<TurnOutcome>(routes, async (route, attempt) => {
+      if (attempt > 0) { sid = await sessionFor(agent, route, effortAtLeast(def?.effort, minEffort)); }
+      const label = formatSessionModelLabel(opts.sessionManager, sid, def, attempt === 0 ? planned?.reason : undefined, route ?? planned?.route);
+      return turn(sid, agent, description, typeof prompt === 'string' ? prompt : prompt(attempt), label);
+    }, {
+      cancelled: () => opts.token.isCancellationRequested,
+      onRetry: route => opts.stream.markdown(`\n\n_${agent} hit a usage limit; retrying on **${routeLabel(route, ownRunner)}**._\n\n`),
+    });
+    return { outcome: ran.outcome, sessionId: sid, route: ran.route };
+  };
+
   try {
     // 1. The author's draft
     round = 1;
     const authorDef = defOf(author)!;
-    const authorRoute: Route = { runner: authorDef.agent, ...(authorDef.model ? { model: authorDef.model } : {}) };
-    const authorSession = await sessionFor(author);
+    // (quota-aware like any hand-off: a used-up model moves to the author's fallbacks)
+    const authorPlanned = opts.quota ? opts.quota.plan(authorDef, { minEffort }) : undefined;
+    let authorRoute: Route = authorPlanned?.route ?? { runner: authorDef.agent, ...(authorDef.model ? { model: authorDef.model } : {}) };
+    let authorSession = await sessionFor(author, authorPlanned?.route, effortOf(author, authorPlanned));
     const draftPrompt = [
       `${opts.pinned ?? ''}${opts.steer?.() ?? ''}You are writing a spec for sign-off before any code is written.`,
       '', `The request:\n${opts.request || '(none given)'}`,
       ...(fallbackPath ? ['', `The spec file: \`${fallbackPath}\`${current ? ` (its current text below)\n\n\`\`\`\`markdown\n${current}\n\`\`\`\`` : ' (new)'}`] : []),
       '', FILE_FORMAT,
     ].join('\n');
-    const drafted = await turn(authorSession, author, 'Draft spec', draftPrompt);
+    const draftRan = await routedTurn(author, authorPlanned, authorSession, 'Draft spec', draftPrompt, true);
+    const drafted = draftRan.outcome;
+    authorSession = draftRan.sessionId;
+    if (draftRan.route) { authorRoute = draftRan.route; }
     if (opts.token.isCancellationRequested) { return { ok: false, approved: false, files: [], mustFix: [], summary: 'Spec sign-off stopped.' }; }
     if (drafted.error) { return fail(`${author}: ${drafted.error}`); }
     let files = parseSpecFiles(drafted.text, fallbackPath);
@@ -305,24 +340,26 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
       'OR end your reply with "VERDICT: APPROVED", or "VERDICT: CHANGES NEEDED" followed by findings as `- [must-fix] …` / `- [nit] …` lines.',
       '', `The request:\n${opts.request || '(none given)'}`, '', shown(files),
     ].join('\n');
-    type Review = { name: string; sid: string; verdict: 'approved' | 'changes-needed'; summary: string; mustFix: LedgerFinding[] };
-    const judge = async (name: string, sid: string, description: string, prompt: string): Promise<Review> => {
-      const out = await turn(sid, name, description, prompt);
+    type Review = { name: string; sid: string; planned?: PlannedRouteChoice; verdict: 'approved' | 'changes-needed'; summary: string; mustFix: LedgerFinding[] };
+    const judge = async (name: string, planned: PlannedRouteChoice | undefined, firstSid: string, description: string, prompt: string, notice: boolean): Promise<Review> => {
+      const ran = await routedTurn(name, planned, firstSid, description, prompt, notice);
+      const out = ran.outcome;
+      const sid = ran.sessionId;
       const submitted = opts.takeSubmittedResult?.(sid);
       const verdict: 'approved' | 'changes-needed' = out.error ? 'changes-needed' : submitted?.verdict
         ?? (/VERDICT:\s*APPROVED/i.test(out.text) && !/VERDICT:\s*CHANGES NEEDED/i.test(out.text) ? 'approved' : 'changes-needed');
       const findings = submitted?.findings?.length ? submitted.findings : textFindings(out.text);
       const summary = submitted?.summary || firstLine(out.text, 200);
-      return { name, sid, verdict, summary, mustFix: out.error ? [{ severity: 'must-fix' as const, message: `${name} could not review: ${out.error}` }] : mustFixOf(verdict, findings, summary) };
+      return { name, sid, planned, verdict, summary, mustFix: out.error ? [{ severity: 'must-fix' as const, message: `${name} could not review: ${out.error}` }] : mustFixOf(verdict, findings, summary) };
     };
     /** Signed off by the critics only when there were some and every one approved, with nothing must-fix. */
     const allApproved = (rs: Review[]) => rs.length > 0 && rs.every(r => r.verdict === 'approved' && !r.mustFix.length);
     const openOf = (rs: Review[]) => rs.flatMap(r => r.mustFix.map(f => ({ ...f, message: `${r.name}: ${f.message}` })));
     let reviews: Review[] = await Promise.all(criticNames.map(async name => {
       const def = defOf(name);
-      const planned = def && opts.quota ? opts.quota.plan(def, { diverseFrom: authorRoute }) : undefined;
-      const sid = await sessionFor(name, planned?.route);
-      return judge(name, sid, 'Spec objections', criticPrompt);
+      const planned = def && opts.quota ? opts.quota.plan(def, { diverseFrom: authorRoute, minEffort }) : undefined;
+      const sid = await sessionFor(name, planned?.route, effortOf(name, planned));
+      return judge(name, planned, sid, 'Spec objections', criticPrompt, true);
     }));
     if (opts.token.isCancellationRequested) { return { ok: false, approved: false, files: [], mustFix: [], summary: 'Spec sign-off stopped.' }; }
     let mustFix = openOf(reviews);
@@ -339,7 +376,17 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
         '', FILE_FORMAT,
         'End your reply with one line: "UNRESOLVED: none" when every must-fix objection is addressed, else "UNRESOLVED:" followed by those you did not address and why.',
       ].join('\n');
-      const revised = await turn(authorSession, author, 'Revise spec', revisePrompt);
+      // (on the author's session the draft is in context; a fallback session after a usage limit has
+      // seen nothing, so it gets the request and the draft too. The route the draft ran on comes first.)
+      const revisePlanned = authorPlanned ? { ...authorPlanned, route: authorRoute, reason: undefined } : undefined;
+      const fallbackRevisePrompt = [
+        `${opts.pinned ?? ''}You wrote the spec draft below for sign-off before any code is written.`,
+        '', `The request:\n${opts.request || '(none given)'}`, '', shown(files), '', revisePrompt,
+      ].join('\n');
+      const reviseRan = await routedTurn(author, revisePlanned, authorSession, 'Revise spec', attempt => (attempt === 0 ? revisePrompt : fallbackRevisePrompt), false);
+      const revised = reviseRan.outcome;
+      authorSession = reviseRan.sessionId;
+      if (reviseRan.route) { authorRoute = reviseRan.route; }
       if (opts.token.isCancellationRequested) { return { ok: false, approved: false, files: [], mustFix, summary: 'Spec sign-off stopped.' }; }
       if (revised.error) { return fail(`${author}: ${revised.error}`); }
       const next = parseSpecFiles(revised.text, fallbackPath ?? (files.length === 1 ? files[0].path : undefined));
@@ -359,7 +406,7 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
         ...(authorSays ? ['', `${author} says unresolved: ${firstLine(authorSays, 300)}`] : []),
         '', shown(files),
       ].join('\n');
-      reviews = await Promise.all(reviews.map(r => judge(r.name, r.sid, 'Spec re-check', recheckPrompt)));
+      reviews = await Promise.all(reviews.map(r => judge(r.name, r.planned, r.sid, 'Spec re-check', recheckPrompt, false)));
       if (opts.token.isCancellationRequested) { return { ok: false, approved: false, files: [], mustFix, summary: 'Spec sign-off stopped.' }; }
       mustFix = openOf(reviews);
       traceEvent('loop.round', { ...traceFields(opts.trace), kind: 'signoff', round, checkPassed: null, criticVerdict: allApproved(reviews) ? 'approved' : 'changes-needed', findingsCount: mustFix.length });

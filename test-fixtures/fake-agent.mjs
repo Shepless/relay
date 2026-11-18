@@ -213,6 +213,45 @@ class FakeAgent {
     const path =
       name && nodePath.resolve(this.cwds.get(sessionId) || process.cwd(), name);
     const send = (update) => this.conn.sessionUpdate({ sessionId, update });
+    // The acceptance verifier's prompt (src/workflows/AcceptanceVerify.ts), whose last paragraph
+    // asks for `submit_result` with an `acceptance` list. Stands for a real read-only reviewer
+    // answering it: one claim per item through Relay's submit_result tool (resources/handoff-mcp.js
+    // posts to /result). Words in an item's text steer the claim: FAKE-NOT-MET (not met),
+    // FAKE-NO-EVIDENCE (met, no evidence), FAKE-BAD-PATH (met, a path leaving the project);
+    // otherwise met, with the first changed file that exists as evidence.
+    // (first: the items' text could match a scenario below)
+    if ((text.split("\n\n").pop() ?? "").startsWith("For every item, call `submit_result` once with `summary` and `acceptance`")) {
+      const section = (heading) => (text.split(`## ${heading}\n\n`)[1] ?? "").split("\n\n")[0].split("\n");
+      const items = section("Acceptance items")
+        .map((l) => /^(\d+)\. (.*)$/.exec(l))
+        .filter(Boolean)
+        .map((m) => ({ item: Number(m[1]), text: m[2] }));
+      const cwd = this.cwds.get(sessionId) || process.cwd();
+      const evidence = section("Files this run changed")
+        .map((l) => l.replace(/^- /, "").trim())
+        .filter((f) => f && fs.existsSync(nodePath.resolve(cwd, f)))
+        .slice(0, 1);
+      const acceptance = items.map(({ item, text: t }) =>
+        /FAKE-NOT-MET/.test(t) ? { item, met: false, evidence: [] }
+          : /FAKE-NO-EVIDENCE/.test(t) ? { item, met: true, evidence: [] }
+            : /FAKE-BAD-PATH/.test(t) ? { item, met: true, evidence: ["../outside-the-project.txt"] }
+              : { item, met: true, evidence });
+      const team = this.teams?.get(sessionId);
+      let report = "no team server";
+      if (team) {
+        const res = await fetch(new URL("/result", team.RELAY_TEAM_URL), {
+          method: "POST",
+          headers: { authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`, "content-type": "application/json" },
+          body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, args: { summary: `Checked ${items.length} items.`, acceptance } }),
+        });
+        report = (await res.json()).report;
+      }
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `Verified ${items.length} acceptance items: ${report}` },
+      });
+      return { stopReason: "end_turn" };
+    }
     // Attachments (pasted images, #file, #selection): says what content blocks arrived, as
     // a real runner would see them (decoded sizes only, never the contents)
     const attached = params.prompt.filter((p) => p.type !== "text");

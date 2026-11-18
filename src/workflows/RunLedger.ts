@@ -11,9 +11,12 @@ import * as nodePath from 'node:path';
  * Kept in extension storage (`<storageDir>/runs/<runId>/`), never in the user's project.
  */
 
-export type LedgerKind = 'scope' | 'design' | 'diff' | 'check' | 'review' | 'note' | 'knowledge' | 'result';
+export type LedgerKind = 'scope' | 'design' | 'diff' | 'check' | 'review' | 'note' | 'knowledge' | 'result' | 'acceptance';
 
 export interface LedgerFinding { severity?: 'must-fix' | 'nit'; file?: string; line?: number; message: string }
+
+/** A verifier's claim about one acceptance item (`submit_result`'s `acceptance`): item number, met, evidence paths. */
+export interface LedgerAcceptanceClaim { item: number; met: boolean; evidence: string[] }
 
 export interface LedgerItem {
   id: string;
@@ -29,6 +32,8 @@ export interface LedgerItem {
   passed?: boolean;
   verdict?: 'approved' | 'changes-needed';
   findings?: LedgerFinding[];
+  /** Kind `acceptance` only (never with a verdict: it is not a critic's review). */
+  acceptance?: LedgerAcceptanceClaim[];
   artifactPath?: string;
   createdAt: number;
 }

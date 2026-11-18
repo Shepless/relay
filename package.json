@@ -855,6 +855,11 @@
           "default": "ssh",
           "description": "The ssh program Relay runs for agents' commands on your servers (remote_run). Servers are set up with Relay: Add Server…."
         },
+        "relay.roadmap.autoVerify": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "At the end of each turn of a chat bound to a slice spec that changed files, check the slice's acceptance items with a read-only verifier on another model family and record the results in the run receipt. This spends one model turn per slice-run turn that changed files (none at Fast thoroughness, none when the turn changed nothing or was stopped). A workspace setting can turn it off for a project but not on against your User setting: any level set to off wins."
+        },
         "relay.updates.check": {
           "type": "boolean",
           "default": true,

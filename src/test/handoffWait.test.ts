@@ -69,6 +69,9 @@ suite('Hand-offs that outlast a tool call (handoff_wait)', () => {
 
   test('a slow hand-off answers "still running" after the wait, and handoff_wait gives its report', async () => {
     const m = mcp(h); procs.push(m.proc);
+    // (one quick call first: the timing below must not include starting Node and loading the
+    // MCP server, which takes hundreds of ms on a loaded machine; what is timed is the 80 ms wait)
+    assert.match((await m.call('handoff', { agent: 'Coder', task: '1:warm' })).text, /Report: warm/);
     const r = await m.call('handoff', { agent: 'Coder', task: '400:done slow' });
     assert.strictEqual(r.isError, false, r.text);
     assert.match(r.text, /Status: still running/);

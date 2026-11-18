@@ -27,7 +27,10 @@ function tempGitRepo(): string {
   return root;
 }
 
-suite('Lane-Guarded Parallel Swarms & Worktree Integration', () => {
+suite('Lane-Guarded Parallel Swarms & Worktree Integration', function () {
+  // (worktrees, branches, merges and a project check: real git and shell processes, several per
+  // test; Mocha's 2 s default is too tight on a loaded machine)
+  this.timeout(20_000);
   test('matchLaneGlob and findLaneOverlaps catch overlapping globs and allow disjoint lanes', () => {
     assert.strictEqual(matchLaneGlob('src/api/routes.ts', 'src/**'), true);
     assert.strictEqual(matchLaneGlob('src/api/v1/users.ts', 'src/api/**'), true);

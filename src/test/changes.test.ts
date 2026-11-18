@@ -455,7 +455,10 @@ suite('Read-only exit-plan requests', () => {
   });
 });
 
-suite('Workspace snapshots: commits and ignored files during a turn', () => {
+suite('Workspace snapshots: commits and ignored files during a turn', function () {
+  // (a real git repository per test: each git command is a process of its own, and a test runs
+  // several plus the snapshot's own; Mocha's 2 s default is too tight on a loaded machine)
+  this.timeout(20_000);
   let repo: string;
   let snapshots: WorkspaceSnapshots;
   const temps: string[] = [];
@@ -664,6 +667,61 @@ suite('Model routes across runners (runOnRoutes)', () => {
   });
 });
 
+suite('Retry order on a usage limit (runOnRoutes)', () => {
+  const opus = { runner: 'Claude Code', model: 'opus' };
+  const sonnet = { runner: 'Claude Code', model: 'sonnet' };
+  const gemini = { runner: 'Antigravity', model: 'gemini-4-carbon' };
+  const limited = { text: '', changedFiles: [], error: '429 Too Many Requests: rate limit reached' };
+
+  /** Runs a turn planned on gemini (index 2, picked on purpose); `fails`: the models that hit a limit. */
+  const runPlanned = async (fails: string[]) => {
+    const notes: string[] = [];
+    const stream = { markdown: (t: string) => { notes.push(t); } } as unknown as vscode.ChatResponseStream;
+    const sm = { getSession: () => undefined, setModel: async () => undefined } as unknown as SessionManager;
+    const ran: string[] = [];
+    const reached: number[] = [];
+    await runOnRoutes({
+      agentName: 'Reviewer', ownRunner: 'Claude Code', routes: [opus, sonnet, gemini],
+      choice: { index: 2, route: gemini, skipped: [], reason: 'cross-checking gpt-6 (OpenAI)' } as never,
+      sessionManager: sm, stream, token: new vscode.CancellationTokenSource().token,
+      sessionOn: async (_route, i) => { reached.push(i); return { sessionId: `s${i}`, fresh: true }; },
+      run: async (_s, route) => {
+        ran.push(route!.model!);
+        return { metadata: { outcome: fails.includes(route!.model!) ? limited : { text: 'ok', changedFiles: [] } } };
+      },
+      current: { sessionId: 's0', fresh: false },
+    });
+    return { notes: notes.join(''), ran, reached };
+  };
+
+  test('a route picked at index 2 falls back to the earlier routes on a live rate limit, with no "used up" banner first', async () => {
+    const one = await runPlanned(['gemini-4-carbon']);
+    assert.deepStrictEqual(one.ran, ['gemini-4-carbon', 'opus']);
+    assert.deepStrictEqual(one.reached, [1]);
+    assert.doesNotMatch(one.notes, /used up/);
+    assert.match(one.notes, /Reviewer: running on \*\*gemini-4-carbon on Antigravity\*\* \(cross-checking gpt-6 \(OpenAI\)\)/);
+    assert.match(one.notes, /Reviewer hit a usage limit; retrying on \*\*opus\*\*/);
+    const two = await runPlanned(['gemini-4-carbon', 'opus']);
+    assert.deepStrictEqual(two.ran, ['gemini-4-carbon', 'opus', 'sonnet']);
+    assert.match(two.notes, /retrying on \*\*sonnet\*\*/);
+  });
+
+  test('inside a subagent block a pure re-ordering says nothing', async () => {
+    const notes: string[] = [];
+    await runOnRoutes({
+      agentName: 'Reviewer', ownRunner: 'Claude Code', routes: [opus, gemini], suppressReorderNotice: true,
+      choice: { index: 1, route: gemini, skipped: [], reason: 'cross-checking opus (Anthropic)' } as never,
+      sessionManager: { getSession: () => undefined, setModel: async () => undefined } as unknown as SessionManager,
+      stream: { markdown: (t: string) => { notes.push(t); } } as unknown as vscode.ChatResponseStream,
+      token: new vscode.CancellationTokenSource().token,
+      sessionOn: async () => ({ sessionId: 's1', fresh: true }),
+      run: async () => ({}),
+      current: { sessionId: 's0', fresh: false },
+    });
+    assert.deepStrictEqual(notes, []);
+  });
+});
+
 function recordingStreamStub(): vscode.ChatResponseStream {
   return { markdown: () => undefined } as unknown as vscode.ChatResponseStream;
 }
@@ -762,7 +820,10 @@ suite('Pending changes stay in sync: Changes tab, Dashboard, badge', () => {
   });
 });
 
-suite('Pending changes after commits and reverts (reconcilePendingChanges)', () => {
+suite('Pending changes after commits and reverts (reconcilePendingChanges)', function () {
+  // (a real git repository per test: each git command is a process of its own, and a test runs
+  // several plus the snapshot's own; Mocha's 2 s default is too tight on a loaded machine)
+  this.timeout(20_000);
   let repo: string;
   const temps: string[] = [];
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Relay Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],

@@ -847,6 +847,135 @@ suite('Chat participant e2e (fake agent)', function () {
     assert.strictEqual(chat.turns.at(-1)!.followups, undefined, 'no follow-ups saved');
   });
 
+  test('a slice run: the turn\'s end verifies the acceptance items with a read-only verifier; one receipt, Markdown only after the reply, the slice line untouched', async function () {
+    this.timeout(150_000);
+    const ws = nodePath.dirname(target);
+    const stamp = Date.now();
+    const chatId = `slice-verify-${stamp}`;
+    const milestoneDir = nodePath.join(ws, '.relay', 'milestones', `e2e-verify-${stamp}`);
+    const specPath = `.relay/milestones/e2e-verify-${stamp}/01-verify.md`;
+    const sliceLine = '- [ ] 01-verify.md — Verify (depends: none)';
+    const reportsDir = nodePath.join(ws, '.relay', 'reports');
+    const rulesFile = nodePath.join(ws, '.relay', 'rules.md');
+    // (only what this test makes is removed: folders and files that existed before stay)
+    const existed = (p: string) => fs.existsSync(p);
+    const had = { milestones: existed(nodePath.join(ws, '.relay', 'milestones')), reports: existed(reportsDir), rules: existed(rulesFile) };
+    const reportsBefore = new Set(had.reports ? fs.readdirSync(reportsDir) : []);
+    const agentFiles: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const sub = api.trace.onEvent(ev => seen.push(ev));
+    const config = vscode.workspace.getConfiguration('relay');
+    const agentsBefore = config.inspect<Record<string, unknown>>('agents')?.globalValue;
+    try {
+      // The verifier is planned on another model family than the builder's: the default
+      // runners it may land on run the fake agent here (never a real runner in a test)
+      for (const runner of ['Claude Code', 'Antigravity']) { await addFakeAgent(runner); }
+      fs.mkdirSync(milestoneDir, { recursive: true });
+      fs.writeFileSync(nodePath.join(milestoneDir, 'roadmap.md'), `---\ntitle: E2E verify\nmilestone: e2e-verify-${stamp}\n---\n\n${sliceLine}\n`);
+      fs.writeFileSync(nodePath.join(ws, specPath), [
+        '---', 'title: Verify', `milestone: e2e-verify-${stamp}`, 'slice: 01', '---', '', '## Summary', '', 'Make the delay longer.', '',
+        '## Acceptance', '',
+        '- [ ] The delay in hello.py is longer.',
+        '- [ ] A second thing FAKE-NOT-MET.',
+        '- [ ] A third thing FAKE-BAD-PATH.', '',
+      ].join('\n'));
+      // The project check the verifier runs first (from the project's rules, never from a model)
+      if (!had.rules) { fs.writeFileSync(rulesFile, 'check-command: true\n'); }
+      const roadmapBefore = fs.readFileSync(nodePath.join(milestoneDir, 'roadmap.md'));
+      const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+        maxRounds: '', isDefault: '', nativeSubagents: '', handoffs: [] };
+      for (const form of [
+        // (the verifier the engine uses by default: read-only)
+        { ...blank, name: 'Reviewer', readOnly: 'true', instructions: 'You review.' },
+        // (never connected before its turn: the chat offers Relay's own Permissions picker, set to
+        // Auto-approve, which no longer applies once its runner (with modes of its own) connects)
+        { ...blank, name: 'SliceBuilder', readOnly: '', instructions: 'You build.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        agentFiles.push(saved.file!);
+      }
+      const ask = (agent: string, prompt: string, parts: Part[], token: vscode.CancellationToken) => api.relaySessionHandler(
+        { prompt } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: agent, name: agent } },
+            { id: 'permissions', name: 'Permissions', items: [], selected: { id: 'auto', name: 'Auto-approve' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), token,
+      );
+      // A first turn makes the chat; it is then bound to the spec as Run Slice's binding does
+      // (that binding lives in the extension's own module instance, out of a test's reach)
+      await ask('Fake Agent', 'hello', [], new vscode.CancellationTokenSource().token);
+      const chat = await waitFor(() => api.relayChats().find(c => c.id === chatId && c.turns.length === 1), 15_000, 'chat made');
+      chat.spec = specPath;
+
+      const parts: Part[] = [];
+      const cts = new vscode.CancellationTokenSource();
+      const guard = setTimeout(() => cts.cancel(), 120_000); // (a prompt left waiting would hang the suite)
+      // The runner has modes of its own, so the stale Auto-approve pick must not let the check
+      // run unasked: the user is asked (answered here with Run check)
+      const asked: string[] = [];
+      const window = vscode.window as unknown as { showWarningMessage: (...a: unknown[]) => Thenable<unknown> };
+      const showWarning = window.showWarningMessage;
+      window.showWarningMessage = async (...a: unknown[]) => {
+        if (typeof a[0] === 'string' && a[0].includes('acceptance verification wants to run the project check')) { asked.push(a[0]); return 'Run check'; }
+        return showWarning.apply(vscode.window, a);
+      };
+      try {
+        await ask('SliceBuilder', `edit ${target}`, parts, cts.token);
+      } finally {
+        window.showWarningMessage = showWarning;
+      }
+      clearTimeout(guard);
+      assert.strictEqual(asked.length, 1, 'the project check was asked for once, despite the Auto-approve pick made before the runner connected');
+      assert.ok(!cts.token.isCancellationRequested, 'the turn finished on its own');
+      assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'the builder edited the file');
+
+      // Only Markdown after the agent's reply: the verifier's turn is drawn nowhere
+      const text = (p: Part) => (typeof p.value === 'string' ? p.value : String(p.value?.value ?? ''));
+      const replyAt = parts.map(p => p.kind === 'markdown' && text(p).includes('Edited the file.')).lastIndexOf(true);
+      assert.ok(replyAt >= 0, `the reply was drawn: ${parts.map(p => p.kind).join(' | ')}`);
+      const after = parts.slice(replyAt + 1);
+      assert.deepStrictEqual(after.filter(p => p.kind !== 'markdown').map(p => p.kind), [], 'nothing but Markdown after the reply');
+      const shown = after.map(text).join('');
+      assert.match(shown, /Verifying the slice's acceptance items/);
+      const outcome = seen.filter(e => e.type === 'verify.result').map(e => `${e.outcome} (${e.check})`).join(', ');
+      assert.match(shown, /Acceptance: 1 of 3 met, check passed/, `verify.result: ${outcome || 'none'}; shown: ${shown.replace(/\s+/g, ' ').slice(0, 600)}`);
+      assert.ok(!shown.includes('Verified 3 acceptance items'), 'the verifier\'s reply is not in the chat');
+      assert.ok(!JSON.stringify(parts).includes('-receipt-01-verify'), 'the receipt is written after the turn closed: never shown as an agent edit');
+
+      // One receipt for the turn, with the results by item number
+      const receipts = fs.readdirSync(reportsDir).filter(n => !reportsBefore.has(n) && n.includes('-receipt-01-verify'));
+      assert.strictEqual(receipts.length, 1, `one receipt: ${receipts.join(', ')}`);
+      const receipt = fs.readFileSync(nodePath.join(reportsDir, receipts[0]), 'utf8');
+      assert.match(receipt, /^acceptance-met: 1$/m);
+      assert.match(receipt, /^acceptance-total: 3$/m);
+      const row = (n: number) => receipt.split('\n').find(l => l.startsWith(`| ${n} | `)) ?? '';
+      assert.match(row(1), /\| met \|/);
+      assert.match(row(2), /\| not-met \| claimed-not-met \|/, row(2));
+      assert.match(row(3), /\| unknown \| evidence-outside \|/, row(3));
+      assert.ok(!receipt.includes('FAKE-NOT-MET') && !receipt.includes('The delay in hello.py'), 'no item text in the receipt');
+
+      // The verify turn is in the journal (the Run Theater), under this chat
+      assert.ok(seen.some(e => e.type === 'turn.start' && e.kind === 'verify' && e.chatId === chatId), 'a verify turn');
+      assert.ok(seen.some(e => e.type === 'verify.result' && e.spec === specPath && e.met === 1 && e.total === 3));
+      // Nothing ticked the slice
+      assert.ok(fs.readFileSync(nodePath.join(milestoneDir, 'roadmap.md')).equals(roadmapBefore), 'the milestone roadmap is byte for byte unchanged');
+    } finally {
+      sub.dispose();
+      await config.update('agents', agentsBefore, vscode.ConfigurationTarget.Global);
+      agentFiles.forEach(f => fs.rmSync(f, { force: true }));
+      fs.rmSync(milestoneDir, { recursive: true, force: true });
+      if (!had.milestones) { fs.rmSync(nodePath.join(ws, '.relay', 'milestones'), { recursive: true, force: true }); }
+      if (!had.rules) { fs.rmSync(rulesFile, { force: true }); }
+      if (fs.existsSync(reportsDir)) {
+        for (const n of fs.readdirSync(reportsDir)) { if (!reportsBefore.has(n)) { fs.rmSync(nodePath.join(reportsDir, n), { force: true }); } }
+        if (!had.reports) { fs.rmSync(reportsDir, { recursive: true, force: true }); }
+      }
+    }
+  });
+
   test('the knowledge and run ledger commands are registered and safe without a target', async () => {
     const commands = await vscode.commands.getCommands(true);
     for (const id of ['relay.knowledge.pin', 'relay.knowledge.draftPack', 'relay.knowledge.ignoreModule', 'relay.ledger.openItem']) {
