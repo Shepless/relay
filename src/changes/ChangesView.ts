@@ -3,6 +3,7 @@ import * as nodePath from 'node:path';
 import type { ChangeTracker } from './ChangeTracker';
 import type { PendingChange } from './ChangeTracker';
 import { countLineChanges } from './diffUtil';
+import { reconcilePendingChanges } from './ChangeReconciler';
 import { logError } from '../utils/Logger';
 import { webviewHtml } from '../ui/WebviewHtml';
 
@@ -33,9 +34,13 @@ export function inWorkspace(path: string): boolean {
 const OTHER = '__other__';
 const groupKey = (e: PendingChange) => e.owner?.key ?? OTHER;
 
-type FileRow = { path: string; name: string; dir: string; added: number; removed: number; isNew: boolean; agent?: string };
+type FileRow = { path: string; name: string; dir: string; added: number; removed: number; isNew: boolean; isDeleted: boolean; agent?: string };
+/** How the Changes tab reads files: the disk when it can (as ChangeTracker does), else editor buffers first. */
+type ChangesIO = { read(p: string): Promise<string | null>; readDisk?(p: string): Promise<string | null> };
+/** Delay before re-checking pending changes after saves, file operations or a git command. */
+const RECONCILE_DELAY_MS = 250;
 /** A group and where its changes came from (source, slice spec, why they are held here, last write). */
-type ChangeGroup = {
+export type ChangeGroup = {
   key: string; label: string; chatId?: string; folder?: string; files: FileRow[];
   source?: string; spec?: string; reason?: string; updatedAt?: number;
 };
@@ -52,29 +57,104 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private readonly subs: vscode.Disposable[] = [];
   private viewSubs: vscode.Disposable[] = [];
   private timer: NodeJS.Timeout | undefined;
+  private reconcileTimer: NodeJS.Timeout | undefined;
+  private gitWatchers: vscode.Disposable[] = [];
+  private disposed = false;
+  /** The check running now: one at a time, so bursts of events never start git passes side by side. */
+  private inFlight: Promise<string[]> | undefined;
+  /** Asked for while one ran: run once more after it (`startup` if any request was). */
+  private rerun: { startup: boolean } | undefined;
+  /** Asked for while a turn ran: run when the last turn ends. */
+  private afterBusy: { startup: boolean } | undefined;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly tracker: ChangeTracker,
-    private readonly io: { read(p: string): Promise<string | null> },
+    private readonly io: ChangesIO,
+    /** Whether an agent turn is running: its entries may equal their baseline until it writes, so none is dropped then. */
+    private readonly busy: () => boolean = () => false,
+    /** Called whenever an agent turn ends: a check put off while turns ran is done then. */
+    onTurnEnd?: (listener: () => void) => vscode.Disposable,
   ) {
+    const later = () => this.scheduleReconcile();
+    if (onTurnEnd) { this.subs.push(onTurnEnd(() => this.afterTurns())); }
     this.subs.push(
       tracker.onDidChange(() => { this.syncBadge(); this.schedule(); }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => { this.syncBadge(); this.schedule(); }),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => { this.watchGit(); this.syncBadge(); this.schedule(); later(); }),
+      // Saved, deleted, created or committed outside a turn (by hand, in a terminal): re-checked
+      vscode.workspace.onDidSaveTextDocument(later),
+      vscode.workspace.onDidDeleteFiles(later),
+      vscode.workspace.onDidCreateFiles(later),
     );
+    this.watchGit();
     this.syncBadge();
+    // Entries saved by an earlier window may since have been committed or reverted
+    this.reconcileTimer = setTimeout(() => { this.reconcileTimer = undefined; void this.reconcile(true); }, 100);
+  }
+
+  /** A watcher per workspace folder on its repository's HEAD, index and refs (commits, checkouts, resets). */
+  private watchGit(): void {
+    this.gitWatchers.forEach(w => w.dispose());
+    this.gitWatchers = (vscode.workspace.workspaceFolders ?? []).map(f => {
+      const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(f, '.git/{HEAD,index,refs/**}'));
+      const later = () => this.scheduleReconcile();
+      return vscode.Disposable.from(w, w.onDidChange(later), w.onDidCreate(later), w.onDidDelete(later));
+    });
+  }
+
+  /** Bursts of saves or git writes: one check per 250 ms at most. */
+  private scheduleReconcile(): void {
+    if (this.reconcileTimer || this.disposed) { return; }
+    this.reconcileTimer = setTimeout(() => { this.reconcileTimer = undefined; void this.reconcile(false); }, RECONCILE_DELAY_MS);
+  }
+
+  /**
+   * Drop pending changes that were committed, or are back to their baseline (see
+   * reconcilePendingChanges); not while a turn runs, whose end does the same. Returns the paths dropped.
+   */
+  async reconcile(startup = false): Promise<string[]> {
+    if (this.disposed || !this.tracker.size) { return []; }
+    if (this.busy()) {
+      this.afterBusy = { startup: startup || !!this.afterBusy?.startup };
+      return [];
+    }
+    if (this.inFlight) {
+      this.rerun = { startup: startup || !!this.rerun?.startup };
+      return this.inFlight;
+    }
+    const run = reconcilePendingChanges(this.tracker, this.io, { startup }).then(gone => { this.schedule(); return gone; }, e => {
+      logError('changes panel: reconciling failed', e);
+      return [] as string[];
+    });
+    this.inFlight = run;
+    try {
+      return await run;
+    } finally {
+      this.inFlight = undefined;
+      const again = this.rerun;
+      this.rerun = undefined;
+      if (again) { void this.reconcile(again.startup); }
+    }
+  }
+
+  /** A turn ended: once none runs, do the check that was put off. */
+  private afterTurns(): void {
+    const pending = this.afterBusy;
+    if (!pending || this.busy() || this.disposed) { return; }
+    this.afterBusy = undefined;
+    if (pending.startup) { void this.reconcile(true); } else { this.scheduleReconcile(); }
   }
 
   /** The view badge and the `relay.hasPendingChanges` context key (Keep all / Undo all buttons). */
   syncBadge(): void {
-    const count = this.tracker.list().length;
+    const count = this.tracker.pending().length;
     if (this.view) { this.view.badge = count ? { value: count, tooltip: `${count} pending file(s)` } : undefined; }
     void vscode.commands.executeCommand('setContext', 'relay.hasPendingChanges', count > 0);
   }
 
   /** The paths of a group (for Keep / Undo on it). */
   pathsOf(key: string): string[] {
-    return this.tracker.list().filter(([, e]) => groupKey(e) === key).map(([p]) => p);
+    return this.tracker.pending().filter(([, e]) => groupKey(e) === key).map(([p]) => p);
   }
 
   /** Changes come in bursts (an agent writing file by file): one post per 150 ms at most. */
@@ -115,10 +195,16 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
     });
   }
 
-  /** Groups (one per chat) and their files; counts reflect the current file, user edits included. */
-  private async groups(): Promise<ChangeGroup[]> {
+  /**
+   * Groups (one per chat) and their files; counts reflect the file on disk, as ChangeTracker
+   * reads it. A file back to its baseline is no longer pending and leaves the tracker at once
+   * (so the Dashboard and the badge drop it too), except while a turn runs. Provisional entries
+   * are left out, as everywhere else (`ChangeTracker.pending`).
+   */
+  async buildGroups(): Promise<ChangeGroup[]> {
     const groups = new Map<string, ChangeGroup>();
-    for (const [path, e] of this.tracker.list()) {
+    const readDisk = (p: string) => this.io.readDisk ? this.io.readDisk(p) : this.io.read(p);
+    for (const [path, e] of this.tracker.pending()) {
       const key = groupKey(e);
       const o = e.owner;
       const g = groups.get(key) ?? {
@@ -127,13 +213,18 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
       };
       groups.set(key, g);
       if (e.updatedAt && (!g.updatedAt || e.updatedAt > g.updatedAt)) { g.updatedAt = e.updatedAt; }
-      const current = (await this.io.read(path)) ?? '';
+      // (null: missing. An empty new file is not its missing baseline, nor a deleted file an empty one)
+      const current = await readDisk(path);
       // Back to how it was (undone in the chat, or by hand): no longer pending
-      if (current === (e.baseline ?? '')) { void this.tracker.prune(p => p === path); continue; }
-      const { added, removed } = countLineChanges(e.baseline ?? '', current);
+      if (current === e.baseline && !this.busy()) {
+        await this.tracker.prune(p => p === path);
+        if (!this.tracker.get(path)) { continue; }
+      }
+      const isDeleted = current === null && e.baseline !== null;
+      const { added, removed } = countLineChanges(e.baseline ?? '', current ?? '');
       const rel = vscode.workspace.asRelativePath(path);
       const dir = rel === path ? nodePath.dirname(path) : nodePath.dirname(rel);
-      g.files.push({ path, name: nodePath.basename(path), dir: dir === '.' ? '' : dir, added, removed, isNew: e.baseline === null, agent: e.agent ?? o?.agent });
+      g.files.push({ path, name: nodePath.basename(path), dir: dir === '.' ? '' : dir, added, removed, isNew: e.baseline === null, isDeleted, agent: e.agent ?? o?.agent });
     }
     return [...groups.values()].filter(g => g.files.length);
   }
@@ -142,12 +233,15 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
   private async post(): Promise<void> {
     if (!this.view?.visible) { return; }
     let groups: ChangeGroup[] = [];
-    try { groups = await this.groups(); } catch (e) { logError('changes panel: listing failed', e); }
+    try { groups = await this.buildGroups(); } catch (e) { logError('changes panel: listing failed', e); }
     void this.view?.webview.postMessage({ type: 'state', groups });
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.timer) { clearTimeout(this.timer); }
+    if (this.reconcileTimer) { clearTimeout(this.reconcileTimer); }
+    this.gitWatchers.forEach(w => w.dispose());
     this.viewSubs.forEach(s => s.dispose());
     this.subs.forEach(s => s.dispose());
   }
@@ -157,11 +251,17 @@ export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposab
 export function registerChangesView(
   context: vscode.ExtensionContext,
   tracker: ChangeTracker,
-  io: { read(p: string): Promise<string | null> },
+  io: ChangesIO,
+  /** Whether an agent turn is running (see ChangesPanel). */
+  busy: () => boolean = () => false,
+  /** Called whenever an agent turn ends (see ChangesPanel). */
+  onTurnEnd?: (listener: () => void) => vscode.Disposable,
 ): ChangesPanel {
   const provider = new BaselineContentProvider(tracker);
-  const panel = new ChangesPanel(context.extensionUri, tracker, io);
-  const pending = () => tracker.list().length;
+  const panel = new ChangesPanel(context.extensionUri, tracker, io, busy, onTurnEnd);
+  /** Keep all / Undo all act on what the Changes tab lists: never on a running turn's provisional entries. */
+  const listed = () => { const paths = new Set(tracker.pending().map(([p]) => p)); return (p: string) => paths.has(p); };
+  const pending = () => tracker.pending().length;
 
   const pathOf = (arg?: PathArg): string | undefined => {
     if (arg instanceof vscode.Uri) { return arg.fsPath; }
@@ -200,7 +300,7 @@ export function registerChangesView(
         await tracker.undo(path, true);
       }
     }),
-    reg('relay.changes.keepAll', async () => { await tracker.keepAll(); }),
+    reg('relay.changes.keepAll', async () => { await tracker.keepAll(listed()); }),
     // A chat's group: keep or undo everything it changed, or open the chat
     reg('relay.changes.keepGroup', async (g?: GroupArg) => {
       if (typeof g?.key === 'string') { const paths = new Set(panel.pathsOf(g.key)); await tracker.keepAll(p => paths.has(p)); }
@@ -227,7 +327,7 @@ export function registerChangesView(
       const ok = await vscode.window.showWarningMessage(
         `Undo all ${count} pending file(s)?`, { modal: true }, 'Undo All');
       if (ok !== 'Undo All') { return; }
-      const skipped = await tracker.undoAll(false);
+      const skipped = await tracker.undoAll(false, listed());
       if (skipped.length) {
         const choice = await vscode.window.showWarningMessage(
           `${skipped.length} file(s) were edited after the agent: ${skipped.map(p => nodePath.basename(p)).join(', ')}. Undo them anyway?`,

@@ -98,11 +98,21 @@ export class TurnActivity {
     }
   }
 
+  /**
+   * Draw now every call still waiting for its first tick. Called before the agent's text is
+   * streamed: VS Code folds every markdown part before a turn's last tool row into
+   * "Completed N steps", so a fast call (under a second) drawn on the next tick or at
+   * `dispose()` would land below the reply and fold it away.
+   */
+  flushUnshown(): void {
+    for (const [id, t] of this.tools) { if (!t.shown && !t.hidden) { this.draw(id); } }
+  }
+
   dispose(): void {
     if (this.timer) { clearInterval(this.timer); }
     this.endWaiting();
     // Calls the turn ended before their first tick
-    for (const [id, t] of this.tools) { if (!t.shown && !t.hidden) { this.draw(id); } }
+    this.flushUnshown();
   }
 
   /** Draw a call: its first draw adds the row, later ones update it. */

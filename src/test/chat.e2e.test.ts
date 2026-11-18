@@ -1,5 +1,7 @@
 import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import type { AgentForm } from '../team/AgentEditor';
 import * as vscode from 'vscode';
@@ -349,6 +351,221 @@ suite('Chat participant e2e (fake agent)', function () {
       assert.ok(!text.includes('**Team summary**'), 'no end-of-turn team summary table in chat');
       // Shown once, at the end of the lead's turn (here a diff card: the stub has no native edits)
       assert.strictEqual(commandLinks(parts, 'relay.changes.keep').filter(a => (a[0] as { path: string }).path === target).length, 1, 'shown once');
+    } finally {
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
+  test('a hand-off\'s edit written before VS Code snapshotted it is shown by the caller, and leaves no Changes entry', async () => {
+    const chatId = `handoff-unshown-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    const parts: Part[] = [];
+    const seen: Array<{ before: string; after: string }> = [];
+    let calls = 0;
+    // VS Code's externalEdit, but the first one (the hand-off's edit tool) snapshots late: after
+    // the agent wrote (it stops waiting for the snapshot after 3 s), so it sees no change
+    const stream = Object.assign(recordingStream(parts), {
+      textEdit: () => undefined,
+      workspaceEdit: () => undefined,
+      externalEdit: async (uris: vscode.Uri[], callback: () => Thenable<unknown>) => {
+        if (calls++ === 0) { await new Promise(r => setTimeout(r, 3500)); }
+        const before = fs.readFileSync(uris[0].fsPath, 'utf8');
+        await callback();
+        seen.push({ before, after: fs.readFileSync(uris[0].fsPath, 'utf8') });
+      },
+    });
+    try {
+      for (const form of [
+        { ...blank, name: 'LateFixer', handoffs: [], instructions: 'You fix things.' },
+        { ...blank, name: 'LateBoss', handoffs: ['LateFixer'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const result = await api.relaySessionHandler(
+        { prompt: 'hand off to LateFixer: edit hello.py' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'LateBoss', name: 'LateBoss' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        stream, new vscode.CancellationTokenSource().token,
+      );
+      assert.ok(!(result as { errorDetails?: unknown })?.errorDetails, 'the turn ran');
+      assert.ok(fs.readFileSync(target, 'utf8').includes('sleep(10)'), 'the hand-off changed the file');
+      assert.ok(seen.some(s => s.before === ORIGINAL && s.after.includes('sleep(10)')), `shown in the chat with a real diff: ${JSON.stringify(seen.map(s => [s.before.length, s.after.length]))}`);
+      assert.strictEqual(api.changeTracker.size, 0, `no ghost entry: ${api.changeTracker.list().map(([p, e]) => `${p} provisional=${e.provisional}`).join(', ')}`);
+    } finally {
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
+  test('a hand-off\'s edit no snapshot sees (an ignored file) and nothing showed gets a card and a visible pending change', async () => {
+    const chatId = `handoff-blind-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    // (node_modules: in the workspace, but never in a workspace snapshot)
+    const ignoredDir = nodePath.join(nodePath.dirname(target), 'node_modules');
+    const file = nodePath.join(ignoredDir, 'relay-blind.txt');
+    const files: string[] = [];
+    const parts: Part[] = [];
+    let calls = 0;
+    // The hand-off's edit tool: VS Code snapshots it only after the agent wrote, so it sees no change
+    const stream = Object.assign(recordingStream(parts), {
+      textEdit: () => undefined,
+      workspaceEdit: () => undefined,
+      externalEdit: async (_uris: vscode.Uri[], callback: () => Thenable<unknown>) => {
+        if (calls++ === 0) { await new Promise(r => setTimeout(r, 1500)); }
+        await callback();
+      },
+    });
+    try {
+      fs.mkdirSync(ignoredDir, { recursive: true });
+      fs.writeFileSync(file, 'before\n');
+      for (const form of [
+        { ...blank, name: 'BlindFixer', handoffs: [], instructions: 'You fix things.' },
+        { ...blank, name: 'BlindBoss', handoffs: ['BlindFixer'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const result = await api.relaySessionHandler(
+        { prompt: `hand off to BlindFixer: blind-edit ${file}` } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'BlindBoss', name: 'BlindBoss' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        stream, new vscode.CancellationTokenSource().token,
+      );
+      assert.ok(!(result as { errorDetails?: unknown })?.errorDetails, 'the turn ran');
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), 'before\n# blind edit\n', 'the hand-off changed the file');
+      assert.strictEqual(calls, 1, 'nothing replayed it natively (no snapshot sees the file)');
+      assert.strictEqual(commandLinks(parts, 'relay.changes.keep').filter(a => (a[0] as { path: string }).path === file).length, 1, 'a card in the chat');
+      const entry = api.changeTracker.get(file);
+      assert.ok(entry && !entry.provisional, 'a confirmed entry');
+      assert.strictEqual(entry.baseline, 'before\n');
+      assert.ok(api.changeTracker.pending().some(([p]) => p === file), 'listed in the Changes tab and counted by the Dashboard');
+    } finally {
+      files.forEach(f => fs.rmSync(f, { force: true }));
+      fs.rmSync(ignoredDir, { recursive: true, force: true });
+      await api.changeTracker.keepAll();
+    }
+  });
+
+  test('Keep all keeps what the Changes tab lists, never a running turn\'s provisional entry', async () => {
+    const shown = '/tmp/relay-keepall-shown.txt';
+    const running = '/tmp/relay-keepall-running.txt';
+    await api.changeTracker.noteTurnChange(shown, 'before');
+    await api.changeTracker.captureBaseline(running);
+    await vscode.commands.executeCommand('relay.changes.keepAll');
+    assert.ok(!api.changeTracker.get(shown), 'listed: kept');
+    assert.strictEqual(api.changeTracker.get(running)?.provisional, true, 'a running turn\'s snapshot stays');
+    await api.changeTracker.keepAll();
+  });
+
+  test('a pending change committed after its turn leaves the Changes tab at the end of the next turn', async () => {
+    const repo = fs.realpathSync(fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-e2e-commit-')));
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Relay Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      { cwd: repo, stdio: 'pipe', env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined } });
+    const file = nodePath.join(repo, 'a.txt');
+    try {
+      git('init', '-q');
+      fs.writeFileSync(file, 'one\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      fs.writeFileSync(file, 'two\n');
+      await api.changeTracker.noteTurnChange(file, 'one\n'); // an earlier turn's diff card
+      const chatId = `commit-reconcile-${Date.now()}`;
+      await askRecorded(chatId, 'what do you know?');
+      assert.ok(api.changeTracker.get(file)?.headAtCapture, 'uncommitted: still pending, its commit remembered');
+      git('commit', '-q', '-am', 'ship it');
+      await askRecorded(chatId, 'what do you know?');
+      assert.strictEqual(api.changeTracker.get(file), undefined, 'committed: no longer pending');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  /** One Relay chat turn with Fake Agent, its response parts recorded. */
+  async function askRecorded(chatId: string, prompt: string): Promise<{ parts: Part[]; text: string }> {
+    const parts: Part[] = [];
+    await api.relaySessionHandler(
+      { prompt } as unknown as vscode.ChatRequest,
+      { history: [], chatSessionContext: {
+        chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+        inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Fake Agent', name: 'Fake Agent' } },
+          { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+      } } as unknown as vscode.ChatContext,
+      recordingStream(parts), new vscode.CancellationTokenSource().token,
+    );
+    const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
+    return { parts, text };
+  }
+
+  test('a chat turn that ends on a progress note waits for late work, then is asked once for its answer', async () => {
+    const chatId = `progress-${Date.now()}`;
+    const { text } = await askRecorded(chatId, 'progress first');
+    assert.ok(text.includes('Waiting briefly'), 'the progress note is shown');
+    assert.ok(text.trimEnd().endsWith('Final report: 3 findings (cross-check included).'), `the answer ends the turn, after the late result: ${text.slice(-200)}`);
+    assert.strictEqual(text.split('Final report').length - 1, 1, 'asked once');
+    const chat = api.relayChats().find(c => c.id === chatId)!;
+    assert.strictEqual(chat.turns.length, 1, 'one turn in the transcript');
+    assert.ok(chat.turns[0].response.includes('Final report: 3 findings'), 'the answer is saved with the turn');
+  });
+
+  test('a chat turn with nothing after its last tool step is asked at once for a visible summary', async () => {
+    const chatId = `folded-${Date.now()}`;
+    const t0 = Date.now();
+    const { parts, text } = await askRecorded(chatId, 'folded summary');
+    assert.ok(Date.now() - t0 < 2000, `no settle wait for a folded summary (${Date.now() - t0} ms)`);
+    const lastTool = parts.reduce((at, p, i) => (['toolInvocation', 'push', 'progress'].includes(p.kind) ? i : at), -1);
+    assert.ok(lastTool >= 0, 'the tool step is drawn');
+    const summaryAt = parts.findIndex(p => p.kind === 'markdown' && String(typeof p.value === 'string' ? p.value : p.value?.value ?? '').includes('Requested: check status'));
+    assert.ok(summaryAt >= 0, `the summary is shown: ${text}`);
+    assert.ok(summaryAt > lastTool, 'the summary comes after the last tool row (not folded)');
+    assert.ok(text.trimEnd().endsWith('Requested: check status. Done: status verified.'));
+    assert.strictEqual(text.split('Requested: check status').length - 1, 1, 'asked once');
+  });
+
+  test('a caller that hands off after a note and then says nothing is asked once for a visible summary', async () => {
+    const chatId = `handoff-silent-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    try {
+      for (const form of [
+        { ...blank, name: 'Quiet', handoffs: [], instructions: 'You answer.' },
+        { ...blank, name: 'QuietLead', handoffs: ['Quiet'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const parts: Part[] = [];
+      await api.relaySessionHandler(
+        { prompt: 'hand off and go silent: Quiet: say hello' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'QuietLead', name: 'QuietLead' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), new vscode.CancellationTokenSource().token,
+      );
+      const md = (p: Part) => p.kind === 'markdown' ? (typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')) : '';
+      const text = parts.map(md).join('');
+      assert.ok(text.includes('Handing off now.'), 'the note before the hand-off is written');
+      const summary = 'Summary: Quiet finished the hand-off; nothing else is open.';
+      assert.strictEqual(text.split(summary).length - 1, 1, `the caller is asked once and its summary is shown: ${text.slice(-300)}`);
+      const summaryAt = parts.findIndex(p => md(p).includes(summary));
+      const lastBlock = parts.reduce((at, p, i) => (['toolInvocation', 'push'].includes(p.kind) ? i : at), -1);
+      assert.ok(lastBlock >= 0, 'the hand-off block is drawn');
+      assert.ok(summaryAt > lastBlock, 'the summary comes after the hand-off block (not folded)');
+      assert.ok(text.trimEnd().endsWith(summary), `the summary ends the turn: ${text.slice(-200)}`);
     } finally {
       files.forEach(f => fs.rmSync(f, { force: true }));
     }

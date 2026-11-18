@@ -1,8 +1,8 @@
 ---
 extends: Reviewer
 agent: Antigravity
-model: gemini-4-hydrogen
-effort: low
+model: gemini-4-argon
+effort: medium
 native-subagents: false
 ---
 

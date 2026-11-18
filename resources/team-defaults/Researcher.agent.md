@@ -6,7 +6,7 @@ icon: search
 agent: Antigravity
 model: gemini-4-argon
 effort: low
-fallbacks: [gemini-4-carbon, Claude Code/sonnet]
+fallbacks: [gemini-4-carbon, gemini-4-hydrogen, Claude Code/sonnet]
 read-only: true
 ---
 

@@ -48,6 +48,16 @@ export interface PendingChange {
   agent?: string;
   /** When an agent last wrote it (ms since epoch). */
   updatedAt?: number;
+  /**
+   * Made by `captureBaseline` before anyone knew how the edit would be shown, and not confirmed
+   * since (no write, result or card): the turn that made it drops it unless it got a card.
+   */
+  provisional?: boolean;
+  /**
+   * The repository commit (`HEAD`) seen while the change was still uncommitted: once `HEAD`
+   * moves and the file matches the new commit, the change was committed (see ChangeReconciler).
+   */
+  headAtCapture?: string;
 }
 
 /** Where a change was made: shown in the Changes tab so the user can tell why a file is there. */
@@ -178,6 +188,15 @@ export class ChangeTracker {
     return [...this.entries.entries()].sort(([a], [b]) => a.localeCompare(b));
   }
 
+  /**
+   * The changes waiting for Keep or Undo: every entry but the provisional ones (a turn still
+   * deciding how to show the edit; see `captureBaseline`). What the Dashboard, the Changes tab
+   * and its badge all count, so they always agree.
+   */
+  pending(): Array<[string, PendingChange]> {
+    return this.list().filter(([, e]) => !e.provisional);
+  }
+
   get(path: string): PendingChange | undefined {
     return this.entries.get(path);
   }
@@ -205,6 +224,7 @@ export class ChangeTracker {
       const existing = this.entries.get(path);
       if (existing) {
         existing.agentText = newContent;
+        delete existing.provisional;
         this.touch(existing, owner);
       } else {
         const baseline = await this.io.read(path);
@@ -226,7 +246,7 @@ export class ChangeTracker {
       const existing = this.entries.get(path);
       if (existing) { if (owner) { this.touch(existing, owner); await this.persist(); } return false; }
       const baseline = await this.readDisk(path);
-      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner, ...this.writer(owner) });
+      this.entries.set(path, { baseline, agentText: baseline ?? '', version: ++this.versionCounter, owner, ...this.writer(owner), provisional: true });
       await this.persist();
       return true;
     });
@@ -256,6 +276,7 @@ export class ChangeTracker {
         return false;
       }
       entry.agentText = current ?? '';
+      delete entry.provisional;
       await this.persist();
       return true;
     });
@@ -270,7 +291,12 @@ export class ChangeTracker {
     if (this.ignored(path)) { return Promise.resolve(); }
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
-      if (existing) { if (owner) { this.touch(existing, owner); await this.persist(); } return; }
+      if (existing) {
+        // (shown on a card now: no longer provisional)
+        if (owner) { this.touch(existing, owner); }
+        if (owner || existing.provisional) { delete existing.provisional; await this.persist(); }
+        return;
+      }
       this.entries.set(path, { baseline: before, agentText: before ?? '', version: ++this.versionCounter, owner, ...this.writer(owner) });
       await this.persist();
     });
@@ -286,8 +312,8 @@ export class ChangeTracker {
     return this.serial(path, async () => {
       const existing = this.entries.get(path);
       if (existing) {
-        if (existing.agentText === newText) { return; }
-        if (await this.io.read(path) === newText) { existing.agentText = newText; await this.persist(); }
+        if (existing.agentText === newText) { if (existing.provisional) { delete existing.provisional; await this.persist(); } return; }
+        if (await this.io.read(path) === newText) { existing.agentText = newText; delete existing.provisional; await this.persist(); }
         return;
       }
       const current = await this.io.read(path);
@@ -351,6 +377,32 @@ export class ChangeTracker {
   }
 
   /**
+   * Drop an entry when `decide` says so, judged inside the file's queue against the entry as it
+   * is then: a write that landed meanwhile (new version or agent text) keeps it. `decide` may
+   * also return a commit to remember on the entry (`headAtCapture`), saved without redrawing.
+   */
+  settle(path: string, decide: (entry: PendingChange) => Promise<'drop' | { headAtCapture: string } | undefined>): Promise<boolean> {
+    return this.serial(path, async () => {
+      const entry = this.entries.get(path);
+      if (!entry) { return false; }
+      const seen = { version: entry.version, agentText: entry.agentText, baseline: entry.baseline };
+      const verdict = await decide(entry);
+      const same = this.entries.get(path) === entry && entry.version === seen.version && entry.agentText === seen.agentText && entry.baseline === seen.baseline;
+      if (!same || !verdict) { return false; }
+      if (verdict === 'drop') {
+        this.entries.delete(path);
+        await this.persist();
+        return true;
+      }
+      if (entry.headAtCapture !== verdict.headAtCapture) {
+        entry.headAtCapture = verdict.headAtCapture;
+        await this.persist(false);
+      }
+      return false;
+    });
+  }
+
+  /**
    * Drop entries whose content equals baseline (e.g. permission was denied),
    * or only those whose path passes `filter`.
    */
@@ -381,8 +433,9 @@ export class ChangeTracker {
     return next;
   }
 
-  private async persist(): Promise<void> {
-    for (const l of this.listeners) { try { l(); } catch { /* ignore */ } }
+  /** Save, and tell listeners (`notify`: false for bookkeeping nobody draws). */
+  private async persist(notify = true): Promise<void> {
+    if (notify) { for (const l of this.listeners) { try { l(); } catch { /* ignore */ } } }
     const delay = this.options.saveDelayMs ?? 0;
     if (!delay) { await this.writeIndex(); return; }
     if (!this.saveTimer) {

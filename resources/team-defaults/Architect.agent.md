@@ -5,7 +5,7 @@ description: Designs bigger changes and weighs approaches; advises, never edits
 icon: symbol-structure
 agent: Claude Code
 model: fable
-effort: high
+effort: medium
 fallbacks: [opus, Antigravity/gemini-4-carbon]
 read-only: true
 ---

@@ -17,7 +17,8 @@ check-command: npm test
 
 ## Checks before reporting a change as done
 
-- Run `npm test` (compiles, lints with zero warnings allowed, then the unit suite). For a change in behaviour also run `npm run test:e2e`. Report the exact commands and the pass/fail counts; if you did not run something, say so.
+- Run `npm test` (compiles, lints with zero warnings allowed, then the unit suite) whenever a change touches `src/**`, `webview/**`, `resources/**` (code, defaults, workflows, rules), `scripts/**`, tests, or build and package config. For a change in behaviour also run `npm run test:e2e`. Report the exact commands and the pass/fail counts; if you did not run something, say so.
+- A change that only touches `.relay/**`, `docs/**`, top-level `*.md` or `.gitignore` may skip `npm test`: say plainly in the report that it was skipped and why.
 - `npm run test:claude-live`, `npm run test:codex-live` and the `ui-models` suite start real runners on the user's subscriptions: never run them without the user's yes for that run.
 - UI suites (`npm run test:ui`, `test:codex`, `test:claude`, any `UI_LABEL=ui-*`) open VS Code windows on the user's screen and take minutes: run them only when the task asks for it or the change touches what they cover, and say so first.
 - A new unit test file must be added to the `unit` file list in `.vscode-test.mjs`, or it never runs.

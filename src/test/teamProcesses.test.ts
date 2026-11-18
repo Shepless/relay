@@ -38,7 +38,7 @@ suite('Runner processes and agent files', () => {
     const { definitions, errors } = loadAgentDefinitions([nodePath.join(repo, 'resources', 'team-defaults'), nodePath.join(repo, '.relay', 'agents')]);
     assert.deepStrictEqual(errors, []);
     for (const [name, def] of definitions) { assert.strictEqual(def.nativeSubagents, false, name); }
-    assert.strictEqual(definitions.get('Reviewer')?.model, 'gemini-4-hydrogen');
+    assert.strictEqual(definitions.get('Reviewer')?.model, 'gemini-4-argon');
     assert.strictEqual(definitions.get('Researcher')?.effort, 'low');
   });
 });

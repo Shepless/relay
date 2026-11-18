@@ -239,6 +239,31 @@ export const defaultVsCodeLspBridge: LspBridge = {
 
 // ---- The resolver -------------------------------------------------------------
 
+/** Git and pull-request chores. */
+const GIT_OPS = /\b(commit|commits|push|pull request|pr|branch|merge|rebase|cherry-pick|stash|gitignore|stage)\b/i;
+/** Work that needs the project's knowledge, even when it ends in a commit. ("add" alone is a chore: "add to .gitignore".) */
+const CODE_WORK = /\b(implement|build|fix|bug|refactor|design|architect|write|add (a |the |new )?(feature|test)s?|review|audit|security|investigate|research|test suite|unit tests?|e2e|edit|change|modify|remove|delete|skip|bypass|allow|disable|enable|broken|doesn't|does not|fails?|failing|failed|error|crash|hang|conflict|resolve|why|how|explain)\b/i;
+/** A source file named bare ("PermissionHandler.ts"): code work, not a chore. (The extension must end the name, a sentence's full stop aside: `foo.js.LICENSE.txt` is a text file.) */
+const SOURCE_FILE = /\b[\w.-]+\.(?:ts|tsx|js|mjs|cjs|py|rs|go|cs|java|kt|rb|cpp|c|h|zig|sql|css|html|json|toml|ya?ml|sh)(?![\w-]|\.[\w-])/i;
+/** A code identifier (camelCase, PascalCase, snake_case): code work, not a chore. */
+const CODE_IDENT = /\b(?:[a-z]+[A-Z]\w*|[A-Z][a-z0-9]+[A-Z]\w*|[A-Za-z0-9]+_[A-Za-z0-9_]+)\b/;
+
+/**
+ * A short git or pull-request chore ("commit and push, then open a PR"): it names no code
+ * file and asks for no code work, so no pack is matched by its words. Matching would cost a
+ * `git log`, inject thousands of tokens of packs the chore never reads, and raise the turn's
+ * effort to the packs' `min-effort`.
+ */
+export function isOperationalGitPrompt(taskText: string | undefined): boolean {
+  const t = taskText?.trim();
+  if (!t || t.length > 240) { return false; }
+  if (/(?:^|\s)#[a-z0-9][a-z0-9_-]*/i.test(t)) { return false; }
+  if (pathsIn(t).some(p => p !== '.gitignore' && !p.startsWith('.relay/'))) { return false; }
+  if (SOURCE_FILE.test(t)) { return false; }
+  if (CODE_IDENT.test(t)) { return false; }
+  return GIT_OPS.test(t) && !CODE_WORK.test(t);
+}
+
 /** The packs a task needs, with why, capped, and what they ask for (effort, reviewers). */
 export async function resolveKnowledge(input: ResolveKnowledgeInput): Promise<KnowledgeResolution> {
   const root = input.root;
@@ -257,6 +282,15 @@ export async function resolveKnowledge(input: ResolveKnowledgeInput): Promise<Kn
   for (const a of pinnedIn(input.taskText ?? '', packs)) { add(a, 'pinned', [`#${a.name}`]); }
   const chosen = new Set((input.explicitAreas ?? []).map(n => n.toLowerCase()));
   for (const a of packs) { if (chosen.has(a.name.toLowerCase()) || chosen.has(areaSlug(a.title))) { add(a, 'menu', [a.name]); } }
+  // A git or PR chore with nothing pinned: no automatic packs, no git history, no effort floor from them.
+  // Not when its words match a pack that asks for a reviewer (an in-memory index, no git): a chore
+  // must never be a way around `require-review:`
+  const reviewMatch = () => packs.some(a => a.requireReview?.length && indexHits(a, input.taskText ?? '', packIndex(a)));
+  if (!input.candidateFiles?.length && !input.diffText && found.size === 0 && isOperationalGitPrompt(input.taskText) && !reviewMatch()) {
+    const efforts = everyone.map(a => a.minEffort?.toLowerCase()).filter((e): e is string => !!e && EFFORT.includes(e));
+    const minEffort = efforts.sort((x, y) => EFFORT.indexOf(y) - EFFORT.indexOf(x))[0];
+    return { packs: [], everyone, minEffort, requiredReviewers: [], menu: knowledgeMenu(areas), recall: [] };
+  }
 
   const renames = parseRenamedFiles(input.diffText ?? '');
   const signalFiles = [...new Set([...(input.candidateFiles ?? []).map(f => norm(root && nodePath.isAbsolute(f) ? nodePath.relative(root, f) : f)), ...pathsIn(input.taskText), ...pathsIn(input.diffText)])];

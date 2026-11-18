@@ -4,9 +4,9 @@ native-subagents: false
 description: Reviews a change for bugs, missed cases and rule breaks (read-only)
 icon: eye
 agent: Antigravity
-model: gemini-4-hydrogen
-effort: low
-fallbacks: [gemini-4-carbon, Claude Code/opus]
+model: gemini-4-argon
+effort: medium
+fallbacks: [gemini-4-carbon, gemini-4-hydrogen, Claude Code/opus]
 read-only: true
 ---
 

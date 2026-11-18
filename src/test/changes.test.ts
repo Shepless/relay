@@ -8,6 +8,8 @@ import * as vscode from 'vscode';
 import { ChangeTracker, isHousekeepingPath } from '../changes/ChangeTracker';
 import { relayDir } from '../utils/RelayHome';
 import { WorkspaceSnapshots } from '../changes/WorkspaceSnapshot';
+import { reconcilePendingChanges } from '../changes/ChangeReconciler';
+import { ChangesPanel, type ChangeGroup } from '../changes/ChangesView';
 import { contentBeforeDiffs, countLineChanges, FileDiff } from '../changes/diffUtil';
 import { fingerprint } from '../utils/Logger';
 import { isApproval, PERMISSION_APPROVED, PermissionTool } from '../chat/PermissionTool';
@@ -665,3 +667,213 @@ suite('Model routes across runners (runOnRoutes)', () => {
 function recordingStreamStub(): vscode.ChatResponseStream {
   return { markdown: () => undefined } as unknown as vscode.ChatResponseStream;
 }
+
+suite('Pending changes stay in sync: Changes tab, Dashboard, badge', () => {
+  const temps: string[] = [];
+  suiteTeardown(() => { for (const dir of temps) { nodeFs.rmSync(dir, { recursive: true, force: true }); } });
+  /** Absolute paths outside any repository (the panel's startup check finds none). */
+  const dir = () => { const d = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'relay-groups-'))); temps.push(d); return d; };
+  const rows = (groups: ChangeGroup[]) => Object.fromEntries(groups.flatMap(g => g.files).map(f => [nodePath.basename(f.path), `${f.isNew ? 'new ' : ''}${f.isDeleted ? 'deleted ' : ''}+${f.added} -${f.removed}`]));
+
+  test('an empty new file is listed; a deleted new file and a reverted file leave the tracker at once', async () => {
+    const d = dir();
+    const p = (n: string) => nodePath.join(d, n);
+    const { files, tracker } = memoryTracker({ [p('reverted')]: 'v1', [p('gone')]: 'old\n' });
+    await tracker.beforeAgentWrite(p('empty'), ''); files.set(p('empty'), '');
+    await tracker.beforeAgentWrite(p('created-then-deleted'), 'x'); // never on disk
+    await tracker.beforeAgentWrite(p('reverted'), 'v2'); // back to v1 on disk
+    await tracker.beforeAgentWrite(p('gone'), ''); files.delete(p('gone'));
+    const io = { read: async (f: string) => files.get(f) ?? null, readDisk: async (f: string) => files.get(f) ?? null };
+    const panel = new ChangesPanel(vscode.Uri.file(d), tracker, io);
+    try {
+      assert.deepStrictEqual(rows(await panel.buildGroups()), { empty: 'new +0 -0', gone: 'deleted +0 -1' });
+      assert.deepStrictEqual(tracker.list().map(([f]) => nodePath.basename(f)), ['empty', 'gone'], 'what the Dashboard counts is what the tab lists');
+      assert.strictEqual(tracker.pending().length, 2);
+    } finally { panel.dispose(); }
+  });
+
+  test('counts come from the disk, as ChangeTracker reads it, not from an editor buffer', async () => {
+    const d = dir();
+    const f = nodePath.join(d, 'a.txt');
+    const { files, tracker } = memoryTracker({ [f]: 'v1' });
+    await tracker.beforeAgentWrite(f, 'v2'); files.set(f, 'v2');
+    const panel = new ChangesPanel(vscode.Uri.file(d), tracker, { read: async () => 'v1', readDisk: async p => files.get(p) ?? null });
+    try {
+      assert.deepStrictEqual(rows(await panel.buildGroups()), { 'a.txt': '+1 -1' }, 'a stale buffer showing the baseline does not hide it');
+      assert.strictEqual(tracker.size, 1);
+    } finally { panel.dispose(); }
+  });
+
+  test('a provisional entry (a turn still deciding how to show the edit) is counted nowhere; a confirmed one everywhere', async () => {
+    const d = dir();
+    const f = nodePath.join(d, 'a.txt');
+    const { files, tracker } = memoryTracker({ [f]: 'v1' });
+    assert.ok(await tracker.captureBaseline(f));
+    assert.strictEqual(tracker.get(f)?.provisional, true);
+    files.set(f, 'v2');
+    const panel = new ChangesPanel(vscode.Uri.file(d), tracker, { read: async p => files.get(p) ?? null }, () => true);
+    try {
+      assert.deepStrictEqual(rows(await panel.buildGroups()), {});
+      assert.strictEqual(tracker.pending().length, 0);
+      assert.ok(await tracker.noteAgentResult(f), 'shown on a card');
+      assert.strictEqual(tracker.get(f)?.provisional, undefined);
+      assert.deepStrictEqual(rows(await panel.buildGroups()), { 'a.txt': '+1 -1' });
+      assert.strictEqual(tracker.pending().length, 1);
+    } finally { panel.dispose(); }
+  });
+
+  test('while a turn runs, an entry equal to its baseline is not dropped (the agent may be about to write)', async () => {
+    const d = dir();
+    const f = nodePath.join(d, 'a.txt');
+    const { tracker } = memoryTracker({ [f]: 'v1' });
+    await tracker.beforeAgentWrite(f, 'v2'); // not written yet
+    const panel = new ChangesPanel(vscode.Uri.file(d), tracker, { read: async () => 'v1' }, () => true);
+    try {
+      await panel.buildGroups();
+      assert.strictEqual(tracker.size, 1);
+      assert.deepStrictEqual(await panel.reconcile(), []);
+      assert.strictEqual(tracker.size, 1);
+    } finally { panel.dispose(); }
+  });
+
+  test('Keep all and Undo all through the listed files leave a running turn\'s provisional entry alone', async () => {
+    const { files, tracker } = memoryTracker({ shown: 'v1', running: 'r1' });
+    await tracker.beforeAgentWrite('shown', 'v2'); files.set('shown', 'v2');
+    await tracker.captureBaseline('running');
+    files.set('running', 'r2'); // being written by a turn that has not decided how to show it
+    const listed = () => { const paths = new Set(tracker.pending().map(([p]) => p)); return (p: string) => paths.has(p); };
+    assert.deepStrictEqual(await tracker.undoAll(false, listed()), []);
+    assert.strictEqual(files.get('shown'), 'v1', 'undone');
+    assert.strictEqual(files.get('running'), 'r2', 'the running turn\'s write is untouched');
+    assert.strictEqual(tracker.get('running')?.provisional, true);
+    await tracker.beforeAgentWrite('shown', 'v3'); files.set('shown', 'v3');
+    await tracker.keepAll(listed());
+    assert.deepStrictEqual(tracker.list().map(([p]) => p), ['running']);
+  });
+
+  test('noteTurnChange and noteExternalDiff confirm a provisional entry', async () => {
+    const { files, tracker } = memoryTracker({ a: 'v1', b: 'v1' });
+    await tracker.captureBaseline('a');
+    await tracker.captureBaseline('b');
+    files.set('a', 'v2'); files.set('b', 'v3');
+    await tracker.noteTurnChange('a', 'v1');
+    await tracker.noteExternalDiff('b', 'v1', 'v3');
+    assert.deepStrictEqual(tracker.pending().map(([p, e]) => [p, e.baseline]), [['a', 'v1'], ['b', 'v1']]);
+  });
+});
+
+suite('Pending changes after commits and reverts (reconcilePendingChanges)', () => {
+  let repo: string;
+  const temps: string[] = [];
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Relay Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: repo, stdio: 'pipe', env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined } });
+  const p = (rel: string) => nodePath.join(repo, rel);
+  const write = (rel: string, text: string) => nodeFs.writeFileSync(p(rel), text);
+  const read = async (f: string) => { try { return nodeFs.readFileSync(f, 'utf8'); } catch { return null; } };
+  const io = { read, readDisk: read };
+  const diskTracker = () => {
+    const values = new Map<string, unknown>();
+    const store = { get: <T>(key: string) => values.get(key) as T | undefined, update: async (key: string, value: unknown) => { values.set(key, value); } };
+    const fileIO = { ...io, write: async (f: string, c: string) => write(nodePath.relative(repo, f), c), remove: async (f: string) => nodeFs.rmSync(f, { force: true }) };
+    return { tracker: new ChangeTracker(fileIO, store), reopen: () => new ChangeTracker(fileIO, store) };
+  };
+  /** An agent's change, shown on a card (as reportEdits leaves it). */
+  const agentWrites = async (tracker: ChangeTracker, rel: string, text: string | null) => {
+    await tracker.captureBaseline(p(rel));
+    if (text === null) { nodeFs.rmSync(p(rel)); } else { write(rel, text); }
+    assert.ok(await tracker.noteAgentResult(p(rel)));
+  };
+  const names = (tracker: ChangeTracker) => tracker.list().map(([f]) => nodePath.basename(f));
+
+  setup(() => {
+    repo = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'relay-reconcile-')));
+    temps.push(repo);
+    git('init', '-q');
+    write('mod.txt', 'one\n');
+    write('del.txt', 'bye\n');
+    write('other.txt', 'x\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+  });
+  suiteTeardown(() => { for (const dir of temps) { nodeFs.rmSync(dir, { recursive: true, force: true }); } });
+
+  test('uncommitted changes stay (and remember HEAD); once committed they go, an uncommitted one stays', async () => {
+    const { tracker } = diskTracker();
+    await agentWrites(tracker, 'mod.txt', 'two\n');
+    await agentWrites(tracker, 'new.txt', 'fresh\n');
+    await agentWrites(tracker, 'del.txt', null);
+    assert.deepStrictEqual(await reconcilePendingChanges(tracker, io), []);
+    const head = git('rev-parse', 'HEAD').toString().trim();
+    assert.deepStrictEqual(tracker.list().map(([, e]) => e.headAtCapture), [head, head, head]);
+
+    git('add', '-A');
+    git('commit', '-q', '-m', 'agent work');
+    await agentWrites(tracker, 'other.txt', 'y\n'); // after the commit: still pending
+    assert.deepStrictEqual((await reconcilePendingChanges(tracker, io)).map(f => nodePath.basename(f)).sort(), ['del.txt', 'mod.txt', 'new.txt']);
+    assert.deepStrictEqual(names(tracker), ['other.txt']);
+  });
+
+  test('a file put back by hand, and a new file deleted again, leave without a commit', async () => {
+    const { tracker } = diskTracker();
+    await agentWrites(tracker, 'mod.txt', 'two\n');
+    await agentWrites(tracker, 'new.txt', 'fresh\n');
+    write('mod.txt', 'one\n');
+    nodeFs.rmSync(p('new.txt'));
+    assert.strictEqual((await reconcilePendingChanges(tracker, io)).length, 2);
+    assert.strictEqual(tracker.size, 0);
+  });
+
+  test('startup: entries saved without a remembered commit whose file matches HEAD were committed; provisional leftovers go', async () => {
+    const { tracker, reopen } = diskTracker();
+    await agentWrites(tracker, 'mod.txt', 'two\n');
+    await agentWrites(tracker, 'new.txt', 'fresh\n');
+    await tracker.captureBaseline(p('other.txt')); // a turn cut off before it decided
+    write('other.txt', 'y\n');
+    git('add', 'mod.txt');
+    git('commit', '-q', '-m', 'only mod');
+    const legacy = reopen(); // (as saved by a window before commits were remembered)
+    assert.ok(legacy.list().every(([, e]) => e.headAtCapture === undefined));
+    assert.deepStrictEqual((await reconcilePendingChanges(legacy, io, { startup: true })).map(f => nodePath.basename(f)).sort(), ['mod.txt', 'other.txt']);
+    assert.deepStrictEqual(names(legacy), ['new.txt'], 'uncommitted: still pending');
+  });
+
+  test('a change made and committed in the same turn goes at the turn end (the commit the turn started on)', async () => {
+    const { tracker } = diskTracker();
+    const start = { root: repo, head: git('rev-parse', 'HEAD').toString().trim() };
+    await agentWrites(tracker, 'mod.txt', 'two\n');
+    git('commit', '-q', '-am', 'agent');
+    assert.deepStrictEqual((await reconcilePendingChanges(tracker, io, { turnStart: start })).map(f => nodePath.basename(f)), ['mod.txt']);
+  });
+
+  test('a deleted untracked or ignored file stays pending across an unrelated commit; a committed deletion goes', async () => {
+    write('.gitignore', 'secret.env\n');
+    write('scratch.txt', 'mine\n'); // untracked
+    write('secret.env', 'KEY=1\n'); // ignored
+    git('add', '.gitignore');
+    git('commit', '-q', '-m', 'ignore');
+    const { tracker } = diskTracker();
+    await agentWrites(tracker, 'scratch.txt', null);
+    await agentWrites(tracker, 'secret.env', null);
+    await agentWrites(tracker, 'del.txt', null);
+    assert.deepStrictEqual(await reconcilePendingChanges(tracker, io), [], 'uncommitted: all pending');
+    git('rm', '-q', 'del.txt');
+    write('other.txt', 'unrelated\n');
+    git('commit', '-q', '-am', 'unrelated, plus the deletion of del.txt');
+    assert.deepStrictEqual((await reconcilePendingChanges(tracker, io)).map(f => nodePath.basename(f)), ['del.txt']);
+    assert.deepStrictEqual(names(tracker), ['scratch.txt', 'secret.env'], 'still undoable');
+    assert.ok(await tracker.undo(p('scratch.txt')).then(r => r.undone));
+    assert.strictEqual(nodeFs.readFileSync(p('scratch.txt'), 'utf8'), 'mine\n');
+  });
+
+  test('HEAD "v1", a dirty baseline, the agent writes "v1" back without a commit: kept until a commit moves HEAD', async () => {
+    write('mod.txt', 'one dirty\n');
+    const { tracker } = diskTracker();
+    await agentWrites(tracker, 'mod.txt', 'one\n');
+    assert.deepStrictEqual(await reconcilePendingChanges(tracker, io), [], 'HEAD has not moved: still pending');
+    assert.deepStrictEqual(await reconcilePendingChanges(tracker, io, { startup: true }), [], 'a remembered commit is not a legacy entry');
+    assert.deepStrictEqual(names(tracker), ['mod.txt']);
+    write('other.txt', 'z\n');
+    git('commit', '-q', '-am', 'other');
+    assert.deepStrictEqual((await reconcilePendingChanges(tracker, io)).map(f => nodePath.basename(f)), ['mod.txt'], 'the file is as committed now');
+  });
+});

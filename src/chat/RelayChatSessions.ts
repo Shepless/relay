@@ -32,6 +32,7 @@ import { receiptInputFrom, writeRunReceipt } from '../roadmap/Receipts';
 import { activeTrace } from '../trace/Trace';
 import { workflowDirs } from '../workflows/WorkflowDefinitions';
 import { runWorkflow } from '../workflows/WorkflowRunner';
+import { FINAL_NUDGE, MISSING_SUMMARY_NUDGE, summaryGapReason, waitForQuiet } from '../team/FinalReport';
 
 import type { SessionConfigOption, SessionConfigSelectOption } from '@agentclientprotocol/sdk';
 import { agentOfName } from '../config/AgentNames';
@@ -914,12 +915,25 @@ export function registerRelayChatSessions(
     // Librarian's findings in the Knowledge tab and the Dashboard, and a run receipt on the
     // Plan tab: the chat stays the agent's own reply. Once per request.
     // Markdown only (action rows included): anything else would fold the reply into "Completed N steps"
+    // (a follow-up turn on the same request, a steering note or a summary nudge, may call it
+    // again: only files it has not seen yet run the Librarian and the receipt again)
     let endWritten = false;
+    const endFiles = new Set<string>();
     const writeEndOfTurn = async (s: vscode.ChatResponseStream, turn?: { changedFiles: string[] }): Promise<void> => {
-      if (endWritten) { return; }
+      const records = team?.recordsFor(s) ?? [];
+      const changed = [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)];
+      const fresh = changed.filter(f => !endFiles.has(f));
+      changed.forEach(f => endFiles.add(f));
+      if (endWritten) {
+        // (reports a follow-up wrote get their buttons; showButtons forgets those it drew)
+        team?.reports.showButtons(s);
+        if (!fresh.length) { return; }
+        const stalePacks = await librarianCheck([...endFiles], records);
+        await writeReceipt([...endFiles], stalePacks);
+        return;
+      }
       endWritten = true;
       team?.reports.showButtons(s);
-      const records = team?.recordsFor(s) ?? [];
       const artifacts = (ledger?.items() ?? [])
         .filter(i => i.artifactPath && (ARTIFACT_KINDS.has(i.kind) || (i.kind === 'check' && i.passed === false)))
         .slice(-4);
@@ -929,9 +943,19 @@ export function registerRelayChatSessions(
           artifacts: artifacts.map(i => ({ id: i.id, kind: i.kind, label: i.summary || i.id, path: i.artifactPath! })),
         });
       }
-      const changed = [...(turn?.changedFiles ?? []), ...records.flatMap(r => r.files)];
       const stalePacks = await librarianCheck(changed, records);
       await writeReceipt(changed, stalePacks);
+    };
+    const steerTarget = { chatId: chat.id, runId: ledger?.runId, sessionId: session.sessionId };
+    /** A steering note will get a follow-up turn on this request (see below the turn). */
+    const followUpWaiting = () => !!team?.steering?.has(steerTarget) && !token.isCancellationRequested && !isYieldRequested(ctx);
+    /**
+     * The turn's end: written by the turn whose edit rows come last. When a steering note is
+     * already waiting, the follow-up turn writes it instead, below its own reply.
+     */
+    const endOfTurnUnlessFollowUp = async (s: vscode.ChatResponseStream, turn: { changedFiles: string[] }): Promise<void> => {
+      turn.changedFiles.forEach(f => endFiles.add(f));
+      if (!followUpWaiting()) { await writeEndOfTurn(s, { changedFiles: [...endFiles] }); }
     };
     /**
      * A chat bound to a slice spec, after a turn that changed files or ran stages, loops or
@@ -980,6 +1004,8 @@ export function registerRelayChatSessions(
       team?.recordUncoveredModules?.(report.uncoveredModules);
       return [...new Set(report.staleRefs.map(r => r.area))];
     };
+    /** A workflow's final result: the saved reply when its stages' text was not the chat session's own. */
+    let workflowText: string | undefined;
     try {
       // `/feature …` typed, or a workflow picked in the toolbar: its stages run one after another in this turn
       const workflowPick = selected[GROUP.workflow];
@@ -1033,27 +1059,62 @@ export function registerRelayChatSessions(
           steeredAtStart = true;
           const sent = withCatchUp(s.fresh, s.sessionId);
           return runTurn(s.sessionId, steerNow ? Object.create(sent, { prompt: { value: steerNow + sent.prompt } }) as vscode.ChatRequest : sent, stream, token, {
-            beforeEdits: writeEndOfTurn,
+            beforeEdits: endOfTurnUnlessFollowUp,
             trace: { kind: backgroundChats.has(chat.id) ? 'task' : 'chat', chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
           });
         },
       });
-      // (written by the turn just before its edit rows; here if it never got there)
-      await writeEndOfTurn(stream, { changedFiles: (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome?.changedFiles ?? [] });
+      if (wf) { workflowText = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome?.text?.trim() || undefined; }
+      const outcomeOf = (r: vscode.ChatResult) => (r.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+      /** A follow-up turn's result, keeping the files every turn of this request changed. */
+      const merged = (before: vscode.ChatResult, after: vscode.ChatResult): vscode.ChatResult => {
+        const [a, b] = [outcomeOf(before), outcomeOf(after)];
+        if (!a || !b) { return after; }
+        return { ...after, metadata: { ...after.metadata, outcome: { ...b, changedFiles: [...new Set([...a.changedFiles, ...b.changedFiles])] } } };
+      };
       // A steering note nothing took (sent after the last boundary, or an Interrupt): one more
       // turn on the chat's session with it, so a note is never lost. Not when VS Code asked this
       // request to yield: the user's next message then comes as a request of its own (and takes it)
-      const steerTarget = { chatId: chat.id, runId: ledger?.runId, sessionId: session.sessionId };
-      if (team?.steering?.has(steerTarget) && !token.isCancellationRequested && !isYieldRequested(ctx)) {
-        const note = team.steering.takeFor(steerTarget, 'follow-up');
+      // (session may have moved to a fallback runner since the target was made)
+      steerTarget.sessionId = session.sessionId;
+      // (the files of the turn so far count as seen: edits found after its end rows were never in them)
+      outcomeOf(result)?.changedFiles.forEach(f => endFiles.add(f));
+      if (followUpWaiting()) {
+        const note = team!.steering!.takeFor(steerTarget, 'follow-up');
         stream.markdown(`\n\n---\n\n_Steering note for ${agentName}: continuing with it._\n\n`);
         router.setAutoApproveNextTurn(session.sessionId, autoApprove(session.sessionId));
         // (no references: the attachments went with the turn before, to the same session)
         const followUp = Object.create(request, { prompt: { value: `${note}Continue the work with the steering note above.` }, references: { value: [] } }) as vscode.ChatRequest;
-        result = await runTurn(session.sessionId, followUp, stream, token, {
+        result = merged(result, await runTurn(session.sessionId, followUp, stream, token, {
+          beforeEdits: endOfTurnUnlessFollowUp,
           trace: { kind: 'nudge', chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
-        });
+        }));
       }
+      // The turn ended without a summary the user can see (a progress note, or nothing below
+      // its last tool step, which VS Code folds into "Completed N steps"): the same session,
+      // which still has all its work, is asked once for its summary. Not for a runner's own
+      // slash command (`/compact` answers with nothing), nor when stopped or asked to yield.
+      const gap = !wf && !request.command && !token.isCancellationRequested && !isYieldRequested(ctx)
+        ? summaryGapReason(outcomeOf(result), (team?.recordsFor(stream).length ?? 0) > 0) : undefined;
+      if (gap) {
+        // (a progress note: let what it left running finish first; a folded summary needs no wait)
+        if (gap === 'progress' || sessionManager.isBusy(session.sessionId)) {
+          await waitForQuiet({ sessionId: session.sessionId, sessionManager, updates: sessionUpdateHandler, token, minMs: gap === 'progress' ? 2500 : 0, quietMs: 2000 });
+        }
+        if (!token.isCancellationRequested && !isYieldRequested(ctx)) {
+          log(`chat: ${agentName} turn ended with ${gap === 'progress' ? 'a progress note' : 'no visible summary after tools'}; asking for final summary`);
+          router.setAutoApproveNextTurn(session.sessionId, autoApprove(session.sessionId));
+          const nudgeReq = Object.create(request, {
+            prompt: { value: gap === 'progress' ? FINAL_NUDGE : MISSING_SUMMARY_NUDGE }, command: { value: undefined }, references: { value: [] },
+          }) as vscode.ChatRequest;
+          result = merged(result, await runTurn(session.sessionId, nudgeReq, stream, token, {
+            beforeEdits: writeEndOfTurn,
+            trace: { kind: 'nudge', chatId: chat.id, runId: ledger?.runId, spec: chat.spec },
+          }));
+        }
+      }
+      // (written by the turn just before its edit rows; here if it never got there)
+      await writeEndOfTurn(stream, { changedFiles: outcomeOf(result)?.changedFiles ?? [] });
       // (no follow-up suggestion buttons: the team summary and the reply say what comes next)
       return result;
     } finally {
@@ -1071,6 +1132,8 @@ export function registerRelayChatSessions(
         // (a workflow is for one message: never kept with the chat)
         selections: state ? Object.fromEntries(Object.entries(selectionsOf(state.groups)).filter(([k, v]) => v && k !== GROUP.workflow && k !== GROUP.knowledge)) as Record<string, string> : chat.selections,
       });
+      // (a workflow's stages run on their own sessions: without this, a reopened chat shows "(no reply)")
+      if (workflowText && !recording.turn.response.trim()) { recording.turn.response = workflowText; }
       chat.turns.push(recording.turn);
       chat.pendingPrompt = undefined;
       await store.save(chat).catch(e => logError('agent session: saving chat failed', e));

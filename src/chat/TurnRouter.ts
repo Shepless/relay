@@ -40,6 +40,12 @@ export interface ActiveTurn {
   sessionResource?: vscode.Uri;
   /** Files changed by agents this turn handed off to; already shown in their part of the turn. */
   delegatedPaths: Set<string>;
+  /**
+   * Of `delegatedPaths`, the files nothing showed in the hand-off's block (found only by its
+   * workspace measure, or edited while the hand-off's chat could not show them): this turn's
+   * end-of-turn diff shows them, or, in a hand-off without a snapshot, passes them to its caller.
+   */
+  unshownDelegatedPaths: Set<string>;
   /** A read-only agent's plan, kept from the exit-plan request Relay refused: the turn's answer if the runner then cancels it. */
   keptPlan?: string;
   /** The plan file Claude Code wrote this turn (`~/.claude/plans/*.md`): newer runners put the plan there, not in the exit-plan request. */
@@ -97,6 +103,7 @@ export class TurnRouter {
       pendingPermissions: new Map(),
       sessionResource,
       delegatedPaths: new Set(),
+      unshownDelegatedPaths: new Set(),
     };
     this.turns.set(sessionId, turn);
     this.events.emit('begin', sessionId);
@@ -137,13 +144,18 @@ export class TurnRouter {
     for (const resolve of [...(turn?.pendingPermissions.values() ?? [])]) { resolve('cancelled'); }
   }
 
-  /** Set the permission policy for the session's next turn (consumed by `begin`). */
+  /** Whether any turn is running (its pending changes may be half written). */
+  busy(): boolean {
+    return this.turns.size > 0;
+  }
+
   /** Whether a turn of another session is running too (two chats, or a hand-off and its caller). */
   hasOtherTurns(sessionId: string): boolean {
     for (const id of this.turns.keys()) { if (id !== sessionId) { return true; } }
     return false;
   }
 
+  /** Set the permission policy for the session's next turn (consumed by `begin`). */
   setAutoApproveNextTurn(sessionId: string, enabled: boolean): void {
     if (enabled) { this.autoApproveNext.add(sessionId); } else { this.autoApproveNext.delete(sessionId); }
   }

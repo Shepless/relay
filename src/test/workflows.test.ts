@@ -77,7 +77,9 @@ suite('Workflows', () => {
     const dir = nodePath.resolve(__dirname, '..', '..', 'resources', 'workflows');
     const { workflows, errors } = loadWorkflows([{ dir, scope: 'shared' }]);
     assert.deepStrictEqual(errors, []);
-    assert.deepStrictEqual([...workflows.keys()].sort(), ['bugfix', 'feature', 'paidrun', 'plan-milestone', 'release', 'research']);
+    assert.deepStrictEqual([...workflows.keys()].sort(), ['bugfix', 'feature', 'paidrun', 'plan-milestone', 'pr', 'release', 'research']);
+    assert.deepStrictEqual(workflows.get('pr')!.stages.map(s => s.agent), ['Lead']);
+    for (const c of ['feature', 'bugfix']) { assert.strictEqual(workflows.get(c)!.stages.at(-1)!.agent, 'Lead', `${c}: Ship on Lead`); }
     assert.strictEqual(workflows.get('paidrun')!.stages.find(s => s.name === 'Run')!.gate.kind, 'paid');
   });
 });
@@ -143,7 +145,7 @@ suite('Built-in team', () => {
   });
 
   /** runWorkflow with stub deps: every stage on the chat's own agent (no instance is claimed). */
-  async function drive(stops: Array<{ stopReason: string; text: string }>, answers: GateDecision[]) {
+  async function drive(stops: Array<{ stopReason: string; text: string; afterToolsText?: string; toolCount?: number }>, answers: GateDecision[]) {
     const agent = Object.keys(getAgentConfigs())[0];
     assert.ok(agent, 'an agent is configured in the test workspace');
     const wf = parseWorkflow(`## Design\nagent: ${agent}\ngate: verdict\nDesign it.\n\n## Next\nagent: ${agent}\nGo on.`, 'w.md', 'shared');
@@ -152,11 +154,11 @@ suite('Built-in team', () => {
     const asked: string[] = [];
     const stream = new Proxy({}, { get: () => () => undefined }) as unknown as vscode.ChatResponseStream;
     const deps: WorkflowDeps = {
-      sessionManager: { isAgentBusy: () => false, closeSession: async () => undefined } as any,
+      sessionManager: { isAgentBusy: () => false, isBusy: () => false, closeSession: async () => undefined } as any,
       runTurn: async (_id, req) => {
         prompts.push(req.prompt);
         const s = stops.shift() ?? { stopReason: 'end_turn', text: 'done' };
-        return { metadata: { outcome: { text: s.text, changedFiles: [], stopReason: s.stopReason } } };
+        return { metadata: { outcome: { changedFiles: [], ...s } } };
       },
       gates: { ask: async (_s: unknown, _t: unknown, text: string) => { asked.push(text); return answers.shift() ?? { action: 'stop' }; } } as unknown as GateCards,
       chatAgent: agent, chatSessionId: 'chat-1', stream,
@@ -183,6 +185,19 @@ suite('Built-in team', () => {
     assert.strictEqual(prompts.length, 2);
     assert.match(prompts[1], /"Next" stage/);
     assert.match(prompts[1], /partial/);
+  });
+
+  test('a verdict stage whose verdict came before its last tool step is asked for a summary and keeps its verdict', async () => {
+    const { prompts, asked } = await drive([
+      { stopReason: 'end_turn', text: 'Looks good.\nVERDICT: APPROVED', afterToolsText: '', toolCount: 1 },
+      { stopReason: 'end_turn', text: 'Summary: the design is sound.' },
+    ], []);
+    assert.strictEqual(prompts.length, 3, 'stage, nudge, next stage');
+    assert.match(prompts[1], /no visible summary/);
+    assert.match(prompts[1], /VERDICT: APPROVED/, 'the nudge asks for the verdict line');
+    assert.strictEqual(asked.length, 0, 'the verdict gate passed: no question');
+    assert.match(prompts[2], /"Next" stage/);
+    assert.match(prompts[2], /Summary: the design is sound\./);
   });
 
   test('clipMiddle never cuts a surrogate pair in half', () => {

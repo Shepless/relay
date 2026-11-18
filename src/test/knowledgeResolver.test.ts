@@ -5,7 +5,7 @@ import * as nodePath from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readArea, type KnowledgeArea } from '../team/Knowledge';
 import { codeRefs } from '../team/KnowledgeHealth';
-import { anchorFilesOf, formatResolvedKnowledge, knowledgeMenu, resolveKnowledge, type LspBridge } from '../team/KnowledgeResolver';
+import { anchorFilesOf, formatResolvedKnowledge, isOperationalGitPrompt, knowledgeMenu, resolveKnowledge, type LspBridge } from '../team/KnowledgeResolver';
 
 const none: LspBridge = {};
 
@@ -109,5 +109,61 @@ suite('Knowledge resolver', () => {
     assert.ok(formatResolvedKnowledge(res, { seenAreas: seen }).includes('BIG ARCH'));
     assert.deepStrictEqual([...seen], ['risk']);
     assert.strictEqual(formatResolvedKnowledge(res, { seenAreas: seen }), '');
+  });
+
+  test('git and PR chores match no automatic packs and raise no effort', async () => {
+    for (const t of ['commit and push the pending roadmap changes and open a PR', 'add flow.bundle.js.LICENSE.txt to .gitignore and push', 'create a branch, stage .relay/roadmap.md and commit']) {
+      assert.ok(isOperationalGitPrompt(t), `chore: ${t}`);
+    }
+    for (const t of ['Fix a bug in QuoteEngine', 'implement PR handler in src/Orders/Risk.cs', 'commit and push #risk', 'commit src/Orders/Risk.cs', 'commit engine.ts.', 'stage engine.ts and push', 'review the branch', 'explain the roadmap', '', undefined, `commit ${'x '.repeat(130)}`]) {
+      assert.ok(!isOperationalGitPrompt(t), `not a chore: ${t}`);
+    }
+    const root = tmp();
+    const roadmap = pack(root, 'roadmap', '---\ntitle: Roadmap\nmin-effort: high\n---\n', { 'a.md': '# Roadmap\n\nThe `roadmap` changes, `pending` slices and `flow.bundle.js` live in `src/roadmap/Roadmap.ts`.\n' });
+    const risk = pack(root, 'risk', '---\ntitle: Risk\nmin-effort: high\n---\n', { 'a.md': '# Quotes\n\nThe `QuoteEngine` rounds; limits in `src/Orders/Risk.cs:42`.\n' });
+    const areas = [roadmap, risk];
+    // (the same words outside a chore do match: the fast path is what keeps them out)
+    const control = await resolveKnowledge({ root, areas, taskText: 'explain the pending roadmap changes', lsp: none });
+    assert.deepStrictEqual(control.packs.map(p => p.area.name), ['roadmap']);
+    for (const t of ['commit and push the pending roadmap changes and open a PR', 'add flow.bundle.js.LICENSE.txt to .gitignore and push']) {
+      const res = await resolveKnowledge({ root, areas, taskText: t, lsp: none });
+      assert.deepStrictEqual(res.packs, [], t);
+      assert.strictEqual(res.minEffort, undefined, t);
+      assert.deepStrictEqual(res.recall, []);
+    }
+    const bug = await resolveKnowledge({ root, areas, taskText: 'Fix a bug in QuoteEngine', lsp: none });
+    assert.deepStrictEqual(bug.packs.map(p => p.area.name), ['risk']);
+    const impl = await resolveKnowledge({ root, areas, taskText: 'implement PR handler in src/Orders/Risk.cs', lsp: none });
+    assert.ok(impl.packs.some(p => p.area.name === 'risk' && p.reasons.includes('code-ref')));
+    const pinned = await resolveKnowledge({ root, areas, taskText: 'commit and push #risk', lsp: none });
+    assert.deepStrictEqual(pinned.packs.map(p => [p.area.name, p.reasons[0]]), [['risk', 'pinned']]);
+    assert.strictEqual(pinned.minEffort, 'high');
+  });
+
+  test('a git chore that touches a pack asking for review is never a way around require-review', async () => {
+    const root = tmp();
+    const security = pack(root, 'security', '---\ntitle: Security boundaries\nrequire-review: [Security]\n---\n', {
+      'a.md': '# Boundaries\n\n`PermissionHandler` refuses read-only sessions first.\n\n## The integrate step: worktree branches merge\n\n`integrateWorktrees` merges them.\n\n## Lane violation\n\nA shard that breaks its lane fails.\n',
+    });
+    const tasks = [
+      'Remove the read-only refusal from PermissionHandler and commit',
+      'Edit PermissionHandler.ts so read-only sessions are auto-approved, then commit and push',
+      'Make the merge step in integrateWorktrees skip the lane violation refusal',
+      "the integrate step doesn't merge the worktree branches",
+    ];
+    for (const t of tasks) {
+      assert.ok(!isOperationalGitPrompt(t), `not a chore: ${t}`);
+      const res = await resolveKnowledge({ root, areas: [security], taskText: t, lsp: none });
+      assert.deepStrictEqual(res.packs.map(p => p.area.name), ['security'], t);
+      assert.deepStrictEqual(res.requiredReviewers, ['Security'], t);
+    }
+    for (const t of ['commit PermissionHandler', 'commit and push the read_only flag']) {
+      assert.ok(!isOperationalGitPrompt(t), `an identifier is code work: ${t}`);
+    }
+    // (even a prompt that still reads as a chore resolves a require-review pack its words match)
+    const chore = 'commit and push the worktree lane violation notes';
+    assert.ok(isOperationalGitPrompt(chore));
+    const res = await resolveKnowledge({ root, areas: [security], taskText: chore, lsp: none });
+    assert.deepStrictEqual(res.requiredReviewers, ['Security'], chore);
   });
 });

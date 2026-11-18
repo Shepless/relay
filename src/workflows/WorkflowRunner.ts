@@ -16,6 +16,7 @@ import { runReviewLoop } from './ReviewLoop';
 import { runSpecSignoff } from './SpecSignoff';
 import { RunSessionRegistry, type LedgerItem, type RunLedger } from './RunLedger';
 import { textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
+import { FINAL_NUDGE, MISSING_SUMMARY_NUDGE, summaryGapReason, waitForQuiet } from '../team/FinalReport';
 
 /** A decision on a gate card: go on, send the work back (with a note), or stop the workflow. */
 export type GateDecision = { action: 'approve' } | { action: 'back'; note: string } | { action: 'stop' };
@@ -340,7 +341,35 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       const sentStats = textStats(prompt);
       traceEvent('wf.stage.start', { ...traceFields(stageTrace), agent: stage.agent, sessionId, sessionReused: reused, promptChars: sentStats.chars });
       const result = await deps.runTurn(sessionId, req, stream, token, { trace: stageTrace });
-      const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+      let outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+      // The stage ended without a result the chat shows (a progress note, or nothing after its
+      // last tool step, folded into "Completed N steps"): its session is asked once for it,
+      // before its output is kept and its gate judged
+      const gap = !token.isCancellationRequested ? summaryGapReason(outcome) : undefined;
+      if (gap && outcome) {
+        if (gap === 'progress' || sessionManager.isBusy(sessionId)) {
+          await waitForQuiet({ sessionId, sessionManager, token, minMs: gap === 'progress' ? 2500 : 0, quietMs: 2000 });
+        }
+        if (!token.isCancellationRequested) {
+          log(`workflow ${wf.command}: ${stage.name} on ${stage.agent} ended with ${gap === 'progress' ? 'a progress note' : 'no visible summary after tools'}; asking for its result`);
+          deps.autoApprove(sessionId);
+          // (a verdict stage is reminded of its verdict line: the gate reads it from this reply)
+          const verdictAsk = stage.gate.kind === 'verdict'
+            ? ' End your reply with one line: "VERDICT: APPROVED" when it is ready, or "VERDICT: CHANGES NEEDED" followed by what must change.' : '';
+          const nudge = { ...req, prompt: `${gap === 'progress' ? FINAL_NUDGE : MISSING_SUMMARY_NUDGE}${verdictAsk}`, id: crypto.randomUUID() } as unknown as vscode.ChatRequest;
+          const again = (await deps.runTurn(sessionId, nudge, stream, token, { trace: { ...stageTrace, kind: 'nudge' } })).metadata as { outcome?: TurnOutcome } | undefined;
+          if (again?.outcome) {
+            // (the earlier text is kept before the reply: a verdict written before the last tool
+            // step still counts when the reply omits one, and a verdict in the reply wins)
+            const before = outcome.text.trim();
+            outcome = {
+              ...again.outcome,
+              text: before ? `${before}\n\n${again.outcome.text}` : again.outcome.text,
+              changedFiles: [...new Set([...outcome.changedFiles, ...again.outcome.changedFiles])],
+            };
+          }
+        }
+      }
       const stageResult = textStats(outcome?.text);
       // (empty: the stage gave no usable result, the turn cut off or silent)
       traceEvent('wf.stage.end', {
@@ -435,7 +464,11 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     ms: Date.now() - started, done: done.length, rounds: Object.fromEntries(rounds),
   });
   const line = wf.stages.map(s => `${done.includes(s.name) ? '✓' : '·'} ${s.name}${(rounds.get(s.name) ?? 0) > 1 ? ` (${rounds.get(s.name)} rounds)` : ''}`).join('  ');
-  stream.markdown(`\n\n---\n\n**${wf.name}: ${status}**  ${line}\n`);
   const last = outputs.at(-1);
+  // A run that ended on a review loop: its generator's turns ran inside blocks, so its result
+  // was never shown in the chat itself. Shown above the footer (markdown: nothing folds it)
+  const lastStage = wf.stages.find(s => s.name === last?.stage);
+  if (lastStage?.loop === 'review' && last?.text.trim()) { stream.markdown(`\n\n${last.text.trim()}\n`); }
+  stream.markdown(`\n\n---\n\n**${wf.name}: ${status}**  ${line}\n`);
   return { metadata: { outcome: { text: last?.text ?? '', error: status.startsWith('failed') ? status : undefined, changedFiles: [...changed] } satisfies TurnOutcome } };
 }
