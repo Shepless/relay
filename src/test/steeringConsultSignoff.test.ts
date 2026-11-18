@@ -280,9 +280,10 @@ suite('Steering, consult and spec sign-off', () => {
       const agents = new Map<string, string>();
       const locked: string[] = [];
       let seq = 0;
-      const prompts: Array<{ agent: string; prompt: string }> = [];
+      const prompts: Array<{ agent: string; prompt: string; kind?: string; parent?: string }> = [];
       const res = await runSpecSignoff({
         request: 'Spec the login slice',
+        trace: { chatId: 'c-1', parentSession: 'lead-s', parentTurn: 2 },
         wsRoot: root,
         specPath: rel,
         author: 'Author',
@@ -298,9 +299,9 @@ suite('Steering, consult and spec sign-off', () => {
         } as never,
         stream: noopStream,
         token: noopToken,
-        runTurn: async (sid, req) => {
+        runTurn: async (sid, req, _stream, _token, opts) => {
           const agent = agents.get(sid!) ?? '';
-          prompts.push({ agent, prompt: req.prompt });
+          prompts.push({ agent, prompt: req.prompt, kind: opts?.trace?.kind, parent: opts?.trace?.parentSession });
           if (agent === 'Author') {
             const revised = prompts.filter(p => p.agent === 'Author').length > 1;
             return reply(`File: ${rel}\n\`\`\`\`markdown\n---\ntitle: Login\nmilestone: m2\nslice: 01\n---\n\n## Acceptance\n\n- [ ] ${revised ? 'logs in with rate limiting' : 'logs in'}\n\`\`\`\`\n${revised ? '\nUNRESOLVED: none' : ''}`);
@@ -313,6 +314,7 @@ suite('Steering, consult and spec sign-off', () => {
       assert.strictEqual(res.by, 'critics');
       assert.deepStrictEqual(res.files, [rel]);
       assert.deepStrictEqual(prompts.map(p => p.agent), ['Author', 'Critic', 'Author', 'Critic'], 'one draft, one objection round (read-only critics only), one revision, one re-check');
+      assert.ok(prompts.every(p => p.kind === 'signoff' && p.parent === 'lead-s'), 'every sign-off turn is kind signoff under the caller');
       assert.ok(locked.length === 2, 'every sign-off session is locked read-only (the critic re-checks on its own session)');
       assert.match(prompts[1].prompt, /strictly read-only: do NOT run tests/);
       assert.match(prompts[3].prompt, /revised the spec[\s\S]*rate limiting/, 'the re-check sees the revised text');

@@ -54,6 +54,7 @@ export default defineConfig([
       "out/test/steeringConsultSignoff.test.js",
       "out/test/cockpitTheater.test.js",
       "out/test/staleRunners.test.js",
+      "out/test/turnRouter.test.js",
     ],
     // The downloaded builds (1.143+) no longer ship the binary @vscode/test-electron looks for
     useInstallation: {

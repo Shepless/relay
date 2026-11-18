@@ -298,6 +298,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     const kind = trace?.kind;
     const source: ChangeSource = chat?.id.startsWith('task-') || kind === 'task' ? 'task'
       : kind === 'handoff' || kind === 'review-loop' || kind === 'workflow' ? kind
+      : kind === 'signoff' ? 'review-loop'
       : chat ? 'chat' : 'cli';
     const reason = source === 'task' ? 'Background task'
       : !vscode.workspace.getConfiguration('relay').get<boolean>('chat.nativeEdits', true) ? 'Inline chat edits off'

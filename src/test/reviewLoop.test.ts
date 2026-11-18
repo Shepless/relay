@@ -100,7 +100,7 @@ suite('ProjectCheck and ReviewLoop', () => {
     fs.writeFileSync(nodePath.join(ws, 'state.json'), JSON.stringify({ pass: false }));
     fs.writeFileSync(checkScript, 'const fs = require("node:fs"); const s = JSON.parse(fs.readFileSync("state.json", "utf8")); if (!s.pass) { console.error("compile error: missing handler"); process.exit(1); } console.log("all tests green");');
 
-    const callsByAgent: Array<{ roundSnapshot: number; sessionId: string; agent: string; prompt: string }> = [];
+    const callsByAgent: Array<{ roundSnapshot: number; sessionId: string; agent: string; prompt: string; parent?: string; kind?: string; round?: number }> = [];
     const closedSessions: string[] = [];
     const sessionAgents = new Map<string, string>();
     let seq = 0;
@@ -139,9 +139,10 @@ suite('ProjectCheck and ReviewLoop', () => {
       sessionManager,
       stream: noopStream,
       token: noopToken,
-      runTurn: async (sessionId, req) => {
+      trace: { chatId: 'chat-x', parentSession: 'lead-session', parentTurn: 4 },
+      runTurn: async (sessionId, req, _stream, _token, opts) => {
         const agent = sessionAgents.get(sessionId!) ?? 'unknown';
-        callsByAgent.push({ roundSnapshot: coderTurns, sessionId: sessionId!, agent, prompt: req.prompt });
+        callsByAgent.push({ roundSnapshot: coderTurns, sessionId: sessionId!, agent, prompt: req.prompt, parent: opts?.trace?.parentSession, kind: opts?.trace?.kind, round: opts?.trace?.round });
         if (agent.startsWith('Coder')) {
           coderTurns++;
           if (coderTurns === 1) {
@@ -193,6 +194,14 @@ suite('ProjectCheck and ReviewLoop', () => {
     assert.strictEqual(result.librarian!.suggestNote, true, '3 rounds with a knowledge area suggests a note');
     assert.strictEqual(result.librarian!.staleRefs.length, 1, 'flags modified src/api.ts referenced in conventions.md');
     assert.strictEqual(closedSessions.length, 2, 'both detached sessions closed at loop end');
+    // Every turn of every role and round names the caller: the views nest them under it
+    assert.deepStrictEqual(callsByAgent.map(c => [c.agent.replace(/#\d+$/, ''), c.round, c.kind, c.parent]), [
+      ['Coder', 1, 'review-loop', 'lead-session'],
+      ['Coder', 2, 'review-loop', 'lead-session'],
+      ['Reviewer', 2, 'review-loop', 'lead-session'],
+      ['Coder', 3, 'review-loop', 'lead-session'],
+      ['Reviewer', 3, 'review-loop', 'lead-session'],
+    ]);
   });
 
   test('runReviewLoop reports only the files the loop changed, never files already dirty before it', async () => {
@@ -346,13 +355,15 @@ suite('ProjectCheck and ReviewLoop', () => {
     assert.ok(typeof runnableWf !== 'string');
     let turns = 0;
     let seq = 0;
+    const parents: Array<string | undefined> = [];
     const deps: WorkflowDeps = {
       sessionManager: {
         isAgentBusy: () => false,
         createDetachedSession: async () => ({ sessionId: `loop-s-${++seq}` }),
         closeSession: async () => undefined,
       } as any,
-      runTurn: async () => {
+      runTurn: async (_sid, _req, _stream, _token, opts) => {
+        parents.push(opts?.trace?.parentSession);
         turns++;
         const text = turns === 1 ? 'Built feature.' : 'VERDICT: APPROVED';
         return { metadata: { outcome: { text, changedFiles: ['a.ts'], stopReason: 'end_turn' } } };
@@ -367,6 +378,7 @@ suite('ProjectCheck and ReviewLoop', () => {
     const chatRes = await runWorkflow(runnableWf, 'add caching', deps);
     assert.strictEqual((chatRes.metadata as any)?.outcome?.error, undefined);
     assert.strictEqual(turns, 2, 'ran generator then critic inside workflow stage');
+    assert.deepStrictEqual(parents, ['chat-main', 'chat-main'], 'a workflow loop\'s turns work under the chat\'s session');
   });
 
   test('thoroughness: fast skips critic when check passes and runs required domain reviewers when packs demand it', async () => {

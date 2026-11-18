@@ -194,6 +194,20 @@
   }
 
   /**
+   * The tag a delegated node gets for how it was delegated; none for a plain hand-off or stage.
+   * @param {unknown} kind @returns {string}
+   */
+  function kindTag(kind) {
+    return kind === "review-loop"
+      ? "review loop"
+      : kind === "consult"
+        ? "consult"
+        : kind === "signoff"
+          ? "sign-off"
+          : "";
+  }
+
+  /**
    * One agent in a piece of work, and the agents it handed work to, as a tree.
    * @param {any} n @param {boolean} isRoot
    */
@@ -233,6 +247,7 @@
       <div class="node-row">
         <span class="node-status">${lead}</span>
         ${icon(n.icon)}<span class="node-agent">${esc(shown(n.agent))}</span>
+        ${!isRoot && kindTag(n.kind) ? `<span class="node-round">${esc(kindTag(n.kind))}</span>` : ""}
         ${n.round > 1 ? `<span class="node-round">round ${n.round}</span>` : ""}
         ${n.owns?.length ? `<span class="node-lane" title="${esc(`Lane: ${n.owns.join(", ")}`)}">${esc(n.owns.join(", "))}</span>` : ""}
         ${n.model ? `<span class="node-model">${esc(n.model)}</span>` : ""}

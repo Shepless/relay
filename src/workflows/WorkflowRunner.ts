@@ -155,7 +155,8 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
   stream.markdown(`**${wf.name} workflow**: ${wf.stages.map(s => s.name).join(' → ')}\n\n`);
   const run = crypto.randomUUID();
   const started = Date.now();
-  const baseTrace: TurnTrace = { ...deps.trace, kind: 'workflow', wf: run };
+  // (stages on other agents, and their loops, work under the chat's session: one parent link)
+  const baseTrace: TurnTrace = { ...deps.trace, kind: 'workflow', wf: run, parentSession: deps.chatSessionId };
   traceEvent('wf.start', {
     ...traceFields(baseTrace), name: wf.name, sessionId: deps.chatSessionId,
     stages: wf.stages.map(s => ({ stage: s.name, agent: s.agent, gate: s.gate.kind, loop: s.loop ?? null })),

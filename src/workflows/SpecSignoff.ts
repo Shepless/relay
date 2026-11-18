@@ -267,7 +267,7 @@ export async function runSpecSignoff(opts: SpecSignoffOptions): Promise<SpecSign
       prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: opts.toolInvocationToken,
       sessionResource: opts.sessionResource, model: undefined, id: crypto.randomUUID(),
     } as unknown as vscode.ChatRequest;
-    const res = await opts.runTurn(sessionId, req, opts.stream, opts.token, { subagentId: blockId, trace: { ...opts.trace, kind: 'review-loop', round } });
+    const res = await opts.runTurn(sessionId, req, opts.stream, opts.token, { subagentId: blockId, trace: { ...opts.trace, kind: 'signoff', round } });
     const outcome: TurnOutcome = (res.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? { text: '', changedFiles: [] };
     if (blockId) { pushSubagent(opts.stream, blockId, { ...block, result: outcome.error ? `failed: ${outcome.error}` : outcome.text || '(no message)', done: true, isError: !!outcome.error }, true); }
     return outcome;

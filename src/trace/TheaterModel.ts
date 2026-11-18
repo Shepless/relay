@@ -34,7 +34,9 @@ export interface TheaterTurn {
 
 export interface TheaterLane {
   id: string;
-  kind: 'handoff' | 'consult';
+  kind: 'handoff' | 'consult' | 'review-loop' | 'signoff';
+  /** Opened from a turn's `parentSession` (review loops, sign-offs), not a hand-off event: its status follows its turns. */
+  derived?: boolean;
   callee: string;
   as?: string;
   parallel: boolean;
@@ -147,7 +149,9 @@ const DRAWN = new Set(['turn.start', 'turn.end', 'turn.cancel', 'handoff.request
 /**
  * Rebuild runs from events (oldest first). A run is keyed by its ledger run id, else its chat,
  * else its session; events without those (permissions, prompt ends) find their run through the
- * session they name. Hand-off and consult turns go in the lane of the hand-off that started them.
+ * session they name. Hand-off and consult turns go in the lane of the hand-off that started them;
+ * any other turn whose `parentSession` has an open turn goes in a lane under that turn (one per
+ * parent turn and session; a later round reopens it).
  */
 export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOptions = {}): TheaterModel {
   const live = opts.live ?? true;
@@ -162,12 +166,31 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
   const consultBySession = new Map<string, TheaterLane>();
   const workflows = new Map<string, TheaterWorkflow>();
   const permsByCall = new Map<string, { perm: TheaterPerm; run: TheaterRun }>();
+  /** Derived lanes by parent turn, then by the child's session. */
+  const derivedLanes = new Map<TheaterTurn, Map<string, TheaterLane>>();
+  const derivedOf = new Map<TheaterTurn, TheaterLane>();
 
+  /** Hand-off id -> run key, so a hand-off's later events find the run its request opened. */
+  const handoffRun = new Map<string, string>();
+
+  /**
+   * Without a ledger run or chat (an `@relay` turn), a delegated event joins its caller's run
+   * (caller, parent, hand-off) before its own session's: the child's session may be new, or may
+   * have worked in another run earlier. Only then is a run of its own made.
+   */
   const runFor = (ev: Record<string, unknown>, create: boolean): TheaterRun | undefined => {
     const runId = str(ev.runId);
     const chatId = str(ev.chatId);
-    const sessionId = str(ev.sessionId) ?? str(ev.callerSession) ?? str(ev.parentSession);
-    let key = runId ?? (chatId ? chatRun.get(chatId) ?? chatId : undefined) ?? (sessionId ? sessionRun.get(sessionId) : undefined);
+    const own = str(ev.sessionId);
+    const caller = str(ev.callerSession);
+    const parent = str(ev.parentSession);
+    const handoff = str(ev.handoff);
+    let key = runId ?? (chatId ? chatRun.get(chatId) ?? chatId : undefined)
+      ?? (caller ? sessionRun.get(caller) : undefined)
+      ?? (parent && parent !== own ? sessionRun.get(parent) : undefined)
+      ?? (handoff ? handoffRun.get(handoff) : undefined)
+      ?? (own ? sessionRun.get(own) : undefined);
+    const sessionId = own ?? caller ?? parent;
     if (!key && sessionId && create) { key = `session:${sessionId}`; }
     if (!key) { return undefined; }
     let run = runs.get(key);
@@ -181,6 +204,8 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
     if (runId) { run.runId ??= runId; }
     if (str(ev.spec)) { run.spec ??= str(ev.spec); }
     if (sessionId) { sessionRun.set(sessionId, key); }
+    for (const s of [caller, parent]) { if (s && !sessionRun.has(s)) { sessionRun.set(s, key); } }
+    if (handoff && ev.type === 'handoff.request') { handoffRun.set(handoff, key); }
     return run;
   };
 
@@ -205,7 +230,29 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
         list.push(turn);
         openTurns.set(sessionId, list);
         const lane = lanes.get(str(f.handoff) ?? '') ?? laneBySession.get(sessionId) ?? (f.kind === 'consult' ? consultBySession.get(sessionId) : undefined);
-        if (lane) { lane.turns.push(turn); } else { run.turns.push(turn); }
+        const parentId = str(f.parentSession);
+        const parentTurn = !lane && parentId && parentId !== sessionId ? openTurn(parentId) : undefined;
+        if (lane) {
+          lane.turns.push(turn);
+        } else if (parentTurn) {
+          // Delegated without a hand-off event (review loop, sign-off): a lane under the caller's turn
+          const bySession = derivedLanes.get(parentTurn) ?? new Map<string, TheaterLane>();
+          derivedLanes.set(parentTurn, bySession);
+          let derived = bySession.get(sessionId);
+          if (!derived) {
+            derived = {
+              id: `derived:${sessionId}:${ev.seq}`, kind: f.kind === 'review-loop' || f.kind === 'signoff' ? f.kind : 'handoff', derived: true,
+              callee: turn.agent ?? 'agent', parallel: false, sessionId, startedAt: ev.t, status: 'running', turns: [],
+            };
+            bySession.set(sessionId, derived);
+            parentTurn.lanes.push(derived);
+          }
+          Object.assign(derived, { status: 'running', endedAt: undefined, ms: undefined, round: turn.round ?? derived.round });
+          derived.turns.push(turn);
+          derivedOf.set(turn, derived);
+        } else {
+          run.turns.push(turn);
+        }
         if (!run.label) { run.label = `${turn.agent ?? 'agent'} · ${turn.kind ?? 'chat'}`; }
         break;
       }
@@ -221,6 +268,13 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
           turn.toolCount = num(f.toolCount);
           turn.changedFiles = num(f.changedFilesCount);
           turn.status = f.errorClass ? 'failed' : turn.stopReason === 'cancelled' ? 'cancelled' : 'done';
+        }
+        const derived = derivedOf.get(turn);
+        if (derived && !derived.turns.some(t => t.status === 'running')) {
+          Object.assign(derived, {
+            status: turn.status, endedAt: ev.t, ms: msBetween(derived.startedAt, ev.t),
+            files: derived.turns.reduce((sum, t) => sum + (t.changedFiles ?? 0), 0),
+          });
         }
         break;
       }
@@ -360,7 +414,8 @@ export function buildTheaterModel(events: readonly TraceEvent[], opts: TheaterOp
   }
 
   let list = [...runs.values()];
-  if (opts.runId) { list = list.filter(r => r.id === opts.runId || r.runId === opts.runId || r.chatId === opts.runId); }
+  // (a session id finds the run it worked in: the Dashboard's card for a chat-less root sends one)
+  if (opts.runId) { const bySession = sessionRun.get(opts.runId); list = list.filter(r => r.id === opts.runId || r.runId === opts.runId || r.chatId === opts.runId || r.id === bySession); }
   // (active runs first, then the latest)
   list.sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.lastAt) - Date.parse(a.lastAt));
   list = list.slice(0, opts.maxRuns ?? 50);

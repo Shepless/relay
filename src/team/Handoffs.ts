@@ -469,7 +469,8 @@ export class TeamHub implements vscode.Disposable {
       '',
       question,
     ].join('\n');
-    const trace: TurnTrace = { chatId: turn.trace?.chatId, runId, kind: 'consult', parentSession: from.sessionId, parentTurn: turn.trace?.turn };
+    // (the trace keeps the caller's own run, as review_loop's does: a registry fallback would split the journal)
+    const trace: TurnTrace = { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, kind: 'consult', parentSession: from.sessionId, parentTurn: turn.trace?.turn };
     const asked = textStats(question);
     traceEvent('consult.request', { ...traceFields(trace), caller: callerAgent, callee: agent, sessionId, forked, questionChars: asked.chars, questionHash: asked.hash });
 
@@ -565,7 +566,7 @@ export class TeamHub implements vscode.Disposable {
         pinned: this.pinned.get(from.sessionId),
         toolInvocationToken: turn.toolToken,
         sessionResource: turn.sessionResource,
-        trace: { chatId: turn.trace?.chatId, runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn, ...(spec ? { spec } : {}) },
+        trace: { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn, ...(spec ? { spec } : {}) },
         steer: () => this.steering?.takeFor({ chatId: turn.trace?.chatId, runId, sessionId: from.sessionId }, 'signoff') ?? '',
       });
       return { ok: res.ok, report: res.summary };

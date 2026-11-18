@@ -44,7 +44,7 @@ writer per file, no locking, including across windows and during a reload.
 - `trace/state-<stamp>-<run>.json`: state dumps, the last 20 kept.
 - JSON Lines; every line starts `{"v":1,"t":<ISO>,"seq":<n>,"run":…,"type":…}`. Readers skip unknown types and fields;
   a breaking change bumps `v`.
-- Envelope, when known: `chat, session, parent, agent, as` (instance, such as `Architect#2`), `runner, model, turn, wf,
+- Envelope, when known: `chat, session, parentSession, agent, as` (instance, such as `Architect#2`), `runner, model, turn, wf,
   stage, round, handoff`.
 - Text appears only as `chars` plus `fingerprint()` (`src/utils/Logger.ts:67`). Equal hashes show that the report the
   caller received is the reply the callee gave.
@@ -58,15 +58,20 @@ writer per file, no locking, including across windows and during a reload.
 
 ## Ids: how they are threaded
 
-- Add `trace?: TurnTrace` to `TurnOptions` (`RelayChatParticipant.ts:125`), holding `{kind, chat, parent, parentTurn,
+- Add `trace?: TurnTrace` to `TurnOptions` (`RelayChatParticipant.ts:125`), holding `{kind, chat, parentSession, parentTurn,
   wf, stage, round, handoff, task}`.
 - `runTurn` gives it its turn number and stores it on `ActiveTurn` (`src/chat/TurnRouter.ts:14`).
 - Lower layers that only know a session (`sendPrompt`, permissions, the hub) resolve the envelope through
   `router.get(sessionId)?.trace`. Its lifetime ends with the turn: no new registry to leak.
 - Who fills it: chat `sessionHandler` (`RelayChatSessions.ts:777`; kind `task` through `runInBackground`, `:869`);
   `runWorkflow` makes a `wf` id (`WorkflowRunner.ts:131`) and passes it (`:192`); the hub copies the caller's trace and
-  adds `parent`, `handoff`, `round` (`Handoffs.ts:375`; the nudge turn is kind `nudge`, `:389`); a side question sets a
+  adds `parentSession`, `handoff`, `round` (`Handoffs.ts:375`; the nudge turn is kind `nudge`, `:389`); a side question sets a
   small context around its direct `sendPrompt` (`src/chat/SideQuestion.ts:131`).
+- `parentSession` is the one parent link: every turn run for another agent's session carries its caller's session
+  (hand-offs, `review_loop`, `consult`, `signoff_spec`, workflow stages). `TurnRouter.begin` receives the trace and
+  emits it with `begin`; when a caller forgot the link and the turn writes into another running turn's stream, that
+  turn's session is taken and `parentInferred: true` is set. The Dashboard's work tree (`WorkTree`) and the Run
+  Theater (`TheaterModel`) both nest on it.
 - Events outside a turn (process, session) carry `session` and `as` only and join on the session id.
 
 ## Events and hook points

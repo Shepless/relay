@@ -129,6 +129,81 @@ suite('Cockpit, Run Theater and Roadmap Board', () => {
     assert.strictEqual(done.runs[0].workflows[0].status, 'done');
   });
 
+  test('theater model: review-loop and sign-off turns nest in lanes under the caller\'s turn, by parentSession', () => {
+    const LOOP = { ...RUN, parentSession: 's-lead' };
+    const script: Array<[string, Record<string, unknown>]> = [
+      ['turn.start', { ...RUN, kind: 'chat', sessionId: 's-lead', agent: 'Lead' }],
+      // Round 1: the generator, then two critics side by side
+      ['turn.start', { ...LOOP, kind: 'review-loop', round: 1, sessionId: 's-gen', agent: 'Coder' }],
+      ['handoff.request', { ...RUN, handoff: 'h9', caller: 'Coder', callerSession: 's-gen', callee: 'Tester', as: 'Tester', round: 1 }],
+      ['handoff.session', { ...RUN, handoff: 'h9', callee: 'Tester', as: 'Tester', sessionId: 's-test' }],
+      ['turn.start', { ...RUN, kind: 'handoff', handoff: 'h9', parentSession: 's-gen', sessionId: 's-test', agent: 'Tester' }],
+      ['turn.end', { ...RUN, sessionId: 's-test', stopReason: 'end_turn', changedFilesCount: 1 }],
+      ['handoff.result', { ...RUN, handoff: 'h9', callee: 'Tester', sessionId: 's-test', ok: true, status: 'done', files: 1 }],
+      ['turn.end', { ...RUN, sessionId: 's-gen', stopReason: 'end_turn', changedFilesCount: 2 }],
+      ['turn.start', { ...LOOP, kind: 'review-loop', round: 1, sessionId: 's-crit1', agent: 'Reviewer' }],
+      ['turn.start', { ...LOOP, kind: 'review-loop', round: 1, sessionId: 's-crit2', agent: 'Security' }],
+      ['turn.end', { ...RUN, sessionId: 's-crit1', stopReason: 'end_turn' }],
+      ['turn.end', { ...RUN, sessionId: 's-crit2', stopReason: 'end_turn' }],
+      // Round 2 reuses the generator's session: its lane reopens
+      ['turn.start', { ...LOOP, kind: 'review-loop', round: 2, sessionId: 's-gen', agent: 'Coder' }],
+      ['turn.start', { ...LOOP, kind: 'signoff', round: 1, sessionId: 's-sign', agent: 'Architect' }],
+    ];
+    const m = buildTheaterModel(eventsOf(script));
+    const run = m.runs[0];
+    assert.strictEqual(run.turns.length, 1, 'only Lead\'s turn is top-level');
+    const lead = run.turns[0];
+    assert.deepStrictEqual(lead.lanes.map(l => [l.kind, l.callee, l.derived, l.status, l.turns.length]), [
+      ['review-loop', 'Coder', true, 'running', 2],
+      ['review-loop', 'Reviewer', true, 'done', 1],
+      ['review-loop', 'Security', true, 'done', 1],
+      ['signoff', 'Architect', true, 'running', 1],
+    ]);
+    const gen = lead.lanes[0];
+    assert.strictEqual(gen.round, 2, 'the reopened lane shows the latest round');
+    assert.strictEqual(gen.endedAt, undefined);
+    const coderTurn = gen.turns[0];
+    assert.deepStrictEqual(coderTurn.lanes.map(l => [l.kind, l.callee, l.status]), [['handoff', 'Tester', 'done']], 'the loop Coder\'s hand-off sits under Coder\'s turn');
+    // Lane status follows its turns once they end
+    const ended = buildTheaterModel(eventsOf([...script, ['turn.end', { ...RUN, sessionId: 's-gen', stopReason: 'end_turn', changedFilesCount: 1 }]]));
+    const genEnded = ended.runs[0].turns[0].lanes[0];
+    assert.deepStrictEqual([genEnded.status, genEnded.files], ['done', 3]);
+    // Replay: what was open is cut off
+    const past = buildTheaterModel(eventsOf(script), { live: false });
+    assert.deepStrictEqual(past.runs[0].turns[0].lanes.map(l => l.status), ['cut-off', 'done', 'done', 'cut-off']);
+    // Focus by a child's session id finds the run
+    assert.strictEqual(buildTheaterModel(eventsOf(script), { runId: 's-crit2' }).runs[0]?.id, 'run-1');
+  });
+
+  test('theater model: an @relay run without ledger or chat ids is one run: delegated events join the caller\'s run', () => {
+    const m = buildTheaterModel(eventsOf([
+      ['turn.start', { kind: 'chat', sessionId: 's-lead', agent: 'Lead' }],
+      ['handoff.request', { handoff: 'h1', caller: 'Lead', callerSession: 's-lead', callee: 'Coder', as: 'Coder', round: 1 }],
+      ['handoff.session', { handoff: 'h1', callee: 'Coder', as: 'Coder', sessionId: 's-coder' }],
+      ['turn.start', { kind: 'handoff', handoff: 'h1', parentSession: 's-lead', sessionId: 's-coder', agent: 'Coder' }],
+      ['turn.end', { sessionId: 's-coder', stopReason: 'end_turn' }],
+      ['handoff.result', { handoff: 'h1', callee: 'Coder', sessionId: 's-coder', ok: true, status: 'done', files: 0 }],
+      ['turn.start', { kind: 'review-loop', parentSession: 's-lead', round: 1, sessionId: 's-gen', agent: 'Coder' }],
+      ['consult.request', { kind: 'consult', parentSession: 's-lead', caller: 'Lead', callee: 'Architect', sessionId: 's-arch' }],
+      ['turn.start', { kind: 'consult', parentSession: 's-lead', sessionId: 's-arch', agent: 'Architect' }],
+    ]));
+    assert.strictEqual(m.runs.length, 1, 'no phantom run per child session');
+    const lead = m.runs[0].turns[0];
+    assert.strictEqual(m.runs[0].turns.length, 1);
+    assert.deepStrictEqual(lead.lanes.map(l => [l.kind, l.callee, l.sessionId, l.turns.length]), [
+      ['handoff', 'Coder', 's-coder', 1], ['review-loop', 'Coder', 's-gen', 1], ['consult', 'Architect', 's-arch', 1],
+    ]);
+  });
+
+  test('theater model: a turn whose parent has no open turn (a workflow stage) stays at the run level', () => {
+    const m = buildTheaterModel(eventsOf([
+      ['wf.start', { ...RUN, kind: 'workflow', wf: 'wf-2', name: 'feature', sessionId: 's-chat', parentSession: 's-chat', stages: [] }],
+      ['turn.start', { ...RUN, kind: 'workflow', wf: 'wf-2', stage: 'design', parentSession: 's-chat', sessionId: 's-arch', agent: 'Architect' }],
+      ['turn.start', { ...RUN, kind: 'review-loop', parentSession: 's-chat', round: 1, sessionId: 's-gen', agent: 'Coder' }],
+    ]));
+    assert.deepStrictEqual(m.runs[0].turns.map(t => t.agent), ['Architect', 'Coder']);
+  });
+
   test('past journal replay: malformed lines skipped, unfinished work cut off, a run picked by id', () => {
     const lines = eventsOf(SCRIPT.slice(0, 9)).map(e => JSON.stringify(e));
     const text = ['not json', '{"v":2,"t":"x","seq":1,"run":"r","type":"turn.start"}', '[1,2]', '', ...lines, '{"v":1,"t":"2026","seq":"7","run":"r","type":"x"}'].join('\n');

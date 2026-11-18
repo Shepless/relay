@@ -163,4 +163,139 @@ suite('Work tree', () => {
     assert.deepStrictEqual(root.children.find(c => c.sessionId === 'p1')?.owns, ['src/api', 'src/types']);
     assert.strictEqual(root.children.find(c => c.sessionId === 'p2')?.owns, undefined, 'no lane: none shown');
   });
+
+  test('review-loop generator and critics nest under the caller by parentSession; round 2 reuses the node', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    const loop = (round: number) => ({ kind: 'review-loop', parentSession: 'lead', round, turn: 1 });
+    router.emit('begin', 'lead', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'gen', loop(1));
+    let snap = tree.snapshot();
+    assert.strictEqual(snap.running.length, 1, 'one piece of work, not three');
+    assert.strictEqual(snap.running[0].root.status, 'handing-off');
+    router.emit('end', 'gen');
+    assert.strictEqual(tree.snapshot().running[0].root.status, 'working', 'back to working once the child ended');
+    router.emit('begin', 'crit1', loop(1));
+    router.emit('begin', 'crit2', loop(1));
+    router.emit('end', 'crit1');
+    router.emit('end', 'crit2');
+    router.emit('begin', 'gen', loop(2));
+    snap = tree.snapshot();
+    assert.strictEqual(snap.running.length, 1);
+    const root = snap.running[0].root;
+    assert.deepStrictEqual(ids(root), ['lead', 'gen', 'crit1', 'crit2'], 'round 2 reuses the generator\'s node');
+    assert.deepStrictEqual(root.children.map(c => c.kind), ['review-loop', 'review-loop', 'review-loop']);
+  });
+
+  test('consult and sign-off turns nest with their kind; depth two reaches the root', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    router.emit('begin', 'lead', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'sign', { kind: 'signoff', parentSession: 'lead', turn: 2 });
+    router.emit('begin', 'arch', { kind: 'consult', parentSession: 'sign', turn: 3 });
+    const root = tree.snapshot().running[0].root;
+    assert.deepStrictEqual(ids(root), ['lead', 'sign', 'arch']);
+    assert.strictEqual(root.children[0].kind, 'signoff');
+    assert.strictEqual(root.children[0].children[0].kind, 'consult');
+    assert.strictEqual(tree.rootOf('arch'), 'lead');
+    assert.deepStrictEqual(tree.sessionsUnder('lead'), ['lead', 'sign', 'arch']);
+  });
+
+  test('a session reused by a second parent moves (never listed twice)', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    router.emit('begin', 'a', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'b', { kind: 'chat', turn: 2 });
+    router.emit('begin', 'x', { kind: 'review-loop', parentSession: 'a', turn: 3 });
+    router.emit('end', 'x');
+    router.emit('begin', 'x', { kind: 'consult', parentSession: 'b', turn: 4 });
+    const roots = tree.snapshot().running;
+    const all = roots.flatMap(i => ids(i.root));
+    assert.strictEqual(all.filter(id => id === 'x').length, 1);
+    assert.deepStrictEqual(ids(roots.find(i => i.root.sessionId === 'b')!.root), ['b', 'x']);
+    assert.deepStrictEqual(ids(roots.find(i => i.root.sessionId === 'a')!.root), ['a']);
+  });
+
+  test('self links, cycles and unknown parents are refused', () => {
+    const { tree, router, hub } = makeTree();
+    current = tree;
+    router.emit('begin', 'c', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'c', { kind: 'workflow', parentSession: 'c', turn: 2 });
+    router.emit('begin', 'h', { kind: 'handoff', parentSession: 'c', turn: 3 });
+    // (c would go under its own child)
+    router.emit('begin', 'c', { kind: 'handoff', parentSession: 'h', turn: 4 });
+    hub.emit('handoff-session', { id: 'z', fromSession: 'h', toSession: 'c', agent: 'Lead', task: 't', round: 1 });
+    router.emit('begin', 'o', { kind: 'review-loop', parentSession: 'ghost', turn: 5 });
+    const running = tree.snapshot().running;
+    assert.deepStrictEqual(ids(running.find(i => i.root.sessionId === 'c')!.root), ['c', 'h']);
+    assert.ok(running.some(i => i.root.sessionId === 'o'), 'an unknown parent leaves the node where it is');
+    assert.strictEqual(tree.rootOf('h'), 'c');
+  });
+
+  test('a hand-off\'s task goes when its session begins other work; a stage\'s label stays', () => {
+    const { tree, router, hub } = makeTree();
+    current = tree;
+    router.emit('begin', 'lead', { kind: 'chat', turn: 1 });
+    hub.emit('handoff-session', { id: 'h1', fromSession: 'lead', toSession: 'cod', agent: 'Coder', task: 'Build it', round: 1, owns: ['src/a'] });
+    router.emit('begin', 'cod', { kind: 'handoff', parentSession: 'lead', handoff: 'h1', turn: 2 });
+    const child = () => tree.snapshot().running[0].root.children[0];
+    assert.deepStrictEqual([child().task, child().owns], ['Build it', ['src/a']], 'its own hand-off keeps the label');
+    router.emit('end', 'cod');
+    router.emit('begin', 'cod', { kind: 'review-loop', parentSession: 'lead', turn: 3 });
+    assert.deepStrictEqual([child().task, child().owns, child().kind], [undefined, undefined, 'review-loop']);
+    tree.linkStage('lead', 'st', 'Architect', 'Design', 1);
+    router.emit('begin', 'st', { kind: 'workflow', parentSession: 'lead', turn: 4 });
+    assert.strictEqual(tree.snapshot().running[0].root.children.find(c => c.sessionId === 'st')?.task, 'Design');
+  });
+
+  test('a parent stays handing-off while a sibling waits on a permission or hands off further', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    const loop = { kind: 'review-loop', parentSession: 'lead', round: 1, turn: 1 };
+    router.emit('begin', 'lead', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'c1', loop);
+    router.emit('begin', 'c2', loop);
+    router.emit('begin', 'c3', loop);
+    router.emit('permission', 'c2', 'Edit a.ts');
+    router.emit('begin', 'deep', { kind: 'handoff', parentSession: 'c3', turn: 2 });
+    router.emit('end', 'c1');
+    const root = () => tree.snapshot().running[0].root;
+    assert.strictEqual(root().status, 'handing-off', 'c2 waits and c3 hands off: still out');
+    router.emit('end', 'deep');
+    router.emit('end', 'c3');
+    router.emit('permission-done', 'c2');
+    router.emit('end', 'c2');
+    assert.strictEqual(root().status, 'working', 'back once every child stopped');
+  });
+
+  test('a later round shows its number and is timed from its own start', () => {
+    const { tree, router, hub } = makeTree();
+    current = tree;
+    router.emit('begin', 'lead', { kind: 'chat', turn: 1 });
+    router.emit('begin', 'gen', { kind: 'review-loop', parentSession: 'lead', round: 1, turn: 2 });
+    router.emit('end', 'gen');
+    now += 90_000;
+    router.emit('begin', 'gen', { kind: 'review-loop', parentSession: 'lead', round: 2, turn: 3 });
+    let gen = tree.snapshot().running[0].root.children[0];
+    assert.deepStrictEqual([gen.round, gen.startedAt, gen.endedAt], [2, now, undefined]);
+    now += 10_000;
+    router.emit('end', 'gen');
+    router.emit('begin', 'gen', { kind: 'nudge', parentSession: 'lead', round: 2, turn: 4 });
+    gen = tree.snapshot().running[0].root.children[0];
+    assert.strictEqual(gen.startedAt, now - 10_000, 'a nudge continues the round');
+    // (a hand-off's round goes with its label when the session begins other work)
+    hub.emit('handoff-session', { id: 'h1', fromSession: 'lead', toSession: 'cod', agent: 'Coder', task: 'x', round: 3 });
+    router.emit('begin', 'cod', { kind: 'handoff', parentSession: 'lead', handoff: 'h1', round: 3, turn: 5 });
+    router.emit('end', 'cod');
+    router.emit('begin', 'cod', { kind: 'consult', parentSession: 'lead', turn: 6 });
+    assert.strictEqual(tree.snapshot().running[0].root.children.find(c => c.sessionId === 'cod')?.round, undefined);
+  });
+
+  test('begin without a trace changes nothing (no parent link)', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    router.emit('begin', 'p');
+    router.emit('begin', 'q');
+    assert.strictEqual(tree.snapshot().running.length, 2);
+  });
 });
