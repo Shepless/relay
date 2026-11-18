@@ -1,6 +1,6 @@
 # Session trace ("flight recorder"): design
 
-Status: proposed, not built. Written by Architect on 2026-11-17 from reading the code at v0.3.0 (`bf8df74`); nothing was run.
+Status: Slice 1 (the spine and live event bus, `src/trace/Trace.ts`) is built in v0.5; Slices 2–6 remain proposed. Written by Architect on 2026-11-17 from reading the code at v0.3.0 (`bf8df74`); nothing was run.
 Line numbers are from that commit.
 
 ## Why
