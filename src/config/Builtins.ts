@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
+import { rulesTemplate } from '../team/HouseRules';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
 
@@ -13,13 +14,13 @@ import { relayDir } from '../utils/RelayHome';
  * replace with the current version.
  */
 const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
-  'agents/Architect.agent.md': ['72b93f4c536eb45744fb6e2b90c1ddc13f0d2802a7c808df651c10e18d9b80a7', 'ab22deb68c1fabb23853b31bd84786a116270e6ffff1f49be743263f0a4160f1'],
-  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b'],
-  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84'],
+  'agents/Architect.agent.md': ['72b93f4c536eb45744fb6e2b90c1ddc13f0d2802a7c808df651c10e18d9b80a7', 'ab22deb68c1fabb23853b31bd84786a116270e6ffff1f49be743263f0a4160f1', 'cbdf8421439889a9693bf5e696df1eac3bcba0366e4ac830b0be287c5a293bbf'],
+  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b', '4df5ddf255d199f7c5639ce2f2416534e613422c76cfa7a215fb66109b331609'],
+  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84', '3b49b015a20b2591926ab19ebabdd0ac238db6b612b3ac2b10563957bbee5ddf'],
   'agents/Researcher.agent.md': ['36333faf7f2c9597262a0397ffae9a6e1b100b8b708d30e04303df7485de645c', '8a6866afe3539bdd2e8c8b9757e2f51bdbb3ebcea5318793c084fb43cde25afe', '4c971e2e2a5d49575ad491482db8c12665c719343bf6afefed9b3c538b1fe210'],
-  'agents/Reviewer.agent.md': ['d366b6e2eabda9e475962568e3476ffe9e36716a329dfadfbb2a0974cc85de25', 'e009e15e693292b1bff051d28025d72d41802dba5b0d48d7683b95f90bd1e031', 'a02de726a934f62851a086cd532227c1c2e5f4d7dcad5b046de5c3257f5ce1cc'],
-  'agents/Security.agent.md': ['d9c468a538ad6b7b414b74393b8ef80ef2ba1d5d15c7c8bb6f462b96e88a603e', '3c6b1556d63151e9a3979912ebb8dad59972508c196beb020782baed741a20c0'],
-  'agents/Tester.agent.md': ['0c179f655a62d587239a3da1beeed89272982eca4fbcb7c83e8c9fa908ef17bb', 'c2c508f12eb9a2a9d763366ebfc0834e5ee87f17bd6beff0b7b78de4e2ad8335'],
+  'agents/Reviewer.agent.md': ['d366b6e2eabda9e475962568e3476ffe9e36716a329dfadfbb2a0974cc85de25', 'e009e15e693292b1bff051d28025d72d41802dba5b0d48d7683b95f90bd1e031', 'a02de726a934f62851a086cd532227c1c2e5f4d7dcad5b046de5c3257f5ce1cc', '085d442d50e52249dc94e04b6ded54a441621fd80f0341564ce61fba33456949'],
+  'agents/Security.agent.md': ['d9c468a538ad6b7b414b74393b8ef80ef2ba1d5d15c7c8bb6f462b96e88a603e', '3c6b1556d63151e9a3979912ebb8dad59972508c196beb020782baed741a20c0', '55c38f83993ab627e0c90d24ba2dae5ce818a046a5c9e8ceb22c82b82ef9adc6'],
+  'agents/Tester.agent.md': ['0c179f655a62d587239a3da1beeed89272982eca4fbcb7c83e8c9fa908ef17bb', 'c2c508f12eb9a2a9d763366ebfc0834e5ee87f17bd6beff0b7b78de4e2ad8335', '7c6e59aab46bfc93573c96a5d3fdcf041f68d1e381984672212db9568cb13621'],
   'agents/Writer.agent.md': ['1115e4e6cc57bfad83c8f30457778f0955cb591409d7f6bac5409aed4aad4aaa', 'c0ee456ab8306c6a68367be02a1ef51741876cbd94ac45c0ad53e71ea9549be0', '04abd28c5c3aba282cad17696ca0ec0b59ea796d85ef3405547b7503c8786452'],
   'workflows/bugfix.md': ['b80199a4b3706b2e41f993571b7ee9787dc7ea558fda20f2a56a3726b2becd70', 'd42bc7f96ce8114548b1479f9c13078ad5920e9b52e6e064c4b67ba863d6057a'],
   'workflows/feature.md': ['d536fad45b260a825b2dfe1a2577475e8b0513bad9cc7dc03e3669dd145a99cd', '9cc0bb9bba33603a9e11cf66eab36f2079a807a2755391455352ac58aeb23895'],
@@ -42,6 +43,7 @@ const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
     '654333e7fbd68a6bafe900751213e3decd6fc1e5bf90fa4476a53deec8bb6456',
     'b0bfe216d32e100ebe26a44705c511da6705a33f0a0ccc605de043fb078e5228',
     '22df081a0b9aab307942c264f2ead797b70e1f011b4d53a19428946e9bd5ab80',
+    '75cee59c3dbea017740a82b1a027f67bc3727175e3d32ac3087998a8a46b0a9d',
   ],
   'agents/Researcher.agent.md': ['12023623132ca62fedf70dd01ad2e5ee574e8ab818b1424cc983c82afd10ac8e', 'c2e2233d05ddb8aeda011338c08509aa9f91565edc009f6ae632af9d90ef48e6'],
   'agents/Reviewer.agent.md': ['c8e9fe9b6761a2e9dcf757ccb56a6d2fd3833d5a31c8835a5963135dba1f1359', 'a651cd8a4fe2bebe619ca869d5d787a1d84c8f15921552d8f944d3972f6199e6'],
@@ -71,7 +73,7 @@ export function builtinHash(text: string): string {
 
 /**
  * Relay's built-in team (Lead, Architect, Coder, Reviewer, Tester, Researcher, Writer,
- * Security) and workflows (Feature, Bug fix, Research, Paid run), written to ~/.relay the
+ * Security), workflows (Feature, Bug fix, Research, Paid run) and shared house rules, written to ~/.relay the
  * first time on a machine that has none. Later, a built-in the user never edited (its hash is
  * the one Relay wrote, or a shipped version's) is replaced by the current version; an edited
  * one is left alone, and a deleted one is not written again.
@@ -90,11 +92,46 @@ export function syncBuiltins(resources: string, relay: string): void {
   const before = JSON.stringify(manifest);
   sync(nodePath.join(resources, 'team-defaults'), nodePath.join(relay, 'agents'), '.agent.md', 'agents', manifest);
   sync(nodePath.join(resources, 'workflows'), nodePath.join(relay, 'workflows'), '.md', 'workflows', manifest);
+  syncRules(nodePath.join(resources, 'rules.md'), nodePath.join(relay, 'rules.md'), manifest);
   if (JSON.stringify(manifest) !== before) {
     try {
       fs.mkdirSync(relay, { recursive: true });
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     } catch (e) { log(`built-ins: could not write ${MANIFEST}: ${e}`); }
+  }
+}
+
+/**
+ * The shipped shared house rules (`resources/rules.md`), so every project gets them without
+ * setting anything up. Written when the Relay folder has none (unless the user deleted the one
+ * Relay wrote); replaced when untouched (Relay's own copy, a shipped version, or the empty
+ * template the Rules command made); an edited file is the user's and is never overwritten.
+ */
+function syncRules(from: string, target: string, manifest: Record<string, string>): void {
+  const key = 'rules.md';
+  try {
+    if (!fs.existsSync(from)) { return; }
+    const next = fs.readFileSync(from, 'utf8');
+    const nextHash = builtinHash(next);
+    if (!fs.existsSync(target)) {
+      if (manifest[key]) { return; } // (deleted by the user: stays deleted)
+      fs.mkdirSync(nodePath.dirname(target), { recursive: true });
+      fs.writeFileSync(target, next);
+      manifest[key] = builtinHash(fs.readFileSync(target, 'utf8'));
+      log('built-ins: shared house rules written');
+      return;
+    }
+    const current = builtinHash(fs.readFileSync(target, 'utf8'));
+    if (current === nextHash) { manifest[key] = nextHash; return; }
+    const untouched = current === manifest[key]
+      || (LEGACY_BUILTIN_HASHES[key] ?? []).includes(current)
+      || current === builtinHash(rulesTemplate('shared'));
+    if (!untouched) { return; }
+    fs.writeFileSync(target, next);
+    manifest[key] = nextHash;
+    log('built-ins: updated the shared house rules');
+  } catch (e) {
+    log(`built-ins: could not write the shared house rules: ${e}`);
   }
 }
 

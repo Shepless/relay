@@ -9,6 +9,7 @@ import { bodyHash, builtinHash, installBuiltins, splitAgentDoc } from '../config
 import { detectLegacyProject, proposeProjectUpgrade, registerUpgradeHandlers } from '../team/LegacyMigration';
 import { ReviewInbox } from '../team/ReviewInbox';
 import { parseList, readRaw } from '../team/AgentDefinitions';
+import { rulesTemplate } from '../team/HouseRules';
 import { parseWorkflow } from '../workflows/WorkflowDefinitions';
 import { formOf, projectOverrideFile } from '../team/Proposals';
 
@@ -82,6 +83,53 @@ suite('Built-ins: auto-update untouched files', () => {
     // (a second run changes nothing)
     installBuiltins(vscode.Uri.file(REPO), home);
     assert.strictEqual(read(nodePath.join(agents, 'Lead.agent.md')), after);
+  });
+
+  test('a fresh folder gets the shipped shared house rules', () => {
+    const home = tmp('relay-bi-');
+    installBuiltins(vscode.Uri.file(REPO), home);
+    const relay = nodePath.join(home, '.relay');
+    const shipped = read(nodePath.join(REPO, 'resources', 'rules.md'));
+    assert.strictEqual(read(nodePath.join(relay, 'rules.md')), shipped);
+    const manifest = JSON.parse(read(nodePath.join(relay, '.builtins.json')));
+    assert.strictEqual(manifest['rules.md'], builtinHash(shipped));
+  });
+
+  test('shared rules: the empty template is upgraded, an edited file is kept, a deleted one stays deleted', () => {
+    const shipped = read(nodePath.join(REPO, 'resources', 'rules.md'));
+    const template = tmp('relay-bi-');
+    write(nodePath.join(template, '.relay', 'rules.md'), rulesTemplate('shared'));
+    installBuiltins(vscode.Uri.file(REPO), template);
+    assert.strictEqual(read(nodePath.join(template, '.relay', 'rules.md')), shipped);
+
+    const edited = tmp('relay-bi-');
+    const own = rulesTemplate('shared') + '- Always answer in French.\n';
+    write(nodePath.join(edited, '.relay', 'rules.md'), own);
+    installBuiltins(vscode.Uri.file(REPO), edited);
+    assert.strictEqual(read(nodePath.join(edited, '.relay', 'rules.md')), own);
+
+    const deleted = tmp('relay-bi-');
+    installBuiltins(vscode.Uri.file(REPO), deleted);
+    const rules = nodePath.join(deleted, '.relay', 'rules.md');
+    assert.ok(fs.existsSync(rules));
+    fs.unlinkSync(rules);
+    installBuiltins(vscode.Uri.file(REPO), deleted);
+    assert.ok(!fs.existsSync(rules));
+  });
+
+  test('every v0.5.0 built-in agent is recognised as untouched and updated', function () {
+    const files = fs.readdirSync(nodePath.join(REPO, 'resources', 'team-defaults')).filter(f => f.endsWith('.agent.md'));
+    const legacy = new Map<string, string>();
+    for (const f of files) {
+      try { legacy.set(f, execFileSync('git', ['show', `v0.5.0:resources/team-defaults/${f}`], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { this.skip(); return; }
+    }
+    const home = tmp('relay-bi-');
+    const agents = nodePath.join(home, '.relay', 'agents');
+    for (const [f, text] of legacy) { write(nodePath.join(agents, f), text); }
+    installBuiltins(vscode.Uri.file(REPO), home);
+    for (const f of files) {
+      assert.strictEqual(read(nodePath.join(agents, f)), read(nodePath.join(REPO, 'resources', 'team-defaults', f)), f);
+    }
   });
 
   test('a Lead whose instructions the user edited is left alone', function () {

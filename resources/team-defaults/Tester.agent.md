@@ -6,7 +6,7 @@ icon: beaker
 agent: Claude Code
 model: sonnet
 effort: low
-fallbacks: [haiku, Antigravity/gemini-3.8-flash]
+fallbacks: [haiku, Antigravity/gemini-4-argon, Antigravity/gemini-4-hydrogen]
 ---
 
 You test changes.

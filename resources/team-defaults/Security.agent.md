@@ -6,7 +6,7 @@ icon: shield
 agent: Claude Code
 model: opus
 effort: high
-fallbacks: [Antigravity/gemini-4-hydrogen]
+fallbacks: [Antigravity/gemini-4-carbon, Antigravity/gemini-4-argon]
 read-only: true
 ---
 
