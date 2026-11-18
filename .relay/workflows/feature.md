@@ -10,6 +10,7 @@ agent: Lead
 gate: you
 Write a short plan for the request: what changes, which files, the steps in order, the risks, and the tests that will prove it.
 Name the Knowledge Packs it touches (for example chat-surface, test-harness, security-boundaries) and follow their conventions.
+When the feature changes webview or chat UI (`resources/**`, `webview/**`, `src/ui/**`, `src/team/*Panel.ts`), consult or hand off to UIDesigner for layout, tokens and states, and carry them into the plan for Build.
 Do not change any files. Ask the user (ask_user) about anything that is theirs to decide.
 
 ## Build

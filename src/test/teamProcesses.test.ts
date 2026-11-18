@@ -37,8 +37,23 @@ suite('Runner processes and agent files', () => {
     const repo = nodePath.resolve(__dirname, '..', '..');
     const { definitions, errors } = loadAgentDefinitions([nodePath.join(repo, 'resources', 'team-defaults'), nodePath.join(repo, '.relay', 'agents')]);
     assert.deepStrictEqual(errors, []);
+    for (const role of ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'Tester', 'UIDesigner', 'Writer']) {
+      assert.ok(definitions.has(role), role);
+    }
     for (const [name, def] of definitions) { assert.strictEqual(def.nativeSubagents, false, name); }
-    assert.strictEqual(definitions.get('Reviewer')?.model, 'gemini-4-argon');
-    assert.strictEqual(definitions.get('Researcher')?.effort, 'low');
+    // The project's files only add instructions: models and efforts are the shipped defaults'
+    const reviewer = definitions.get('Reviewer');
+    assert.strictEqual(reviewer?.model, 'gemini-4-carbon');
+    assert.strictEqual(reviewer?.effort, 'high');
+    assert.strictEqual(reviewer?.readOnly, true);
+    const researcher = definitions.get('Researcher');
+    assert.strictEqual(researcher?.model, 'gemini-4-carbon');
+    assert.strictEqual(researcher?.effort, 'medium');
+    assert.strictEqual(researcher?.readOnly, true);
+    const designer = definitions.get('UIDesigner');
+    assert.strictEqual(designer?.model, 'fable');
+    assert.strictEqual(designer?.readOnly, true);
+    assert.match(designer?.instructions ?? '', /--vscode-/);
+    assert.ok(definitions.get('Lead')?.handoffs.includes('UIDesigner'));
   });
 });
