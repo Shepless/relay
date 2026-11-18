@@ -13,8 +13,8 @@ What Relay is, the map of the source, where its data lives, and how to build and
 
 ## Contents
 
-- `notes.md`: Notes (~130 tokens)
+- `notes.md`: Notes (~233 tokens)
 - `overview.md`: Relay: project overview (~2.6k tokens)
 - `sources.md`: Sources (~66 tokens)
 
-About 2.8k tokens in all.
+About 2.9k tokens in all.

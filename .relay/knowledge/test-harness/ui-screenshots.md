@@ -1,3 +1,7 @@
+---
+verified: 2026-11-18
+---
+
 # The UI screenshot runner
 
 Read 2026-11-17 at v0.3.0. `npm run test:ui` is `zsh scripts/ui-screenshots.sh`. macOS only.

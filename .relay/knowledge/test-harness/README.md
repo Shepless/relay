@@ -13,12 +13,12 @@ min-effort: medium
 
 ## Contents
 
-- `conventions.md`: Test harness conventions (~764 tokens)
-- `fakes.md`: The fakes in `test-fixtures/` (~579 tokens)
+- `conventions.md`: Test harness conventions (~836 tokens)
+- `fakes.md`: The fakes in `test-fixtures/` (~796 tokens)
 - `notes.md`: Notes (~19 tokens)
-- `sources.md`: Sources (~79 tokens)
-- `suites.md`: Test suites (~1.1k tokens)
-- `ui-screenshots.md`: The UI screenshot runner (~453 tokens)
+- `sources.md`: Sources (~170 tokens)
+- `suites.md`: Test suites (~1.2k tokens)
+- `ui-screenshots.md`: The UI screenshot runner (~461 tokens)
 - `writing-tests.md`: Writing a test (~849 tokens)
 
-About 3.8k tokens in all.
+About 4.3k tokens in all.

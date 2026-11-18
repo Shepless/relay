@@ -29,6 +29,7 @@ Each milestone is a `## <version>: <title>` heading followed by `- key: value` m
 ## v0.6: Autonomous Verification & Multi-Repo Swarms
 
 - status: scoped
+- sub-roadmap: .relay/milestones/v0.6/roadmap.md
 - Session review: detection rules over the journal (empty stages that passed, lost context, wasted rounds) handed to an agent.
 - Verification that runs on its own: acceptance items checked against the run's receipts and the project check.
 - Swarms across several repositories, each lane in its own repo's worktree.

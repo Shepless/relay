@@ -9,3 +9,4 @@ test-fixtures/ws/.relay/agents/
 
 # Built by webpack from webview/ (npm run compile)
 resources/roadmap/flow.bundle.js
+resources/roadmap/flow.bundle.js.LICENSE.txt
