@@ -34,8 +34,13 @@ If it fails, say which tests failed and the likely cause. Say whether the change
 
 ## Ship
 
-agent: Coder
+agent: Lead
 gate: confirm
-Commit the work on its own branch (never `main`) with a Conventional Commit message, push it and open the pull request.
-Never commit files left in `test-fixtures/ws/`. Never run `npm run setup` or `npm run release`.
-Reply with the PR link and a one-paragraph summary.
+Commit on its own branch, push and open or update the pull request.
+The checks already passed in the earlier stages: do not run the test suite again.
+Inspect the work in one batched command (`git status --short --branch; git diff --stat; git log --oneline -n 5`).
+If you are on `main` or `master`, switch to a new `feat/`, `fix/` or `chore/` branch first; never push `main`, `master` or tags.
+Stage explicit paths only (never `git add -A` or `git add .`, never files in `test-fixtures/ws/`), commit with a Conventional Commit message (`feat(scope): ...`),
+`git push -u origin <branch>`, then open the pull request (`gh pr create`, or `gh pr edit` when one is open) with a Summary and a Verification section.
+Never run `npm run setup` or `npm run release`.
+End with the PR link and a concise Requested → Done summary.

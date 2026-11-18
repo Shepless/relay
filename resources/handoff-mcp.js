@@ -600,7 +600,7 @@ const SUBMIT_RESULT = {
   name: "submit_result",
   description:
     "Record your result on Relay's shared Run Clipboard: a crisp summary, and for a review its verdict and findings. " +
-    "Agents after you get this signal directly instead of re-reading your whole reply. Call it once, at the end of your work.",
+    "Agents after you get this signal directly instead of re-reading your whole reply. Call it once before your final reply (never after writing your reply, or the chat collapses your summary above the tool step).",
   inputSchema: {
     type: "object",
     properties: {

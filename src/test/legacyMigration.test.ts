@@ -132,6 +132,46 @@ suite('Built-ins: auto-update untouched files', () => {
     }
   });
 
+  test('the /pr workflow is installed fresh, and added to a folder set up before it shipped', () => {
+    const home = tmp('relay-bi-');
+    installBuiltins(vscode.Uri.file(REPO), home);
+    const wfDir = nodePath.join(home, '.relay', 'workflows');
+    const pr = parseWorkflow(read(nodePath.join(wfDir, 'pr.md')), 'pr.md', 'shared');
+    assert.ok(typeof pr !== 'string', String(pr));
+    assert.strictEqual(pr.command, 'pr');
+    assert.deepStrictEqual(pr.stages.map(s => s.agent), ['Lead']);
+    // (an older Relay wrote the folder: no pr.md and no record of it)
+    const manifestPath = nodePath.join(home, '.relay', '.builtins.json');
+    const manifest = JSON.parse(read(manifestPath));
+    delete manifest['workflows/pr.md'];
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.rmSync(nodePath.join(wfDir, 'pr.md'));
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.strictEqual(read(nodePath.join(wfDir, 'pr.md')), read(nodePath.join(REPO, 'resources', 'workflows', 'pr.md')));
+    // (deleted by the user once Relay recorded it: stays deleted)
+    fs.rmSync(nodePath.join(wfDir, 'pr.md'));
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.ok(!fs.existsSync(nodePath.join(wfDir, 'pr.md')));
+  });
+
+  test('the feature and bugfix workflows shipped before the fast Ship stage are updated', function () {
+    const home = tmp('relay-bi-');
+    const wfDir = nodePath.join(home, '.relay', 'workflows');
+    for (const f of ['feature.md', 'bugfix.md']) {
+      let legacy: string;
+      try { legacy = execFileSync('git', ['show', `efc185c:resources/workflows/${f}`], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { this.skip(); return; }
+      write(nodePath.join(wfDir, f), legacy);
+    }
+    installBuiltins(vscode.Uri.file(REPO), home);
+    for (const f of ['feature.md', 'bugfix.md']) {
+      const after = read(nodePath.join(wfDir, f));
+      assert.strictEqual(after, read(nodePath.join(REPO, 'resources', 'workflows', f)), f);
+      const wf = parseWorkflow(after, f, 'shared');
+      assert.ok(typeof wf !== 'string');
+      assert.strictEqual(wf.stages.at(-1)?.agent, 'Lead', `${f}: Ship runs on Lead`);
+    }
+  });
+
   test('a Lead whose instructions the user edited is left alone', function () {
     const lead = customisedLegacyLead(this);
     if (!lead) { return; }

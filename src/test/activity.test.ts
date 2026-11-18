@@ -106,4 +106,16 @@ suite('Turn activity', () => {
 		activity.dispose();
 		assert.strictEqual(last().status, 'completed');
 	});
+
+	test('flushUnshown draws calls waiting for their first tick at once; hidden calls stay hidden', () => {
+		const { activity, rendered } = setup();
+		activity.tool('f1', 'Check status', 'in_progress', false);
+		activity.tool('h1', 'mcp__team__submit_result', 'in_progress', false, true);
+		assert.strictEqual(rendered.length, 0);
+		activity.flushUnshown();
+		assert.deepStrictEqual(rendered.map(r => [r.toolCallId, r.title, r.isUpdate]), [['f1', 'Check status', false]]);
+		// (nothing left to add at the end of the turn: no row below the reply)
+		activity.dispose();
+		assert.deepStrictEqual(rendered.map(r => r.toolCallId), ['f1']);
+	});
 });

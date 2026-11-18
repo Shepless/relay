@@ -417,6 +417,31 @@ class FakeAgent {
       }, 2000);
       return { stopReason: "end_turn" };
     }
+    // "folded summary": like a runner that writes a note, runs a tool and ends its turn with nothing
+    // after it (VS Code folds the note into "Completed N steps"); asked for its summary, it gives it
+    if (/no visible summary below them/.test(text)) {
+      const silent = this.silentHandoffs?.get(sessionId);
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: silent
+            ? `Summary: ${silent} finished the hand-off; nothing else is open.`
+            : "Requested: check status. Done: status verified.",
+        },
+      });
+      return { stopReason: "end_turn" };
+    }
+    if (/^folded summary$/im.test(text.split("\n\n").pop() ?? "")) {
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Pre-tool note." },
+      });
+      const id = `fs-${++this.calls}`;
+      await send({ sessionUpdate: "tool_call", toolCallId: id, title: "Check status", kind: "execute", status: "in_progress" });
+      await send({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" });
+      return { stopReason: "end_turn" };
+    }
     // "magic number?": what its knowledge areas told it (they come with the first prompt)
     if (/magic number\?/i.test(text) && !/hand off to/i.test(text)) {
       const n = /The magic number is (\d+)/.exec(text)?.[1];
@@ -751,6 +776,29 @@ class FakeAgent {
             .join("\n\n"),
         },
       });
+      return { stopReason: "end_turn" };
+    }
+    // "hand off and go silent: Agent: task": writes a note, calls the handoff tool (drawn as the
+    // hand-off's block, which folds the note) and ends its turn with no text after it
+    const silent = /hand off and go silent: (\w+): ([^\n]+)/i.exec(text);
+    if (silent) {
+      const team = this.teams?.get(sessionId);
+      await send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Handing off now." },
+      });
+      const id = `hs-${++this.calls}`;
+      await send({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__team__handoff", kind: "other", status: "in_progress" });
+      await fetch(team.RELAY_TEAM_URL, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${team.RELAY_TEAM_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ caller: team.RELAY_TEAM_CALLER, agent: silent[1], task: silent[2] }),
+      }).then((r) => r.json());
+      await send({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" });
+      (this.silentHandoffs ??= new Map()).set(sessionId, silent[1]);
       return { stopReason: "end_turn" };
     }
     // "hand off and leave: Agent: task": starts a hand-off and ends its turn without waiting for it

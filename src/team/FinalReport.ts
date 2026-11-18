@@ -14,15 +14,20 @@ import type { SessionUpdateHandler } from '../handlers/SessionUpdateHandler';
 export const HANDOFF_CONTRACT = [
   'Your task follows. How to end it: reply with your complete final answer to this task. Never end with a progress note or a promise of later work',
   '("waiting for...", "I will report..."): anything you start (subagents, background jobs, cross-checks) must finish before you reply.',
-  'If you cannot finish, say what is done and what is not, and why.',
+  'End with a short summary of what was asked against what you actually did (files changed, branch, commit or PR, checks run with their results),',
+  'and anything unverified or still open. If you cannot finish, say what is done and what is not, and why.',
 ].join(' ');
 
 /** What the same session is asked when its reply was a progress note. */
 export const FINAL_NUDGE = [
   'Your last reply was a progress note, not the answer. Do not start new work and do not redo what you have done:',
   'send your complete final answer now, from what you already have (including any results that came in since).',
-  'Mark anything unverified or unfinished.',
+  'Say concisely what was asked against what was done (files, branch, commit or PR, checks run), and mark anything unverified or unfinished.',
 ].join(' ');
+
+/** What the same session is asked when its turn ended on tool steps with nothing visible after them. */
+export const MISSING_SUMMARY_NUDGE = 'Your turn ended after tool steps with no visible summary below them (text written before the last tool step is collapsed by the chat). '
+  + 'Do not run more tools or redo any work: write a concise final summary now covering what was asked vs what was done (files, commits/PR, checks run) and anything still open.';
 
 const PROGRESS = new RegExp(/\b(waiting( briefly)? (for|on|until)|will (now )?(report|send|compile|follow up|get back|update|share|continue)|still (running|working|in progress)|in progress|once (the|they|it|those|these)\b[^.]{0,60}\b(finish|finishes|complete|completes|done|return)|stand(ing)? by|check back|let me wait|i('| a)m (now )?(waiting|working on)|running in the background|in the background)\b/.source, 'gi');
 /** Words that turn a progress phrase into its opposite ("nothing is still running"). */
@@ -48,6 +53,30 @@ export function looksLikeProgress(text: string): boolean {
   const tail = t.slice(-500);
   // (a trailing "…" only on a short, one-paragraph reply: an answer may end a list that way)
   return saysProgress(tail) || (t.length < 300 && !t.includes('\n\n') && /(\.\.\.|…)\s*$/.test(t));
+}
+
+/** Why a turn's end shows no usable summary: a progress note, or nothing below its tool steps. */
+export type SummaryGap = 'progress' | 'folded';
+
+/**
+ * Whether a finished turn left the chat without a summary the user can see: `progress` when
+ * its reply (or the text before its last tool step, with nothing after) was a progress note,
+ * `folded` when it ran steps and wrote nothing after the last one (VS Code folds the earlier
+ * text into "Completed N steps"). Undefined for a failed or stopped turn, or one with an answer.
+ */
+export function summaryGapReason(
+  outcome: { text: string; afterToolsText?: string; toolCount?: number; error?: string; stopReason?: string } | undefined,
+  hadDelegatedWork = false,
+): SummaryGap | undefined {
+  if (!outcome || outcome.error || (outcome.stopReason && outcome.stopReason !== 'end_turn')) { return undefined; }
+  const visible = outcome.afterToolsText !== undefined ? outcome.afterToolsText.trim() : outcome.text.trim();
+  const ranSteps = (outcome.toolCount ?? 0) > 0 || hadDelegatedWork;
+  if (ranSteps && !visible) {
+    const earlier = outcome.text.trim();
+    return earlier !== '' && looksLikeProgress(earlier) ? 'progress' : 'folded';
+  }
+  if (looksLikeProgress(visible)) { return 'progress'; }
+  return undefined;
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));

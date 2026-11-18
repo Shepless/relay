@@ -354,6 +354,86 @@ suite('Chat participant e2e (fake agent)', function () {
     }
   });
 
+  /** One Relay chat turn with Fake Agent, its response parts recorded. */
+  async function askRecorded(chatId: string, prompt: string): Promise<{ parts: Part[]; text: string }> {
+    const parts: Part[] = [];
+    await api.relaySessionHandler(
+      { prompt } as unknown as vscode.ChatRequest,
+      { history: [], chatSessionContext: {
+        chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+        inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'Fake Agent', name: 'Fake Agent' } },
+          { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+      } } as unknown as vscode.ChatContext,
+      recordingStream(parts), new vscode.CancellationTokenSource().token,
+    );
+    const text = parts.filter(p => p.kind === 'markdown').map(p => typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')).join('');
+    return { parts, text };
+  }
+
+  test('a chat turn that ends on a progress note waits for late work, then is asked once for its answer', async () => {
+    const chatId = `progress-${Date.now()}`;
+    const { text } = await askRecorded(chatId, 'progress first');
+    assert.ok(text.includes('Waiting briefly'), 'the progress note is shown');
+    assert.ok(text.trimEnd().endsWith('Final report: 3 findings (cross-check included).'), `the answer ends the turn, after the late result: ${text.slice(-200)}`);
+    assert.strictEqual(text.split('Final report').length - 1, 1, 'asked once');
+    const chat = api.relayChats().find(c => c.id === chatId)!;
+    assert.strictEqual(chat.turns.length, 1, 'one turn in the transcript');
+    assert.ok(chat.turns[0].response.includes('Final report: 3 findings'), 'the answer is saved with the turn');
+  });
+
+  test('a chat turn with nothing after its last tool step is asked at once for a visible summary', async () => {
+    const chatId = `folded-${Date.now()}`;
+    const t0 = Date.now();
+    const { parts, text } = await askRecorded(chatId, 'folded summary');
+    assert.ok(Date.now() - t0 < 2000, `no settle wait for a folded summary (${Date.now() - t0} ms)`);
+    const lastTool = parts.reduce((at, p, i) => (['toolInvocation', 'push', 'progress'].includes(p.kind) ? i : at), -1);
+    assert.ok(lastTool >= 0, 'the tool step is drawn');
+    const summaryAt = parts.findIndex(p => p.kind === 'markdown' && String(typeof p.value === 'string' ? p.value : p.value?.value ?? '').includes('Requested: check status'));
+    assert.ok(summaryAt >= 0, `the summary is shown: ${text}`);
+    assert.ok(summaryAt > lastTool, 'the summary comes after the last tool row (not folded)');
+    assert.ok(text.trimEnd().endsWith('Requested: check status. Done: status verified.'));
+    assert.strictEqual(text.split('Requested: check status').length - 1, 1, 'asked once');
+  });
+
+  test('a caller that hands off after a note and then says nothing is asked once for a visible summary', async () => {
+    const chatId = `handoff-silent-${Date.now()}`;
+    const blank = { description: '', icon: '', agent: 'Fake Agent', model: '', effort: '', mode: '', fallbacks: [], knowledge: [],
+      maxRounds: '', readOnly: '', isDefault: '', nativeSubagents: '' };
+    const files: string[] = [];
+    try {
+      for (const form of [
+        { ...blank, name: 'Quiet', handoffs: [], instructions: 'You answer.' },
+        { ...blank, name: 'QuietLead', handoffs: ['Quiet'], instructions: 'You lead.' },
+      ] as AgentForm[]) {
+        const saved = await api.agentEditor.save({ scope: 'project' }, form, 'project');
+        assert.ok(typeof saved !== 'string', String(saved));
+        files.push(saved.file!);
+      }
+      const parts: Part[] = [];
+      await api.relaySessionHandler(
+        { prompt: 'hand off and go silent: Quiet: say hello' } as unknown as vscode.ChatRequest,
+        { history: [], chatSessionContext: {
+          chatSessionItem: { resource: vscode.Uri.parse(`relay:/${chatId}`), label: chatId },
+          inputState: { groups: [{ id: 'agent', name: 'Agent', items: [], selected: { id: 'QuietLead', name: 'QuietLead' } },
+            { id: 'mode', name: 'Mode', items: [], selected: { id: 'auto', name: 'Auto' } }] },
+        } } as unknown as vscode.ChatContext,
+        recordingStream(parts), new vscode.CancellationTokenSource().token,
+      );
+      const md = (p: Part) => p.kind === 'markdown' ? (typeof p.value === 'string' ? p.value : String(p.value?.value ?? '')) : '';
+      const text = parts.map(md).join('');
+      assert.ok(text.includes('Handing off now.'), 'the note before the hand-off is written');
+      const summary = 'Summary: Quiet finished the hand-off; nothing else is open.';
+      assert.strictEqual(text.split(summary).length - 1, 1, `the caller is asked once and its summary is shown: ${text.slice(-300)}`);
+      const summaryAt = parts.findIndex(p => md(p).includes(summary));
+      const lastBlock = parts.reduce((at, p, i) => (['toolInvocation', 'push'].includes(p.kind) ? i : at), -1);
+      assert.ok(lastBlock >= 0, 'the hand-off block is drawn');
+      assert.ok(summaryAt > lastBlock, 'the summary comes after the hand-off block (not folded)');
+      assert.ok(text.trimEnd().endsWith(summary), `the summary ends the turn: ${text.slice(-200)}`);
+    } finally {
+      files.forEach(f => fs.rmSync(f, { force: true }));
+    }
+  });
+
   test('run journal: a hand-off is recorded in order with matching ids, and its task text never reaches disk', async () => {
     const chatId = `trace-handoff-${Date.now()}`;
     const marker = `TRACE-MARKER-${Date.now()}`;

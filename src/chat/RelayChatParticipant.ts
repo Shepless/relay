@@ -23,7 +23,7 @@ import { TurnActivity } from './TurnActivity';
 import { ReplayedEditUndo } from './ReplayedEditUndo';
 import { fingerprint, log, logError } from '../utils/Logger';
 import { shownName } from '../config/AgentNames';
-import { NATIVE_SUBAGENT_TOOLS, RELAY_TOOL } from '../protocol/ToolNames';
+import { NATIVE_SUBAGENT_TOOLS, RELAY_TOOL, SILENT_RELAY_TOOL } from '../protocol/ToolNames';
 import { textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 
 import type {
@@ -141,6 +141,13 @@ export interface TurnOutcome {
   changedFiles: string[];
   /** The runner's ACP stop reason (`end_turn`, `cancelled`, `refusal`, ...), when the prompt got a response. */
   stopReason?: string;
+  /**
+   * The text after the turn's last visible tool row: what the chat still shows once VS Code
+   * folds the steps (empty when the agent wrote nothing after its last tool call).
+   */
+  afterToolsText?: string;
+  /** Tool calls the runner started this turn. */
+  toolCount?: number;
 }
 
 export interface TurnOptions {
@@ -362,7 +369,10 @@ export function registerChatParticipant(
       }
       log(`[edits] hand-off ${requestCount}: measured changes=${measured.map(c => c.path).join(', ') || 'none'}`);
     }
-    const outcome: TurnOutcome = { text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason };
+    const outcome: TurnOutcome = {
+      text: state.lastText.trim() || state.text.trim(), error, changedFiles: [...changed], stopReason,
+      afterToolsText: state.lastText.trim(), toolCount: state.toolCount,
+    };
     const reply = textStats(outcome.text);
     traceEvent('turn.end', {
       ...traceFields(turn.trace), sessionId, ms: Date.now() - turnStarted, stopReason: stopReason ?? null,
@@ -427,7 +437,8 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
       const ownBlock = claudeMeta(u)?.parentToolUseId ? st.nativeBlocks.get(claudeMeta(u)!.parentToolUseId!) : undefined;
       if (ownBlock) { ownBlock.text += u.content.text; break; }
       // A hand-off's text becomes its block's result instead
-      if (!st.subagentId) { stream.markdown(u.content.text); }
+      // (tool rows not drawn yet go above the text first: a row drawn after it would fold it)
+      if (!st.subagentId) { st.activity.flushUnshown(); stream.markdown(u.content.text); }
       st.text += u.content.text;
       st.lastText += u.content.text;
       break;
@@ -461,13 +472,17 @@ function renderUpdate(u: SessionUpdate, st: TurnState, router: TurnRouter, track
         (st.hiddenTools ??= new Set()).add(u.toolCallId);
         if (!st.activity.has(u.toolCallId)) { break; }
       }
-      if (!cc?.parentToolUseId && !isUpdate) { st.lastText = ''; }
+      // Relay's own tools draw no tool row. Only the silent ones (no block, no carousel) fold
+      // nothing; a hand-off's block or a question carousel folds the text before it like a tool row
+      const hiddenTool = RELAY_TOOL.test(u.title ?? '') || RELAY_TOOL.test(cc?.toolName ?? '');
+      const silentTool = SILENT_RELAY_TOOL.test(u.title ?? '') || SILENT_RELAY_TOOL.test(cc?.toolName ?? '');
+      if (!cc?.parentToolUseId && !isUpdate && !silentTool) { st.lastText = ''; }
       const parentBlock = cc?.parentToolUseId ? st.nativeBlocks.get(cc.parentToolUseId) : undefined;
       // A step needs its block drawn first, to nest in it
       if (parentBlock && !parentBlock.shown) { drawNativeBlock(parentBlock, 'in_progress', st, ''); }
       const inBlock = parentBlock?.blockId;
       // The hand-off's subagent block stands for the caller's `handoff` call
-      st.activity.tool(u.toolCallId, u.title, status, isUpdate, RELAY_TOOL.test(u.title ?? ''), inBlock);
+      st.activity.tool(u.toolCallId, u.title, status, isUpdate, hiddenTool, inBlock);
       if (u.kind) { st.kinds.set(u.toolCallId, u.kind); }
       if (!isUpdate && status !== 'pending') { st.writesFirst.add(u.toolCallId); }
       if (u.content?.some(c => c.type === 'diff' && !isHousekeepingPath(c.path))) { st.diffs.set(u.toolCallId, u.content); }

@@ -100,6 +100,11 @@
             "when": "relay.workflows =~ /,bugfix,/"
           },
           {
+            "name": "pr",
+            "description": "Workflow: branch, commit, push and open or update the PR",
+            "when": "relay.workflows =~ /,pr,/"
+          },
+          {
             "name": "research",
             "description": "Workflow: investigate the codebase and the web; a write-up with sources",
             "when": "relay.workflows =~ /,research,/"

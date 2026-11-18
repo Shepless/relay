@@ -15,17 +15,18 @@ import { relayDir } from '../utils/RelayHome';
  */
 const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
   'agents/Architect.agent.md': ['72b93f4c536eb45744fb6e2b90c1ddc13f0d2802a7c808df651c10e18d9b80a7', 'ab22deb68c1fabb23853b31bd84786a116270e6ffff1f49be743263f0a4160f1', 'cbdf8421439889a9693bf5e696df1eac3bcba0366e4ac830b0be287c5a293bbf'],
-  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b', '4df5ddf255d199f7c5639ce2f2416534e613422c76cfa7a215fb66109b331609'],
-  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84', '3b49b015a20b2591926ab19ebabdd0ac238db6b612b3ac2b10563957bbee5ddf'],
+  'agents/Coder.agent.md': ['99fa6656691727c7891377061dc509f9d8c3365f10fa42ddbe55f919e593f369', '5bae72c0966a13195f1cd8f97f1f15216118923ce304a44e3526d8585527113b', '4df5ddf255d199f7c5639ce2f2416534e613422c76cfa7a215fb66109b331609', 'd1f8506fae4b7809df66b7a5f02f7b57e179e609ef51db858b01638bc466b765'],
+  'agents/Lead.agent.md': ['7249f5a717ab73e3ba58857aee6814bd8aa598eca3c249db30154cb518dedbbe', '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc', '1cbf3cb9d4e5a09ab6f4f4bc119e78ddbd021ac9c67b454075afa899cb9dd853', '966a7984a2d563612677ba662616790a9c69ee24d849728a848bdff836331e62', '35dec4dfde89f7078328aaea1869653bc8d69e41bef661e50bf1583640db1f84', '3b49b015a20b2591926ab19ebabdd0ac238db6b612b3ac2b10563957bbee5ddf', '91fe5a5514e6cd4ad2f85a49d17a09f1b229c303a2c91a77e154195aef98738e'],
   'agents/Researcher.agent.md': ['36333faf7f2c9597262a0397ffae9a6e1b100b8b708d30e04303df7485de645c', '8a6866afe3539bdd2e8c8b9757e2f51bdbb3ebcea5318793c084fb43cde25afe', '4c971e2e2a5d49575ad491482db8c12665c719343bf6afefed9b3c538b1fe210'],
   'agents/Reviewer.agent.md': ['d366b6e2eabda9e475962568e3476ffe9e36716a329dfadfbb2a0974cc85de25', 'e009e15e693292b1bff051d28025d72d41802dba5b0d48d7683b95f90bd1e031', 'a02de726a934f62851a086cd532227c1c2e5f4d7dcad5b046de5c3257f5ce1cc', '085d442d50e52249dc94e04b6ded54a441621fd80f0341564ce61fba33456949'],
   'agents/Security.agent.md': ['d9c468a538ad6b7b414b74393b8ef80ef2ba1d5d15c7c8bb6f462b96e88a603e', '3c6b1556d63151e9a3979912ebb8dad59972508c196beb020782baed741a20c0', '55c38f83993ab627e0c90d24ba2dae5ce818a046a5c9e8ceb22c82b82ef9adc6'],
   'agents/Tester.agent.md': ['0c179f655a62d587239a3da1beeed89272982eca4fbcb7c83e8c9fa908ef17bb', 'c2c508f12eb9a2a9d763366ebfc0834e5ee87f17bd6beff0b7b78de4e2ad8335', '7c6e59aab46bfc93573c96a5d3fdcf041f68d1e381984672212db9568cb13621'],
   'agents/Writer.agent.md': ['1115e4e6cc57bfad83c8f30457778f0955cb591409d7f6bac5409aed4aad4aaa', 'c0ee456ab8306c6a68367be02a1ef51741876cbd94ac45c0ad53e71ea9549be0', '04abd28c5c3aba282cad17696ca0ec0b59ea796d85ef3405547b7503c8786452'],
-  'workflows/bugfix.md': ['b80199a4b3706b2e41f993571b7ee9787dc7ea558fda20f2a56a3726b2becd70', 'd42bc7f96ce8114548b1479f9c13078ad5920e9b52e6e064c4b67ba863d6057a'],
-  'workflows/feature.md': ['d536fad45b260a825b2dfe1a2577475e8b0513bad9cc7dc03e3669dd145a99cd', '9cc0bb9bba33603a9e11cf66eab36f2079a807a2755391455352ac58aeb23895'],
+  'workflows/bugfix.md': ['b80199a4b3706b2e41f993571b7ee9787dc7ea558fda20f2a56a3726b2becd70', 'd42bc7f96ce8114548b1479f9c13078ad5920e9b52e6e064c4b67ba863d6057a', 'f95cbe6c047a662407bcd53d3fc25279b0e9dcdf006b409cd4ef4ebf6d309eb9'],
+  'workflows/feature.md': ['d536fad45b260a825b2dfe1a2577475e8b0513bad9cc7dc03e3669dd145a99cd', '9cc0bb9bba33603a9e11cf66eab36f2079a807a2755391455352ac58aeb23895', '23e1d7298cbfe4bfcaf110d09bb095a30e4a8b2c708cb23bca5c1ff2415a6674'],
   'workflows/paid-run.md': ['aea995398afeb6ac808cb8541956ea98cfa6d2fe002924ca377ff74b5140e812'],
   'workflows/release.md': ['5d7b4f0d2bf9b2a5e4370e699a8a5225cfd3847260dc0277c5dfef2e5d5705d5'],
+  'rules.md': ['0f2550681b0bde102bc91bd221c4f89f22964428c33b0317085a9ed71f2c4593'],
   'workflows/research.md': ['b79dcc54306c5ab1a06ccd0ee7a29467f4f0ed355cfeabc3192b003f22243952', '85e648d6d7a9e49cf97984748cd7c85f76efef53e861e8b798d829e97f0227db', 'e3bfaf352decf1e5b9fe537024333f065cdeae6b673295fd11bbe0c8f3d0932f'],
 };
 
@@ -36,7 +37,7 @@ const LEGACY_BUILTIN_HASHES: Record<string, string[]> = {
  */
 const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
   'agents/Architect.agent.md': ['bf1868018ab4590ab3033d0827a3998817fc019081b7c9574ca762cc2f9e9e3c', 'c41bc76115606e95a0e0b5d2a44869f1ad9c34f4b6d98d31f67c613d4f531a1e'],
-  'agents/Coder.agent.md': ['ea9bd9d956208dc96fa3cf1a53907c9212867879d7b643107fd15e5f6166dbbb', '02a735fe2c95c77dca162f82d50c96840d2b25f3d1dec7be1f783aec45cda06f'],
+  'agents/Coder.agent.md': ['ea9bd9d956208dc96fa3cf1a53907c9212867879d7b643107fd15e5f6166dbbb', '02a735fe2c95c77dca162f82d50c96840d2b25f3d1dec7be1f783aec45cda06f', 'e8b580f7c0f26451d00a0c5db0b063bdc7b129bb0515b21cca5f2b3f1d81cd83'],
   'agents/Lead.agent.md': [
     'cf83b3a7dec2e55a7ac11862afbca8f249bd2fa5033b7d628fe2b6812c7709b1',
     '948cefe9318f9e538959bdf0f7af4db732843b3abd19b5dd8cb00694a7515880',
@@ -44,6 +45,7 @@ const LEGACY_BUILTIN_BODY_HASHES: Record<string, string[]> = {
     'b0bfe216d32e100ebe26a44705c511da6705a33f0a0ccc605de043fb078e5228',
     '22df081a0b9aab307942c264f2ead797b70e1f011b4d53a19428946e9bd5ab80',
     '75cee59c3dbea017740a82b1a027f67bc3727175e3d32ac3087998a8a46b0a9d',
+    'a73defb137f886d44030387a5b693489c29f6fd4a205ea2fff73c51f1ff07172',
   ],
   'agents/Researcher.agent.md': ['12023623132ca62fedf70dd01ad2e5ee574e8ab818b1424cc983c82afd10ac8e', 'c2e2233d05ddb8aeda011338c08509aa9f91565edc009f6ae632af9d90ef48e6'],
   'agents/Reviewer.agent.md': ['c8e9fe9b6761a2e9dcf757ccb56a6d2fd3833d5a31c8835a5963135dba1f1359', 'a651cd8a4fe2bebe619ca869d5d787a1d84c8f15921552d8f944d3972f6199e6'],
@@ -73,7 +75,7 @@ export function builtinHash(text: string): string {
 
 /**
  * Relay's built-in team (Lead, Architect, Coder, Reviewer, Tester, Researcher, Writer,
- * Security), workflows (Feature, Bug fix, Research, Paid run) and shared house rules, written to ~/.relay the
+ * Security), workflows (Feature, Bug fix, Research, Paid run, Pull request, ...) and shared house rules, written to ~/.relay the
  * first time on a machine that has none. Later, a built-in the user never edited (its hash is
  * the one Relay wrote, or a shipped version's) is replaced by the current version; an edited
  * one is left alone, and a deleted one is not written again.
@@ -154,10 +156,23 @@ function sync(from: string, to: string, suffix: string, what: string, manifest: 
       log(`built-ins: ${what} written to ${to}`);
       return;
     }
+    // (a folder set up by a Relay that kept the manifest: a built-in it has no record of is new)
+    const tracked = Object.keys(manifest).some(k => k.startsWith(`${what}/`));
     for (const f of shipped) {
       const key = `${what}/${f}`;
       const target = nodePath.join(to, f);
-      if (!fs.existsSync(target)) { continue; } // (deleted by the user: stays deleted)
+      if (!fs.existsSync(target)) {
+        // A built-in shipped since (the /pr workflow), not yet in .builtins.json: written once and
+        // recorded there, so if the user deletes it afterwards it stays deleted
+        if (!tracked || manifest[key]) { continue; }
+        fs.copyFileSync(nodePath.join(from, f), target);
+        const written = fs.readFileSync(target, 'utf8');
+        manifest[key] = builtinHash(written);
+        const split = suffix === '.agent.md' ? splitAgentDoc(written) : undefined;
+        if (split) { manifest[`${key}#body`] = bodyHash(split.body); }
+        log(`built-ins: added ${key}`);
+        continue;
+      }
       const next = fs.readFileSync(nodePath.join(from, f), 'utf8');
       const nextHash = builtinHash(next);
       const currentText = fs.readFileSync(target, 'utf8');
