@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { bodyHash, builtinHash, installBuiltins, splitAgentDoc } from '../config/Builtins';
 import { detectLegacyProject, proposeProjectUpgrade, registerUpgradeHandlers } from '../team/LegacyMigration';
 import { ReviewInbox } from '../team/ReviewInbox';
-import { parseList, readRaw } from '../team/AgentDefinitions';
+import { loadAgentDefinitions, parseList, readRaw } from '../team/AgentDefinitions';
 import { rulesTemplate } from '../team/HouseRules';
 import { parseWorkflow } from '../workflows/WorkflowDefinitions';
 import { formOf, projectOverrideFile } from '../team/Proposals';
@@ -117,18 +117,95 @@ suite('Built-ins: auto-update untouched files', () => {
     assert.ok(!fs.existsSync(rules));
   });
 
-  test('every v0.5.0 built-in agent is recognised as untouched and updated', function () {
-    const files = fs.readdirSync(nodePath.join(REPO, 'resources', 'team-defaults')).filter(f => f.endsWith('.agent.md'));
-    const legacy = new Map<string, string>();
-    for (const f of files) {
-      try { legacy.set(f, execFileSync('git', ['show', `v0.5.0:resources/team-defaults/${f}`], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { this.skip(); return; }
-    }
+  /** The built-in agents shipped at a git revision (file name → text), or undefined without git history. */
+  function shippedAgentsAt(rev: string): Map<string, string> | undefined {
+    const git = (args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const files = git(['ls-tree', '--name-only', `${rev}:resources/team-defaults`]).split('\n').filter(f => f.endsWith('.agent.md'));
+      return new Map(files.map(f => [f, git(['show', `${rev}:resources/team-defaults/${f}`])]));
+    } catch { return undefined; }
+  }
+
+  /** A folder holding the given agents as they shipped (so it counts as set up by that Relay). */
+  function upgradeFrom(legacy: Map<string, string>): string {
     const home = tmp('relay-bi-');
-    const agents = nodePath.join(home, '.relay', 'agents');
-    for (const [f, text] of legacy) { write(nodePath.join(agents, f), text); }
+    for (const [f, text] of legacy) { write(nodePath.join(home, '.relay', 'agents', f), text); }
     installBuiltins(vscode.Uri.file(REPO), home);
-    for (const f of files) {
-      assert.strictEqual(read(nodePath.join(agents, f)), read(nodePath.join(REPO, 'resources', 'team-defaults', f)), f);
+    return nodePath.join(home, '.relay', 'agents');
+  }
+
+  for (const rev of ['v0.5.0', 'efc185c', 'a4594b0']) {
+    test(`every ${rev} built-in agent is recognised as untouched and updated`, function () {
+      const legacy = shippedAgentsAt(rev);
+      if (!legacy) { this.skip(); return; }
+      assert.strictEqual(legacy.size, 8, `${rev} shipped 8 agents`);
+      const agents = upgradeFrom(legacy);
+      for (const f of legacy.keys()) {
+        assert.strictEqual(read(nodePath.join(agents, f)), read(nodePath.join(REPO, 'resources', 'team-defaults', f)), f);
+      }
+    });
+  }
+
+  test('a4594b0 agents with only their front matter edited get the new instructions and keep their front matter', function () {
+    const legacy = shippedAgentsAt('a4594b0');
+    if (!legacy) { this.skip(); return; }
+    const customised = new Map<string, string>();
+    const frontMatters = new Map<string, string>();
+    for (const [f, text] of legacy) {
+      const split = splitAgentDoc(text);
+      assert.ok(split, f);
+      const name = f.replace(/\.agent\.md$/, '');
+      const frontMatter = `---\nname: ${name}\ndescription: My ${name}\nagent: Antigravity\nmodel: gemini-4-argon\nnative-subagents: false\n---\n`;
+      frontMatters.set(f, frontMatter);
+      customised.set(f, frontMatter + split.body);
+    }
+    const agents = upgradeFrom(customised);
+    for (const f of legacy.keys()) {
+      const after = read(nodePath.join(agents, f));
+      assert.ok(after.startsWith(frontMatters.get(f)!), `${f}: front matter kept verbatim`);
+      const shipped = splitAgentDoc(read(nodePath.join(REPO, 'resources', 'team-defaults', f)))!;
+      assert.strictEqual(bodyHash(splitAgentDoc(after)!.body), bodyHash(shipped.body), `${f}: instructions updated`);
+    }
+  });
+
+  test('UIDesigner is installed fresh, added once to a folder set up before it shipped, and stays deleted', () => {
+    const shipped = read(nodePath.join(REPO, 'resources', 'team-defaults', 'UIDesigner.agent.md'));
+    const home = tmp('relay-bi-');
+    installBuiltins(vscode.Uri.file(REPO), home);
+    const agents = nodePath.join(home, '.relay', 'agents');
+    const file = nodePath.join(agents, 'UIDesigner.agent.md');
+    assert.strictEqual(read(file), shipped);
+    // (an older Relay wrote the folder: no UIDesigner and no record of it)
+    const manifestPath = nodePath.join(home, '.relay', '.builtins.json');
+    const manifest = JSON.parse(read(manifestPath));
+    delete manifest['agents/UIDesigner.agent.md'];
+    delete manifest['agents/UIDesigner.agent.md#body'];
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.rmSync(file);
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.strictEqual(read(file), shipped);
+    const after = JSON.parse(read(manifestPath));
+    assert.strictEqual(after['agents/UIDesigner.agent.md'], builtinHash(shipped));
+    assert.strictEqual(after['agents/UIDesigner.agent.md#body'], bodyHash(splitAgentDoc(shipped)!.body));
+    // (deleted by the user once Relay recorded it: stays deleted)
+    fs.rmSync(file);
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.ok(!fs.existsSync(file));
+  });
+
+  test('every shipped agent loads cleanly, with a real codicon, and the advisers are read-only', () => {
+    const dir = nodePath.join(REPO, 'resources', 'team-defaults');
+    const { definitions, errors } = loadAgentDefinitions([{ dir, scope: 'shared' }]);
+    assert.deepStrictEqual(errors, []);
+    const files = fs.readdirSync(dir).filter(f => f.endsWith('.agent.md'));
+    assert.strictEqual(definitions.size, files.length);
+    const codicons = read(nodePath.join(REPO, 'resources', 'codicons', 'codicon.css'));
+    for (const def of definitions.values()) {
+      assert.ok(def.icon, `${def.name}: has an icon`);
+      assert.ok(codicons.includes(`.codicon-${def.icon}:before`), `${def.name}: codicon ${def.icon} exists`);
+    }
+    for (const name of ['Architect', 'Reviewer', 'Security', 'Researcher', 'UIDesigner']) {
+      assert.strictEqual(definitions.get(name)?.readOnly, true, `${name} is read-only`);
     }
   });
 
@@ -190,12 +267,13 @@ suite('Legacy .relay/ migration', () => {
     const agents = nodePath.join(ws, '.relay', 'agents');
     const agent = (name: string, front: string, body: string) => write(nodePath.join(agents, `${name}.agent.md`), `---\nname: ${name}\nagent: Claude Code\n${front}---\n${body}\n`);
     agent('Architect', 'extends: Architect\n', 'Prefer small modules.');
+    agent('UIDesigner', 'read-only: true\n', '# UIDesigner\n\nUse the design tokens in tokens.css.');
     agent('Rust', 'effort: medium\nknowledge: [rust-core]\n', '# Rust\n\nUse thiserror for errors. Never unwrap in library code.');
     agent('Tax', 'effort: high\nknowledge: [uk-tax]\n', '# Tax\n\nApply HMRC share-pooling rules (Section 104).');
     agent('Trading', 'effort: high\nknowledge: [deployments-and-risk]\n', '# Trading\n\nNever deploy with open positions; check the kill switch first.');
     agent('Backend', 'knowledge: [control-and-trading]\n', '# Backend\n\nAll endpoints are idempotent.');
     agent('Control-Extra', 'knowledge: [control-and-trading]\n', '# Control-Extra\n\nControl messages are versioned.');
-    agent('Lead', 'extends: Lead\nhandoffs: [Architect, Coder, Reviewer, Rust, Tax, Trading, Backend, Control-Extra]\n', 'Keep plans short.');
+    agent('Lead', 'extends: Lead\nhandoffs: [Architect, UIDesigner, Coder, Reviewer, Rust, Tax, Trading, Backend, Control-Extra]\n', 'Keep plans short.');
     const wfDir = nodePath.join(ws, '.relay', 'workflows');
     write(nodePath.join(wfDir, 'feature.md'), '---\nname: Feature\ncommand: feature\n---\n## Plan\nagent: Lead\ngate: you\nPlan it.\n\n## Build\nagent: Lead\nBuild it.\n\n## Review\nagent: Reviewer\ngate: verdict\non-fail: Build\nmax-rounds: 2\nCheck the risk limits.\n');
     write(nodePath.join(wfDir, 'release.md'), '---\nname: Release\ncommand: ship\n---\n## Ship\nagent: Release\nTag and publish.\n');
@@ -225,10 +303,12 @@ suite('Legacy .relay/ migration', () => {
     assert.match(k('control-and-trading/control-extra-conventions.md'), /versioned/);
     for (const n of ['Rust', 'Tax', 'Trading', 'Backend', 'Control-Extra']) { assert.ok(!fs.existsSync(nodePath.join(agents, `${n}.agent.md`)), n); }
     assert.ok(fs.existsSync(nodePath.join(agents, 'Architect.agent.md')));
+    assert.match(read(nodePath.join(agents, 'UIDesigner.agent.md')), /design tokens/, 'a UIDesigner override is a universal role, not a folded specialist');
+    assert.ok(!fs.existsSync(nodePath.join(ws, '.relay', 'knowledge', 'uidesigner')));
     const lead = readRaw(read(nodePath.join(agents, 'Lead.agent.md')), 'Lead.agent.md');
     assert.ok(typeof lead !== 'string');
     assert.strictEqual(lead.meta.extends, 'Lead');
-    assert.deepStrictEqual(parseList(lead.meta.handoffs), ['Architect', 'Coder', 'Reviewer', 'Tester', 'Researcher', 'Writer', 'Security']);
+    assert.deepStrictEqual(parseList(lead.meta.handoffs), ['Architect', 'UIDesigner', 'Coder', 'Reviewer', 'Tester', 'Researcher', 'Writer', 'Security']);
     assert.match(lead.instructions, /Keep plans short\./);
 
     const feature = parseWorkflow(read(nodePath.join(wfDir, 'feature.md')), 'feature.md', 'project');
