@@ -12,7 +12,7 @@ Read 2026-11-17 at v0.3.0. Relay enables four proposals (`package.json:7`): `cha
 
 ## The wrapper: `src/chat/proposed.ts`
 
-Feature-detects and wraps, with stable fallbacks: `hasChatSessions` (`:28`), `requestTurn` / `responseTurn` (`ChatRequestTurn2`, `ChatResponseTurn2`; the constructor gains parameters between releases, `:40`), native edits (`hasNativeEdits`, `createFile`, `pushTextEdits`, `trackExternalEdit`, `markEdited`), `pushThinking`, `pushDiffs` (`ChatResponseMultiDiffPart`), `pushToolCall` (`ChatToolInvocationPart`), `pushSubagent` (`ChatSubagentToolInvocationData`), `pushTodoList`.
+Feature-detects and wraps, with stable fallbacks: `hasChatSessions` (`:28`), `requestTurn` / `responseTurn` (`ChatRequestTurn2`, `ChatResponseTurn2`; the constructor gains parameters between releases, `:40`), native edits (`hasNativeEdits`, `createFile`, `pushTextEdits`, `trackExternalEdit`, `markEdited`), `pushThinking`, `pushDiffs` (`ChatResponseMultiDiffPart`), `pushToolCall` (`ChatToolInvocationPart`), `pushSubagent` (`ChatSubagentToolInvocationData`), `pushTodoList`, and `registerKnowledgeVariables` (`:256`): `#` completions of the project's Knowledge Packs through `participant.participantVariableProvider` (`ChatCompletionItem`, `ChatVariableLevel`); a picked pack arrives as a prompt reference with id `relay.knowledge:<name>`. Without `ChatCompletionItem` it does nothing (typing `#pack` still pins through the prompt text).
 
 `hasChatSessions()` can throw on first use when the proposal is not enabled, so callers also catch registration errors (`src/extension.ts:432`): on failure Relay falls back to the `@relay` participant only.
 

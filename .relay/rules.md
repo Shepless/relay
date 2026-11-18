@@ -1,5 +1,7 @@
 # House rules (relay)
 
+check-command: npm test
+
 <!-- Rules every agent follows, on any runner. One rule per line or bullet: what to always or never do, and why.
      They add to the shared rules (~/.relay/rules.md) and win where the two differ. -->
 
@@ -23,7 +25,7 @@
 
 ## Code
 
-- VS Code proposed chat APIs change between VS Code releases. Reach them through `src/chat/proposed.ts` with feature detection and a stable fallback; do not add a new direct use elsewhere. Changes to `src/chat/` or `src/proposed/` go to the chat specialist.
+- VS Code proposed chat APIs change between VS Code releases. Reach them through `src/chat/proposed.ts` with feature detection and a stable fallback; do not add a new direct use elsewhere. Changes to `src/chat/` or `src/proposed/` must follow the chat-surface Knowledge Pack (`.relay/knowledge/chat-surface/`).
 - Front matter in `.agent.md`, workflow, skill and knowledge files is one `key: value` per line with `[a, b]` lists. It is not YAML: block scalars and multi-line lists are silently ignored.
 - `resources/**` (including `resources/handoff-mcp.js` and the webview scripts) is not covered by TypeScript, ESLint or webpack: read a change there twice and test it by running it.
 - No telemetry, ever. File contents never go into logs (use the `fingerprint()` helper in `src/utils/Logger.ts`).

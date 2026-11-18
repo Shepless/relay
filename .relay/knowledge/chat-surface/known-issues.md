@@ -1,6 +1,6 @@
 # Fragile points and VS Code quirks
 
-Each of these is a workaround in the code. Read the comment at the reference before changing anything near it. Read 2026-11-17 at v0.3.0, VS Code 1.146.
+Each of these is a workaround in the code. Read the comment at the reference before changing anything near it. Read 2026-11-17 at v0.3.0, VS Code 1.146; updated 2026-11-18.
 
 ## Ordering and timing (the ones that break silently)
 
@@ -31,6 +31,11 @@ Each of these is a workaround in the code. Read the comment at the reference bef
 - Not `kind: 'permissions'`: VS Code hides that picker in sessions locked to an extension agent (`src/chat/RelayChatSessions.ts:314`).
 - VS Code learns a vendor's models only when asked; until then the chat type shows "No models available", so Relay asks at start and on change (`src/chat/RelayModel.ts:75`). Effort is Relay's own picker because VS Code keeps a model's effort itself (`src/chat/RelayModel.ts:32`).
 - Model family matching is order-sensitive (`src/chat/ModelCatalog.ts:19`).
+
+## Chat buttons and plan mode
+
+- **No extension commands on `chat/input/status`.** In VS Code 1.146 the chat input toolbars run their commands with `{ widget: ChatWidget }` as the argument (`shouldForwardArgs: true`); serialising it for the extension host throws "Converting circular structure to JSON" in the renderer, so the click never reaches Relay and nothing is logged. Chat buttons live on `editor/title` (`resourceScheme == relay`, which passes the `relay:/<id>` Uri, `package.json:702`) and in a toolbar group's `commands` (passes `sessionResource`). Commands must also accept a Uri, a chat id, or nothing (keybinding, palette).
+- **Claude Code 2.1+ answers read-only work as a plan file.** Read-only sessions run in its `plan` mode; it writes `~/.claude/plans/<slug>.md` and sends an empty `ExitPlanMode`, which Relay refuses, cancelling the turn. Relay hides those rows (`src/chat/RelayChatParticipant.ts:420`) and delivers the plan file as the agent's answer (`rescuedPlan`, `:379`, called at `:287`). The first prompt also tells read-only sessions to answer in chat (`READ_ONLY_ANSWER`, `src/core/SessionManager.ts:117`); side questions say the same in their prompt.
 
 ## Other
 

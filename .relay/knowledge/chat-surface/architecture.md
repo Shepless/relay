@@ -1,6 +1,6 @@
 # Chat surface: files and flows
 
-Read 2026-11-17 at v0.3.0.
+Read 2026-11-17 at v0.3.0; updated 2026-11-18 for 0.4.0 (knowledge pins, `editor/title` buttons).
 
 ## Files in `src/chat/`
 
@@ -15,14 +15,15 @@ Read 2026-11-17 at v0.3.0.
 - `ChatImporter.ts` and `ChatPruning.ts`: list and replay sessions made outside Relay (the runner's own CLI), prune stale ones.
 - `PermissionTool.ts`: the internal `relay_permission` tool that shows VS Code's native Allow/Skip.
 - `ReplayedEditUndo.ts`: saves a file when VS Code's Undo left it dirty after a replayed edit.
-- `SideQuestion.ts`: read-only side questions on a forked session.
+- `SideQuestion.ts`: read-only side questions on a forked session (or, on runners without `session.fork`, a new session given the recent turns and the running request). `latestActiveChat` picks the chat when none is given, counting a chat still in its first turn.
+- `KnowledgeSelection.ts`: the Knowledge Packs pinned onto Relay chats (shared by every chat, kept until unpinned). Drawn as the toolbar's Knowledge group (`src/chat/RelayChatSessions.ts:381`); set by `relay.knowledge.pin` (`src/extension.ts:546`) and the Knowledge view; sent to `resolveKnowledge` as `explicitAreas` with any `#pack` prompt references.
 - `ActionRow.ts`, `OpenChatAndSend.ts`, `ChatGroups.ts`, `Skill*.ts`: card links, open-a-chat-and-submit, picker ids, skills.
 
 Used from outside: `src/extension.ts`, `src/team/Handoffs.ts` (`TurnRouter`, `runOnRoutes`, `pushSubagent`), `src/handlers/FileSystemHandler.ts`, `src/core/ConnectionManager.ts`, and every module that shows a card (`actionRow`).
 
 ## `package.json` pieces
 
-`chatSessions` type `relay` with workflow and agent slash commands gated by the context keys `relay.workflows` and `relay.agentCommands` (`package.json:68`); `chatParticipants` `relay.agent` (`:229`); `languageModelTools` `relay_permission` (`:41`); `languageModelChatProviders` vendor `relay` hidden with `when: false` (`:879`); `chat/input/status` menu buttons (`:715`). Card commands (`relay.permission.answer`, `relay.workflow.gate`, `relay.review.*`, `relay.remote.answer`) are registered in code only.
+`chatSessions` type `relay` with workflow and agent slash commands gated by the context keys `relay.workflows` and `relay.agentCommands` (`package.json:68`); `chatParticipants` `relay.agent` (`:229`); `languageModelTools` `relay_permission` (`:41`); `languageModelChatProviders` vendor `relay` hidden with `when: false` (`:879`); `editor/title` buttons on Relay chat tabs (`when: resourceScheme == relay`, `package.json:702`): `relay.sideQuestion` and `relay.toggleTeam*`. Not `chat/input/status`: see known-issues. Side questions are also in the Agent picker's commands and the Team panel. Card commands (`relay.permission.answer`, `relay.workflow.gate`, `relay.review.*`, `relay.remote.answer`) are registered in code only.
 
 ## Storage, reload, replay
 
