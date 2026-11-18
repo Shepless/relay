@@ -1,0 +1,36 @@
+/* Relay Knowledge tab: a filter, nudges for uncovered modules, and a card per Knowledge Pack. */
+.kn-toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+.kn-toolbar input {
+  flex: 1; min-width: 0; padding: 3px 6px; border-radius: 4px; font: inherit; font-size: 12px;
+  color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+}
+.kn-toolbar input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.kn-toolbar .btn { flex: none; white-space: nowrap; }
+.kn-head { display: flex; align-items: center; gap: 8px; }
+.kp-spacer { flex: 1; }
+
+.kp-nudges { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.kp-nudge { display: flex; align-items: flex-start; gap: 6px; padding: 5px 8px; font-size: 11px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent); background: color-mix(in srgb, var(--waiting) 7%, transparent); }
+.kp-nudge .codicon { flex: none; font-size: 12px; margin-top: 1px; color: var(--waiting); }
+.kp-nudge-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.kp-nudge .btn.sm { flex: none; white-space: nowrap; }
+.kp-lines { color: var(--muted); font-size: 10px; }
+
+.kp-list { display: flex; flex-direction: column; gap: 5px; }
+.kp-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
+.kp-card:hover { border-color: var(--line-strong); }
+.kp-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kp-head .link { margin: 0; font-size: 11px; white-space: nowrap; }
+.kp-head .kp-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; color: inherit; }
+.kp-scope { display: inline-flex; color: var(--muted); }
+.kp-scope .codicon { font-size: 12px; }
+.kp-dot { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--muted); }
+.kp-dot.ok { background: var(--done); }
+.kp-dot.stale { background: var(--waiting); }
+.kp-pin { flex: none; white-space: nowrap; }
+.kp-desc { margin-top: 2px; font-size: 11px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.kp-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.kp-badge { font-size: 9px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.kp-badge.quiet { border-color: transparent; color: var(--muted); padding-left: 0; }

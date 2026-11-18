@@ -26,16 +26,23 @@ const run = promisify(execFile);
 export type IssueKind = 'missing-ref' | 'changed-ref' | 'newer-source' | 'age' | 'notes';
 export interface HealthIssue { area: string; file?: string; kind: IssueKind; text: string; ref?: string }
 
-const CODE_EXT = 'ts|tsx|js|jsx|mjs|cjs|vue|py|rs|go|java|kt|swift|rb|php|cs|cpp|c|h|sh|json|ya?ml|toml|sql|css|scss|html|md';
-/** `path/to/file.ext` or `file.ext:120`, in backticks or bare, with at least one folder or a line. */
-const REF = new RegExp(`(?:^|[\\s\`'"(\\[])((?:[\\w.-]+\\/)+[\\w.-]+\\.(?:${CODE_EXT})|[\\w.-]+\\.(?:${CODE_EXT}):\\d+)(?::(\\d+))?(?=[\\s\`'")\\],.;:]|$)`, 'g');
+/** Build files without an extension that still count as code. */
+const BUILD_FILES = 'Dockerfile|Makefile|CMakeLists\\.txt|Justfile|Containerfile|GNUmakefile|Rakefile|Gemfile|Vagrantfile|Procfile';
+/** A file name with an extension (1-10 letters or digits, at least one letter): any language. */
+const NAME = '[\\w.-]*[\\w-]\\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,10}';
+/**
+ * `path/to/file.ext` (any extension, at least one folder), `file.ext:120`, or a known build
+ * file (`deploy/Dockerfile`, `Makefile:12`), in backticks or bare. No per-language list, so
+ * Rust, C#, shaders, protos and build files are found alike.
+ */
+const REF = new RegExp(`(?:^|[\\s\`'"(\\[])((?:[\\w.-]+\\/)+(?:${NAME}|(?:${BUILD_FILES}))|(?:${NAME}|${BUILD_FILES}):\\d+)(?::(\\d+))?(?=[\\s\`'")\\],.;:]|$)`, 'g');
 
 /** The code files a knowledge file points to (paths as written, without line numbers). */
 export function codeRefs(text: string): string[] {
   const out = new Set<string>();
   for (const m of text.replace(/^---\r?\n[\s\S]*?\r?\n---/, '').matchAll(REF)) {
     const p = m[1].replace(/:\d+$/, '');
-    if (/^https?:|^www\./.test(p) || p.startsWith('.relay/knowledge/')) { continue; }
+    if (/^https?:|^www\./.test(p) || p.startsWith('.relay/knowledge/') || p.startsWith('..')) { continue; }
     out.add(p);
   }
   return [...out];

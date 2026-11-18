@@ -5,7 +5,7 @@ import * as crypto from 'node:crypto';
 import { log, logError } from '../utils/Logger';
 
 /** What agents propose for the user to approve. */
-export type ReviewKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'knowledge-update';
+export type ReviewKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'knowledge-update' | 'upgrade';
 
 /** One proposal waiting for the user: a note, a new agent, or starter knowledge for an area. */
 export interface ReviewItem {
@@ -100,14 +100,41 @@ export class ReviewInbox implements vscode.Disposable {
     const item = this.get(id);
     if (!item) { void vscode.window.showInformationMessage('Relay: that proposal was already kept or dropped.'); return false; }
     if (this.deciding.has(id)) { void vscode.window.showInformationMessage('Relay: that proposal is being decided (finish or close its editor first).'); return false; }
-    this.deciding.add(id);
+    const error = await this.apply(item);
+    if (error) { void vscode.window.showWarningMessage(`Relay: ${error}`); return false; }
+    return true;
+  }
+
+  /** Keep one item (removed when kept); its error message when it could not be. */
+  private async apply(item: ReviewItem): Promise<string | undefined> {
+    this.deciding.add(item.id);
     try {
       const h = this.handlers.get(item.kind);
       const error = h ? await h.keep(item).catch(e => { logError(`review: keeping ${item.kind} failed`, e); return String(e?.message ?? e); }) : 'Unknown proposal.';
-      if (error) { void vscode.window.showWarningMessage(`Relay: ${error}`); return false; }
-      this.remove(id);
-      return true;
-    } finally { this.deciding.delete(id); }
+      if (!error) { this.remove(item.id); }
+      return error;
+    } finally { this.deciding.delete(item.id); }
+  }
+
+  /**
+   * Keep every waiting item, in the order they were added (an upgrade's pack cards run before
+   * its Lead and workflow cards). Items being decided elsewhere are skipped.
+   */
+  async keepAll(): Promise<{ kept: number; errors: string[] }> {
+    let kept = 0;
+    const errors: string[] = [];
+    for (const item of [...this.items]) {
+      if (this.deciding.has(item.id) || !this.get(item.id)) { continue; }
+      const error = await this.apply(item);
+      if (error) { errors.push(`${item.title}: ${error}`); } else { kept++; }
+    }
+    return { kept, errors };
+  }
+
+  /** Drop every waiting item (not those being decided). */
+  dropAll(): void {
+    this.items = this.items.filter(i => this.deciding.has(i.id));
+    this.save();
   }
 
   async edit(id: string): Promise<void> {

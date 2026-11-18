@@ -94,8 +94,9 @@ function keepUpdate(i: ReviewItem, health: KnowledgeHealthService): Promise<stri
 /** What the folder's owner is asked to do with the flagged items. */
 export function refreshPrompt(area: { name: string; title: string; dir: string }, items: string[]): string {
   return [
-    `Refresh the knowledge folder "${area.title}" (${area.dir}). The free health check flagged these items as possibly out of date:`,
-    '', ...items.map(t => `- ${t}`), '',
+    ...(items.length
+      ? [`Refresh the knowledge folder "${area.title}" (${area.dir}). The free health check flagged these items as possibly out of date:`, '', ...items.map(t => `- ${t}`), '']
+      : [`Refresh the knowledge folder "${area.title}". Check every topic file in "${area.title}" (${area.dir}) against the current codebase and sources:`, '']),
     'For each item, check it against the truth now: read the code it points to, and for sources look at what changed in the newer release (release notes, changelog, model card).',
     '- Still true: call mark_verified for that file.',
     '- Wrong or outdated: call propose_knowledge_update with the corrected whole file. Correct or delete the wrong statements; never leave an old statement next to a new one that contradicts it.',
@@ -109,7 +110,8 @@ export function refreshPrompt(area: { name: string; title: string; dir: string }
 export async function refreshKnowledge(health: KnowledgeHealthService, area?: string): Promise<void> {
   if (!health.list().length) { await health.check(); }
   const summary = health.summary();
-  if (!summary.length) { void vscode.window.showInformationMessage('Relay: nothing in the knowledge folders looks out of date.'); return; }
+  // (an area asked for by name is refreshed even with nothing flagged: every topic file is checked)
+  if (!summary.length && !area) { void vscode.window.showInformationMessage('Relay: nothing in the knowledge folders looks out of date.'); return; }
   const chosen = area ?? (summary.length === 1 ? summary[0].area : (await vscode.window.showQuickPick(
     summary.map(s => ({ label: s.title, description: `${s.count} to check${s.owner ? ` · ${s.owner}` : ''}`, area: s.area })), { title: 'Refresh knowledge', placeHolder: 'Which folder?' }))?.area);
   if (!chosen) { return; }

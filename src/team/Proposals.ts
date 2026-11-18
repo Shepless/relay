@@ -12,6 +12,7 @@ import { parseRoute } from './ModelRouting';
 import { runnerNames } from './QuotaRouter';
 import { inProject, proposeAdoption } from './AdoptProposals';
 import { relayDir } from '../utils/RelayHome';
+import { parseList, readRaw, unquote } from './AgentDefinitions';
 
 /** What agents can propose (`propose_<kind>`). */
 export type ProposalKind = 'note' | 'agent' | 'knowledge' | 'rules' | 'skills' | 'cleanup' | 'report' | 'knowledge-update' | 'verified';
@@ -114,7 +115,8 @@ function checkExtension(p: AgentProposal, directory: ModelDirectory): string | u
   const name = p.name?.trim() || p.extends!;
   if (/[\\/:*?"<>|\r\n]/.test(name) || name.startsWith('.')) { return 'Give it a name without / \\ : * ? " < > | (and no dot at its start).'; }
   const ws = project();
-  if (name === p.extends && ws && base.file.startsWith(ws.uri.fsPath)) { return `${name} already has changes for this project (${vscode.workspace.asRelativePath(base.file)}): the user edits those in the agent editor.`; }
+  // (a project's own standalone agent is edited in the agent editor; its `extends:` override may be updated)
+  if (name === p.extends && ws && base.file.startsWith(ws.uri.fsPath) && !base.extends) { return `${name} already has changes for this project (${vscode.workspace.asRelativePath(base.file)}): the user edits those in the agent editor.`; }
   if (name !== p.extends && getAgentDefinitions().has(name)) { return `There is already an agent called ${name}.`; }
   if (p.runner || p.model) {
     const runner = runnerChoices(directory).find(c => c.name === (p.runner || base.agent));
@@ -125,8 +127,36 @@ function checkExtension(p: AgentProposal, directory: ModelDirectory): string | u
   return undefined;
 }
 
-/** A proposed agent as the agent editor's form. */
-export function formOf(p: AgentProposal): AgentForm {
+/** The project's existing override file for an `extends:` proposal (undefined: none yet). */
+export function projectOverrideFile(p: AgentProposal, root = project()?.uri.fsPath): string | undefined {
+  if (!p.extends || !root) { return undefined; }
+  const file = nodePath.join(root, '.relay', 'agents', `${(p.name ?? p.extends).trim() || p.extends}.agent.md`);
+  return fs.existsSync(file) ? file : undefined;
+}
+
+/**
+ * A proposed agent as the agent editor's form. An update to an existing project override
+ * keeps that file's fields the proposal leaves out (its model, knowledge, hand-offs...).
+ */
+export function formOf(p: AgentProposal, root = project()?.uri.fsPath): AgentForm {
+  const form = baseForm(p);
+  const file = projectOverrideFile(p, root);
+  const raw = file ? readRaw(fs.readFileSync(file, 'utf8'), file) : undefined;
+  if (!raw || typeof raw === 'string') { return form; }
+  const v = (k: string) => unquote(raw.meta[k] ?? '');
+  const flag = (k: string): AgentForm['readOnly'] => { const x = v(k).toLowerCase(); return x === 'true' || x === 'false' ? x : ''; };
+  return {
+    ...form,
+    description: form.description || v('description'), icon: form.icon || v('icon'), agent: form.agent || v('agent'),
+    model: p.model ?? v('model'), effort: p.effort ?? v('effort'),
+    fallbacks: p.fallbacks ?? parseList(raw.meta.fallbacks), handoffs: p.handoffs ?? parseList(raw.meta.handoffs),
+    knowledge: p.knowledge ? form.knowledge : parseList(raw.meta.knowledge),
+    maxRounds: v('max-rounds'), readOnly: p.readOnly !== undefined ? form.readOnly : flag('read-only'), nativeSubagents: flag('native-subagents'),
+    instructions: form.instructions || raw.instructions,
+  };
+}
+
+function baseForm(p: AgentProposal): AgentForm {
   return {
     name: (p.name ?? p.extends ?? '').trim(), description: (p.description ?? '').trim(), icon: p.icon ?? '', agent: p.runner ?? '', model: p.model ?? '', effort: p.effort ?? '', mode: '',
     fallbacks: p.fallbacks ?? [], handoffs: p.handoffs ?? [], knowledge: (p.knowledge ?? []).map(areaSlug),
@@ -163,11 +193,13 @@ export function registerProposalHandlers(inbox: ReviewInbox, deps: {
       const p = i.payload as AgentProposal;
       if (p.extends) {
         return [
-          `Changes **${p.extends}** for ${project()?.name ?? 'this project'} only (\`extends: ${p.extends}\`): the shared ${p.extends} is not edited.`, '',
+          projectOverrideFile(p)
+            ? `Updates **${p.extends}** for ${project()?.name ?? 'this project'} (\`.relay/agents/${nodePath.basename(projectOverrideFile(p)!)}\`): fields it leaves out are kept.`
+            : `Changes **${p.extends}** for ${project()?.name ?? 'this project'} only (\`extends: ${p.extends}\`): the shared ${p.extends} is not edited.`, '',
           [p.runner, p.model, p.effort].some(Boolean) ? `- Runs on **${[p.runner, p.model, p.effort].filter(Boolean).join(' · ')}**` : '',
           p.handoffs?.length ? `- Also hands off to: ${p.handoffs.join(', ')}` : '',
           p.knowledge?.length ? `- Also given knowledge: ${p.knowledge.map(a => `\`${areaSlug(a)}\``).join(', ')}` : '',
-        ].filter(Boolean).join('\n') + (p.instructions?.trim() ? `\n\nAdded after its instructions:\n\n${quote(p.instructions)}` : '');
+        ].filter(Boolean).join('\n') + (p.instructions?.trim() ? `\n\n${projectOverrideFile(p) ? 'Its project instructions become' : 'Added after its instructions'}:\n\n${quote(p.instructions)}` : '');
       }
       return [
         `*${p.description}*`, '',
@@ -289,7 +321,7 @@ export function propose(inbox: ReviewInbox, directory: ModelDirectory, kind: Pro
     const pendingNames = inbox.list().filter(i => i.kind === 'agent').map(i => (i.payload as AgentProposal).name);
     const wrong = checkAgent(p, directory, pendingNames);
     if (wrong) { return answer(false, `Not proposed: ${wrong}`); }
-    const title = p.extends ? `${p.extends}: changes for this project` : `New ${p.scope === 'shared' ? 'shared agent' : 'expert'}: ${p.name}`;
+    const title = p.extends ? `${p.extends}: changes for this project` : `New ${p.scope === 'shared' ? 'shared agent' : 'project agent'}: ${p.name}`;
     inbox.add({ kind, agent, title, summary: p.extends ? (p.instructions ?? '').trim().split('\n')[0] ?? '' : p.description, from, payload: p }, stream);
     return answer(true, `Proposed ${p.extends ? `changes to ${p.extends} for this project` : p.name}. The user creates it from the card (or edits it first); do not write its file yourself.`);
   }

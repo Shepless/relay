@@ -1,0 +1,174 @@
+import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as nodePath from 'node:path';
+import * as vscode from 'vscode';
+
+import { bodyHash, builtinHash, installBuiltins, splitAgentDoc } from '../config/Builtins';
+import { detectLegacyProject, proposeProjectUpgrade, registerUpgradeHandlers } from '../team/LegacyMigration';
+import { ReviewInbox } from '../team/ReviewInbox';
+import { parseList, readRaw } from '../team/AgentDefinitions';
+import { parseWorkflow } from '../workflows/WorkflowDefinitions';
+import { formOf, projectOverrideFile } from '../team/Proposals';
+
+const REPO = nodePath.resolve(__dirname, '..', '..');
+const tmp = (p: string) => fs.mkdtempSync(nodePath.join(os.tmpdir(), p));
+const read = (p: string) => fs.readFileSync(p, 'utf8');
+const write = (p: string, text: string) => { fs.mkdirSync(nodePath.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+
+/** A Memento in memory (the inbox's storage). */
+function memento(): vscode.Memento {
+  const data = new Map<string, unknown>();
+  return {
+    keys: () => [...data.keys()],
+    get: <T>(k: string, d?: T) => (data.has(k) ? data.get(k) as T : d),
+    update: async (k: string, v: unknown) => { data.set(k, v); },
+  } as vscode.Memento;
+}
+
+suite('Built-ins: auto-update untouched files', () => {
+  test('a fresh folder gets every built-in and the manifest', () => {
+    const home = tmp('relay-bi-');
+    installBuiltins(vscode.Uri.file(REPO), home);
+    const relay = nodePath.join(home, '.relay');
+    const agents = fs.readdirSync(nodePath.join(relay, 'agents')).sort();
+    assert.deepStrictEqual(agents, fs.readdirSync(nodePath.join(REPO, 'resources', 'team-defaults')).filter(f => f.endsWith('.agent.md')).sort());
+    assert.ok(fs.existsSync(nodePath.join(relay, 'workflows', 'feature.md')));
+    const manifest = JSON.parse(read(nodePath.join(relay, '.builtins.json')));
+    assert.strictEqual(manifest['agents/Lead.agent.md'], builtinHash(read(nodePath.join(REPO, 'resources', 'team-defaults', 'Lead.agent.md'))));
+    assert.ok(manifest['workflows/bugfix.md']);
+  });
+
+  test('a shipped 0.3.0 Lead is updated; an edited Coder is kept; a deleted Writer stays deleted', function () {
+    let legacyLead: string;
+    try { legacyLead = execFileSync('git', ['show', 'v0.3.0:resources/team-defaults/Lead.agent.md'], { cwd: REPO, encoding: 'utf8' }); } catch { this.skip(); return; }
+    assert.strictEqual(builtinHash(legacyLead), '4df0cbfd6fef67cdb8654234a4da970c68b223aa577bf98f76b5b12e42b744dc');
+    const home = tmp('relay-bi-');
+    const agents = nodePath.join(home, '.relay', 'agents');
+    const shipped = (f: string) => read(nodePath.join(REPO, 'resources', 'team-defaults', f));
+    write(nodePath.join(agents, 'Lead.agent.md'), legacyLead.replace(/\n/g, '\r\n')); // (CRLF: still recognised)
+    const coder = shipped('Coder.agent.md') + '\nMy own rule.\n';
+    write(nodePath.join(agents, 'Coder.agent.md'), coder);
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.strictEqual(read(nodePath.join(agents, 'Lead.agent.md')), shipped('Lead.agent.md'));
+    assert.strictEqual(read(nodePath.join(agents, 'Coder.agent.md')), coder);
+    assert.ok(!fs.existsSync(nodePath.join(agents, 'Writer.agent.md')));
+  });
+
+  /** v0.3.0's Lead with its front matter swapped for the user's (Antigravity, gemini-4-carbon). */
+  function customisedLegacyLead(test: Mocha.Context): { text: string; frontMatter: string } | undefined {
+    let legacyLead: string;
+    try { legacyLead = execFileSync('git', ['show', 'v0.3.0:resources/team-defaults/Lead.agent.md'], { cwd: REPO, encoding: 'utf8' }); } catch { test.skip(); return undefined; }
+    const split = splitAgentDoc(legacyLead);
+    assert.ok(split, 'v0.3.0 Lead has front matter');
+    const frontMatter = '---\nname: Lead\ndescription: My lead\nagent: Antigravity\nmodel: gemini-4-carbon\nfallbacks: [Claude Code/opus]\ndefault: true\n---\n';
+    return { text: frontMatter + split.body, frontMatter };
+  }
+
+  test('a Lead with only its front matter edited gets the new instructions and keeps its front matter', function () {
+    const lead = customisedLegacyLead(this);
+    if (!lead) { return; }
+    const home = tmp('relay-bi-');
+    const agents = nodePath.join(home, '.relay', 'agents');
+    write(nodePath.join(agents, 'Lead.agent.md'), lead.text);
+    installBuiltins(vscode.Uri.file(REPO), home);
+    const after = read(nodePath.join(agents, 'Lead.agent.md'));
+    const shipped = splitAgentDoc(read(nodePath.join(REPO, 'resources', 'team-defaults', 'Lead.agent.md')));
+    assert.ok(after.startsWith(lead.frontMatter), 'front matter kept verbatim');
+    assert.strictEqual(bodyHash(splitAgentDoc(after)!.body), bodyHash(shipped!.body));
+    const manifest = JSON.parse(read(nodePath.join(home, '.relay', '.builtins.json')));
+    assert.strictEqual(manifest['agents/Lead.agent.md#body'], bodyHash(shipped!.body));
+    // (a second run changes nothing)
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.strictEqual(read(nodePath.join(agents, 'Lead.agent.md')), after);
+  });
+
+  test('a Lead whose instructions the user edited is left alone', function () {
+    const lead = customisedLegacyLead(this);
+    if (!lead) { return; }
+    const home = tmp('relay-bi-');
+    const agents = nodePath.join(home, '.relay', 'agents');
+    const edited = lead.text + '\n- Always answer in French.\n';
+    write(nodePath.join(agents, 'Lead.agent.md'), edited);
+    installBuiltins(vscode.Uri.file(REPO), home);
+    assert.strictEqual(read(nodePath.join(agents, 'Lead.agent.md')), edited);
+  });
+});
+
+suite('Legacy .relay/ migration', () => {
+  test('an Argus-like project folds its specialists, upgrades Lead and its workflows', async () => {
+    const ws = tmp('relay-legacy-');
+    const agents = nodePath.join(ws, '.relay', 'agents');
+    const agent = (name: string, front: string, body: string) => write(nodePath.join(agents, `${name}.agent.md`), `---\nname: ${name}\nagent: Claude Code\n${front}---\n${body}\n`);
+    agent('Architect', 'extends: Architect\n', 'Prefer small modules.');
+    agent('Rust', 'effort: medium\nknowledge: [rust-core]\n', '# Rust\n\nUse thiserror for errors. Never unwrap in library code.');
+    agent('Tax', 'effort: high\nknowledge: [uk-tax]\n', '# Tax\n\nApply HMRC share-pooling rules (Section 104).');
+    agent('Trading', 'effort: high\nknowledge: [deployments-and-risk]\n', '# Trading\n\nNever deploy with open positions; check the kill switch first.');
+    agent('Backend', 'knowledge: [control-and-trading]\n', '# Backend\n\nAll endpoints are idempotent.');
+    agent('Control-Extra', 'knowledge: [control-and-trading]\n', '# Control-Extra\n\nControl messages are versioned.');
+    agent('Lead', 'extends: Lead\nhandoffs: [Architect, Coder, Reviewer, Rust, Tax, Trading, Backend, Control-Extra]\n', 'Keep plans short.');
+    const wfDir = nodePath.join(ws, '.relay', 'workflows');
+    write(nodePath.join(wfDir, 'feature.md'), '---\nname: Feature\ncommand: feature\n---\n## Plan\nagent: Lead\ngate: you\nPlan it.\n\n## Build\nagent: Lead\nBuild it.\n\n## Review\nagent: Reviewer\ngate: verdict\non-fail: Build\nmax-rounds: 2\nCheck the risk limits.\n');
+    write(nodePath.join(wfDir, 'release.md'), '---\nname: Release\ncommand: ship\n---\n## Ship\nagent: Release\nTag and publish.\n');
+
+    const status = detectLegacyProject(ws);
+    assert.ok(status);
+    assert.deepStrictEqual(status.specialists.map(s => s.name).sort(), ['Backend', 'Control-Extra', 'Rust', 'Tax', 'Trading']);
+    assert.strictEqual(status.leadNeedsUpdate, true);
+    assert.deepStrictEqual(status.legacyWorkflows.map(f => nodePath.basename(f)).sort(), ['feature.md', 'release.md']);
+
+    const inbox = new ReviewInbox(memento());
+    registerUpgradeHandlers(inbox);
+    const { added } = proposeProjectUpgrade(ws, inbox);
+    assert.strictEqual(added, 8);
+    assert.strictEqual(proposeProjectUpgrade(ws, inbox).added, 8, 'asked again: replaces, not duplicates');
+    assert.strictEqual(inbox.list().length, 8);
+    const result = await inbox.keepAll();
+    assert.deepStrictEqual(result, { kept: 8, errors: [] });
+
+    const k = (p: string) => read(nodePath.join(ws, '.relay', 'knowledge', p));
+    assert.match(k('rust-core/conventions.md'), /thiserror/);
+    assert.match(k('rust-core/README.md'), /^min-effort: medium$/m);
+    assert.match(k('uk-tax/README.md'), /^min-effort: high$/m);
+    assert.match(k('deployments-and-risk/README.md'), /^min-effort: high$/m);
+    assert.match(k('deployments-and-risk/README.md'), /^require-review: \[Security\]$/m);
+    assert.match(k('control-and-trading/conventions.md'), /idempotent/);
+    assert.match(k('control-and-trading/control-extra-conventions.md'), /versioned/);
+    for (const n of ['Rust', 'Tax', 'Trading', 'Backend', 'Control-Extra']) { assert.ok(!fs.existsSync(nodePath.join(agents, `${n}.agent.md`)), n); }
+    assert.ok(fs.existsSync(nodePath.join(agents, 'Architect.agent.md')));
+    const lead = readRaw(read(nodePath.join(agents, 'Lead.agent.md')), 'Lead.agent.md');
+    assert.ok(typeof lead !== 'string');
+    assert.strictEqual(lead.meta.extends, 'Lead');
+    assert.deepStrictEqual(parseList(lead.meta.handoffs), ['Architect', 'Coder', 'Reviewer', 'Tester', 'Researcher', 'Writer', 'Security']);
+    assert.match(lead.instructions, /Keep plans short\./);
+
+    const feature = parseWorkflow(read(nodePath.join(wfDir, 'feature.md')), 'feature.md', 'project');
+    assert.ok(typeof feature !== 'string', String(feature));
+    assert.deepStrictEqual(feature.stages.map(s => `${s.name}:${s.agent}:${s.loop ?? '-'}:${s.critic ?? '-'}:${s.maxRounds}`), ['Plan:Lead:-:-:3', 'Build:Coder:review:Reviewer:2']);
+    assert.match(feature.stages[1].instructions, /risk limits/);
+    const release = parseWorkflow(read(nodePath.join(wfDir, 'release.md')), 'release.md', 'project');
+    assert.ok(typeof release !== 'string');
+    assert.strictEqual(release.stages[0].agent, 'Coder');
+    assert.strictEqual(detectLegacyProject(ws), undefined);
+  });
+});
+
+suite('propose_agent on an existing project override', () => {
+  test("extends: Lead updates the project's Lead.agent.md, keeping its knowledge and model", () => {
+    const ws = tmp('relay-override-');
+    const file = nodePath.join(ws, '.relay', 'agents', 'Lead.agent.md');
+    write(file, '---\nextends: Lead\nmodel: opus\nknowledge: [build-plan-and-progress]\nhandoffs: [Coder]\n---\nOld project rules.\n');
+    const p = { extends: 'Lead', instructions: 'Updated instructions' } as Parameters<typeof formOf>[0];
+    assert.strictEqual(projectOverrideFile(p, ws), file);
+    const form = formOf(p, ws);
+    assert.strictEqual(form.name, 'Lead');
+    assert.strictEqual(form.model, 'opus');
+    assert.deepStrictEqual(form.knowledge, ['build-plan-and-progress']);
+    assert.deepStrictEqual(form.handoffs, ['Coder']);
+    assert.strictEqual(form.instructions, 'Updated instructions');
+    // (fields the proposal sets win)
+    assert.deepStrictEqual(formOf({ ...p, handoffs: ['Coder', 'Writer'] }, ws).handoffs, ['Coder', 'Writer']);
+    assert.strictEqual(projectOverrideFile(p, tmp('relay-none-')), undefined);
+  });
+});

@@ -44,6 +44,10 @@ export interface KnowledgeArea {
   reviewEvery?: string;
   /** `everyone: true` in its README: given in full to every agent (small essentials, e.g. a project overview), owned by none. */
   everyone?: boolean;
+  /** `min-effort: high` in its README: the least effort a turn that uses it should run at. */
+  minEffort?: string;
+  /** `require-review: [Security]` in its README: agents that should review work touching it. */
+  requireReview?: string[];
 }
 
 /** Areas a whole agent loads in full up to this many tokens; past it, the rest come as contents pages. */
@@ -124,6 +128,8 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
     name, dir, scope, include, root,
     everyone: /^(true|yes|on)$/i.test(meta.everyone ?? '') || undefined,
     reviewEvery: meta['review-every'] || undefined,
+    minEffort: meta['min-effort'] || undefined,
+    requireReview: list(meta['require-review']).length ? list(meta['require-review']) : undefined,
     title: meta.title || name,
     description: meta.description || undefined,
     files,

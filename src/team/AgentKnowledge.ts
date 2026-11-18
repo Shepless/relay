@@ -114,29 +114,24 @@ export const MANY_FOLDERS = 3;
 /**
  * What makes routing by description unreliable, for the Team panel: an agent others hand
  * work to that owns folders but whose description names none of them, an agent owning so
- * many folders it is no longer a specialist, folders that do not exist, folders no one owns.
+ * many folders it is no longer a specialist, folders that do not exist. (A folder
+ * no one owns is fine: knowledge packs are resolved for every role.)
  */
 export function teamChecks(): TeamCheck[] {
   const all = projectAreas();
   const names = new Set(all.map(a => a.name));
   const routed = handedTo();
   const checks: TeamCheck[] = [];
-  const owned = new Set<string>();
   for (const d of getAgentDefinitions().values()) {
     for (const a of (d.knowledge ?? []).filter(x => !names.has(x))) {
       checks.push({ agent: d.name, text: `${d.name} lists the knowledge folder "${a}", which does not exist.` });
     }
     const mine = ownedBy(d, all);
-    mine.forEach(a => owned.add(a.name));
     if (mine.length > MANY_FOLDERS) {
       checks.push({ agent: d.name, text: `${d.name} owns ${mine.length} folders: Lead treats it as the specialist for all of them, and they all load at the start of its sessions. A general agent usually owns none (it still sees every folder and can look things up).` });
     } else if (mine.length && routed.has(d.name) && !namesSubjects(d.description, mine)) {
       checks.push({ agent: d.name, text: `${d.name}'s description names none of its subjects (${mine.map(a => a.title).join(', ')}). Lead chooses who to hand work to by descriptions: name them.` });
     }
-  }
-  const unowned = all.filter(a => !a.everyone && !owned.has(a.name));
-  if (unowned.length) {
-    checks.push({ area: unowned[0].name, info: true, text: `No specialist for: ${unowned.map(a => a.title).join(', ')}. Every agent can still look ${unowned.length === 1 ? 'it' : 'them'} up.` });
   }
   return checks;
 }
