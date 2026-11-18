@@ -12,6 +12,7 @@ import { MANY_FOLDERS, projectAreas } from './AgentKnowledge';
 import { webviewHtml } from '../ui/WebviewHtml';
 import { log, logError } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
+import { builtinAgentStatus } from '../config/Builtins';
 
 type Scope = 'shared' | 'project';
 type Flag = '' | 'true' | 'false';
@@ -74,6 +75,8 @@ function formOf(def: AgentDefinition): AgentForm {
  */
 export class AgentEditor {
   private readonly panels = new Map<string, vscode.WebviewPanel>();
+  /** Each open panel's redraw from its file, by the same key as `panels`. */
+  private readonly reloads = new Map<string, (extra?: Record<string, unknown>) => Promise<void>>();
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly directory: ModelDirectory) {}
 
@@ -102,18 +105,21 @@ export class AgentEditor {
     panel.iconPath = new vscode.ThemeIcon('hubot');
     let current = target;
     let panelKey = key;
-    this.panels.set(panelKey, panel);
-    const rekey = (t: Target) => {
-      this.panels.delete(panelKey);
-      panelKey = t.file ?? panelKey;
-      this.panels.set(panelKey, panel);
-    };
     const post = async (extra: Record<string, unknown> = {}) => {
       panel.title = current.file ? `Agent: ${nodePath.basename(current.file).replace(/\.agent\.md$/i, '')}` : 'New Agent';
       const started = Date.now();
       const state = await this.state(current);
       const delivered = await panel.webview.postMessage({ type: 'state', state, ...extra });
       log(`agent editor: state ${delivered ? 'sent' : 'not delivered'} in ${Date.now() - started} ms`);
+    };
+    this.panels.set(panelKey, panel);
+    this.reloads.set(panelKey, post);
+    const rekey = (t: Target) => {
+      this.panels.delete(panelKey);
+      this.reloads.delete(panelKey);
+      panelKey = t.file ?? panelKey;
+      this.panels.set(panelKey, panel);
+      this.reloads.set(panelKey, post);
     };
     panel.webview.onDidReceiveMessage(async (m: { type: string; form?: AgentForm; scope?: Scope; message?: string }) => {
       try {
@@ -167,6 +173,14 @@ export class AgentEditor {
           const area = projectAreas().find(a => a.name === m.message);
           if (area) { await vscode.window.showTextDocument(vscode.Uri.file(nodePath.join(area.dir, 'README.md'))); }
         }
+        if (m.type === 'resetDefault' && current.file) {
+          // (the command's own path: its confirmation, the shared folder only, its message; a
+          // confirmed reset redraws this panel through reloadFile, a cancelled one changes
+          // nothing. No longer resettable, e.g. reset from the Command Palette: the button goes,
+          // edits in progress are kept)
+          const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
+          if (this.resettable(current)) { await vscode.commands.executeCommand('relay.resetAgent', name); } else { await post({ keepForm: true }); }
+        }
         if (m.type === 'openFile' && current.file) { await vscode.window.showTextDocument(vscode.Uri.file(current.file)); }
         if (m.type === 'delete' && current.file) {
           const name = nodePath.basename(current.file).replace(/\.agent\.md$/i, '');
@@ -181,10 +195,30 @@ export class AgentEditor {
         await panel.webview.postMessage({ type: 'error', message: String(e?.message ?? e) });
       }
     });
-    panel.onDidDispose(() => this.panels.delete(panelKey));
+    panel.onDidDispose(() => { this.panels.delete(panelKey); this.reloads.delete(panelKey); });
     panel.webview.html = webviewHtml(panel.webview, this.extensionUri, {
       title: 'Agent', styles: [['agents', 'editor.css']], scripts: [['agents', 'editor.js']], body: '<main id="app"></main>',
     });
+  }
+
+  /**
+   * Redraw an open panel of this agent file from the file as it is now (it was replaced
+   * behind the panel, e.g. reset to its default): edits in progress are dropped, so a Save
+   * cannot write the old form over it. Returns whether a panel was open.
+   */
+  async reloadFile(file: string, extra: Record<string, unknown> = {}): Promise<boolean> {
+    const wanted = nodePath.resolve(file);
+    const key = [...this.reloads.keys()].find(k => nodePath.resolve(k) === wanted);
+    if (!key) { return false; }
+    await this.reloads.get(key)!(extra);
+    return true;
+  }
+
+  /** A shared built-in agent's own file that differs from the shipped default (not a project's, not an extension). */
+  private resettable(t: Target): boolean {
+    if (!t.file || t.scope !== 'shared' || t.base) { return false; }
+    const status = builtinAgentStatus(this.extensionUri, nodePath.basename(t.file).replace(/\.agent\.md$/i, ''));
+    return status?.state === 'modified' && nodePath.resolve(status.sharedFile) === nodePath.resolve(t.file);
   }
 
   /** What the page shows: the file's own values, its base's (an extension), and the choices. */
@@ -240,6 +274,7 @@ export class AgentEditor {
     return {
       file: t.file ? t.file.replace(os.homedir(), '~') : undefined,
       unsaved, scope: t.scope, base, form, runners,
+      resettable: this.resettable(t),
       baseShared: !!baseFile?.startsWith(sharedDir()),
       agents: [...defs.values()].filter(d => d.name !== self).map(d => ({ name: d.name, description: d.description, scope: d.scope })),
       icons: codiconNames(this.extensionUri),

@@ -91,8 +91,7 @@ export function installBuiltins(extensionUri: vscode.Uri, home = os.homedir()): 
 /** `installBuiltins` from a resources folder into a Relay folder (the tests call it directly). */
 export function syncBuiltins(resources: string, relay: string): void {
   const manifestPath = nodePath.join(relay, MANIFEST);
-  let manifest: Record<string, string> = {};
-  try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) ?? {}; } catch { /* none yet */ }
+  const manifest = readManifest(manifestPath);
   const before = JSON.stringify(manifest);
   sync(nodePath.join(resources, 'team-defaults'), nodePath.join(relay, 'agents'), '.agent.md', 'agents', manifest);
   sync(nodePath.join(resources, 'workflows'), nodePath.join(relay, 'workflows'), '.md', 'workflows', manifest);
@@ -208,4 +207,107 @@ function sync(from: string, to: string, suffix: string, what: string, manifest: 
   } catch (e) {
     log(`built-ins: could not write the built-in ${what}: ${e}`);
   }
+}
+
+/** A shipped built-in agent and how the shared folder's copy stands against it. */
+export interface BuiltinAgentStatus {
+  /** Canonical shipped filename stem, e.g. 'Lead'. */
+  name: string;
+  /** Shipped contents of resources/team-defaults/<Name>.agent.md. */
+  shippedText: string;
+  /** Target path <relayDir>/agents/<Name>.agent.md. */
+  sharedFile: string;
+  state: 'default' | 'modified' | 'deleted';
+}
+
+const AGENT_SUFFIX = '.agent.md';
+
+/** `.builtins.json`, or `{}` when it is missing, not JSON, or not a plain object (an array, a number). */
+function readManifest(manifestPath: string): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {};
+  } catch { return {}; }
+}
+
+/** Whether the path itself is a symbolic link (dangling or not); never follows it. */
+function isSymlink(file: string): boolean {
+  try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; }
+}
+const teamDefaultsDir = (extensionUri: vscode.Uri) => vscode.Uri.joinPath(extensionUri, 'resources', 'team-defaults').fsPath;
+
+/** The shipped agent file names (`Lead.agent.md`); none when the folder cannot be read. */
+function shippedAgentFiles(defaults: string): string[] {
+  try { return fs.readdirSync(defaults).filter(n => n.endsWith(AGENT_SUFFIX)); } catch { return []; }
+}
+
+/**
+ * `builtinAgentStatus` from a team-defaults folder into a Relay folder (the tests call it
+ * directly). The name is only ever matched against the shipped listing, never joined into a
+ * path as given, so `../x` or an absolute path cannot reach another file.
+ */
+export function agentStatusIn(defaults: string, relay: string, name: string): BuiltinAgentStatus | undefined {
+  const file = shippedAgentFiles(defaults).find(f => f === `${name}${AGENT_SUFFIX}`);
+  if (!file) { return undefined; }
+  let shippedText: string;
+  try { shippedText = fs.readFileSync(nodePath.join(defaults, file), 'utf8'); } catch { return undefined; }
+  const sharedFile = nodePath.join(relay, 'agents', file);
+  // (a symlink, even a dangling one, is never the shipped file: shown as modified, so a reset
+  // asks first, and replaced by a regular file rather than written through)
+  const link = isSymlink(sharedFile);
+  let current: string | undefined;
+  if (!link) { try { current = fs.readFileSync(sharedFile, 'utf8'); } catch { /* deleted */ } }
+  const state = link ? 'modified' : current === undefined ? 'deleted' : builtinHash(current) === builtinHash(shippedText) ? 'default' : 'modified';
+  return { name: file.slice(0, -AGENT_SUFFIX.length), shippedText, sharedFile, state };
+}
+
+/** `listBuiltinAgentStatuses` from a team-defaults folder into a Relay folder. */
+export function agentStatusesIn(defaults: string, relay: string): BuiltinAgentStatus[] {
+  return shippedAgentFiles(defaults)
+    .map(f => agentStatusIn(defaults, relay, f.slice(0, -AGENT_SUFFIX.length)))
+    .filter((s): s is BuiltinAgentStatus => !!s);
+}
+
+/**
+ * `resetBuiltinAgent` from a team-defaults folder into a Relay folder: writes the shipped
+ * text and records it in `.builtins.json` as `syncBuiltins` would, so later upgrades treat
+ * the file as untouched (and a deleted one as tracked again). Returns what went wrong.
+ */
+export function resetAgentIn(defaults: string, relay: string, name: string): BuiltinAgentStatus | string {
+  const status = agentStatusIn(defaults, relay, name);
+  if (!status) { return `${name} is not one of Relay's built-in agents.`; }
+  const key = `agents/${status.name}${AGENT_SUFFIX}`;
+  const manifestPath = nodePath.join(relay, MANIFEST);
+  try {
+    // (the manifest is read, and checked, before the agent file is touched)
+    const manifest = readManifest(manifestPath);
+    fs.mkdirSync(nodePath.dirname(status.sharedFile), { recursive: true });
+    if (isSymlink(status.sharedFile)) { fs.unlinkSync(status.sharedFile); }
+    fs.writeFileSync(status.sharedFile, status.shippedText);
+    const written = fs.readFileSync(status.sharedFile, 'utf8');
+    manifest[key] = builtinHash(written);
+    const split = splitAgentDoc(written);
+    if (split) { manifest[`${key}#body`] = bodyHash(split.body); } else { delete manifest[`${key}#body`]; }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  } catch (e) {
+    log(`built-ins: could not reset ${key}: ${e}`);
+    return `Could not reset ${status.name}: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  log(`built-ins: reset ${key} to the shipped default`);
+  return { ...status, state: 'default' };
+}
+
+/** A shipped built-in agent's status in the shared folder; undefined for any other name. */
+export function builtinAgentStatus(extensionUri: vscode.Uri, name: string, home = os.homedir()): BuiltinAgentStatus | undefined {
+  return agentStatusIn(teamDefaultsDir(extensionUri), relayDir(home), name);
+}
+
+/** Every shipped built-in agent's status in the shared folder. */
+export function listBuiltinAgentStatuses(extensionUri: vscode.Uri, home = os.homedir()): BuiltinAgentStatus[] {
+  return agentStatusesIn(teamDefaultsDir(extensionUri), relayDir(home));
+}
+
+/** Put a built-in agent in the shared folder back to its shipped default; an error string when it cannot. */
+export function resetBuiltinAgent(extensionUri: vscode.Uri, name: string, home = os.homedir()): BuiltinAgentStatus | string {
+  return resetAgentIn(teamDefaultsDir(extensionUri), relayDir(home), name);
 }

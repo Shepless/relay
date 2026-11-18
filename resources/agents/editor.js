@@ -1,6 +1,6 @@
 // The agent editor: a form for one agent file (new, shared, a project's expert, or a
 // project's changes to a shared agent). Messages: state in; save / projectOnly /
-// editShared / openFile / delete out.
+// editShared / openFile / resetDefault / delete out.
 // @ts-check
 (function () {
   // @ts-ignore
@@ -45,7 +45,11 @@
       form = JSON.parse(JSON.stringify(m.state.form));
       scope = m.state.scope;
       dirty = !!m.state.unsaved && !m.saved;
-      message = m.saved ? "Saved." : "";
+      message = m.saved
+        ? "Saved."
+        : m.reset
+          ? "Reset to the shipped default."
+          : "";
       error = false;
       render();
     }
@@ -92,6 +96,7 @@
           state.file && !state.unsaved
             ? `<button class="btn" data-act="chat">${icon("comment-discussion")} Chat</button>
           <button class="btn" data-act="openFile">${icon("go-to-file")} Open file</button>
+          ${state.resettable ? `<button class="btn" data-act="resetDefault" title="Replace this shared file with the version Relay ships">${icon("discard")} Reset to default</button>` : ""}
           <button class="btn danger" data-act="delete">${icon("trash")} ${changesBase() ? "Remove project changes" : "Delete"}</button>`
             : ""
         }

@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 
-import { bodyHash, builtinHash, installBuiltins, splitAgentDoc } from '../config/Builtins';
+import { bodyHash, builtinAgentStatus, builtinHash, installBuiltins, listBuiltinAgentStatuses, resetBuiltinAgent, splitAgentDoc } from '../config/Builtins';
 import { detectLegacyProject, proposeProjectUpgrade, registerUpgradeHandlers } from '../team/LegacyMigration';
 import { ReviewInbox } from '../team/ReviewInbox';
 import { loadAgentDefinitions, parseList, readRaw } from '../team/AgentDefinitions';
@@ -258,6 +258,125 @@ suite('Built-ins: auto-update untouched files', () => {
     write(nodePath.join(agents, 'Lead.agent.md'), edited);
     installBuiltins(vscode.Uri.file(REPO), home);
     assert.strictEqual(read(nodePath.join(agents, 'Lead.agent.md')), edited);
+  });
+});
+
+suite('Built-ins: reset an agent to its default', () => {
+  const ext = vscode.Uri.file(REPO);
+  const shipped = (f: string) => read(nodePath.join(REPO, 'resources', 'team-defaults', f));
+  const setUp = () => {
+    const home = tmp('relay-reset-');
+    installBuiltins(ext, home);
+    const relay = nodePath.join(home, '.relay');
+    return { home, relay, agents: nodePath.join(relay, 'agents'), manifest: () => JSON.parse(read(nodePath.join(relay, '.builtins.json'))) };
+  };
+
+  test('states: default, modified and deleted', () => {
+    const { home, agents } = setUp();
+    write(nodePath.join(agents, 'Coder.agent.md'), shipped('Coder.agent.md').replace(/^agent: .*$/m, 'agent: Antigravity'));
+    fs.unlinkSync(nodePath.join(agents, 'Writer.agent.md'));
+    assert.strictEqual(builtinAgentStatus(ext, 'Lead', home)?.state, 'default');
+    assert.strictEqual(builtinAgentStatus(ext, 'Coder', home)?.state, 'modified');
+    const writer = builtinAgentStatus(ext, 'Writer', home);
+    assert.strictEqual(writer?.state, 'deleted');
+    assert.strictEqual(writer?.sharedFile, nodePath.join(agents, 'Writer.agent.md'));
+    assert.strictEqual(writer?.shippedText, shipped('Writer.agent.md'));
+    const all = listBuiltinAgentStatuses(ext, home);
+    assert.deepStrictEqual(all.map(s => `${s.name}.agent.md`).sort(), fs.readdirSync(nodePath.join(REPO, 'resources', 'team-defaults')).filter(f => f.endsWith('.agent.md')).sort());
+    assert.deepStrictEqual(all.filter(s => s.state !== 'default').map(s => s.name).sort(), ['Coder', 'Writer']);
+  });
+
+  test('reset rewrites a front-matter-edited file and both manifest hashes; a later sync treats it as untouched', () => {
+    const { home, agents, relay, manifest } = setUp();
+    const file = nodePath.join(agents, 'Lead.agent.md');
+    // (only the front matter edited: syncBuiltins keeps such an edit forever)
+    write(file, shipped('Lead.agent.md').replace(/^agent: .*$/m, 'agent: Antigravity'));
+    const m = manifest();
+    m['agents/Lead.agent.md'] = 'stale';
+    m['agents/Lead.agent.md#body'] = 'stale';
+    write(nodePath.join(relay, '.builtins.json'), JSON.stringify(m));
+    const r = resetBuiltinAgent(ext, 'Lead', home);
+    assert.ok(typeof r !== 'string', String(r));
+    assert.strictEqual(r.state, 'default');
+    assert.strictEqual(read(file), shipped('Lead.agent.md'));
+    assert.strictEqual(manifest()['agents/Lead.agent.md'], builtinHash(shipped('Lead.agent.md')));
+    assert.strictEqual(manifest()['agents/Lead.agent.md#body'], bodyHash(splitAgentDoc(shipped('Lead.agent.md'))!.body));
+    const before = manifest();
+    installBuiltins(ext, home);
+    assert.strictEqual(read(file), shipped('Lead.agent.md'));
+    assert.deepStrictEqual(manifest(), before);
+    assert.strictEqual(builtinAgentStatus(ext, 'Lead', home)?.state, 'default');
+  });
+
+  test('reset restores a deleted built-in that the manifest tracks, and a later sync keeps it', () => {
+    const { home, agents, manifest } = setUp();
+    const file = nodePath.join(agents, 'Writer.agent.md');
+    fs.unlinkSync(file);
+    installBuiltins(ext, home);
+    assert.ok(!fs.existsSync(file), 'a deleted, tracked built-in stays deleted on sync');
+    const r = resetBuiltinAgent(ext, 'Writer', home);
+    assert.ok(typeof r !== 'string', String(r));
+    assert.strictEqual(read(file), shipped('Writer.agent.md'));
+    assert.strictEqual(manifest()['agents/Writer.agent.md'], builtinHash(shipped('Writer.agent.md')));
+    installBuiltins(ext, home);
+    assert.strictEqual(read(file), shipped('Writer.agent.md'));
+  });
+
+  test('reset into an empty Relay folder creates the agents folder and the manifest', () => {
+    const home = tmp('relay-reset-');
+    const r = resetBuiltinAgent(ext, 'Coder', home);
+    assert.ok(typeof r !== 'string', String(r));
+    assert.strictEqual(read(nodePath.join(home, '.relay', 'agents', 'Coder.agent.md')), shipped('Coder.agent.md'));
+    assert.ok(JSON.parse(read(nodePath.join(home, '.relay', '.builtins.json')))['agents/Coder.agent.md#body']);
+  });
+
+  test('a malformed manifest (an array, a number, not JSON) is replaced, never thrown on', () => {
+    for (const bad of ['["agents/Lead.agent.md"]', '42', '{not json']) {
+      const { home, relay, agents, manifest } = setUp();
+      const file = nodePath.join(agents, 'Lead.agent.md');
+      write(file, shipped('Lead.agent.md').replace(/^agent: .*$/m, 'agent: Antigravity'));
+      write(nodePath.join(relay, '.builtins.json'), bad);
+      const r = resetBuiltinAgent(ext, 'Lead', home);
+      assert.ok(typeof r !== 'string', `${bad}: ${String(r)}`);
+      assert.strictEqual(read(file), shipped('Lead.agent.md'), bad);
+      const m = manifest();
+      assert.ok(m && typeof m === 'object' && !Array.isArray(m), bad);
+      assert.strictEqual(m['agents/Lead.agent.md'], builtinHash(shipped('Lead.agent.md')), bad);
+      // (and the sync at start-up copes with the same files)
+      write(nodePath.join(relay, '.builtins.json'), bad);
+      assert.doesNotThrow(() => installBuiltins(ext, home), bad);
+    }
+  });
+
+  test('a symlinked agent file reads as modified and is replaced, never written through', function () {
+    const { home, agents } = setUp();
+    const file = nodePath.join(agents, 'Coder.agent.md');
+    const outside = nodePath.join(tmp('relay-outside-'), 'target.md');
+    write(outside, 'outside\n');
+    fs.unlinkSync(file);
+    try { fs.symlinkSync(outside, file); } catch { this.skip(); }
+    assert.strictEqual(builtinAgentStatus(ext, 'Coder', home)?.state, 'modified');
+    const r = resetBuiltinAgent(ext, 'Coder', home);
+    assert.ok(typeof r !== 'string', String(r));
+    assert.strictEqual(read(outside), 'outside\n', 'the link target is untouched');
+    assert.ok(!fs.lstatSync(file).isSymbolicLink());
+    assert.strictEqual(read(file), shipped('Coder.agent.md'));
+    // A dangling link is not "deleted": the confirmation still shows
+    fs.unlinkSync(file);
+    fs.symlinkSync(nodePath.join(agents, 'nowhere.md'), file);
+    assert.strictEqual(builtinAgentStatus(ext, 'Coder', home)?.state, 'modified');
+    assert.ok(typeof resetBuiltinAgent(ext, 'Coder', home) !== 'string');
+    assert.ok(!fs.existsSync(nodePath.join(agents, 'nowhere.md')));
+    assert.strictEqual(read(file), shipped('Coder.agent.md'));
+  });
+
+  test('unknown and traversal names are refused, and nothing is written', () => {
+    const home = tmp('relay-reset-');
+    for (const name of ['Nobody', '../Lead', '../../etc/passwd', nodePath.join(REPO, 'resources', 'team-defaults', 'Lead'), 'Lead.agent.md', '', 'team-defaults/Lead']) {
+      assert.strictEqual(builtinAgentStatus(ext, name, home), undefined, name);
+      assert.strictEqual(typeof resetBuiltinAgent(ext, name, home), 'string', name);
+    }
+    assert.ok(!fs.existsSync(nodePath.join(home, '.relay')), 'nothing written for a refused name');
   });
 });
 
