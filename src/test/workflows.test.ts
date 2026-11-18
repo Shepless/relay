@@ -77,7 +77,7 @@ suite('Workflows', () => {
     const dir = nodePath.resolve(__dirname, '..', '..', 'resources', 'workflows');
     const { workflows, errors } = loadWorkflows([{ dir, scope: 'shared' }]);
     assert.deepStrictEqual(errors, []);
-    assert.deepStrictEqual([...workflows.keys()].sort(), ['bugfix', 'feature', 'paidrun', 'release', 'research']);
+    assert.deepStrictEqual([...workflows.keys()].sort(), ['bugfix', 'feature', 'paidrun', 'plan-milestone', 'release', 'research']);
     assert.strictEqual(workflows.get('paidrun')!.stages.find(s => s.name === 'Run')!.gate.kind, 'paid');
   });
 });

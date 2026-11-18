@@ -638,6 +638,64 @@ const SUBMIT_RESULT = {
     required: ["summary"],
   },
 };
+/** The project's roadmap (read-only: every agent may call it, read-only ones too). */
+const ROADMAP_STATUS = {
+  name: "roadmap_status",
+  description:
+    "Read the project's roadmap: its milestones with progress, each slice's status (draft, agreed, drifted, building, verified, shipped), " +
+    "what each slice depends on and which lanes it changes, the slices that can start now, and recent run receipts. Changes nothing.",
+  inputSchema: { type: "object", properties: {} },
+};
+/** A quick read-only question to another agent (every agent may ask; the answer comes from a session locked read-only). */
+const CONSULT = {
+  name: "consult",
+  description:
+    "Ask another agent of the team a quick question mid-task, without handing it work: for example Security about an auth " +
+    "change, or Architect about where something belongs. The agent answers from a read-only session (it cannot edit files or " +
+    "run changing commands) and its answer is returned to you. Keep the question short and self-contained.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      agent: {
+        type: "string",
+        description:
+          "The agent to ask (by name, e.g. Security, Architect, Reviewer)",
+      },
+      question: {
+        type: "string",
+        description:
+          "The question, with the context the agent needs to answer it",
+      },
+      toolSummary: {
+        type: "string",
+        description: "Optional: one or two lines on what you have done so far",
+      },
+    },
+    required: ["agent", "question"],
+  },
+};
+/** A spec drafted, objected to by rival critics, revised, and signed off before any code is written. */
+const SIGNOFF_SPEC = {
+  name: "signoff_spec",
+  description:
+    "Have a spec signed off before any code is written: Architect drafts or refines it, rival critics (Reviewer, and Security when " +
+    "a Knowledge Pack requires it) raise objections once, Architect revises once, and the user decides if must-fix objections remain. " +
+    "Relay then writes the spec inside .relay/ with its agreed-hash, so the roadmap shows the slice as agreed. Read-only agents cannot call it.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      spec: {
+        type: "string",
+        description:
+          "Optional: the spec file to refine or create, relative to the project and inside .relay/ (e.g. .relay/milestones/v1/02-login.md)",
+      },
+      request: {
+        type: "string",
+        description: "What the spec should cover or change",
+      },
+    },
+  },
+};
 /** Running commands on the user's servers over SSH (only when some are configured). */
 function remoteTool() {
   const list = remotes
@@ -672,6 +730,9 @@ function remoteTool() {
 const remoteUrl = new URL("/remote", url);
 const waitUrl = new URL("/wait", url);
 const resultUrl = new URL("/result", url);
+const roadmapUrl = new URL("/roadmap", url);
+const consultUrl = new URL("/consult", url);
+const signoffUrl = new URL("/signoff", url);
 const proposeUrl = new URL("/propose", url);
 const loopUrl = new URL("/loop", url);
 const parallelUrl = new URL("/parallel", url);
@@ -761,6 +822,9 @@ async function handle(msg) {
             { ...NOTE, annotations: PROPOSES },
             REPORT,
             { ...SUBMIT_RESULT, annotations: PROPOSES },
+            { ...ROADMAP_STATUS, annotations: PROPOSES },
+            { ...CONSULT, annotations: PROPOSES },
+            SIGNOFF_SPEC,
             ...creatorTools(),
             ...(remotes.length ? [remoteTool()] : []),
           ],
@@ -785,6 +849,51 @@ async function handle(msg) {
         const result = await forward(null, resultUrl, {
           caller,
           args: params.arguments ?? {},
+        });
+        return send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: String(result.report ?? "") }],
+            isError: !result.ok,
+          },
+        });
+      }
+      if (params?.name === "roadmap_status") {
+        const result = await forward(null, roadmapUrl, { caller });
+        return send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: String(result.report ?? "") }],
+            isError: !result.ok,
+          },
+        });
+      }
+      if (params?.name === "consult") {
+        const result = await forward(null, consultUrl, {
+          caller,
+          agent: params.arguments?.agent,
+          question: params.arguments?.question,
+          toolSummary: params.arguments?.toolSummary,
+        });
+        return send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: String(result.report ?? "") }],
+            isError: !result.ok,
+          },
+        });
+      }
+      if (params?.name === "signoff_spec") {
+        // (several agent turns: still running after waitMs it is answered as pending, and handoff_wait gets the result)
+        const result = await forward(null, signoffUrl, {
+          caller,
+          spec: params.arguments?.spec,
+          request: params.arguments?.request,
+          // (only an agent with a team has handoff_wait: others wait for the whole sign-off)
+          ...(agents.length ? { requestId: crypto.randomUUID(), waitMs } : {}),
         });
         return send({
           jsonrpc: "2.0",

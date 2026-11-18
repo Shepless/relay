@@ -1,4 +1,5 @@
 import * as assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
@@ -192,6 +193,51 @@ suite('ProjectCheck and ReviewLoop', () => {
     assert.strictEqual(result.librarian!.suggestNote, true, '3 rounds with a knowledge area suggests a note');
     assert.strictEqual(result.librarian!.staleRefs.length, 1, 'flags modified src/api.ts referenced in conventions.md');
     assert.strictEqual(closedSessions.length, 2, 'both detached sessions closed at loop end');
+  });
+
+  test('runReviewLoop reports only the files the loop changed, never files already dirty before it', async () => {
+    const ws = makeTmp();
+    const git = (...args: string[]) => execFileSync('git', ['-C', ws, ...args], { stdio: 'pipe' });
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Relay Test');
+    for (const f of ['a.txt', 'b.txt', 'target.txt']) { fs.writeFileSync(nodePath.join(ws, f), `${f} committed\n`); }
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    // Three files dirty before the loop: two modified, one untracked
+    fs.writeFileSync(nodePath.join(ws, 'a.txt'), 'a.txt edited by the user\n');
+    fs.writeFileSync(nodePath.join(ws, 'b.txt'), 'b.txt edited by the user\n');
+    fs.writeFileSync(nodePath.join(ws, 'notes.txt'), 'untracked user notes\n');
+
+    let seq = 0;
+    const agents = new Map<string, string>();
+    const sessionManager = {
+      isAgentBusy: () => false,
+      createDetachedSession: async (agentName: string) => { const sessionId = `s${++seq}`; agents.set(sessionId, agentName); return { sessionId }; },
+      getSession: (id: string) => agents.has(id) ? { sessionId: id, agentName: agents.get(id)! } : undefined,
+      closeSession: async () => undefined,
+    } as any;
+    let criticPrompt = '';
+    const res = await runReviewLoop({
+      task: 'Edit target.txt',
+      maxRounds: 1,
+      checkCommand: 'none',
+      cwd: ws,
+      areas: [],
+      sessionManager,
+      stream: noopStream,
+      token: noopToken,
+      runTurn: async (sessionId, req) => {
+        if (agents.get(sessionId!)?.startsWith('Coder')) {
+          fs.writeFileSync(nodePath.join(ws, 'target.txt'), 'target.txt edited by the loop\n');
+          return { metadata: { outcome: { text: 'Edited target.', changedFiles: [] } } };
+        }
+        criticPrompt += req.prompt;
+        return { metadata: { outcome: { text: 'VERDICT: APPROVED', changedFiles: [] } } };
+      },
+    });
+    assert.deepStrictEqual(res.changedFiles, ['target.txt'], 'only the file the loop changed');
+    assert.ok(!/a\.txt edited by the user|b\.txt edited by the user/.test(criticPrompt), 'the critic is not sent the diff of files dirty before the loop');
   });
 
   test('runReviewLoop escalates at maxRounds via GateCards: Approve anyway vs Stop', async () => {

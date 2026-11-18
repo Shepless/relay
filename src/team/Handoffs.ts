@@ -12,6 +12,7 @@ import { claimInstance, getAgentConfigs, releaseInstance, variantName } from '..
 import { hasSubagentParts, pushSubagent, SubagentState } from '../chat/proposed';
 import type { AgentDefinition } from './AgentDefinitions';
 import { log, logError } from '../utils/Logger';
+import { clipTitle, textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 import type { Route, Thoroughness } from './ModelRouting';
 import { runOnRoutes } from '../chat/TeamTurn';
 import type { QuotaRouter } from './QuotaRouter';
@@ -31,6 +32,8 @@ import { everyoneAreas } from './AgentKnowledge';
 import { agentOfName, shownName } from '../config/AgentNames';
 import type { LedgerFinding, LedgerItem, RunLedgerStore, RunSessionRegistry } from '../workflows/RunLedger';
 import { runReviewLoop } from '../workflows/ReviewLoop';
+import { runSpecSignoff } from '../workflows/SpecSignoff';
+import type { SteeringMailbox } from './Steering';
 
 /** `parallel`: one of several hand-offs running at once (its own session; its own worktree if it may edit). */
 /**
@@ -41,6 +44,12 @@ import { runReviewLoop } from '../workflows/ReviewLoop';
 interface HandoffRequest { caller: string; agent: string; task: string; parallel?: boolean; owns?: string[]; requestId?: string; waitMs?: number }
 interface ParallelHandoffRequest { caller: string; handoffs?: Array<{ agent: string; task: string; owns?: string[] }>; integrate?: boolean; requestId?: string; waitMs?: number }
 interface ReviewLoopRequest { caller: string; task?: string; generator?: string; critic?: string; check?: string; maxRounds?: number; thoroughness?: Thoroughness; requestId?: string; waitMs?: number }
+/** `consult`: a quick read-only question to another agent, answered in a session locked read-only. */
+interface ConsultRequest { caller: string; agent?: string; question?: string; toolSummary?: string }
+/** `signoff_spec`: draft or refine a spec and have it signed off before any code is written. */
+interface SignoffRequest { caller: string; spec?: string; request?: string; requestId?: string; waitMs?: number }
+/** At most this many characters of a consulted agent's answer go back to the caller. */
+export const CONSULT_ANSWER_MAX = 4000;
 /** `pending`: still running after the wait; `pendingIds` are the hand-offs to wait for again. */
 interface HandoffAnswer { ok: boolean; report: string; pending?: boolean; pendingIds?: string[] }
 interface HandoffOutcomeDetail { answer: HandoffAnswer; worktree?: Worktree; files: string[]; violations: string[] }
@@ -96,6 +105,11 @@ export class TeamHub implements vscode.Disposable {
   private runSupport: { registry: RunSessionRegistry; ledgers: RunLedgerStore } | undefined;
   /** The last `submit_result` of each session, until read. */
   private readonly submittedResults = new Map<string, LedgerItem>();
+  /** Consult sessions: held read-only whatever their agent file says. */
+  private readonly consultSessions = new Set<string>();
+  /** `${callerSessionId}\n${agent}` → the consult session reused for that caller's later questions. */
+  private readonly consultByCaller = new Map<string, string>();
+  private steering: SteeringMailbox | undefined;
 
   constructor(
     private readonly extensionPath: string,
@@ -122,8 +136,15 @@ export class TeamHub implements vscode.Disposable {
   private remotes: { tool: RemoteTool; rootOf(sessionId: string): string } | undefined;
   /** Servers agents can run commands on (remote_run); rootOf names the chat a session works for. */
   setRemotes(tool: RemoteTool, rootOf: (sessionId: string) => string): void { this.remotes = { tool, rootOf }; }
+  /** The user's steering notes: a hand-off's or loop's next turn takes those waiting for its chat, run or caller. */
+  setSteering(steering: SteeringMailbox): void { this.steering = steering; }
+  /** Whether a session is a `consult` session (read-only, whatever its agent). */
+  isConsultSession(sessionId: string): boolean { return this.consultSessions.has(sessionId); }
   /** Where write_report saves reports. */
   setReports(reports: Reports): void { this.reports = reports; }
+  private roadmapStatus: (() => string) | undefined;
+  /** The project's roadmap as Markdown (`roadmap_status`): read-only, so every agent may ask, read-only ones too. */
+  setRoadmap(status: () => string): void { this.roadmapStatus = status; }
   /** Where proposals go (`propose_note`, `propose_agent`, `propose_knowledge`), and how to name the chat one came from. */
   setReview(inbox: ReviewInbox, directory: ModelDirectory, labelOf: (sessionId: string) => string): void {
     this.review = { inbox, directory, labelOf };
@@ -139,8 +160,8 @@ export class TeamHub implements vscode.Disposable {
     if (kind === 'knowledge-update') { return proposeUpdate(this.review.inbox, agent, args, this.review.labelOf(from.sessionId), stream); }
     if (kind === 'verified') { return this.health ? markVerified(this.health, args, stream) : { ok: false, report: 'Knowledge checks are not available here.' }; }
     if (kind === 'report') {
-      // (a side question only answers: it writes no files, reports included)
-      if (this.sessionKinds.isSideSession?.(from.sessionId)) { return { ok: false, report: 'A side question cannot write reports; give the answer in chat.' }; }
+      // (a side question or consultation only answers: it writes no files, reports included)
+      if (this.sessionKinds.isSideSession?.(from.sessionId) || this.consultSessions.has(from.sessionId)) { return { ok: false, report: 'A side question cannot write reports; give the answer in chat.' }; }
       return this.reports ? this.reports.write(args, agent, this.review.labelOf(from.sessionId), stream) : { ok: false, report: 'Reports are not available here.' };
     }
     return propose(this.review.inbox, this.review.directory, kind, agent, noteAreas(def?.knowledge ?? [], everyoneAreas().map(a => a.name)), args ?? {}, this.review.labelOf(from.sessionId), stream);
@@ -250,6 +271,8 @@ export class TeamHub implements vscode.Disposable {
     for (const sid of this.sessionRunCtx.keys()) { if (!live(sid)) { this.sessionRunCtx.delete(sid); } }
     for (const [id, c] of this.callers) { if (c.sessionId && !live(c.sessionId)) { this.callers.delete(id); } }
     for (const [key, id] of this.subSessions) { if (!live(id) || !live(key.split('\n')[0])) { this.subSessions.delete(key); } }
+    for (const id of this.consultSessions) { if (!live(id)) { this.consultSessions.delete(id); } }
+    for (const [key, id] of this.consultByCaller) { if (!live(id) || !live(key.split('\n')[0])) { this.consultByCaller.delete(key); } }
   }
 
   mcpServersFor(agentName: string): { servers: McpServer[]; bind: (sessionId: string) => void } {
@@ -283,12 +306,12 @@ export class TeamHub implements vscode.Disposable {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method !== 'POST' || !['/handoff', '/loop', '/parallel', '/wait', '/ask', '/roster', '/propose', '/remote', '/result'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
+    if (req.method !== 'POST' || !['/handoff', '/loop', '/parallel', '/wait', '/ask', '/roster', '/propose', '/remote', '/result', '/roadmap', '/consult', '/signoff'].includes(req.url ?? '') || req.headers.authorization !== `Bearer ${this.token}`) {
       return reply(403, { ok: false, report: 'Forbidden' });
     }
     let raw = '';
     for await (const chunk of req) { raw += chunk; }
-    let body: HandoffRequest & ParallelHandoffRequest & ReviewLoopRequest & AskRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string; ids?: unknown };
+    let body: HandoffRequest & ParallelHandoffRequest & ReviewLoopRequest & AskRequest & ConsultRequest & SignoffRequest & { kind?: ProposalKind; args?: Record<string, unknown>; server?: string; command?: string; ids?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { ok: false, report: 'Bad request' }); }
     try {
       if (req.url === '/roster') {
@@ -311,9 +334,17 @@ export class TeamHub implements vscode.Disposable {
         return reply(200, this.propose(body.caller, body.kind!, body.args ?? {}));
       }
       if (req.url === '/result') { return reply(200, this.submitResult(body.caller, body.args ?? {})); }
+      if (req.url === '/roadmap') {
+        if (!this.callers.has(body.caller) || !this.roadmapStatus) { return reply(200, { ok: false, report: 'No roadmap is available here.' }); }
+        return reply(200, { ok: true, report: this.roadmapStatus() });
+      }
       if (req.url === '/wait') {
         const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
         return reply(200, await this.waitFor(body.caller, ids, body.waitMs));
+      }
+      if (req.url === '/consult') { return reply(200, await this.consult(body)); }
+      if (req.url === '/signoff') {
+        return reply(200, await this.runWithInflight(body.caller, 'spec sign-off', body.requestId, body.waitMs, () => this.signoff(body)));
       }
       if (req.url === '/loop') { return reply(200, await this.startReviewLoop(body)); }
       if (req.url === '/parallel') { return reply(200, await this.startParallel(body)); }
@@ -355,6 +386,194 @@ export class TeamHub implements vscode.Disposable {
   private async startParallel(body: ParallelHandoffRequest): Promise<HandoffAnswer> {
     const names = Array.isArray(body.handoffs) ? body.handoffs.map(h => h?.agent).filter(Boolean).join(' + ') : '';
     return this.runWithInflight(body.caller, names || 'parallel', body.requestId, body.waitMs, () => this.parallelHandoff(body));
+  }
+
+  /**
+   * `consult`: a quick question to another agent, without handing it work. Any agent of the
+   * team may be asked (read-only callers too), because the consult session is locked
+   * read-only before it is prompted: marked read-only, put in its runner's most cautious mode
+   * (or refused), its permission requests refused, and its own hand-offs held to read-only
+   * agents. The session is a fork of the agent's session in this run when there is one (it
+   * knows the work), else a fresh one; reused for the same caller's later questions.
+   */
+  private async consult(body: ConsultRequest): Promise<HandoffAnswer> {
+    const from = this.callers.get(body.caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    if (this.sessionKinds.isSideSession?.(from.sessionId) || this.consultSessions.has(from.sessionId)) {
+      return { ok: false, report: 'A side question or consultation cannot consult another agent; answer it yourself.' };
+    }
+    const agent = typeof body.agent === 'string' ? body.agent.trim() : '';
+    const question = typeof body.question === 'string' ? body.question.trim() : '';
+    if (!agent || !question) { return { ok: false, report: 'consult requires agent and question.' }; }
+    const configs = getAgentConfigs();
+    const def = configs[agent]?.definition;
+    const callerAgent = agentOfName(this.sessionManager.getSession(from.sessionId)?.agentName ?? from.agentName);
+    if (!def) {
+      const names = Object.entries(configs).filter(([n, c]) => c.definition && n !== callerAgent).map(([n]) => n);
+      return { ok: false, report: `No agent named "${agent}". You can consult: ${names.join(', ') || 'none'}.` };
+    }
+    if (agent === callerAgent) { return { ok: false, report: 'You cannot consult yourself.' }; }
+    const turn = this.router.get(from.sessionId);
+    if (!turn) { return { ok: false, report: 'consult only works while your chat turn is running.' }; }
+    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+    const runCtx = this.sessionRunCtx.get(from.sessionId);
+    const runId = runCtx?.runId ?? turn.trace?.runId ?? this.runOf(from.sessionId);
+    const cwd = this.sessionManager.getSession(from.sessionId)?.cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+
+    // The session: this caller's earlier consult session with the agent when free, else a fork
+    // of the agent's session in this run, else a fresh one on a free instance
+    const key = `${from.sessionId}\n${agent}`;
+    let sessionId = this.consultByCaller.get(key);
+    let claimed: string | undefined;
+    let forked = false;
+    if (!sessionId || !this.sessionManager.getSession(sessionId) || this.sessionManager.isBusy(sessionId)) {
+      sessionId = undefined;
+      const source = runId ? this.runSupport?.registry.get(runId, agent) : undefined;
+      const sourceInfo = source && source !== from.sessionId ? this.sessionManager.getSession(source) : undefined;
+      if (sourceInfo) {
+        const fork = await this.sessionManager.forkSession(sourceInfo.agentName, sourceInfo.sessionId, sourceInfo.cwd).catch(e => { logError('team: consult fork failed', e); return undefined; });
+        if (fork) { sessionId = fork.sessionId; forked = true; }
+      }
+      if (!sessionId) {
+        claimed = claimInstance(agent, name => this.sessionManager.isAgentBusy(name));
+        try {
+          sessionId = (await this.sessionManager.createDetachedSession(claimed, cwd)).sessionId;
+        } catch (e) {
+          releaseInstance(claimed);
+          throw e;
+        }
+      }
+      this.consultByCaller.set(key, sessionId);
+    }
+    // Locked read-only BEFORE the prompt: sticky flag, cautious mode (or refuse), no auto-approve
+    this.consultSessions.add(sessionId);
+    this.sessionManager.markReadOnly(sessionId);
+    this.router.setAutoApproveNextTurn(sessionId, false);
+    try {
+      await this.sessionManager.setCautiousMode(sessionId).catch(() => undefined);
+      await this.sessionManager.enforceReadOnly(sessionId);
+    } catch (e) {
+      if (claimed) { releaseInstance(claimed); }
+      this.consultByCaller.delete(key);
+      void this.sessionManager.closeSession(sessionId);
+      return { ok: false, report: `Could not consult ${agent} read-only: ${e instanceof Error ? e.message : String(e)}` };
+    }
+
+    const summary = typeof body.toolSummary === 'string' ? body.toolSummary.trim() : '';
+    // (the question last: it is the message's last paragraph)
+    const prompt = [
+      '<consult>',
+      `${shownName(callerAgent)} is consulting you mid-task with a quick question. This is a read-only consultation: do not edit files, run commands that change anything, or hand work off. Answer briefly (a few paragraphs at most) in your reply.`,
+      ...(summary ? ['', `What ${shownName(callerAgent)} has done so far: ${summary.length > 2000 ? `${summary.slice(0, 2000)}…` : summary}`] : []),
+      '</consult>',
+      '',
+      question,
+    ].join('\n');
+    const trace: TurnTrace = { chatId: turn.trace?.chatId, runId, kind: 'consult', parentSession: from.sessionId, parentTurn: turn.trace?.turn };
+    const asked = textStats(question);
+    traceEvent('consult.request', { ...traceFields(trace), caller: callerAgent, callee: agent, sessionId, forked, questionChars: asked.chars, questionHash: asked.hash });
+
+    const { stream } = turn;
+    const blockId = hasSubagentParts() ? `consult-${crypto.randomUUID()}` : undefined;
+    const block: SubagentState = { agentName: agent, description: `Consulted · ${firstLine(question, 100)}`, prompt: question, modelName: this.modelLabel(def, sessionId), done: false };
+    if (blockId) {
+      pushSubagent(stream, blockId, block, false);
+    } else {
+      stream.markdown(`\n\n---\n\n#### ? ${shownName(callerAgent)} consulted **${agent}** (read-only)\n\n${quote(question)}\n\n`);
+    }
+    const cts = new vscode.CancellationTokenSource();
+    const stopWithCaller = turn.token.onCancellationRequested(() => cts.cancel());
+    const onCallerEnd = (sid: string) => { if (sid === from.sessionId && !cts.token.isCancellationRequested) { cts.cancel(); } };
+    this.router.events.on('end', onCallerEnd);
+    let outcome: TurnOutcome = { text: '', changedFiles: [] };
+    try {
+      const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
+      const result = await this.runTurn(sessionId, request, stream, cts.token, { subagentId: blockId, trace });
+      outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
+    } finally {
+      this.router.events.off('end', onCallerEnd);
+      stopWithCaller.dispose();
+      cts.dispose();
+      if (claimed) { releaseInstance(claimed); }
+    }
+    const stopped = turn.token.isCancellationRequested;
+    const text = outcome.text.trim();
+    const answer = text.length > CONSULT_ANSWER_MAX ? `${text.slice(0, CONSULT_ANSWER_MAX)}\n\n[… answer cut at ${CONSULT_ANSWER_MAX.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')} characters]` : text;
+    const ok = !outcome.error && !stopped;
+    if (blockId) {
+      pushSubagent(stream, blockId, { ...block, result: ok ? answer || '(no answer)' : `${stopped ? 'stopped by the user' : `failed: ${outcome.error}`}${answer ? `\n\n${answer}` : ''}`, done: true, isError: !ok }, true);
+    } else {
+      stream.markdown(`\n\n#### ↲ ${agent} answered ${shownName(callerAgent)}${ok ? '' : ` (${stopped ? 'stopped' : 'failed'})`}\n\n---\n\n`);
+    }
+    const answered = textStats(text);
+    traceEvent('consult.result', { ...traceFields(trace), callee: agent, sessionId, ok, answerChars: answered.chars, answerHash: answered.hash, edits: outcome.changedFiles.length });
+    const ledger = runId ? this.runSupport?.ledgers.get(runId) : undefined;
+    if (ledger && ok && text) {
+      try { ledger.append({ kind: 'note', author: agent, round: 1, summary: `Consulted by ${shownName(callerAgent)}: ${firstLine(question, 120)}`, body: answer }); } catch (e) { logError('run ledger: consult note failed', e); }
+    }
+    if (!ok) { return { ok: false, report: `Consult ${agent}: ${stopped ? 'stopped by the user' : `failed: ${outcome.error}`}${answer ? `\n\n${answer}` : ''}` }; }
+    return { ok: true, report: `${agent} answered (read-only consultation):\n\n${answer || '(no answer)'}` };
+  }
+
+  /**
+   * `signoff_spec`: a spec drafted or refined by Architect, objected to by rival critics,
+   * revised once, decided by the user when must-fix objections stay open, then written into
+   * `.relay/` by Relay with `agreed-hash` stamped. It writes files, so never for a read-only
+   * caller, a side question or a consultation.
+   */
+  private async signoff(body: SignoffRequest): Promise<HandoffAnswer> {
+    const from = this.callers.get(body.caller);
+    if (!from?.sessionId) { return { ok: false, report: 'Unknown caller session.' }; }
+    if (this.sessionKinds.isSideSession?.(from.sessionId) || this.consultSessions.has(from.sessionId)) {
+      return { ok: false, report: 'A side question or consultation cannot sign off specs.' };
+    }
+    const fromDef = getAgentConfigs()[from.agentName]?.definition;
+    if (!!fromDef?.readOnly || !!this.sessionKinds.isReadOnlySession?.(from.sessionId)) {
+      return { ok: false, report: `${from.agentName} is read-only; signoff_spec writes the signed-off spec. Ask the lead to run it.` };
+    }
+    const request = typeof body.request === 'string' ? body.request.trim() : '';
+    const spec = typeof body.spec === 'string' && body.spec.trim() ? body.spec.trim() : undefined;
+    if (!request && !spec) { return { ok: false, report: 'signoff_spec requires a request or a spec path.' }; }
+    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!wsRoot) { return { ok: false, report: 'No project folder is open.' }; }
+    const turn = this.router.get(from.sessionId);
+    if (!turn) { return { ok: false, report: 'signoff_spec only works while your chat turn is running.' }; }
+    if (turn.token.isCancellationRequested) { return { ok: false, report: 'The user stopped this turn.' }; }
+    const runCtx = this.sessionRunCtx.get(from.sessionId);
+    const runId = runCtx?.runId ?? turn.trace?.runId ?? this.runOf(from.sessionId);
+    const cts = new vscode.CancellationTokenSource();
+    const stopWithCaller = turn.token.onCancellationRequested(() => cts.cancel());
+    const onCallerEnd = (sid: string) => { if (sid === from.sessionId && !cts.token.isCancellationRequested) { cts.cancel(); } };
+    this.router.events.on('end', onCallerEnd);
+    try {
+      const res = await runSpecSignoff({
+        request: request || `Refine the spec \`${spec}\` so it is ready to build.`,
+        wsRoot,
+        specPath: spec,
+        sessionManager: this.sessionManager,
+        runTurn: this.runTurn,
+        stream: turn.stream,
+        token: cts.token,
+        ledger: runId ? this.runSupport?.ledgers.get(runId) : undefined,
+        quota: this.quota,
+        takeSubmittedResult: sid => this.takeSubmittedResult(sid),
+        confirm: async text => {
+          turn.stream.markdown(`\n\n${text}\n\n`);
+          const asked = await askUser(this.router, from.sessionId, [{ question: 'Approve this spec without the critics\' sign-off?', header: 'Sign-off', options: [{ label: 'Approve spec' }, { label: 'Cancel' }] }]);
+          return asked.ok && /\nA: Approve spec\b/.test(`\n${asked.report}`);
+        },
+        pinned: this.pinned.get(from.sessionId),
+        toolInvocationToken: turn.toolToken,
+        sessionResource: turn.sessionResource,
+        trace: { chatId: turn.trace?.chatId, runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn, ...(spec ? { spec } : {}) },
+        steer: () => this.steering?.takeFor({ chatId: turn.trace?.chatId, runId, sessionId: from.sessionId }, 'signoff') ?? '',
+      });
+      return { ok: res.ok, report: res.summary };
+    } finally {
+      this.router.events.off('end', onCallerEnd);
+      stopWithCaller.dispose();
+      cts.dispose();
+    }
   }
 
   private async reviewLoop(body: ReviewLoopRequest): Promise<HandoffAnswer> {
@@ -433,6 +652,8 @@ export class TeamHub implements vscode.Disposable {
         pin: (sid, brief) => this.pin(sid, brief),
         toolInvocationToken: turn.toolToken,
         sessionResource: turn.sessionResource,
+        trace: { chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, parentSession: from.sessionId, parentTurn: turn.trace?.turn },
+        steer: () => this.steering?.takeFor({ chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, sessionId: from.sessionId }, 'review-loop') ?? '',
       });
       res.changedFiles.forEach(f => {
         const abs = cwd && !nodePath.isAbsolute(f) ? nodePath.join(cwd, f) : f;
@@ -587,7 +808,15 @@ export class TeamHub implements vscode.Disposable {
   }
 
   private async handoffDetail({ caller, agent, task, parallel, owns }: HandoffRequest): Promise<HandoffOutcomeDetail> {
-    const fail = (report: string): HandoffOutcomeDetail => ({ answer: { ok: false, report }, files: [], violations: [] });
+    const fail = (report: string): HandoffOutcomeDetail => {
+      // (the reason is Relay's own text; the task only as its size and fingerprint)
+      const from = this.callers.get(caller);
+      traceEvent('handoff.refused', {
+        ...traceFields(from?.sessionId ? this.router.get(from.sessionId)?.trace : undefined),
+        caller: from?.agentName, callerSession: from?.sessionId, callee: clipTitle(agent), parallel: !!parallel, reason: clipTitle(report),
+      });
+      return { answer: { ok: false, report }, files: [], violations: [] };
+    };
     if (Array.isArray(owns)) {
       owns = owns.map(String).filter(Boolean);
       const bad = ownsProblem(owns);
@@ -625,6 +854,11 @@ export class TeamHub implements vscode.Disposable {
     const previous = parallel ? undefined : this.sessionManager.getSession(this.subSessions.get(`${from.sessionId}\n${agent}`) ?? '')?.agentName;
     const runAs = claimInstance(agent, name => this.sessionManager.isAgentBusy(name), previous);
     const handoffId = crypto.randomUUID();
+    const asked = textStats(task);
+    traceEvent('handoff.request', {
+      ...traceFields(turn.trace), handoff: handoffId, caller: from.agentName, callerSession: from.sessionId, callee: agent, as: runAs,
+      parallel: !!parallel, round, taskChars: asked.chars, taskHash: asked.hash,
+    });
     this.events.emit('handoff-start', { id: handoffId, from: from.agentName, to: runAs, task });
     try {
       return await this.runHandoff(from as { agentName: string; sessionId: string }, agent, task, def, turn, round, !!parallel, runAs, handoffId, owns);
@@ -668,6 +902,7 @@ export class TeamHub implements vscode.Disposable {
         if (!done?.files.length) { await removeWorktree(worktree); }
       }
       if (shown) { this.events.emit('handoff-result', { id: handoffId, toSession: shown, ok: false, status: `failed: ${e instanceof Error ? e.message : String(e)}`, files: [] }); }
+      traceEvent('handoff.result', { ...traceFields(turn.trace), handoff: handoffId, callee: agent, sessionId: shown, ok: false, status: 'failed', errorClass: e instanceof Error ? e.name : typeof e });
       throw e;
     } finally {
       extra.forEach(releaseInstance);
@@ -706,13 +941,23 @@ export class TeamHub implements vscode.Disposable {
     onShown(sessionId);
     // Which session works for which (the Team panel's work tree)
     this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: sessionId, agent: firstAs, task, round, owns: worktree?.owns });
+    traceEvent('handoff.session', {
+      ...traceFields(turn.trace), handoff: handoffId, callee: agent, as: firstAs, sessionId, reused: !created.includes(sessionId), worktree: !!worktree, round,
+    });
+    // The hand-off's turns: under the caller's turn, in its run
+    const childTrace = (kind: TurnTrace['kind']): TurnTrace => ({
+      chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, wf: turn.trace?.wf, stage: turn.trace?.stage,
+      kind, parentSession: from.sessionId, parentTurn: turn.trace?.turn, handoff: handoffId, round,
+    });
     // What the agent is sent (the block shows the task as given)
     // Knowledge pinned for this work goes with every hand-off under it (and theirs)
     const pinned = this.pinned.get(from.sessionId) ?? '';
     if (pinned) { this.pinned.set(sessionId, pinned); }
     if (runCtx) { this.sessionRunCtx.set(sessionId, runCtx); }
+    // The user's steering notes for this work, taken now: before the child's turn, never during one
+    const steering = this.steering?.takeFor({ chatId: turn.trace?.chatId, runId: runCtx?.runId ?? turn.trace?.runId, sessionId: from.sessionId }, 'handoff') ?? '';
     // (the closing rule first: the task stays the message's last paragraph)
-    const prompt = `${pinned}${HANDOFF_CONTRACT}\n\n${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
+    const prompt = `${pinned}${HANDOFF_CONTRACT}\n\n${steering}${worktree ? `${worktreeBrief(worktree)}\n\n${task}` : task}`;
     log(`team: ${from.agentName} → ${agent} round ${round}${parallel ? ' (parallel)' : ''}${worktree ? ` in ${worktree.path}` : ''} (session ${sessionId} on ${firstAs})`);
     if (turn.autoApprove) { this.router.setAutoApproveNextTurn(sessionId, true); }
 
@@ -755,6 +1000,7 @@ export class TeamHub implements vscode.Disposable {
           if (as === runAs && !parallel && route.runner === def?.agent) { return { sessionId, fresh: false }; }
           const next = await detached(as);
           this.events.emit('handoff-session', { id: handoffId, fromSession: from.sessionId, toSession: next, agent: as, task, round, owns: worktree?.owns });
+          traceEvent('handoff.session', { ...traceFields(turn.trace), handoff: handoffId, callee: agent, as, sessionId: next, reused: false, worktree: !!worktree, round, fallback: true });
           if (runCtx) { this.sessionRunCtx.set(next, runCtx); }
           onShown(next);
           if (turn.autoApprove) { this.router.setAutoApproveNextTurn(next, true); }
@@ -764,7 +1010,7 @@ export class TeamHub implements vscode.Disposable {
         run: async session => {
           if (blockId) { pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, session.sessionId, reason) }, true); }
           const request = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
-          const result = await this.runTurn(session.sessionId, request, stream, cts.token, { subagentId: blockId });
+          const result = await this.runTurn(session.sessionId, request, stream, cts.token, { subagentId: blockId, trace: childTrace('handoff') });
           outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? outcome;
           return result;
         },
@@ -778,7 +1024,8 @@ export class TeamHub implements vscode.Disposable {
           stream.markdown(`\n\n_${shownName(agent)} replied with a progress note; Relay asked it for its final answer._\n\n`);
           const before = outcome;
           const nudge = { prompt: FINAL_NUDGE, command: undefined, references: [], toolReferences: [], toolInvocationToken: turn.toolToken, sessionResource: turn.sessionResource } as unknown as vscode.ChatRequest;
-          const result = await this.runTurn(sessionId, nudge, stream, cts.token, { subagentId: blockId });
+          traceEvent('handoff.nudge', { ...traceFields(turn.trace), handoff: handoffId, callee: agent, sessionId });
+          const result = await this.runTurn(sessionId, nudge, stream, cts.token, { subagentId: blockId, trace: childTrace('nudge') });
           const again = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
           if (again) { outcome = { ...again, changedFiles: [...new Set([...before.changedFiles, ...again.changedFiles])] }; }
         }
@@ -813,6 +1060,13 @@ export class TeamHub implements vscode.Disposable {
       pushSubagent(stream, blockId, { ...block, modelName: this.modelLabel(def, sessionId, reason), result: `${finalStatus}\n\nOut-of-lane files: ${violations.join(', ')}`, done: true, isError: true }, true);
     }
     this.events.emit('handoff-result', { id: handoffId, toSession: sessionId, ok: !finalFailed, status: finalStatus, files });
+    const reported = textStats(outcome.text.trim());
+    traceEvent('handoff.result', {
+      ...traceFields(turn.trace), handoff: handoffId, callee: agent, sessionId, ok: !finalFailed,
+      // (the status class only: a failure's text can quote the agent)
+      status: orphaned ? 'orphaned' : finalStatus.split(':')[0], stopReason: outcome.stopReason ?? null,
+      reportChars: reported.chars, reportHash: reported.hash, files: files.length, laneViolations: violations.length,
+    });
     const records = this.records.get(stream) ?? [];
     this.records.set(stream, records);
     records.push({ from: from.agentName, agent, round, status: finalStatus, ok: !finalFailed, files, report: outcome.text.trim(), readOnly: !!def?.readOnly });
@@ -831,6 +1085,7 @@ export class TeamHub implements vscode.Disposable {
             `Worktree: ${worktree.path}, branch ${worktree.branch} (from ${worktree.base.slice(0, 8)}).${done?.note ? ` ${done.note}` : ''}`,
             `To take this work: in ${worktree.root} run \`git merge ${worktree.branch}\`, then \`git worktree remove ${worktree.path}\` and \`git branch -d ${worktree.branch}\`.`,
           ] : []),
+          ...(steering ? ['', `The user's steering note was given to ${agent} with this task:`, steering.trim()] : []),
           '',
           'Report:',
           outcome.text.trim() || '(no message)',

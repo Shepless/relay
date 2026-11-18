@@ -41,9 +41,13 @@ export interface Stage {
   /** The stage a failed gate goes back to (default: this one). */
   onFail?: string;
   maxRounds: number;
-  /** Engine-driven generator + check + critic loop (`loop: review`). */
-  loop?: 'review';
-  /** Primary critic agent when `loop: review` is set (default: `Reviewer`). */
+  /**
+   * Engine-driven loops: `review` (generator + check + critic) or `signoff` (the stage's agent
+   * drafts a spec, rival critics object once, one revision, the user decides open must-fixes,
+   * then Relay writes it into `.relay/` with `agreed-hash` stamped).
+   */
+  loop?: 'review' | 'signoff';
+  /** Primary critic agent when `loop` is set (default: `Reviewer`). */
   critic?: string;
   /** Project check command (`auto`, `none`, or explicit shell command) when `loop: review` is set. */
   check?: string;
@@ -107,10 +111,10 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
     if (typeof gate === 'string') { return `${file}: stage "${name}": ${gate}`; }
     const prior = base?.stages.find(s => s.name.toLowerCase() === name.toLowerCase());
     const loopRaw = fields.loop !== undefined ? unquote(fields.loop).replace(/\s+#.*$/, '').trim().toLowerCase() : undefined;
-    if (loopRaw && loopRaw !== 'review' && loopRaw !== 'none') {
-      return `${file}: stage "${name}": unknown loop "${loopRaw}" (review or none)`;
+    if (loopRaw && loopRaw !== 'review' && loopRaw !== 'signoff' && loopRaw !== 'none') {
+      return `${file}: stage "${name}": unknown loop "${loopRaw}" (review, signoff or none)`;
     }
-    const loop: Stage['loop'] = loopRaw !== undefined ? (loopRaw === 'review' ? 'review' : undefined) : prior?.loop;
+    const loop: Stage['loop'] = loopRaw !== undefined ? (loopRaw === 'review' || loopRaw === 'signoff' ? loopRaw : undefined) : prior?.loop;
     const critic = fields.critic !== undefined ? (unquote(fields.critic).replace(/\s+#.*$/, '').trim() || undefined) : prior?.critic;
     const check = fields.check !== undefined ? (unquote(fields.check).replace(/\s+#.*$/, '').trim() || undefined) : prior?.check;
     const agent = unquote(fields.agent ?? '') || prior?.agent;

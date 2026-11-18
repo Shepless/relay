@@ -18,6 +18,7 @@ import { effortAtLeast, type PlannedRouteChoice, type Route, type Thoroughness }
 import type { QuotaRouter } from '../team/QuotaRouter';
 import { firstLine } from '../protocol/ToolNames';
 import { log } from '../utils/Logger';
+import { traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 import { resolveProjectCheck, runProjectCheck, type ProjectCheckResult } from './ProjectCheck';
 import { RunLedger, RunLedgerStore, RunSessionRegistry, type LedgerFinding, type LedgerItem } from './RunLedger';
 import type { GateCards } from './WorkflowRunner';
@@ -63,6 +64,13 @@ export interface ReviewLoopOptions {
   sessionResource?: vscode.Uri;
   onProgress?: (p: ReviewLoopStepProgress) => void;
   onSessionLinked?: (sessionId: string, agent: string, task: string, round: number) => void;
+  /** The caller's place in the work (a workflow stage, a hand-off's caller): the loop's turns add their round. */
+  trace?: TurnTrace;
+  /**
+   * The user's steering notes waiting for this work (`<steering-note>` block, '' when none),
+   * taken between rounds only: never while a generator or critic turn runs.
+   */
+  steer?: () => string;
 }
 
 export interface ReviewLoopCriticVerdict {
@@ -114,24 +122,60 @@ async function isGitRepo(cwd: string | undefined): Promise<boolean> {
   return (await gitOut(cwd, ['rev-parse', '--is-inside-work-tree']))?.trim() === 'true';
 }
 
-async function captureWorkspaceDiff(cwd: string | undefined, baseSha: string | undefined): Promise<{ headSha?: string; diffText: string; gitFiles: string[] }> {
+const splitLines = (out: string | undefined) => (out ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(normPath);
+
+/** Tracked files that differ from `ref`, and untracked files that are not ignored. */
+async function dirtyFiles(cwd: string, ref: string): Promise<{ tracked: string[]; untracked: string[] }> {
+  const tracked = splitLines(await gitOut(cwd, ['diff', '--name-only', ref]));
+  const untracked = splitLines(await gitOut(cwd, ['ls-files', '--others', '--exclude-standard']));
+  return { tracked, untracked };
+}
+
+/** What a dirty file looks like now: `missing`, size and content hash (regular files up to 2 MB), else size and mtime. */
+function fileState(cwd: string, rel: string): string {
+  try {
+    const full = nodePath.join(cwd, rel);
+    const st = fs.lstatSync(full);
+    // (only regular files up to 2 MB are read: a FIFO or a huge binary must never block the host)
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) { return `${st.size}:${st.mtimeMs}`; }
+    return `${st.size}:${crypto.createHash('sha1').update(fs.readFileSync(full)).digest('hex')}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+/** The files already dirty before the loop, with their state, so the loop reports only what it changed. */
+async function snapshotDirty(cwd: string | undefined, ref: string | undefined): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!cwd || !(await isGitRepo(cwd))) { return out; }
+  const { tracked, untracked } = await dirtyFiles(cwd, ref || 'HEAD');
+  for (const f of new Set([...tracked, ...untracked])) { out.set(f, fileState(cwd, f)); }
+  return out;
+}
+
+/**
+ * The loop's changes since `baseSha`: files dirty before the loop (`baseline`) count only when
+ * the loop changed them again, and the diff the critics read covers only the loop's files.
+ */
+async function captureWorkspaceDiff(cwd: string | undefined, baseSha: string | undefined, baseline: ReadonlyMap<string, string> = new Map()): Promise<{ headSha?: string; diffText: string; gitFiles: string[] }> {
   if (!cwd || !(await isGitRepo(cwd))) {
     return { diffText: '', gitFiles: [] };
   }
   const headSha = (await gitOut(cwd, ['rev-parse', 'HEAD']))?.trim() || undefined;
   const ref = baseSha || 'HEAD';
-  const diffText = (await gitOut(cwd, ['diff', ref])) ?? '';
-  const trackedNames = ((await gitOut(cwd, ['diff', '--name-only', ref])) ?? '')
-    .split(/\r?\n/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .map(normPath);
-  const untrackedNames = ((await gitOut(cwd, ['ls-files', '--others', '--exclude-standard'])) ?? '')
-    .split(/\r?\n/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .map(normPath);
-  return { headSha, diffText, gitFiles: [...new Set([...trackedNames, ...untrackedNames])] };
+  const { tracked, untracked } = await dirtyFiles(cwd, ref);
+  const ours = (f: string) => !baseline.has(f) || baseline.get(f) !== fileState(cwd, f);
+  // (a file dirty before the loop and reverted by it is clean now: it is the loop's change too)
+  const reverted = [...baseline.keys()].filter(f => !tracked.includes(f) && !untracked.includes(f) && fileState(cwd, f) !== baseline.get(f));
+  const changedTracked = tracked.filter(ours);
+  const gitFiles = [...new Set([...changedTracked, ...untracked.filter(ours), ...reverted])];
+  let diffText: string;
+  if (!baseline.size) {
+    diffText = (await gitOut(cwd, ['diff', ref])) ?? '';
+  } else {
+    diffText = changedTracked.length ? (await gitOut(cwd, ['diff', ref, '--', ...changedTracked])) ?? '' : '';
+  }
+  return { headSha, diffText, gitFiles };
 }
 
 function mergeKnowledgeResolutions(base: KnowledgeResolution, next: KnowledgeResolution): KnowledgeResolution {
@@ -237,6 +281,9 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
 
   const initialGit = await isGitRepo(opts.cwd);
   const initialSha = initialGit ? (await gitOut(opts.cwd, ['rev-parse', 'HEAD']))?.trim() || undefined : undefined;
+  // Files already dirty before round 1 are not the loop's: without this, every uncommitted
+  // file in the repo was reported (and diffed for the critics) as changed by the loop
+  const baselineDirty = initialGit ? await snapshotDirty(opts.cwd, initialSha) : new Map<string, string>();
 
   const loopSessions = new Map<string, string>();
   const createdSessions: string[] = [];
@@ -313,7 +360,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
       model: undefined,
       id: crypto.randomUUID(),
     } as unknown as vscode.ChatRequest;
-    const res = await opts.runTurn(sessionId, req, opts.stream, opts.token, blockId ? { subagentId: blockId } : undefined);
+    const res = await opts.runTurn(sessionId, req, opts.stream, opts.token, { subagentId: blockId, trace: { ...opts.trace, kind: 'review-loop', round } });
     const outcome: TurnOutcome = (res.metadata as { outcome?: TurnOutcome } | undefined)?.outcome ?? { text: '', changedFiles: [] };
     if (blockId) {
       pushSubagent(opts.stream, blockId, {
@@ -337,6 +384,11 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
   let latestCritics: ReviewLoopCriticVerdict[] = [];
   let latestFindings: LedgerFinding[] = [];
   let pendingFeedback: string | undefined;
+  /** A steering note that came after the last round could use it: reported in the summary. */
+  let unusedSteering = '';
+  /** One `loop.round` event per round that reached a decision (check failed, or critics answered). */
+  const traceRound = (checkPassed: boolean | null, criticVerdict: string | null, findingsCount: number) =>
+    traceEvent('loop.round', { ...traceFields(opts.trace), kind: 'review-loop', round, checkPassed, criticVerdict, findingsCount });
 
   try {
     while (!approved) {
@@ -378,13 +430,15 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
         knowledgeAreaNames: unseenGenNames,
       });
       pendingFeedback = undefined;
+      // (between rounds: the user's note goes first, so it reads as the newest instruction)
+      const steering = opts.steer?.() ?? '';
       log(`reviewLoop: round ${round}/${maxRounds} generator ${generatorName} (${genTarget})`);
 
       const genOutcome = await runAgentTurn(
         genSessionId,
         generatorName,
         `Round ${round} · generate`,
-        `${opts.pinned ?? ''}${genPacket}`,
+        `${opts.pinned ?? ''}${steering}${genPacket}`,
         genRoute?.model,
       );
       if (opts.token.isCancellationRequested) {
@@ -399,7 +453,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
       const genSubmitted = opts.takeSubmittedResult?.(genSessionId);
 
       // Capture changed files & workspace diff
-      const { headSha, diffText, gitFiles } = await captureWorkspaceDiff(opts.cwd, initialSha);
+      const { headSha, diffText, gitFiles } = await captureWorkspaceDiff(opts.cwd, initialSha, baselineDirty);
       const outcomeRelFiles = (genOutcome.changedFiles ?? []).map(p => {
         if (opts.cwd && nodePath.isAbsolute(p)) {
           const rel = normPath(nodePath.relative(opts.cwd, p));
@@ -463,6 +517,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
 
         if (!check.ok) {
           const checkWhy = `Project check \`${checkCmd}\` failed:\n\n${check.output}`;
+          traceRound(false, null, 0);
           failures++;
           if (failures < maxRounds) {
             pendingFeedback = checkWhy;
@@ -508,6 +563,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
         approved = true;
         latestCritics = [];
         latestFindings = [];
+        traceRound(true, 'skipped', 0);
         emitMarkdown(opts.stream, '_Fast mode: project check passed; approved without critic turn._\n\n');
         break;
       }
@@ -564,6 +620,9 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
           : '';
         const criticJob = [
           'Review the latest implementation for correctness, edge cases, regressions, and adherence to project conventions. Do not modify files.',
+          checkRanAndPassed && resolvedCheck
+            ? `Relay already ran the project check (\`${resolvedCheck}\`) for this round and it passed. This session is strictly read-only: do NOT run tests, compilers, builds or any shell command; inspect the diff and files with read tools only.`
+            : 'This session is strictly read-only: do NOT run tests, compilers, builds or any shell command; inspect the diff and files with read tools only.',
           'Either call `submit_result` with `kind: "review"`, `verdict: "approved" | "changes-needed"`, `summary`, and `findings`,',
           'OR end your reply with one line: "VERDICT: APPROVED" when it is ready, or "VERDICT: CHANGES NEEDED" followed by specific actionable findings.',
         ].join('\n');
@@ -652,8 +711,19 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
 
       latestCritics = roundCritics;
       latestFindings = deduplicateFindings(roundCritics.flatMap(c => c.findings));
+      traceRound(resolvedCheck && checkConfirmed ? checkRanAndPassed : null,
+        roundCritics.every(c => c.verdict === 'approved') ? 'approved' : 'changes-needed', latestFindings.length);
 
       if (roundCritics.every(c => c.verdict === 'approved')) {
+        // A steering note that arrived during the round: one more pass for it when a round
+        // is left (checked and reviewed like any other), else it is reported with the result
+        const late = opts.steer?.() ?? '';
+        if (late && round < maxRounds) {
+          emitMarkdown(opts.stream, `\n\n_Approved in round ${round}, but a steering note arrived: one more round for it._\n\n`);
+          pendingFeedback = late;
+          continue;
+        }
+        if (late) { unusedSteering = late; }
         approved = true;
         emitMarkdown(opts.stream, `\n\n_Review loop approved in round ${round} (${roundCritics.map(c => c.agent).join(', ')})._\n\n`);
         break;
@@ -718,7 +788,7 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
     matchedAreas: knowledgeRes.packs.map(p => p.area.name),
   }).catch(() => undefined);
 
-  const summary = buildLoopSummary({
+  const loopSummary = buildLoopSummary({
     approved,
     escalated,
     stopped,
@@ -730,6 +800,10 @@ export async function runReviewLoop(opts: ReviewLoopOptions): Promise<ReviewLoop
     critics: latestCritics,
     findings: latestFindings,
   });
+  // (no round was left for it: the caller decides what to do with the user's note)
+  const summary = unusedSteering
+    ? `${loopSummary}\n\nA steering note from the user arrived after the last round and was not acted on:\n${unusedSteering.trim()}`
+    : loopSummary;
 
   return {
     ok: !error && !stopped,

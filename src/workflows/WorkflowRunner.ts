@@ -13,7 +13,9 @@ import { claimInstance, getAgentConfigs, releaseInstance } from '../config/Agent
 import { log, logError } from '../utils/Logger';
 import { runProjectCheck } from './ProjectCheck';
 import { runReviewLoop } from './ReviewLoop';
+import { runSpecSignoff } from './SpecSignoff';
 import { RunSessionRegistry, type LedgerItem, type RunLedger } from './RunLedger';
+import { textStats, traceEvent, traceFields, type TurnTrace } from '../trace/Trace';
 
 /** A decision on a gate card: go on, send the work back (with a note), or stop the workflow. */
 export type GateDecision = { action: 'approve' } | { action: 'back'; note: string } | { action: 'stop' };
@@ -84,6 +86,10 @@ export interface WorkflowDeps {
     progress(rootSession: string, progress: WorkflowProgress | undefined): void;
     link(rootSession: string, sessionId: string, agent: string, task: string, round: number): void;
   };
+  /** The chat turn's place in the work (its chat and run): each stage's turn adds the workflow, stage and round. */
+  trace?: TurnTrace;
+  /** The user's steering notes for this run (`<steering-note>` block, '' when none): taken between stages and loop rounds only. */
+  steer?: () => string;
 }
 
 interface StageOutput { stage: string; agent: string; round: number; text: string }
@@ -147,6 +153,12 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
   }
   stream.markdown(`**${wf.name} workflow**: ${wf.stages.map(s => s.name).join(' → ')}\n\n`);
   const run = crypto.randomUUID();
+  const started = Date.now();
+  const baseTrace: TurnTrace = { ...deps.trace, kind: 'workflow', wf: run };
+  traceEvent('wf.start', {
+    ...traceFields(baseTrace), name: wf.name, sessionId: deps.chatSessionId,
+    stages: wf.stages.map(s => ({ stage: s.name, agent: s.agent, gate: s.gate.kind, loop: s.loop ?? null })),
+  });
   const registry = deps.registry ?? new RunSessionRegistry();
   const runId = deps.ledger?.runId ?? run;
   /** Files any stage changed (its turns and review loops): the run's outcome reports them all. */
@@ -206,7 +218,46 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
       // (running before its agent starts: the Work view keeps the chat while it spawns)
       show(stage.name, 'running');
 
+      const stageTrace: TurnTrace = { ...baseTrace, stage: stage.name, round };
+      if (stage.loop === 'signoff') {
+        traceEvent('wf.stage.start', { ...traceFields(stageTrace), agent: stage.agent, loop: 'signoff' });
+        if (!deps.cwd) { show(stage.name, 'failed'); stream.markdown(`\n\n**${stage.name} failed:** no project folder is open to write the spec in.`); status = `failed at ${stage.name}`; break; }
+        const signoffRequest = [request, stage.instructions, feedback ? `This stage was sent back. What must change:\n${clip(feedback, 6000)}` : ''].filter(Boolean).join('\n\n');
+        feedback = undefined;
+        const signed = await runSpecSignoff({
+          request: signoffRequest,
+          wsRoot: deps.cwd,
+          // (a spec path in the request is the one refined; otherwise the author names its files)
+          specPath: /(?:^|[\s`(])(\.relay\/[^\s`)]+\.md)\b/.exec(request)?.[1],
+          author: stage.agent,
+          critics: [stage.critic ?? 'Reviewer'],
+          sessionManager,
+          runTurn: deps.runTurn,
+          stream,
+          token,
+          ledger: deps.ledger,
+          quota: deps.quota,
+          takeSubmittedResult: deps.takeSubmittedResult,
+          confirm: async text => (await deps.gates.ask(stream, token, text, 'Approve spec')).action === 'approve',
+          autoApprove: deps.autoApprove,
+          pinned: deps.pinned,
+          trace: stageTrace,
+          steer: deps.steer,
+        });
+        const signedStats = textStats(signed.summary);
+        traceEvent('wf.stage.end', { ...traceFields(stageTrace), loop: 'signoff', approved: signed.approved, error: !!signed.error, resultChars: signedStats.chars, resultHash: signedStats.hash });
+        if (token.isCancellationRequested) { status = `stopped at ${stage.name}`; break; }
+        if (signed.error) { show(stage.name, 'failed'); status = `failed at ${stage.name}`; break; }
+        outputs.push({ stage: stage.name, agent: stage.agent, round, text: signed.summary });
+        if (!signed.approved) { status = `stopped at ${stage.name}`; break; }
+        signed.files.forEach(f => changed.add(path.join(deps.cwd!, f)));
+        done.push(stage.name);
+        show(stage.name, 'done');
+        i++;
+        continue;
+      }
       if (stage.loop === 'review') {
+        traceEvent('wf.stage.start', { ...traceFields(stageTrace), agent: stage.agent, loop: 'review' });
         const loopTask = deps.ledger
           ? `${request ? `Request:\n${request}\n\n` : ''}Stage "${stage.name}" instructions:\n${stage.instructions || stage.name}`
           : stagePrompt(wf, stage, round, request, outputs, feedback);
@@ -239,6 +290,13 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
           onSessionLinked: (sid, ag, t, r) => {
             if (sid !== deps.chatSessionId) { deps.work?.link(deps.chatSessionId, sid, ag, `${stage.name}: ${t}`, r); }
           },
+          trace: stageTrace,
+          steer: deps.steer,
+        });
+        const loopResult = textStats(loopRes.summary || loopRes.lastGeneratorText);
+        traceEvent('wf.stage.end', {
+          ...traceFields(stageTrace), loop: 'review', approved: loopRes.approved, stopped: loopRes.stopped, error: !!loopRes.error,
+          rounds: loopRes.roundsUsed, resultChars: loopResult.chars, resultHash: loopResult.hash, empty: loopResult.chars === 0,
         });
         rounds.set(stage.name, Math.max(1, loopRes.roundsUsed));
         loopRes.changedFiles.forEach(f => changed.add(deps.cwd && !path.isAbsolute(f) ? path.join(deps.cwd, f) : f));
@@ -267,18 +325,29 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
         continue;
       }
 
+      const reused = sessions.has(stage.agent) || !!registry.get(runId, stage.agent);
       const sessionId = await sessionFor(stage.agent);
       deps.autoApprove(sessionId);
       if (sessionId !== deps.chatSessionId) { deps.work?.link(deps.chatSessionId, sessionId, stage.agent, `${stage.name}: ${stage.instructions || request}`, round); }
-      const prompt = `${deps.pinned ?? ''}${stagePrompt(wf, stage, round, request, outputs, feedback)}`;
+      // (between stages: a steering note the user sent meanwhile goes to the next stage's agent)
+      const prompt = `${deps.pinned ?? ''}${deps.steer?.() ?? ''}${stagePrompt(wf, stage, round, request, outputs, feedback)}`;
       if (deps.pinned) { deps.pin?.(sessionId, deps.pinned); }
       feedback = undefined;
       log(`workflow ${wf.command}: ${stage.name} (round ${round}) on ${stage.agent}`);
       const req = { prompt, command: undefined, references: [], toolReferences: [], toolInvocationToken: undefined, model: undefined, id: crypto.randomUUID() } as unknown as vscode.ChatRequest;
       // (a result submitted in an earlier turn of a reused session is stale: never this stage's)
       deps.takeSubmittedResult?.(sessionId);
-      const result = await deps.runTurn(sessionId, req, stream, token);
+      const sentStats = textStats(prompt);
+      traceEvent('wf.stage.start', { ...traceFields(stageTrace), agent: stage.agent, sessionId, sessionReused: reused, promptChars: sentStats.chars });
+      const result = await deps.runTurn(sessionId, req, stream, token, { trace: stageTrace });
       const outcome = (result.metadata as { outcome?: TurnOutcome } | undefined)?.outcome;
+      const stageResult = textStats(outcome?.text);
+      // (empty: the stage gave no usable result, the turn cut off or silent)
+      traceEvent('wf.stage.end', {
+        ...traceFields(stageTrace), sessionId, stopReason: outcome?.stopReason ?? null, error: !!outcome?.error,
+        resultChars: stageResult.chars, resultHash: stageResult.hash,
+        empty: outcome?.stopReason !== 'end_turn' || !outcome?.text.trim(),
+      });
       outcome?.changedFiles.forEach(f => changed.add(f));
       if (token.isCancellationRequested) { status = 'stopped'; break; }
       if (outcome?.error) { show(stage.name, 'failed'); stream.markdown(`\n\n**${stage.name} failed:** ${outcome.error}`); status = `failed at ${stage.name}`; break; }
@@ -361,6 +430,10 @@ export async function runWorkflow(wf: Workflow, request: string, deps: WorkflowD
     for (const [name, s] of statuses) { if (s === 'running' || s === 'waiting') { statuses.set(name, status === 'done' ? 'done' : 'stopped'); } }
     show();
   }
+  traceEvent('wf.end', {
+    ...traceFields(baseTrace), name: wf.name, status: status.startsWith('failed') ? 'failed' : status.startsWith('stopped') ? 'stopped' : status,
+    ms: Date.now() - started, done: done.length, rounds: Object.fromEntries(rounds),
+  });
   const line = wf.stages.map(s => `${done.includes(s.name) ? '✓' : '·'} ${s.name}${(rounds.get(s.name) ?? 0) > 1 ? ` (${rounds.get(s.name)} rounds)` : ''}`).join('  ');
   stream.markdown(`\n\n---\n\n**${wf.name}: ${status}**  ${line}\n`);
   const last = outputs.at(-1);
