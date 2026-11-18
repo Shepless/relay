@@ -431,6 +431,8 @@ export function registerRelayChatSessions(
    */
   const ensureAgent = async (agentName: string | undefined): Promise<SessionInfo | undefined> => {
     if (!agentName) { return undefined; }
+    // (not a free pre-warmed session left on a runner the agent file no longer names)
+    sessionManager.retireIfStale(agentName);
     const existing = sessionManager.getAgentSession(agentName);
     if (existing) { return existing; }
     return vscode.window.withProgress(
@@ -711,6 +713,8 @@ export function registerRelayChatSessions(
       log(`agent session: stopping idle instance ${name}`);
       sessionManager.forceStop(name);
     }
+    // (and any process a busy turn kept on a runner its agent file no longer names)
+    sessionManager.retireStaleRunners(isReserved);
     return idle;
   };
   const idleTimer = setInterval(() => {

@@ -47,7 +47,7 @@ import { Launcher, LAUNCHER_VIEW_ID } from './team/Launcher';
 import { CockpitPanel, LEGACY_FOCUS_TABS, resolveCockpitTab, toggleTeamAction, type CockpitTab } from './team/CockpitPanel';
 import { RunTheater } from './team/RunTheater';
 import { registerRoadmapBoard } from './roadmap/RoadmapBoard';
-import { baseOfInstance, getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs } from './config/AgentConfig';
+import { baseOfInstance, getAgentConfigs, getAgentDefinitions, invalidateAgentConfigs, isReserved, onInstanceReleased } from './config/AgentConfig';
 import { agentDefinitionDirs } from './team/AgentDefinitions';
 import { hasChatSessions, isSameMinor, testedVsCodeMinor } from './chat/proposed';
 import type { StoredChat } from './chat/RelayChatStore';
@@ -261,7 +261,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Every model the runners offer, for VS Code's model picker in Relay chats
   const modelDirectory = new ModelDirectory(context.globalState);
   const agentEditor = new AgentEditor(context.extensionUri, modelDirectory);
-  registerAgentCommands(context, agentEditor);
+  // (a reset can put an agent back on another runner: its free old processes go at once)
+  registerAgentCommands(context, agentEditor, () => { sessionManager.retireStaleRunners(isReserved); });
   context.subscriptions.push(modelDirectory);
   const runnerOf = (agentName: string) => getAgentConfigs()[agentName]?.definition?.agent ?? agentName;
   sessionManager.on('session-options', (agentName: string, options) => modelDirectory.record(runnerOf(agentName), options));
@@ -473,17 +474,23 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
 
   // Saving an agent file applies what changed (model, effort) to that agent's live
   // sessions at once, and redraws the panels: the file is the agent's source of truth
-  const agentSettings = () => new Map([...getAgentDefinitions().values()].map(d => [d.name, { model: d.model, effort: d.effort, readOnly: d.readOnly }]));
+  const agentSettings = () => new Map([...getAgentDefinitions().values()].map(d => [d.name, { agent: d.agent, model: d.model, effort: d.effort, readOnly: d.readOnly }]));
   let knownSettings = agentSettings();
   let agentFileTimer: ReturnType<typeof setTimeout> | undefined;
   const onAgentFiles = () => {
     clearTimeout(agentFileTimer);
     agentFileTimer = setTimeout(() => {
       const next = agentSettings();
+      // A new runner (or a deleted file): processes still on the old runner go once free (their
+      // options are the old runner's, and the Dashboard would keep showing them); busy or
+      // claimed ones are retired when their claim ends, and none is reused meanwhile
+      // (`SessionManager.retireIfStale`). The next chat starts the new runner.
+      sessionManager.retireStaleRunners(isReserved);
       for (const [name, s] of next) {
         const before = knownSettings.get(name);
+        const runnerChanged = !!before && s.agent !== before.agent;
         // (model and effort: the agent and its instances; read-only: its runner copies too)
-        for (const sessionId of sessionManager.sessionIdsForAgent(name, 'base')) {
+        for (const sessionId of runnerChanged ? [] : sessionManager.sessionIdsForAgent(name, 'base')) {
           if (s.model && s.model !== before?.model) { void sessionManager.setOptionByCategory(sessionId, 'model', s.model).catch(e => logError(`${name}: model not applied`, e)); }
           if (s.effort && s.effort !== before?.effort) { void sessionManager.setOptionByCategory(sessionId, 'thought_level', s.effort).catch(e => logError(`${name}: effort not applied`, e)); }
         }
@@ -502,6 +509,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       subsTracker.refresh();
     }, 200);
   };
+  // (a process left on an old runner because a turn or hand-off held it: retired when that ends,
+  // after the releasing caller's own clean-up; a name claimed again meanwhile is kept. Prompts,
+  // connects and spawns ending schedule the same check in SessionManager itself)
+  const unsubscribeRelease = onInstanceReleased(() => sessionManager.scheduleStaleRetire());
+  context.subscriptions.push({ dispose: unsubscribeRelease });
+  sessionManager.on('stale-runners-retired', () => { teamTracker.refresh(); subsTracker.refresh(); });
   for (const dir of agentDefinitionDirs((vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath))) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.agent.md'));
     const changed = () => { invalidateAgentConfigs(); onAgentFiles(); };
