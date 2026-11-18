@@ -111,7 +111,7 @@ suite('Built-in team', () => {
     const root = nodePath.resolve(__dirname, '..', '..', 'resources');
     const { definitions, errors } = loadAgentDefinitions([{ dir: nodePath.join(root, 'team-defaults'), scope: 'shared' }]);
     assert.deepStrictEqual(errors, []);
-    assert.deepStrictEqual([...definitions.keys()].sort(), ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'Tester', 'Writer']);
+    assert.deepStrictEqual([...definitions.keys()].sort(), ['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'Tester', 'UIDesigner', 'Writer']);
     for (const d of definitions.values()) { assert.ok(d.description && d.description.length <= 120, `${d.name}: a short description`); }
     assert.deepStrictEqual(definitions.get('Lead')!.handoffs.filter(h => !definitions.has(h)), [], "Lead's hand-offs are all in the team");
     const { workflows } = loadWorkflows([{ dir: nodePath.join(root, 'workflows'), scope: 'shared' }]);

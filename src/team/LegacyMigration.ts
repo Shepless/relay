@@ -21,7 +21,7 @@ import { log } from '../utils/Logger';
  */
 
 /** The built-in roles: never folded, and what retired specialists map to. */
-export const UNIVERSAL_ROLES = new Set(['Lead', 'Architect', 'Coder', 'Reviewer', 'Tester', 'Researcher', 'Writer', 'Security']);
+export const UNIVERSAL_ROLES = new Set(['Lead', 'Architect', 'UIDesigner', 'Coder', 'Reviewer', 'Tester', 'Researcher', 'Writer', 'Security']);
 
 export interface LegacySpecialist {
   name: string;
@@ -384,6 +384,6 @@ export function proposeProjectUpgrade(root: string, inbox: ReviewInbox): { added
 export const POLISH_PROMPT = [
   "This project's `.relay/` was just upgraded: its folder-specialist agents were folded into Knowledge Packs in `.relay/knowledge/` (Relay resolves the matching packs for each task automatically), and its workflows now use the universal roles and `loop: review`.",
   'Inspect what is left: `.relay/agents/` (which agents remain) and each `.relay/agents/*.agent.md` (especially `Lead.agent.md`), `.relay/workflows/*.md`, `.relay/rules.md`, and `.relay/knowledge/**` (for example path or owner tables in `project-overview/overview.md`).',
-  'Then hand ONE focused task to Coder (or Writer) to edit those `.relay/` Markdown files directly, in place: rewrite leftover prose, bullets and table columns that still name the retired specialist agents, or tell Lead to hand work to them, so they refer to the universal roles (Coder, Architect, Reviewer, Tester, Researcher, Writer, Security), `review_loop`, `handoff_parallel` with `owns` lanes, and the matching Knowledge Packs instead. Keep every real project rule, shared-file constraint and verification command exactly as it is.',
+  'Then hand ONE focused task to Coder (or Writer) to edit those `.relay/` Markdown files directly, in place: rewrite leftover prose, bullets and table columns that still name the retired specialist agents, or tell Lead to hand work to them, so they refer to the universal roles (Coder, Architect, UIDesigner, Reviewer, Tester, Researcher, Writer, Security), `review_loop`, `handoff_parallel` with `owns` lanes, and the matching Knowledge Packs instead. Keep every real project rule, shared-file constraint and verification command exactly as it is.',
   'Do not paste manual edit instructions for the user to copy: have Coder or Writer edit the `.relay/` files directly so the user can review and accept them with Keep/Undo.',
 ].join('\n\n');
