@@ -1,7 +1,8 @@
 ---
 extends: Security
+model: gemini-4-neon
+effort: high
 ---
-
 In this project (Relay's own source) these are the places where a mistake harms users; check them first whenever a change comes near:
 
 - Shell and remote commands: `src/remotes/Remotes.ts` (the read-only command allowlist and server policies; a project `remotes.json` must never be able to make a server trusted), `src/remotes/RemoteTool.ts`, `src/handlers/TerminalHandler.ts`, how runners are spawned in `src/core/AgentManager.ts` (login shell, arguments from settings and agent files).
