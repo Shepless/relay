@@ -3,6 +3,8 @@ import * as nodePath from 'node:path';
 import type { ChangeTracker } from './ChangeTracker';
 import type { PendingChange } from './ChangeTracker';
 import { countLineChanges } from './diffUtil';
+import { logError } from '../utils/Logger';
+import { webviewHtml } from '../ui/WebviewHtml';
 
 export const BASELINE_SCHEME = 'relay-baseline';
 
@@ -23,79 +25,123 @@ export class BaselineContentProvider implements vscode.TextDocumentContentProvid
   }
 }
 
-class ChangeItem extends vscode.TreeItem {
-  constructor(public readonly path: string, added: number, removed: number, isNew: boolean) {
-    super(nodePath.basename(path), vscode.TreeItemCollapsibleState.None);
-    this.resourceUri = vscode.Uri.file(path);
-    const rel = vscode.workspace.asRelativePath(path);
-    this.description = `${rel === path ? nodePath.dirname(path) : nodePath.dirname(rel)}  +${added} -${removed}${isNew ? ' (new)' : ''}`;
-    this.contextValue = 'relayChange';
-    this.command = { command: 'relay.changes.openDiff', title: 'Open Diff', arguments: [this] };
-  }
-}
-
 /** Whether a file belongs to the open workspace. */
 export function inWorkspace(path: string): boolean {
   return !!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path));
 }
 
-/** A chat's pending changes (its agents' and its hand-offs'), as a group in the tree. */
-class ChatGroupItem extends vscode.TreeItem {
-  constructor(public readonly key: string, label: string, count: number, public readonly chatId?: string, folder?: string) {
-    super(label, vscode.TreeItemCollapsibleState.Expanded);
-    this.description = [`${count} file${count === 1 ? '' : 's'}`, folder].filter(Boolean).join(' · ');
-    this.iconPath = new vscode.ThemeIcon(chatId?.startsWith('task-') ? 'tasklist' : chatId ? 'comment-discussion' : 'files');
-    this.contextValue = chatId ? 'relayChangeGroupChat' : 'relayChangeGroup';
-    this.tooltip = chatId ? `${label}: changes made in this chat (including its hand-offs)` : label;
-  }
-}
-
 const OTHER = '__other__';
 const groupKey = (e: PendingChange) => e.owner?.key ?? OTHER;
 
-export class ChangesTreeProvider implements vscode.TreeDataProvider<ChangeItem | ChatGroupItem> {
-  private readonly emitter = new vscode.EventEmitter<void>();
-  readonly onDidChangeTreeData = this.emitter.event;
-  private readonly sub: { dispose(): void };
+type FileRow = { path: string; name: string; dir: string; added: number; removed: number; isNew: boolean };
+type ChangeGroup = { key: string; label: string; chatId?: string; folder?: string; files: FileRow[] };
+type PathArg = { path?: string } | vscode.Uri | undefined;
+type GroupArg = { key?: string; label?: string; chatId?: string } | undefined;
 
-  constructor(private readonly tracker: ChangeTracker, private readonly io: { read(p: string): Promise<string | null> }) {
-    const subs = [tracker.onDidChange(() => this.emitter.fire()), vscode.workspace.onDidChangeWorkspaceFolders(() => this.emitter.fire())];
-    this.sub = { dispose: () => subs.forEach(s => s.dispose()) };
+/**
+ * The Changes tab: pending agent changes grouped by the chat that made them (its hand-offs
+ * included), each file with its line counts and Keep / Undo, every folder's changes and not
+ * only this workspace's. Redrawn when the tracker changes; the badge counts pending files.
+ */
+export class ChangesPanel implements vscode.WebviewViewProvider, vscode.Disposable {
+  private view: vscode.WebviewView | undefined;
+  private readonly subs: vscode.Disposable[] = [];
+  private viewSubs: vscode.Disposable[] = [];
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly tracker: ChangeTracker,
+    private readonly io: { read(p: string): Promise<string | null> },
+  ) {
+    this.subs.push(
+      tracker.onDidChange(() => { this.syncBadge(); this.schedule(); }),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => { this.syncBadge(); this.schedule(); }),
+    );
+    this.syncBadge();
   }
 
-  getTreeItem(item: ChangeItem | ChatGroupItem): vscode.TreeItem { return item; }
-
-  /** Groups (one per chat), then each group's files. Every folder's changes, not only this workspace's. */
-  async getChildren(parent?: ChangeItem | ChatGroupItem): Promise<Array<ChangeItem | ChatGroupItem>> {
-    const all = this.tracker.list();
-    if (!parent) {
-      const groups = new Map<string, { label: string; chatId?: string; folder?: string; count: number }>();
-      for (const [, e] of all) {
-        const key = groupKey(e);
-        const g = groups.get(key) ?? { label: e.owner?.label ?? 'Other agent changes', chatId: e.owner?.chatId, folder: e.owner?.folder, count: 0 };
-        g.count++;
-        groups.set(key, g);
-      }
-      return [...groups.entries()].map(([key, g]) => new ChatGroupItem(key, g.label, g.count, g.chatId, g.folder ? tildify(g.folder) : undefined));
-    }
-    if (!(parent instanceof ChatGroupItem)) { return []; }
-    // Counts reflect the current file, including the user's edits after the agent
-    const items = await Promise.all(all.filter(([, e]) => groupKey(e) === parent.key).map(async ([path, entry]) => {
-      const current = (await this.io.read(path)) ?? '';
-      // Back to how it was (undone in the chat, or by hand): no longer pending
-      if (current === (entry.baseline ?? '')) { void this.tracker.prune(p => p === path); return undefined; }
-      const { added, removed } = countLineChanges(entry.baseline ?? '', current);
-      return new ChangeItem(path, added, removed, entry.baseline === null);
-    }));
-    return items.filter((i): i is ChangeItem => !!i);
+  /** The view badge and the `relay.hasPendingChanges` context key (Keep all / Undo all buttons). */
+  syncBadge(): void {
+    const count = this.tracker.list().length;
+    if (this.view) { this.view.badge = count ? { value: count, tooltip: `${count} pending file(s)` } : undefined; }
+    void vscode.commands.executeCommand('setContext', 'relay.hasPendingChanges', count > 0);
   }
 
-  /** The paths of a group (for Keep all / Undo all on it). */
+  /** The paths of a group (for Keep / Undo on it). */
   pathsOf(key: string): string[] {
     return this.tracker.list().filter(([, e]) => groupKey(e) === key).map(([p]) => p);
   }
 
-  dispose(): void { this.sub.dispose(); this.emitter.dispose(); }
+  /** Changes come in bursts (an agent writing file by file): one post per 150 ms at most. */
+  private schedule(): void {
+    if (this.timer) { return; }
+    this.timer = setTimeout(() => { this.timer = undefined; void this.post(); }, 150);
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    this.viewSubs.forEach(s => s.dispose());
+    view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'resources')] };
+    const run = (command: string, arg?: unknown) => vscode.commands.executeCommand(command, arg);
+    this.viewSubs = [
+      view.webview.onDidReceiveMessage(async (m: { type: string; path?: string; key?: string; label?: string; chatId?: string }) => {
+        try {
+          if (m.type === 'ready') { await this.post(); }
+          if (m.type === 'openDiff' && m.path) { await run('relay.changes.openDiff', { path: m.path }); }
+          if (m.type === 'keep' && m.path) { await run('relay.changes.keep', { path: m.path }); }
+          if (m.type === 'undo' && m.path) { await run('relay.changes.undo', { path: m.path }); }
+          if (m.type === 'keepAll') { await run('relay.changes.keepAll'); }
+          if (m.type === 'undoAll') { await run('relay.changes.undoAll'); }
+          if (m.type === 'keepGroup' && m.key) { await run('relay.changes.keepGroup', { key: m.key }); }
+          if (m.type === 'undoGroup' && m.key) { await run('relay.changes.undoGroup', { key: m.key, label: m.label }); }
+          if (m.type === 'openChat' && m.chatId) { await run('relay.changes.openChat', { chatId: m.chatId }); }
+        } catch (e) { logError('changes panel: action failed', e); }
+      }),
+      view.onDidChangeVisibility(() => { if (view.visible) { void this.post(); } }),
+      view.onDidDispose(() => { this.view = undefined; }),
+    ];
+    this.syncBadge();
+    // Loaded after the listener is in place: the page's first message ("ready") is never missed
+    view.webview.html = webviewHtml(view.webview, this.extensionUri, {
+      title: 'Changes',
+      styles: [['team', 'changes.css']],
+      scripts: [['team', 'changes.js']],
+      body: '<main id="root" aria-live="polite"></main>',
+    });
+  }
+
+  /** Groups (one per chat) and their files; counts reflect the current file, user edits included. */
+  private async groups(): Promise<ChangeGroup[]> {
+    const groups = new Map<string, ChangeGroup>();
+    for (const [path, e] of this.tracker.list()) {
+      const key = groupKey(e);
+      const g = groups.get(key) ?? { key, label: e.owner?.label ?? 'Other agent changes', chatId: e.owner?.chatId, folder: e.owner?.folder ? tildify(e.owner.folder) : undefined, files: [] };
+      groups.set(key, g);
+      const current = (await this.io.read(path)) ?? '';
+      // Back to how it was (undone in the chat, or by hand): no longer pending
+      if (current === (e.baseline ?? '')) { void this.tracker.prune(p => p === path); continue; }
+      const { added, removed } = countLineChanges(e.baseline ?? '', current);
+      const rel = vscode.workspace.asRelativePath(path);
+      const dir = rel === path ? nodePath.dirname(path) : nodePath.dirname(rel);
+      g.files.push({ path, name: nodePath.basename(path), dir: dir === '.' ? '' : dir, added, removed, isNew: e.baseline === null });
+    }
+    return [...groups.values()].filter(g => g.files.length);
+  }
+
+  /** Send the state (not while hidden: sent on showing). */
+  private async post(): Promise<void> {
+    if (!this.view?.visible) { return; }
+    let groups: ChangeGroup[] = [];
+    try { groups = await this.groups(); } catch (e) { logError('changes panel: listing failed', e); }
+    void this.view?.webview.postMessage({ type: 'state', groups });
+  }
+
+  dispose(): void {
+    if (this.timer) { clearTimeout(this.timer); }
+    this.viewSubs.forEach(s => s.dispose());
+    this.subs.forEach(s => s.dispose());
+  }
 }
 
 export function registerChangesView(
@@ -104,29 +150,20 @@ export function registerChangesView(
   io: { read(p: string): Promise<string | null> },
 ): void {
   const provider = new BaselineContentProvider(tracker);
-  const tree = new ChangesTreeProvider(tracker, io);
-  const treeView = vscode.window.createTreeView('relay-changes', { treeDataProvider: tree });
-
+  const panel = new ChangesPanel(context.extensionUri, tracker, io);
   const pending = () => tracker.list().length;
-  const syncBadge = () => {
-    const count = pending();
-    treeView.badge = count ? { value: count, tooltip: `${count} pending file(s)` } : undefined;
-    void vscode.commands.executeCommand('setContext', 'relay.hasPendingChanges', count > 0);
-  };
-  syncBadge();
 
-  const pathOf = (arg?: { path?: string } | vscode.Uri): string | undefined => {
+  const pathOf = (arg?: PathArg): string | undefined => {
     if (arg instanceof vscode.Uri) { return arg.fsPath; }
-    return arg?.path;
+    return typeof arg?.path === 'string' ? arg.path : undefined;
   };
 
   const reg = vscode.commands.registerCommand;
   context.subscriptions.push(
-    treeView, tree,
+    panel,
+    vscode.window.registerWebviewViewProvider('relay-changes', panel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, provider),
-    tracker.onDidChange(syncBadge),
-    vscode.workspace.onDidChangeWorkspaceFolders(syncBadge),
-    reg('relay.changes.openDiff', async (arg?: any) => {
+    reg('relay.changes.openDiff', async (arg?: PathArg) => {
       const path = pathOf(arg);
       const entry = path && tracker.get(path);
       if (!path || !entry) { return; }
@@ -137,11 +174,11 @@ export function registerChangesView(
         `${nodePath.basename(path)} (Agent changes)`,
       );
     }),
-    reg('relay.changes.keep', async (arg?: any) => {
+    reg('relay.changes.keep', async (arg?: PathArg) => {
       const path = pathOf(arg);
       if (path) { await tracker.keep(path); }
     }),
-    reg('relay.changes.undo', async (arg?: any) => {
+    reg('relay.changes.undo', async (arg?: PathArg) => {
       const path = pathOf(arg);
       if (!path) { return; }
       const r = await tracker.undo(path);
@@ -156,13 +193,14 @@ export function registerChangesView(
     }),
     reg('relay.changes.keepAll', async () => { await tracker.keepAll(); }),
     // A chat's group: keep or undo everything it changed, or open the chat
-    reg('relay.changes.keepGroup', async (g?: ChatGroupItem) => {
-      if (g) { const paths = new Set(tree.pathsOf(g.key)); await tracker.keepAll(p => paths.has(p)); }
+    reg('relay.changes.keepGroup', async (g?: GroupArg) => {
+      if (typeof g?.key === 'string') { const paths = new Set(panel.pathsOf(g.key)); await tracker.keepAll(p => paths.has(p)); }
     }),
-    reg('relay.changes.undoGroup', async (g?: ChatGroupItem) => {
-      if (!g) { return; }
-      const paths = new Set(tree.pathsOf(g.key));
-      const ok = await vscode.window.showWarningMessage(`Undo the ${paths.size} file(s) changed in "${g.label}"?`, { modal: true }, 'Undo All');
+    reg('relay.changes.undoGroup', async (g?: GroupArg) => {
+      if (typeof g?.key !== 'string') { return; }
+      const paths = new Set(panel.pathsOf(g.key));
+      if (!paths.size) { return; }
+      const ok = await vscode.window.showWarningMessage(`Undo the ${paths.size} file(s) changed in "${g.label ?? 'this chat'}"?`, { modal: true }, 'Undo All');
       if (ok !== 'Undo All') { return; }
       const skipped = await tracker.undoAll(false, p => paths.has(p));
       if (skipped.length) {
@@ -171,7 +209,7 @@ export function registerChangesView(
         if (choice === 'Undo Anyway') { for (const p of skipped) { await tracker.undo(p, true); } }
       }
     }),
-    reg('relay.changes.openChat', async (g?: ChatGroupItem) => {
+    reg('relay.changes.openChat', async (g?: GroupArg) => {
       if (g?.chatId) { await vscode.commands.executeCommand('relay.openSession', g.chatId); }
     }),
     reg('relay.changes.undoAll', async () => {

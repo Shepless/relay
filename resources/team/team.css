@@ -39,7 +39,6 @@
 .work-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 0; margin: 0; min-width: 0; }
 button.work-title { color: var(--vscode-foreground); }
 button.work-title:hover { color: var(--vscode-textLink-foreground); text-decoration: underline; }
-.finished-toggle { display: inline-flex; align-items: center; gap: 4px; margin: 2px 0 8px; color: var(--muted); }
 
 .node { min-width: 0; }
 .node-row { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; }
@@ -67,7 +66,6 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .note-area { margin-left: auto; font-size: 11px; color: var(--muted); }
 .note-text { margin: 4px 0 6px; font-size: 12px; white-space: pre-wrap; }
 .note-actions { display: flex; gap: 6px; }
-.new-agent-links { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 
 /* A workflow's stages on its Work card */
 .stages { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 4px 0 6px; font-size: 11px; }
@@ -88,4 +86,28 @@ button.work-title:hover { color: var(--vscode-textLink-foreground); text-decorat
 .team-check { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--muted); }
 .team-check .codicon { font-size: 12px; position: relative; top: 2px; }
 .team-check .codicon-warning { color: var(--waiting); }
-.team-check .link { margin: 0 0 0 auto; font-size: 11px; white-space: nowrap; }
+.team-check .btn.sm { margin-left: auto; white-space: nowrap; }
+.team-check .link.team-check-area { margin: 0; font-size: inherit; white-space: normal; }
+
+/* Work cards: thoroughness, knowledge used and clipboard artifacts; a parallel hand-off's lane */
+.work-pills { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 4px; }
+.work-pill { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; font: inherit; font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+.work-pill > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-pill .codicon { font-size: 11px; color: var(--muted); }
+span.work-pill { cursor: default; }
+.work-pill.fast .codicon { color: var(--waiting); }
+.work-pill.thorough .codicon { color: var(--working); }
+.work-pill.artifact .codicon { color: var(--done); }
+.work-pill:hover:not(span) { background: var(--card-hover); }
+.node-lane { font-size: 10px; padding: 0 5px; border-radius: 999px; color: var(--muted); border: 1px dashed var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+
+/* To review: its heading with Apply all / Drop all; the banner offering a .relay/ upgrade */
+.upgrade-banner { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 8px; padding: 6px 8px; font-size: 11px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--working) 40%, transparent); background: color-mix(in srgb, var(--working) 7%, transparent); }
+.upgrade-banner .codicon { color: var(--working); flex: none; margin-top: 2px; }
+.upgrade-banner > span { flex: 1; min-width: 0; line-height: 1.4; align-self: center; }
+.upgrade-banner .btn { flex: none; white-space: nowrap; }
+.upgrade-banner .icon-btn { flex: none; display: inline-flex; padding: 2px; border: none; border-radius: var(--radius); background: transparent; color: var(--muted); cursor: pointer; }
+.upgrade-banner .icon-btn .codicon { color: inherit; margin-top: 0; }
+.upgrade-banner .icon-btn:hover { background: var(--card-hover); color: inherit; }

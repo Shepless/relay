@@ -13,12 +13,6 @@
   color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background);
   border: 1px solid var(--vscode-dropdown-border, var(--line));
 }
-.primary {
-  padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px;
-  color: var(--vscode-button-foreground); background: var(--vscode-button-background);
-}
-.primary:hover { background: var(--vscode-button-hoverBackground); }
-.primary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 
 h2 { display: flex; align-items: center; gap: 4px; }
 .h2-actions { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }

@@ -131,4 +131,36 @@ suite('Work tree', () => {
     tree.setWorkflow('c6', { ...stages('running', 'todo', 'todo'), run: 'r1' });
     assert.deepStrictEqual(tree6(), ['c6', 'bg'], 'a new workflow run keeps it too');
   });
+  test('run meta: thoroughness, knowledge pills and clipboard artifacts merge per chat, and a new workflow run resets them', () => {
+    const { tree, router } = makeTree();
+    current = tree;
+    router.emit('begin', 'c7');
+    tree.setRunMeta('c7', { thoroughness: 'thorough', knowledge: [{ name: 'auth', title: 'Authentication', reason: 'matches src/auth' }] });
+    tree.setRunMeta('c7', { artifacts: [{ id: 'review-1', kind: 'review', label: 'Review r1', path: '/tmp/runs/r/review-1.md' }] });
+    const item = tree.snapshot().running.find(i => i.root.sessionId === 'c7');
+    assert.ok(item);
+    assert.strictEqual(item.thoroughness, 'thorough', 'kept when a later update leaves it out');
+    assert.deepStrictEqual(item.knowledge, [{ name: 'auth', title: 'Authentication', reason: 'matches src/auth' }]);
+    assert.deepStrictEqual(item.artifacts?.map(a => a.id), ['review-1']);
+    tree.setRunMeta('c7', { thoroughness: 'fast' });
+    assert.strictEqual(tree.snapshot().running[0].thoroughness, 'fast');
+    tree.setWorkflow('c7', { ...stages('running', 'todo', 'todo'), run: 'r2' });
+    const fresh = tree.snapshot().running.find(i => i.root.sessionId === 'c7');
+    assert.strictEqual(fresh?.thoroughness, undefined, 'a fresh run starts without the old meta');
+    assert.strictEqual(fresh?.artifacts, undefined);
+    tree.setRunMeta('c7', { knowledge: [{ name: 'ui', title: 'UI' }] });
+    tree.setRunMeta('c7', undefined);
+    assert.strictEqual(tree.snapshot().running[0].knowledge, undefined, 'undefined clears it');
+  });
+
+  test('a parallel hand-off\'s lane (owns) reaches its node', () => {
+    const { tree, router, hub } = makeTree();
+    current = tree;
+    router.emit('begin', 'c8');
+    hub.emit('handoff-session', { fromSession: 'c8', toSession: 'p1', agent: 'Coder', task: 'API', round: 1, owns: ['src/api', 'src/types'] });
+    hub.emit('handoff-session', { fromSession: 'c8', toSession: 'p2', agent: 'Coder#2', task: 'UI', round: 1 });
+    const root = tree.snapshot().running.find(i => i.root.sessionId === 'c8')!.root;
+    assert.deepStrictEqual(root.children.find(c => c.sessionId === 'p1')?.owns, ['src/api', 'src/types']);
+    assert.strictEqual(root.children.find(c => c.sessionId === 'p2')?.owns, undefined, 'no lane: none shown');
+  });
 });

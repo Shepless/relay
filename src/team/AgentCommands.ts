@@ -13,7 +13,6 @@ export function registerAgentCommands(context: vscode.ExtensionContext, editor: 
   context.subscriptions.push(
     vscode.commands.registerCommand('relay.newAgent', () => editor.openNew()),
     vscode.commands.registerCommand('relay.editAgent', (name?: unknown) => editAgent(editor, name)),
-    vscode.commands.registerCommand('relay.newExpert', newExpert),
     vscode.commands.registerCommand('relay.editRules', editRules),
   );
 }
@@ -34,23 +33,6 @@ async function editAgent(editor: AgentEditor, name?: unknown): Promise<void> {
     { title: 'Edit Agent', placeHolder: 'Pick an agent' },
   );
   if (picked) { editor.openAgent(picked.label); }
-}
-
-/** What the default agent (Lead) is asked when the user wants a new expert made for them. */
-export const NEW_EXPERT_PROMPT = [
-  'I want a new expert agent for this project.',
-  'First ask me what it should know and do (ask_user, a few multiple-choice questions).',
-  'Then research the subject: this project\'s own files first, then the web, starting from primary sources (official docs, papers, the official repository, release notes).',
-  'Propose its starter knowledge with propose_knowledge (focused topic files, every source listed, anything uncertain marked), then the agent itself with propose_agent.',
-  'Do not write any files yourself: I approve each proposal.',
-].join(' ');
-
-/** A chat with the default agent (Lead), asked to make a new expert with the user. */
-async function newExpert(): Promise<void> {
-  const defs = [...getAgentDefinitions().values()];
-  const lead = defs.find(d => d.isDefault) ?? defs.find(d => d.handoffs.length) ?? defs[0];
-  if (!lead) { void vscode.window.showInformationMessage('Relay: create an agent first (New Agent…), then it can make experts with you.'); return; }
-  await openChatAndSend(lead.name, NEW_EXPERT_PROMPT);
 }
 
 /** Open the house rules (this project's, or the shared ones), made from a template the first time. */

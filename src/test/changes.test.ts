@@ -15,7 +15,8 @@ import { TurnRouter } from '../chat/TurnRouter';
 import { offersModel, runOnRoutes } from '../chat/TeamTurn';
 import type { SessionManager } from '../core/SessionManager';
 import { markEdited } from '../chat/proposed';
-import { exitPlanText, PermissionHandler } from '../handlers/PermissionHandler';
+import { exitPlanText, isExitPlanRequest, PermissionHandler } from '../handlers/PermissionHandler';
+import { isClaudePlanFile, rescuedPlan } from '../chat/RelayChatParticipant';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 
 /** ChangeTracker over in-memory files and storage, as the extension drives it turn after turn. */
@@ -405,6 +406,51 @@ suite('Read-only exit-plan requests', () => {
     assert.deepStrictEqual(kept, []);
     assert.strictEqual(exitPlanText(request({ kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } }, rawInput: { plan: 'c' } })), 'c');
   });
+
+  const EXIT = { kind: 'switch_mode', _meta: { claudeCode: { toolName: 'ExitPlanMode' } } };
+
+  test('Claude Code 2.1+: an exit-plan request with rawInput {} is still known, refused and reported', async () => {
+    const kept: string[] = [];
+    const refused: string[] = [];
+    const handler = new PermissionHandler(undefined, undefined, () => true, (_s, t) => kept.push(t), id => refused.push(id));
+    const req = request({ ...EXIT, rawInput: {} });
+    assert.strictEqual(isExitPlanRequest(req), true);
+    assert.strictEqual(isExitPlanRequest(request({ kind: 'edit', rawInput: {} })), false);
+    const res = await handler.requestPermission(req);
+    assert.deepStrictEqual(res, { outcome: { outcome: 'selected', optionId: 'no' } });
+    assert.deepStrictEqual(kept, []);
+    assert.deepStrictEqual(refused, ['s1']);
+    await handler.requestPermission(request({ kind: 'edit', rawInput: {} }));
+    assert.deepStrictEqual(refused, ['s1'], 'only exit-plan requests are reported');
+  });
+
+  test('the plan is read from the request content when rawInput has no plan; a blank rawInput.plan is still none', () => {
+    const content = [{ type: 'content', content: { type: 'text', text: '# Findings\n\nAll good.' } }];
+    assert.strictEqual(exitPlanText(request({ ...EXIT, rawInput: {}, content })), '# Findings\n\nAll good.');
+    assert.strictEqual(exitPlanText(request({ ...EXIT, rawInput: { plan: '  ' }, content })), undefined);
+    assert.strictEqual(exitPlanText(request({ ...EXIT, rawInput: {}, content: [{ type: 'content', content: { type: 'text', text: ' ' } }] })), undefined);
+  });
+
+  test("a refused exit plan whose answer is in Claude Code's plan file becomes the turn's answer", async () => {
+    const home = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'relay-plan-home-'));
+    const planFile = nodePath.join(home, '.claude', 'plans', 'quiet-otter.md');
+    nodeFs.mkdirSync(nodePath.dirname(planFile), { recursive: true });
+    nodeFs.writeFileSync(planFile, '\n# Knowledge refresh\n\nEverything checked.\n');
+    assert.strictEqual(isClaudePlanFile(planFile, home), true);
+    assert.strictEqual(isClaudePlanFile(nodePath.join(home, '.claude', 'plans', 'x', 'y.md'), home), false);
+    assert.strictEqual(isClaudePlanFile(nodePath.join(home, 'src', 'a.md'), home), false);
+    const { tracker } = memoryTracker({});
+    const router = new TurnRouter(tracker, new PermissionTool());
+    const turn = router.begin('s1', {} as vscode.ChatResponseStream, new vscode.CancellationTokenSource().token);
+    // the runner writes the plan file, then its empty exit-plan request is refused
+    router.notePlanFile('s1', planFile);
+    assert.strictEqual(await rescuedPlan(turn, ''), undefined, 'not before the exit plan was refused');
+    const handler = new PermissionHandler(undefined, undefined, () => true, (id, t) => router.planResult(id, t), id => router.noteExitPlanRefused(id));
+    await handler.requestPermission(request({ ...EXIT, rawInput: {} }));
+    assert.strictEqual(await rescuedPlan(turn, ''), '# Knowledge refresh\n\nEverything checked.');
+    assert.strictEqual(await rescuedPlan(turn, 'Done.\n\n# Knowledge refresh\n\nEverything checked.'), undefined, 'already shown');
+    router.end('s1');
+  });
 });
 
 suite('Workspace snapshots: commits and ignored files during a turn', () => {
@@ -570,6 +616,49 @@ suite('Model routes across runners (runOnRoutes)', () => {
     const { sm, set } = fakeSessions(['opus', 'sonnet'], 'opus');
     await run(sm, 'Sonnet', 'Claude Code');
     assert.deepStrictEqual(set, ['Sonnet']);
+  });
+
+  /** A session offering `efforts` (thought_level), recording the efforts set on it. */
+  const effortSessions = (efforts: string[] | undefined, current: string) => {
+    const set: string[] = [];
+    const session = { configOptions: efforts ? [{ id: 'effort', category: 'thought_level', type: 'select', currentValue: current, options: efforts.map(value => ({ value, name: value })) }] : [] };
+    const sm = {
+      getSession: () => session,
+      setModel: async () => undefined,
+      setOptionByCategory: async (_id: string, _c: string, v: string) => { set.push(v); session.configOptions[0]!.currentValue = v; return true; },
+    } as unknown as SessionManager;
+    return { sm, set };
+  };
+  const runWithEffort = (sm: SessionManager, effort: string | undefined, routes: Array<{ runner: string; model?: string }> = []) => runOnRoutes({
+    agentName: 'Lead', ownRunner: 'Claude Code', routes, choice: undefined, sessionManager: sm, effort,
+    stream: recordingStreamStub(), token: new vscode.CancellationTokenSource().token,
+    sessionOn: async () => ({ sessionId: 's1', fresh: false }),
+    run: async () => ({}),
+    current: { sessionId: 's1', fresh: false },
+  });
+
+  test("a pack's effort floor raises the session's effort, snapped to one its runner offers", async () => {
+    const { sm, set } = effortSessions(['low', 'medium', 'xhigh'], 'low');
+    await runWithEffort(sm, 'high', [{ runner: 'Claude Code' }]);
+    assert.deepStrictEqual(set, ['xhigh']);
+  });
+
+  test('an effort floor never lowers the effort, and applies without routes too', async () => {
+    const high = effortSessions(['low', 'medium', 'high'], 'high');
+    await runWithEffort(high.sm, 'medium');
+    assert.deepStrictEqual(high.set, []);
+    const low = effortSessions(['low', 'medium', 'high'], 'low');
+    await runWithEffort(low.sm, 'medium');
+    assert.deepStrictEqual(low.set, ['medium']);
+  });
+
+  test('no effort floor, or a runner without an effort option: the session is left alone', async () => {
+    const none = effortSessions(['low', 'high'], 'low');
+    await runWithEffort(none.sm, undefined);
+    assert.deepStrictEqual(none.set, []);
+    const noOption = effortSessions(undefined, 'low');
+    await runWithEffort(noOption.sm, 'high');
+    assert.deepStrictEqual(noOption.set, []);
   });
 });
 

@@ -157,3 +157,13 @@ h2:first-child { margin-top: 2px; }
 @keyframes relay-turn { to { transform: rotate(360deg); } }
 @keyframes relay-baton { 0%, 100% { opacity: 0.35; } 33% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .relay-mark svg, .relay-mark path { animation: none; } .relay-mark path { opacity: 1; } }
+
+/* Small buttons, a tab's top action row, section headers and empty-state cards */
+.btn.sm { padding: 2px 7px; font-size: 11px; gap: 4px; }
+.btn.sm .codicon { font-size: 12px; }
+.top-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.sec-head { display: flex; align-items: center; gap: 6px; margin: 14px 0 6px; }
+.sec-head h2, .sec-head .section-toggle { margin: 0; }
+.empty-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--radius); background: color-mix(in srgb, var(--card) 60%, transparent); font-size: 12px; color: var(--muted); }
+.empty-card-head { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--vscode-foreground); }
+.empty-card-head .codicon { color: var(--done); }

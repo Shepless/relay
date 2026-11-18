@@ -13,6 +13,7 @@ import { registerChatParticipant } from './chat/RelayChatParticipant';
 import { SkillSelection } from './chat/SkillSelection';
 import { registerSkillCommands } from './chat/SkillCommands';
 import { registerRelayChatSessions, RELAY_SESSION_TYPE } from './chat/RelayChatSessions';
+import { KnowledgeSelection } from './chat/KnowledgeSelection';
 import { TeamHub } from './team/Handoffs';
 import { registerAgentCommands } from './team/AgentCommands';
 import { AgentEditor } from './team/AgentEditor';
@@ -20,6 +21,7 @@ import { ReviewInbox } from './team/ReviewInbox';
 import { GateCards } from './workflows/WorkflowRunner';
 import { getWorkflows, pickAndRunWorkflow, pickWorkflowToEdit } from './workflows/Workflows';
 import { installBuiltins } from './config/Builtins';
+import { POLISH_PROMPT, proposeProjectUpgrade, registerUpgradeHandlers } from './team/LegacyMigration';
 import { WorkflowEditor } from './workflows/WorkflowEditor';
 import { Reports } from './reports/Reports';
 import { RemoteTool } from './remotes/RemoteTool';
@@ -36,6 +38,7 @@ import { registerRelayModels } from './chat/RelayModel';
 import { ModelDirectory } from './team/ModelDirectory';
 import { TeamTracker } from './team/TeamTracker';
 import { TeamPanel, TEAM_VIEW_ID } from './team/TeamPanel';
+import { KnowledgePanel, KNOWLEDGE_VIEW_ID } from './team/KnowledgePanel';
 import { SubscriptionsTracker } from './team/SubscriptionsTracker';
 import { SubscriptionsPanel, SUBSCRIPTIONS_VIEW_ID } from './team/SubscriptionsPanel';
 import { SessionsPanel, SESSIONS_VIEW_ID } from './team/SessionsPanel';
@@ -52,7 +55,7 @@ import { ClaudeUsageProbe } from './core/ClaudeUsageProbe';
 import { StatusBarManager } from './ui/StatusBarManager';
 import { log, logError, disposeChannels } from './utils/Logger';
 import { initTelemetry, sendEvent } from './utils/TelemetryManager';
-import { SideQuestions } from './chat/SideQuestion';
+import { SideQuestions, latestActiveChat } from './chat/SideQuestion';
 import { QuotaRouter } from './team/QuotaRouter';
 import { TaskQueue } from './team/TaskQueue';
 import { WorkTree } from './team/WorkTree';
@@ -62,6 +65,10 @@ import { isRunnerCopy } from './config/AgentNames';
 import { runnerKind, signInCli } from './config/RunnerKind';
 import { registerRunnerCommands } from './commands/RunnerCommands';
 import { registerUpdateCheck } from './core/UpdateCheck';
+import { RunLedgerStore, RunSessionRegistry } from './workflows/RunLedger';
+import { openChatAndSend } from './chat/OpenChatAndSend';
+import { projectAreas } from './team/AgentKnowledge';
+import * as fs from 'node:fs';
 
 /** Exposed for integration tests. */
 export interface RelayExtensionApi {
@@ -216,6 +223,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // the provider stays as the existing refresh calls expect it)
 
   const skillSelection = new SkillSelection();
+  const knowledgePins = new KnowledgeSelection();
   registerSkillCommands(context);
   const chatParticipant = registerChatParticipant(context, sessionManager, sessionUpdateHandler, turnRouter, changeTracker, skillSelection);
   warnIfUntestedVsCode(context);
@@ -302,10 +310,57 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   context.subscriptions.push(vscode.commands.registerCommand('relay.adoptProject', adoptProject));
   team.setReview(review, modelDirectory, id => relaySessions?.store.findBySession(workTree.rootOf(id))?.label ?? 'an agent session');
   context.subscriptions.push(review,
-    vscode.commands.registerCommand('relay.review.keep', (id: string) => review.keep(id)),
+    vscode.commands.registerCommand('relay.review.keep', async (id: string) => {
+      const wasUpgrade = review.get(id)?.kind === 'upgrade';
+      const kept = await review.keep(id);
+      if (kept && wasUpgrade && !review.list().some(i => i.kind === 'upgrade')) { offerProseCleanup(); }
+      return kept;
+    }),
     vscode.commands.registerCommand('relay.review.edit', (id: string) => review.edit(id)),
-    vscode.commands.registerCommand('relay.review.drop', (id: string) => review.drop(id)));
+    vscode.commands.registerCommand('relay.review.drop', (id: string) => review.drop(id)),
+    vscode.commands.registerCommand('relay.review.keepAll', async () => {
+      const hadUpgrade = review.list().some(i => i.kind === 'upgrade');
+      const { kept, errors } = await review.keepAll();
+      if (hadUpgrade && !review.list().some(i => i.kind === 'upgrade')) { offerProseCleanup(); }
+      if (errors.length) { void vscode.window.showWarningMessage(`Relay: applied ${kept}; ${errors.length} could not be: ${errors.join(' ')}`); }
+    }),
+    vscode.commands.registerCommand('relay.review.dropAll', () => review.dropAll()));
+  // Upgrading a project's .relay/ from folder specialists to Knowledge Packs (cards in To review)
+  registerUpgradeHandlers(review);
+  context.subscriptions.push(
+    vscode.commands.registerCommand('relay.upgradeProject', async () => {
+      const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (!ws) { void vscode.window.showInformationMessage('Relay: open a project folder first.'); return; }
+      const { added } = proposeProjectUpgrade(ws, review);
+      if (!added) { void vscode.window.showInformationMessage('Relay: this project already uses Next-Gen Knowledge Packs.'); return; }
+      await vscode.commands.executeCommand(`${TEAM_VIEW_ID}.focus`).then(undefined, () => undefined);
+      void vscode.window.showInformationMessage(`Relay: added ${added} upgrade card(s) to To review — preview or click Apply all in the Team panel.`);
+    }),
+    vscode.commands.registerCommand('relay.upgradeProject.polishWithLead', async () => {
+      // (Lead cleans up after the specialists are folded, never while their files are still there)
+      if (review.list().some(i => i.kind === 'upgrade')) {
+        const go = 'Apply all & clean up';
+        const c = await vscode.window.showInformationMessage('Apply the pending .relay/ upgrade cards first so specialist files are folded before Lead cleans up the prose?', { modal: true }, go);
+        if (c !== go) { return; }
+        const { errors } = await review.keepAll();
+        if (errors.length) { void vscode.window.showWarningMessage(`Relay: ${errors.length} upgrade card(s) could not be applied: ${errors.join(' ')}`); }
+      }
+      teamPanel.offerPolishBanner(false);
+      await openChatAndSend('Lead', POLISH_PROMPT);
+    }));
+  /** After the last upgrade card is applied: offer Lead's clean-up of the prose that still names the specialists. */
+  function offerProseCleanup(): void {
+    teamPanel.offerPolishBanner(true);
+    const go = 'Clean up prose with Lead…';
+    void vscode.window.showInformationMessage('Relay: upgraded .relay/ to Knowledge Packs.', go)
+      .then(c => { if (c === go) { void vscode.commands.executeCommand('relay.upgradeProject.polishWithLead'); } });
+  }
   const teamPanel = new TeamPanel(context.extensionUri, teamTracker, workTree, review, id => sessionManager.isBusy(id), knowledgeHealth);
+  // The Knowledge tab: every pack, its health and actions, and modules no pack covers
+  const knowledgePanel = new KnowledgePanel(context.extensionUri, review, knowledgeHealth, knowledgePins);
+  context.subscriptions.push(knowledgePanel,
+    vscode.window.registerWebviewViewProvider(KNOWLEDGE_VIEW_ID, knowledgePanel, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('relay.openKnowledge', () => vscode.commands.executeCommand(`${KNOWLEDGE_VIEW_ID}.focus`)));
   // Autocomplete in agent files (front matter keys and values)
   context.subscriptions.push(registerAgentFileCompletion(context.extensionUri, sessionManager, modelDirectory));
   context.subscriptions.push(teamTracker, teamPanel,
@@ -448,7 +503,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // (Without --enable-proposed-api VS Code does not load the extension at all.)
   try {
     if (!hasChatSessions()) { throw new Error('the chatSessionsProvider API is missing'); }
-    relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection, modelDirectory);
+    relaySessions = registerRelayChatSessions(context, sessionManager, sessionUpdateHandler, turnRouter, chatParticipant.runTurn, skillSelection, modelDirectory, knowledgePins);
   } catch (e) {
     logError('Relay chat session type unavailable', e);
     void vscode.window.showWarningMessage(`Relay: VS Code ${vscode.version} changed the chat sessions API, so the "Relay" chat session type is off. @relay in the Chat view still works; check for a Relay update.`);
@@ -457,7 +512,83 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   // Quota-aware models: a model whose usage limit is used up gives way to the agent's fallbacks
   const quota = new QuotaRouter(subsTracker, modelDirectory);
   team.setQuotaRouter(quota);
-  relaySessions?.setTeam({ quota, review, reports, gates, pin: (id, brief) => team.pin(id, brief), work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) }, recordsFor: stream => team.recordsFor(stream) });
+  // Run ledgers (the run clipboard) and which session plays which role in a run
+  const runLedgers = new RunLedgerStore(vscode.Uri.joinPath(context.storageUri ?? context.globalStorageUri, 'runs').fsPath);
+  setTimeout(() => { try { runLedgers.prune(); } catch (e) { logError('run ledgers not pruned', e); } }, 0);
+  const runRegistry = new RunSessionRegistry();
+  team.setRunSupport({ registry: runRegistry, ledgers: runLedgers });
+  const IGNORED_MODULES = 'relay.librarian.ignoredModules';
+  relaySessions?.setTeam({
+    quota, review, reports, gates, pin: (id, brief) => team.pin(id, brief),
+    work: { progress: (root, p) => workTree.setWorkflow(root, p), link: (root, id, agent, task, round) => workTree.linkStage(root, id, agent, task, round) },
+    recordsFor: stream => team.recordsFor(stream),
+    ledgers: runLedgers,
+    registry: runRegistry,
+    setSessionRunContext: (id, ctx) => team.setSessionRunContext(id, ctx),
+    setWorkMeta: (root, meta) => workTree.setRunMeta(root, meta),
+    ignoredModules: () => context.workspaceState.get<string[]>(IGNORED_MODULES, []),
+    recordUncoveredModules: modules => knowledgePanel.setUncoveredModules(modules),
+    takeSubmittedResult: sid => team.takeSubmittedResult(sid),
+  });
+  context.subscriptions.push(
+    // A run's artifact (a clipboard item's file), from the Work view's pills
+    vscode.commands.registerCommand('relay.ledger.openItem', async (artifactPath?: string) => {
+      // (only a file under the runs folder: a message from the panel names no other file)
+      if (typeof artifactPath !== 'string') { return; }
+      const resolved = path.resolve(artifactPath);
+      if (resolved.startsWith(path.resolve(runLedgers.runsDir) + path.sep) && fs.existsSync(resolved)) {
+        await vscode.window.showTextDocument(vscode.Uri.file(resolved), { preview: true });
+      }
+    }),
+    // Pin Knowledge Packs onto Relay chats: every turn includes them until unpinned. One pack
+    // (from the Knowledge view) toggles; otherwise (toolbar picker, which passes its input
+    // state) a quick pick replaces the pins
+    vscode.commands.registerCommand('relay.knowledge.pin', async (areaName?: unknown) => {
+      const ChatInput = (vscode as unknown as { TabInputChat?: new (...args: never[]) => unknown }).TabInputChat;
+      const isChatTab = (t: vscode.Tab | undefined) => !!t && !!ChatInput && t.input instanceof ChatInput;
+      const chatTabOpen = () => vscode.window.tabGroups.all.flatMap(g => g.tabs).some(isChatTab);
+      if (typeof areaName === 'string' && areaName) {
+        if (knowledgePins.toggle(areaName)) {
+          if (!chatTabOpen()) {
+            await vscode.commands.executeCommand('relay.openChat');
+          } else if (isChatTab(vscode.window.tabGroups.activeTabGroup.activeTab)) {
+            await vscode.commands.executeCommand('workbench.action.chat.focusInput');
+          }
+          vscode.window.setStatusBarMessage(`Relay: pinned #${areaName} in chat`, 4000);
+        } else {
+          vscode.window.setStatusBarMessage(`Relay: unpinned #${areaName}`, 3000);
+        }
+        return;
+      }
+      const picked = await vscode.window.showQuickPick(
+        projectAreas().map(a => ({ label: a.title, description: `#${a.name}`, detail: a.description, name: a.name, picked: knowledgePins.has(a.name) })),
+        { canPickMany: true, title: 'Pin Knowledge Packs in Relay chats' });
+      if (picked === undefined) { return; }
+      knowledgePins.set(picked.map(p => p.name));
+      if (picked.length > 0 && !chatTabOpen()) { await vscode.commands.executeCommand('relay.openChat'); }
+    }),
+    // Draft a Knowledge Pack: Lead researches the subject and proposes it (the user approves it)
+    vscode.commands.registerCommand('relay.knowledge.draftPack', async (modulePath?: string) => {
+      // (a given path goes into an agent's prompt: plain path characters only, never "..")
+      if (typeof modulePath === 'string' && modulePath.trim() && (!/^[\w./-]+$/.test(modulePath.trim()) || modulePath.includes('..'))) {
+        void vscode.window.showWarningMessage(`Relay: "${modulePath.slice(0, 80)}" is not a folder path a Knowledge Pack can be drafted for.`);
+        return;
+      }
+      const target = typeof modulePath === 'string' && modulePath.trim() ? modulePath.trim()
+        : (await vscode.window.showInputBox({ title: 'Draft Knowledge Pack', prompt: 'Folder, module, or domain topic to document (e.g. src/workflows or Authentication)' }))?.trim();
+      if (!target) { return; }
+      await openChatAndSend('Lead', `Research ${target} in this codebase and draft a Knowledge Pack for it: its key architecture, invariants, path:line anchors and known traps. Propose it with propose_knowledge.`);
+    }),
+    // A module the user wants no Knowledge Pack for: the Librarian stops nudging about it
+    vscode.commands.registerCommand('relay.knowledge.ignoreModule', async (modulePath?: string) => {
+      if (typeof modulePath !== 'string' || !modulePath) { return; }
+      const norm = modulePath.replace(/\\/g, '/').replace(/^\.\//, '');
+      const ignored = context.workspaceState.get<string[]>(IGNORED_MODULES, []);
+      if (!ignored.includes(norm)) { await context.workspaceState.update(IGNORED_MODULES, [...ignored, norm]); }
+      knowledgePanel.removeUncoveredModule(modulePath);
+      vscode.window.setStatusBarMessage(`Relay: no Knowledge Pack nudges for ${norm}`, 4000);
+    }),
+  );
 
   // Sessions panel: Relay's chats, and sessions started in a runner's CLI (continued here)
   if (relaySessions) {
@@ -483,7 +614,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       sessionManager,
       updates: sessionUpdateHandler,
       chat: id => chats.store.get(id),
-      latestChat: () => chats.store.list().filter(c => !c.archived && !c.external && c.turns.length).sort((a, b) => b.updatedAt - a.updatedAt)[0],
+      latestChat: () => latestActiveChat(chats.store.list()),
       lanes: () => teamTracker.snapshot().lanes,
       scheme: RELAY_SESSION_TYPE,
     });
@@ -502,7 +633,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
         const who = agent ?? (names.length > 1 ? await vscode.window.showQuickPick(names.map(d => d.name), { title: 'Which agent runs it?' }) : names[0]?.name);
         if (who) { queue.add(task, who); }
       }));
-    context.subscriptions.push(side, vscode.commands.registerCommand('relay.sideQuestion', (arg?: { sessionResource?: vscode.Uri }) => side.open(arg)),
+    context.subscriptions.push(side, vscode.commands.registerCommand('relay.sideQuestion', (arg?: { sessionResource?: vscode.Uri } | vscode.Uri | string) => side.open(arg)),
       // For tests: ask in the open pane as if typed there
       vscode.commands.registerCommand('relay.sideQuestion.ask', (text: string) => side.ask(text)));
   }

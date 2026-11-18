@@ -98,7 +98,7 @@
           },
           {
             "name": "research",
-            "description": "Workflow: investigate with the experts and the web; a write-up with sources",
+            "description": "Workflow: investigate the codebase and the web; a write-up with sources",
             "when": "relay.workflows =~ /,research,/"
           },
           {
@@ -246,27 +246,32 @@
       "secondarySidebar": [
         {
           "id": "relay-team-bar",
-          "title": "Relay Team",
+          "title": "Team",
+          "icon": "resources/icon.svg"
+        },
+        {
+          "id": "relay-knowledge-bar",
+          "title": "Knowledge",
           "icon": "resources/icon.svg"
         },
         {
           "id": "relay-tasks-bar",
-          "title": "Relay Tasks",
+          "title": "Tasks",
           "icon": "resources/icon.svg"
         },
         {
           "id": "relay-history-bar",
-          "title": "Relay Sessions",
+          "title": "Sessions",
           "icon": "resources/icon.svg"
         },
         {
           "id": "relay-changes-bar",
-          "title": "Relay Changes",
+          "title": "Changes",
           "icon": "resources/icon.svg"
         },
         {
           "id": "relay-subs-bar",
-          "title": "Relay Subscriptions",
+          "title": "Subscriptions",
           "icon": "resources/icon.svg"
         }
       ]
@@ -283,6 +288,14 @@
         {
           "id": "relay-team",
           "name": "Team",
+          "type": "webview",
+          "icon": "resources/icon.svg"
+        }
+      ],
+      "relay-knowledge-bar": [
+        {
+          "id": "relay-knowledge",
+          "name": "Knowledge",
           "type": "webview",
           "icon": "resources/icon.svg"
         }
@@ -306,8 +319,8 @@
       "relay-changes-bar": [
         {
           "id": "relay-changes",
-          "name": "Pending Changes",
-          "type": "tree",
+          "name": "Changes",
+          "type": "webview",
           "icon": "resources/icon.svg"
         }
       ],
@@ -320,12 +333,6 @@
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "relay-changes",
-        "contents": "No pending agent changes. Files your agents change show here, grouped by the chat that changed them, until you keep or undo them."
-      }
-    ],
     "commands": [
       {
         "command": "relay.skills.choose",
@@ -471,12 +478,6 @@
         "icon": "$(law)"
       },
       {
-        "command": "relay.newExpert",
-        "title": "New Expert with Lead",
-        "category": "Relay",
-        "icon": "$(sparkle)"
-      },
-      {
         "command": "relay.editAgent",
         "title": "Edit Agent",
         "category": "Relay",
@@ -589,6 +590,24 @@
         "category": "Relay"
       },
       {
+        "command": "relay.knowledge.pin",
+        "title": "Pin Knowledge Packs in Chat",
+        "category": "Relay",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "relay.knowledge.draftPack",
+        "title": "Draft Knowledge Pack…",
+        "category": "Relay",
+        "icon": "$(book)"
+      },
+      {
+        "command": "relay.upgradeProject",
+        "title": "Upgrade Project (.relay/) to Next-Gen Knowledge Packs",
+        "category": "Relay",
+        "icon": "$(sparkle)"
+      },
+      {
         "command": "relay.checkKnowledge",
         "title": "Check Knowledge (find what may be out of date)",
         "category": "Relay",
@@ -680,58 +699,26 @@
           "group": "navigation@2"
         }
       ],
-      "view/item/context": [
-        {
-          "command": "relay.changes.openDiff",
-          "when": "view == relay-changes && viewItem == relayChange",
-          "group": "inline@1"
-        },
-        {
-          "command": "relay.changes.keep",
-          "when": "view == relay-changes && viewItem == relayChange",
-          "group": "inline@2"
-        },
-        {
-          "command": "relay.changes.undo",
-          "when": "view == relay-changes && viewItem == relayChange",
-          "group": "inline@3"
-        },
-        {
-          "command": "relay.changes.openChat",
-          "when": "view == relay-changes && viewItem == relayChangeGroupChat",
-          "group": "inline@1"
-        },
-        {
-          "command": "relay.changes.keepGroup",
-          "when": "view == relay-changes && viewItem =~ /^relayChangeGroup/",
-          "group": "inline@2"
-        },
-        {
-          "command": "relay.changes.undoGroup",
-          "when": "view == relay-changes && viewItem =~ /^relayChangeGroup/",
-          "group": "inline@3"
-        }
-      ],
-      "chat/input/status": [
+      "editor/title": [
         {
           "command": "relay.sideQuestion",
-          "when": "chatSessionType == relay",
-          "group": "navigation"
+          "when": "resourceScheme == relay",
+          "group": "navigation@10"
         },
         {
           "command": "relay.toggleTeam",
-          "when": "chatSessionType == relay && relay.teamState != working && relay.teamState != waiting",
-          "group": "navigation"
+          "when": "resourceScheme == relay && relay.teamState != working && relay.teamState != waiting",
+          "group": "navigation@11"
         },
         {
           "command": "relay.toggleTeam.working",
-          "when": "chatSessionType == relay && relay.teamState == working",
-          "group": "navigation"
+          "when": "resourceScheme == relay && relay.teamState == working",
+          "group": "navigation@11"
         },
         {
           "command": "relay.toggleTeam.waiting",
-          "when": "chatSessionType == relay && relay.teamState == waiting",
-          "group": "navigation"
+          "when": "resourceScheme == relay && relay.teamState == waiting",
+          "group": "navigation@11"
         }
       ]
     },

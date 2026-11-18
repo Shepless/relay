@@ -61,7 +61,7 @@ export class TasksPanel implements vscode.WebviewViewProvider, vscode.Disposable
   <div class="add-row">
     <label class="agent-pick"><span>Agent</span><select id="agent" aria-label="Agent"></select></label>
     <label class="agent-pick"><span>Workflow</span><select id="workflow" aria-label="Workflow"></select></label>
-    <button class="primary" type="submit">Add task</button>
+    <button class="btn primary" type="submit">Add task</button>
   </div>
 </form>
 <main id="root" aria-live="polite"></main>`,

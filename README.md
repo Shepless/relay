@@ -48,6 +48,29 @@ The providers themselves are set in VS Code settings:
 }
 ```
 
+## Knowledge Packs
+
+A Knowledge Pack is a folder of Markdown notes about one subject, in `~/.relay/knowledge/<pack>/` or
+`<project>/.relay/knowledge/<pack>/`. Its `README.md` front matter can raise the effort for work in that subject
+(`min-effort: high`) or require a reviewer (`require-review: [Security]`). One team (`~/.relay/agents/`) works in every project and
+gets each project's packs as a task needs them: Relay matches them without a model, from the files the task names, language servers, git
+history and the packs' own words. Pin a pack yourself with `#pack` in the prompt, the chat toolbar's **Knowledge**
+picker, or the Knowledge tab. At the end of a turn the Librarian points out packs the change made stale, and new
+modules no pack covers; it never writes anything itself.
+
+## Checks and parallel work
+
+- `review_loop` builds, runs the project check (`check-command:` in `.relay/rules.md`, else detected from the project),
+  then has an agent on a different model family review the diff. A failed check goes straight back to the builder.
+  The chat toolbar's **Thoroughness** sets how much checking: **Fast** (the project check only), **Balanced** (plus one
+  rival-model critic) or **Thorough** (plus a critic from each of two other model families).
+- `handoff_parallel` gives each writable piece its own git worktree and its own files (`owns: ["src/api/**"]`).
+  Overlapping lanes are refused, edits outside a lane fail that piece, and `integrate: true` merges the pieces and runs
+  the project check once.
+- A run's results go on a shared run ledger, so each agent is sent only what it has not seen yet.
+- **Side questions** (the chat tab's title bar, or ⌘⇧') ask about a running chat without interrupting it. The answer
+  comes from a read-only copy of the chat's agent.
+
 ## Install
 
 Relay uses VS Code's proposed chat APIs, so it is installed from a `.vsix`, not the Marketplace.

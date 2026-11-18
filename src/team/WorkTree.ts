@@ -30,6 +30,8 @@ export interface WorkNode {
   task?: string;
   round?: number;
   files?: string[];
+  /** A parallel hand-off's lane: the paths its worktree owns. */
+  owns?: string[];
   plan?: Array<{ content: string; status: string }>;
   children: WorkNode[];
 }
@@ -51,7 +53,14 @@ export interface WorkItem {
   label: string;
   kind: 'chat' | 'task' | 'side';
   root: WorkNode;
+  /** The run's thoroughness, the knowledge matched for it and the artifacts it produced. */
+  thoroughness?: 'fast' | 'balanced' | 'thorough';
+  knowledge?: Array<{ name: string; title: string; reason?: string }>;
+  artifacts?: Array<{ id: string; kind: string; label: string; path: string }>;
 }
+
+/** What a run shows beside its work card (set by the chat turn and workflow runner). */
+export type RunMeta = Pick<WorkItem, 'thoroughness' | 'knowledge' | 'artifacts'>;
 
 /** What the tree needs from the rest of Relay. */
 export interface WorkSources {
@@ -78,6 +87,8 @@ export class WorkTree implements vscode.Disposable {
   private readonly workflows = new Map<string, WorkflowProgress>();
   /** Sessions with a turn running (between begin and end). */
   private readonly turnOpen = new Set<string>();
+  /** Run metadata by root session. */
+  private readonly meta = new Map<string, RunMeta>();
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
   private readonly disposers: Array<() => void> = [];
@@ -105,10 +116,10 @@ export class WorkTree implements vscode.Disposable {
     on(router.events, 'permission', (id: string, title: string) => this.set(id, { status: 'waiting', activity: `Waiting for you: ${title}` }));
     // (only from waiting: an answer arriving after the turn was stopped changes nothing)
     on(router.events, 'permission-done', (id: string) => { if (this.nodes.get(id)?.status === 'waiting') { this.set(id, { status: 'working', activity: undefined }); } });
-    on(hub.events, 'handoff-session', (h: { fromSession: string; toSession: string; agent: string; task: string; round: number }) => {
+    on(hub.events, 'handoff-session', (h: { fromSession: string; toSession: string; agent: string; task: string; round: number; owns?: string[] }) => {
       const child = this.node(h.toSession);
       // A later round reuses the session: it is that hand-off again, not a new branch
-      Object.assign(child, { parent: h.fromSession, task: firstLine(h.task), round: h.round, agent: h.agent, status: 'working', startedAt: Date.now(), endedAt: undefined, files: undefined });
+      Object.assign(child, { parent: h.fromSession, task: firstLine(h.task), round: h.round, agent: h.agent, status: 'working', startedAt: Date.now(), endedAt: undefined, files: undefined, owns: h.owns?.length ? [...h.owns] : undefined });
       const parent = this.node(h.fromSession);
       if (!parent.children.includes(h.toSession)) { parent.children.push(h.toSession); }
       parent.status = 'handing-off';
@@ -135,6 +146,7 @@ export class WorkTree implements vscode.Disposable {
     const root = this.node(rootSession);
     // A new run: the chat's earlier turn (its hand-offs, plan) is not part of it
     if (fresh) {
+      this.meta.delete(rootSession);
       Object.assign(root, { startedAt: Date.now(), endedAt: undefined, children: this.dropFinished(root.children), plan: undefined });
     }
     // No stage running and no turn of the chat's own: nothing works on the root itself (its
@@ -142,6 +154,23 @@ export class WorkTree implements vscode.Disposable {
     if (progress && !this.workflowRunning(rootSession) && !this.turnOpen.has(rootSession)
       && (root.status === 'working' || root.status === 'waiting' || root.status === 'handing-off')) {
       Object.assign(root, { status: 'done', endedAt: root.endedAt ?? Date.now(), activity: undefined });
+    }
+    this.fire();
+  }
+
+  /**
+   * What a run shows on its card: fields given replace those kept, others stay (a partial
+   * update); undefined clears it. A fresh workflow run (setWorkflow) starts it afresh.
+   */
+  setRunMeta(rootSession: string, meta: RunMeta | undefined): void {
+    if (!meta) {
+      this.meta.delete(rootSession);
+    } else {
+      const next: RunMeta = { ...this.meta.get(rootSession) };
+      for (const k of ['thoroughness', 'knowledge', 'artifacts'] as const) {
+        if (meta[k] !== undefined) { (next as Record<string, unknown>)[k] = meta[k]; }
+      }
+      this.meta.set(rootSession, next);
     }
     this.fire();
   }
@@ -244,6 +273,7 @@ export class WorkTree implements vscode.Disposable {
       kind: side ? 'side' : chat?.id.startsWith('task-') ? 'task' : 'chat',
       root: this.tree(id),
       workflow: this.workflows.get(id),
+      ...this.meta.get(id),
     };
   }
 
@@ -254,7 +284,7 @@ export class WorkTree implements vscode.Disposable {
     return {
       sessionId: id, agent: n.agent, icon: def?.icon ?? 'hubot', model: this.modelOf(id, def),
       status: n.status, activity: n.activity, startedAt: n.startedAt, endedAt: n.endedAt,
-      task: n.task, round: n.round, files: n.files, plan: n.plan,
+      task: n.task, round: n.round, files: n.files, owns: n.owns, plan: n.plan,
       // (a session never appears twice in one tree, even if hand-off records loop)
       children: n.children.filter(c => this.nodes.has(c) && !seen.has(c)).map(c => this.tree(c, seen)),
     };
@@ -348,6 +378,7 @@ export class WorkTree implements vscode.Disposable {
     const n = this.nodes.get(id);
     this.nodes.delete(id);
     this.workflows.delete(id);
+    this.meta.delete(id);
     this.turnOpen.delete(id);
     n?.children.forEach(c => this.drop(c));
   }
