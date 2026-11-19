@@ -548,6 +548,7 @@ export class Runtime {
       );
       return next;
     };
+    const startingSlices = new Set<string>();
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
       'sessions.list': () => journal.listSessions(),
@@ -801,8 +802,18 @@ export class Runtime {
         return resolved.ok ? { gateId: params.gateId, state: 'resolved' } : resolved;
       },
       'slice.start': async (params) => {
-        const started = await this.slices.start(params);
-        return started.ok ? { sessionId: started.value.session.id, runId: started.value.runId } : started;
+        // One build of a slice at a time, whichever door it is started from (the Plan tab, the command, an agent)
+        const spec = params.specPath.replace(/\\/g, '/');
+        if (startingSlices.has(spec) || this.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === spec)) {
+          return refuse('conflict', 'this slice is already being built');
+        }
+        startingSlices.add(spec);
+        try {
+          const started = await this.slices.start(params);
+          return started.ok ? { sessionId: started.value.session.id, runId: started.value.runId } : started;
+        } finally {
+          startingSlices.delete(spec);
+        }
       },
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);

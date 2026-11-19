@@ -249,6 +249,13 @@ export class Worktrees {
       this.deps.log.info('worktree.sync_clash', { worktreeId: id, files: clash.length });
       return ok({ updated: false, clash: clash.length ? clash : ['(git did not say which files)'] });
     }
+    // What the job changed is now measured from the project's state it was just combined with: other
+    // jobs' files, merged in, are not this job's changes
+    const base = (await git.run(worktree.path, ['rev-parse', `${head}^{tree}`])).stdout.trim();
+    if (/^[0-9a-f]{40,64}$/.test(base)) {
+      this.deps.core.run('UPDATE worktrees SET base_tree = ? WHERE id = ?', base, id);
+      await this.deps.changes.pin(worktree.repoRoot, `worktrees/${id}`, base);
+    }
     this.deps.log.info('worktree.synced', { worktreeId: id });
     return ok({ updated: true, clash: [] });
   }
