@@ -31,6 +31,8 @@ export class TestWorld {
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   resumeBusyWaitMs: number | undefined;
+  /** What Codex's own files say its limits are. */
+  codexUsage: { label: string; usedPercent: number; resetsAt?: number }[] | undefined;
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
@@ -70,6 +72,8 @@ export class TestWorld {
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
       permissions: this.permissions,
+      runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
+      readCodexUsage: async () => this.codexUsage,
       timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs },
     });
     this.opened.push(runtime);

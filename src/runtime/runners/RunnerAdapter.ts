@@ -28,6 +28,16 @@ export interface OpenRequest {
   /** Continue the runner's earlier session, when the runner can. */
   resume?: { runnerSessionId: string };
   mcpServers?: McpServerSpec[];
+  /** Sign in first, with this method of the runner's (the user chose it on the sign-in card). */
+  authenticate?: string;
+}
+
+/** The runner will not open a session until the user has signed in to it. */
+export class SignInNeededError extends Error {
+  constructor(readonly methods: { id: string; name: string; description?: string }[]) {
+    super('This AI tool needs you to sign in before it can work.');
+    this.name = 'SignInNeededError';
+  }
 }
 
 /** What the runner says it can do. Recorded, never assumed. */
@@ -83,6 +93,8 @@ export interface SessionSink {
   questionCancelled(questionId: string): void;
   /** The options the runner offers changed. */
   options(options: RunnerOption[]): void;
+  /** How full the model's context is, as the runner reports it. */
+  context(used: number, size: number): void;
 }
 
 export interface RunnerAdapter {

@@ -1,4 +1,4 @@
-import type { UsageLimit } from './AgentStatus';
+import type { UsageLimit } from '../../shared/contracts/usage';
 
 /** "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude & GPT". */
 function groupLabel(group: string): string {

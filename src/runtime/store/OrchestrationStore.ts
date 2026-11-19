@@ -575,16 +575,19 @@ export class OrchestrationStore {
    * Records that a session was given a pack at a given hash. Returns `false` when that session
    * already has that pack at that hash, in which case the pack must not be sent again.
    */
-  recordKnowledgeDelivery(input: { sessionId: string; packName: string; packHash: string }): boolean {
+  recordKnowledgeDelivery(input: { sessionId: string; packName: string; packHash: string; characters?: number }): boolean {
     return this.core.transaction(() => {
       const changed = this.core.run(
-        `INSERT OR IGNORE INTO knowledge_deliveries (session_id, pack_name, pack_hash, delivered_at) VALUES (?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO knowledge_deliveries (session_id, pack_name, pack_hash, delivered_at, characters) VALUES (?, ?, ?, ?, ?)`,
         input.sessionId,
         input.packName,
         input.packHash,
         this.core.clock.now(),
+        input.characters ?? 0,
       );
       if (changed.changes === 0) {
+        // Asked for again and not sent again: counted, so what was saved can be shown
+        this.core.run('UPDATE knowledge_deliveries SET skipped = skipped + 1 WHERE session_id = ? AND pack_name = ? AND pack_hash = ?', input.sessionId, input.packName, input.packHash);
         return false;
       }
       this.core.emit({ table: 'knowledge_deliveries', op: 'insert', id: `${input.sessionId}:${input.packName}`, sessionId: input.sessionId });

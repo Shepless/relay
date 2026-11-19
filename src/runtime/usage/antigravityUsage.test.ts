@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { parseAntigravityUsage } from '../core/AntigravityUsageParse';
+import { parseAntigravityUsage } from './antigravityUsage';
 
 // `agy -p /usage` output on 2026-11-15
 const OUTPUT = [

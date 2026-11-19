@@ -130,6 +130,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line }),
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
     answer: (questionId, answer) => void bridge.request('session.answer', { sessionId, questionId, answer }).then(say),
+    signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     openChat: (id) => void bridge.host('host.openChat', { sessionId: id }),
   };

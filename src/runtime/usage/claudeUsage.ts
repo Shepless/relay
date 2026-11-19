@@ -1,4 +1,4 @@
-import type { UsageLimit } from './AgentStatus';
+import type { UsageLimit } from '../../shared/contracts/usage';
 
 /** "Weekly · all models" → "Weekly limit"; other labels stay as Claude names them. */
 function limitLabel(label: string): string {
@@ -41,4 +41,39 @@ export function parseUsageMarkdown(markdown: string): UsageLimit[] {
     limits.push({ label: currentLabel(m[1].trim()), usedPercent: Number(m[2]), resetsAt: m[3] ? parseReset(plainReset(m[3].trim())) : undefined });
   }
   return limits;
+}
+
+const CLAUDE_LIMIT_LABELS: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: 'Weekly limit',
+  seven_day_opus: 'Weekly Opus limit',
+  seven_day_sonnet: 'Weekly Sonnet limit',
+  seven_day_overage_included: 'Weekly limit (incl. extra usage)',
+  overage: 'Extra usage',
+};
+
+/**
+ * A limit from claude-agent-acp's `_claude/sdkMessage` notification, which forwards the SDK's
+ * `rate_limit_event` (utilization 0 to 1, `resetsAt` in epoch seconds). Undefined for any other
+ * message. This arrives with every prompt, so Claude's usage needs no probe of its own.
+ */
+export function claudeRateLimitEvent(params: Record<string, unknown>): UsageLimit | undefined {
+  const message = params.message as { type?: unknown; rate_limit_info?: Record<string, unknown> } | undefined;
+  const info = message?.type === 'rate_limit_event' ? message.rate_limit_info : undefined;
+  if (!info) {
+    return undefined;
+  }
+  const type = typeof info.rateLimitType === 'string' ? info.rateLimitType : 'five_hour';
+  const utilization = typeof info.utilization === 'number' ? info.utilization : undefined;
+  // Without a figure, only "the limit is reached" is a fact; "allowed" says nothing about how much is used
+  if (utilization === undefined && info.status !== 'rejected') {
+    return undefined;
+  }
+  const resetsAt = typeof info.resetsAt === 'number' ? info.resetsAt : undefined;
+  return {
+    label: CLAUDE_LIMIT_LABELS[type] ?? type,
+    usedPercent: utilization === undefined ? 100 : utilization <= 1 ? Math.round(utilization * 1000) / 10 : utilization,
+    resetsAt: resetsAt === undefined ? undefined : resetsAt < 1e12 ? resetsAt * 1000 : resetsAt,
+    status: typeof info.status === 'string' ? info.status : undefined,
+  };
 }

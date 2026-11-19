@@ -43,13 +43,15 @@ export class JournalStore {
     worktreeId?: string | null;
     parentSessionId?: string | null;
     dispatchId?: string | null;
+    /** A chat of Relay's own (reading usage): left out of every list. */
+    internal?: boolean;
   }): Session {
     return this.core.transaction(() => {
       const id = input.id ?? this.core.ids.next();
       const now = this.core.clock.now();
       this.core.run(
-        `INSERT INTO sessions (id, agent_name, runner_kind, cwd, worktree_id, parent_session_id, dispatch_id, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
+        `INSERT INTO sessions (id, agent_name, runner_kind, cwd, worktree_id, parent_session_id, dispatch_id, internal, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
         id,
         input.agentName,
         input.runnerKind,
@@ -57,6 +59,7 @@ export class JournalStore {
         input.worktreeId ?? null,
         input.parentSessionId ?? null,
         input.dispatchId ?? null,
+        input.internal ? 1 : 0,
         now,
         now,
       );
@@ -71,7 +74,12 @@ export class JournalStore {
   }
 
   listSessions(): Session[] {
-    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY created_at, rowid`).map(toSession);
+    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 0 ORDER BY created_at, rowid`).map(toSession);
+  }
+
+  /** True for a chat of Relay's own, which gets no preamble, no agent settings and no tools. */
+  isInternal(id: string): boolean {
+    return this.core.get<{ internal: number }>('SELECT internal FROM sessions WHERE id = ?', id)?.internal === 1;
   }
 
   setSessionState(id: string, to: SessionState): Outcome<Session> {
@@ -116,6 +124,11 @@ export class JournalStore {
   /** Records the folder's snapshot at a turn's start or end. */
   setTurnTree(id: string, when: 'before' | 'after', tree: string): void {
     this.core.run(`UPDATE turns SET ${when === 'before' ? 'tree_before' : 'tree_after'} = ? WHERE id = ?`, tree, id);
+  }
+
+  /** Records how much text Relay sent to start a turn, and how much of it was the once-only preamble. Counts only. */
+  setTurnSent(id: string, sentChars: number, preambleChars: number): void {
+    this.core.run('UPDATE turns SET sent_chars = ?, preamble_chars = ? WHERE id = ?', sentChars, preambleChars, id);
   }
 
   // Turns

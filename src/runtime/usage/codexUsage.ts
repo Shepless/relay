@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
-import type { UsageLimit } from './AgentStatus';
+import type { UsageLimit } from '../../shared/contracts/usage';
 
 /** How far back to look for a session's rollout file (day directories). */
 const MAX_DAYS = 45;

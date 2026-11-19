@@ -83,7 +83,7 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual([ended?.state, ended?.stopReason], ['ended', 'end_turn']);
     assert.equal(state(session), 'idle');
     // The update of a kind Relay does not know was noted by kind, and nothing else
-    assert.deepEqual(world.events('acp.update_ignored'), [{ sessionId: session.id, runner: 'generic', turnId: turn.id, kind: 'usage_update' }]);
+    assert.deepEqual(world.events('acp.update_ignored'), [{ sessionId: session.id, runner: 'generic', turnId: turn.id, kind: 'session_info_update' }]);
   });
 
   test('a message sent mid-turn is queued, visibly, and runs when the turn before it ends; mail is labelled with its sender', async () => {

@@ -15,6 +15,8 @@
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
  *   {"echoPrompt": true}                   says back the whole prompt text it received
  *   {"unknown": true}                      sends an update of a kind Relay does not know
+ *   {"context": {"used", "size"}}        reports how full the model's context is
+ *   {"notify": {"method", "params"}}      sends a notification outside the protocol proper (usage limits)
  *   {"relay": {"tool", "args", "save"}}    calls one of Relay's agent tools and says `<tool>: <result>`;
  *                                          "save" keeps the result's fields as $<save>.<field> for later steps
  *   {"write": {"path", "text"}}            writes a file (relative to the session folder, or absolute)
@@ -28,6 +30,7 @@
  *
  * Arguments: --no-resume (cannot resume or load), --load-only (loads by replaying, cannot resume),
  * --options (offers a model option), --fail-start (exits before answering initialize),
+ * --needs-auth (refuses new sessions until signed in),
  * --resume-busy=N (refuses the first N resumes as Codex does while its service still holds the session).
  */
 import { AgentSideConnection, PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk';
@@ -53,10 +56,14 @@ class FakeAgent implements Agent {
 
   constructor(private readonly conn: AgentSideConnection) {}
 
+  private signedIn = !flag('--needs-auth');
+
   async initialize() {
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'fake-agent', version: '1.0.0' },
+      // --needs-auth: like a runner that is not signed in, until `authenticate` is called
+      authMethods: flag('--needs-auth') ? [{ id: 'login', name: 'Log in with your account', description: 'Opens the sign-in page' }] : [],
       agentCapabilities: {
         loadSession: !flag('--no-resume'),
         promptCapabilities: { image: true },
@@ -106,6 +113,9 @@ class FakeAgent implements Agent {
   }
 
   async newSession(params: { mcpServers?: unknown }) {
+    if (!this.signedIn) {
+      throw new RequestError(-32000, 'Authentication required');
+    }
     const sessionId = `fake-${process.pid}-${++this.count}`;
     this.remember(sessionId, params);
     return { sessionId, configOptions: this.configOptions() };
@@ -149,6 +159,7 @@ class FakeAgent implements Agent {
   }
 
   async authenticate() {
+    this.signedIn = true;
     return {};
   }
 
@@ -265,7 +276,11 @@ class FakeAgent implements Agent {
       } else if (step.remove) {
         fs.rmSync(nodePath.resolve(process.cwd(), step.remove), { force: true });
       } else if (step.unknown) {
-        await send({ sessionUpdate: 'usage_update', used: 1, size: 2 });
+        await send({ sessionUpdate: 'session_info_update', title: 'A title Relay does not use yet' });
+      } else if (step.context) {
+        await send({ sessionUpdate: 'usage_update', used: step.context.used, size: step.context.size });
+      } else if (step.notify) {
+        await this.conn.extNotification(step.notify.method, step.notify.params ?? {});
       }
     }
     this.cancels.delete(sessionId);

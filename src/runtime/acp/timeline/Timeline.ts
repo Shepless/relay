@@ -58,6 +58,11 @@ export class Timeline {
         case 'config_option_update':
         case 'current_mode_update':
           return this.onOptionsUpdate(known);
+        case 'usage_update':
+          if (typeof known.used === 'number' && typeof known.size === 'number') {
+            this.sink.context(known.used, known.size);
+          }
+          return;
         case 'user_message_chunk':
           return; // only sent when an old session is replayed; Relay records user messages itself
         default:

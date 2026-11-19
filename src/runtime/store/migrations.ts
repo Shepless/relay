@@ -251,4 +251,30 @@ CREATE INDEX loops_run ON loops(run_id);
 ALTER TABLE reviews ADD COLUMN reason TEXT;
 `,
   },
+  {
+    // Usage limits per runner; and what Relay sent, so that "cheaper" can be shown rather than claimed
+    version: 7,
+    sql: `
+CREATE TABLE usage_limits (
+  runner_kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  used_percent REAL NOT NULL,
+  resets_at INTEGER,
+  status TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (runner_kind, label)
+);
+ALTER TABLE turns ADD COLUMN sent_chars INTEGER;
+ALTER TABLE turns ADD COLUMN preamble_chars INTEGER;
+ALTER TABLE knowledge_deliveries ADD COLUMN characters INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE knowledge_deliveries ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    // Chats Relay opens for its own housekeeping (reading usage): never listed, never on the board
+    version: 8,
+    sql: `
+ALTER TABLE sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];

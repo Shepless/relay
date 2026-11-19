@@ -68,6 +68,7 @@ const open = () =>
     mcpServer: { script: join(root, "out", "mcp", "server.js"), command: process.execPath, env: mcpEnv },
     worktreesHome: join(dir, "worktrees"),
     roadmapStatus: () => "LIVE-MATRIX-ROADMAP: one milestone, zero slices",
+    runnerCommandFor: (kind) => (kind === runner.kind ? runner.command : undefined),
     // LIVE_PERMISSIONS=ask shows permission cards; the default is the product's: automatic
     permissions: process.env.LIVE_PERMISSIONS === "ask" ? "ask" : "auto",
     // LIVE_MODEL / LIVE_EFFORT / LIVE_MODE / LIVE_READ_ONLY: what an agent file would ask for
@@ -168,6 +169,16 @@ try {
     expect(edits && edits.payload.files.some((file) => file.path === "live-check.txt"), "the reply's changed files do not list live-check.txt");
     const repeats = tools.filter((tool) => tool.revision > 1).length;
     return `first sign of life after ${(Math.min(...stamps) / 1000).toFixed(1)} s, ${thinking} characters of thinking; permission cards answered: ${cards}; tool rows: ${tools.length} (${repeats} updated in place), states: ${[...new Set(tools.map((tool) => tool.payload.state))].join("/")}; changed files: ${edits.payload.files.map((file) => file.path).join(", ")}`;
+  });
+
+  await cell("usage", async () => {
+    // Read from the runner's own source: no model call for Codex or Antigravity; Claude's arrives with a reply
+    const answer = await runtime.request("usage.refresh", { runnerKind: runner.kind });
+    expect(answer.ok, "usage could not be read");
+    const mine = answer.value.limits.filter((row) => row.runnerKind === runner.kind);
+    const context = runtime.journal.getSession(sessionId)?.runner?.context;
+    expect(mine.length > 0, `no usage limits heard for ${runner.agent} (warnings: ${[...new Set(logged.filter((line) => line.level === "warn").map((line) => line.event))].join(", ") || "none"})`);
+    return `${mine.map((row) => `${row.label}: ${Math.round(row.usedPercent)}% used${row.resetsAt ? `, starts again ${new Date(row.resetsAt).toISOString().slice(0, 16)}Z` : ""}`).join("; ")}${context ? `; context ${context.used} of ${context.size}` : ""}`;
   });
 
   await cell("no-asking", async () => {

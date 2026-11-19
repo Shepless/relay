@@ -12,6 +12,8 @@ export interface ItemActions {
   openFile(path: string, line?: number): void;
   openDiff(path: string): void;
   answer(questionId: string, answer: { optionId: string } | { cancel: true }): void;
+  /** Signs in to the chat's AI tool with one of the methods it offers. */
+  signIn?(methodId: string): void;
   /** The workers this session started, by dispatch id. */
   workers?: Map<string, WorkerView>;
   openChat?(sessionId: string): void;
@@ -84,6 +86,23 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
     case 'question':
       return <QuestionCard item={item} actions={actions} />;
     case 'notice':
+      if (item.payload.noticeKind === 'sign_in_needed') {
+        const methods = Array.isArray(item.payload.methods) ? (item.payload.methods as { id: string; name: string; description?: string }[]) : [];
+        return (
+          <div className="question question-open" role="alert">
+            <div className="label">Sign in needed</div>
+            <div className="question-title">This agent's AI tool needs you to sign in before it can work.</div>
+            <div className="question-actions">
+              {methods.map((method) => (
+                <button type="button" key={method.id} className="primary" title={method.description} onClick={() => actions.signIn?.(method.id)}>
+                  {method.name}
+                </button>
+              ))}
+            </div>
+            {!methods.length ? <div className="question-result">It offers no way to sign in from here. Sign in with its own command line tool, then press Continue.</div> : null}
+          </div>
+        );
+      }
       return item.payload.noticeKind === 'worker' ? <WorkerCard item={item} actions={actions} /> : <Notice item={item} />;
     case 'user_message':
       // A message that arrived after the turn had begun

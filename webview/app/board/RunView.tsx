@@ -54,10 +54,54 @@ export function RunTasks({ data, onOpen }: { data: RunData; onOpen(sessionId: st
   );
 }
 
+const duration = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
+const thousands = (count: number) => count.toLocaleString('en');
+
+/** What the job has cost so far, in plain words: time, replies, and how much text Relay itself sent. */
+export function JobCost({ measures }: { measures: RuntimeResult<'run.measures'> }) {
+  return (
+    <>
+      <h2>What this job has cost</h2>
+      <p className="hint">
+        {duration(measures.wallMs)} so far: {duration(measures.replyMs)} of agents replying and {duration(measures.checkMs)} of tests. {measures.attempts} attempt{measures.attempts === 1 ? '' : 's'}
+        {measures.tries ? `, ${measures.tries} tr${measures.tries === 1 ? 'y' : 'ies'} at build, check and review` : ''}.
+      </p>
+      <table className="run-table">
+        <thead>
+          <tr>
+            <th>Agent</th>
+            <th>Replies</th>
+            <th>Time replying</th>
+            <th>Text Relay sent it</th>
+          </tr>
+        </thead>
+        <tbody>
+          {measures.agents.map((agent) => (
+            <tr key={agent.agent}>
+              <td>{agent.agent}</td>
+              <td>{agent.replies}</td>
+              <td>{duration(agent.replyMs)}</td>
+              <td>{thousands(agent.sentChars)} characters</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="hint">
+        Of the {thousands(measures.sent.total)} characters Relay sent, {thousands(measures.sent.preamble)} were instructions given once per chat. Agents exchanged {thousands(measures.sent.mail)} characters of messages and read{' '}
+        {thousands(measures.sent.knowledge)} characters of knowledge; {thousands(measures.sent.knowledgeSaved)} more were not sent again because the agent already had them.
+      </p>
+    </>
+  );
+}
+
 /** One run: its tasks and attempts, checks, verdicts, decisions, and what it changed. Replaces the Run Theater. */
 export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
   const data = useLive(bridge, async () => {
     const answer = await bridge.request('run.get', { runId });
+    return answer.ok ? answer.value : undefined;
+  });
+  const measures = useLive(bridge, async () => {
+    const answer = await bridge.request('run.measures', { runId });
     return answer.ok ? answer.value : undefined;
   });
   const [files, setFiles] = useState<FileChange[] | undefined>();
@@ -117,6 +161,8 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           </div>
         </div>
       ))}
+
+      {measures ? <JobCost measures={measures} /> : null}
 
       <h2>Tasks</h2>
       {data.tasks.length ? <RunTasks data={data} onOpen={(sessionId) => void bridge.host('host.openChat', { sessionId })} /> : <p className="hint">No tasks yet.</p>}

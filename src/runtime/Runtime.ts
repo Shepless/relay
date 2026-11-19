@@ -14,10 +14,13 @@ import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
 import { buildBoard } from './board/board';
+import { buildMeasures } from './board/measures';
 import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop } from './review/ReviewLoop';
 import { SliceRuns } from './slices/SliceRuns';
+import { UsageService } from './usage/UsageService';
+import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -54,6 +57,10 @@ export interface RuntimeDeps {
   knowledgeFor?(session: Session): KnowledgePack[];
   /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
+  /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
+  runnerCommandFor?(runnerKind: string): string | undefined;
+  /** Reads Codex's own record of its limits. Replaced in tests. */
+  readCodexUsage?(): Promise<UsageLimit[] | undefined>;
   /** The roadmap's status as text, for the roadmap_status tool. */
   roadmapStatus?(folder: string): string;
   /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
@@ -92,6 +99,7 @@ export class Runtime {
   readonly changes: Changes;
   readonly orchestrator: Orchestrator;
   readonly consents: Consents;
+  readonly usage: UsageService;
   readonly checks: Checks;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
@@ -161,12 +169,44 @@ export class Runtime {
           log,
           clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
           resumeBusyWaitMs: deps.timing?.resumeBusyWaitMs,
+          onNotification: (method, params) => this.usage.notification(session.runnerKind, method, params),
         });
       },
     });
 
     this.consents = new Consents(this.core, deps.permissions !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.usage = new UsageService({
+      core: this.core,
+      commands: this.commands,
+      log,
+      commandFor: deps.runnerCommandFor,
+      readCodex: deps.readCodexUsage,
+      // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
+      askRunner: async (runnerKind, command, cwd) => {
+        const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
+        if (!agent) {
+          return undefined;
+        }
+        const opened = await this.sessions.open({ agentName: agent.name, runnerKind, cwd, internal: true });
+        if (!opened.ok) {
+          return undefined;
+        }
+        try {
+          this.sessions.send(opened.value.id, { source: 'system', text: command });
+          await this.sessions.settled(opened.value.id);
+          return this.journal
+            .listItems(opened.value.id)
+            .filter((item) => item.kind === 'assistant_message')
+            .map((item) => String(item.payload.text ?? ''))
+            .join('\n');
+        } finally {
+          await this.sessions.close(opened.value.id);
+        }
+      },
+    });
+    // After every reply, the runner's limits are read again (at most once a minute): routing must not use stale numbers
+    this.sessions.onTurnEnded(({ session }) => void this.usage.refresh(session.runnerKind));
     this.worktrees = deps.worktreesHome
       ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
       : undefined;
@@ -219,7 +259,7 @@ export class Runtime {
       orchestrator: this.orchestrator,
       session: (id) => this.journal.getSession(id),
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
-      recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash }),
+      recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
         specSignoff: (caller, input) => {
@@ -340,6 +380,7 @@ export class Runtime {
       },
       'session.close': (params) => sessions.close(params.sessionId),
       'session.resume': (params) => sessions.resume(params.sessionId),
+      'session.signIn': (params) => sessions.signIn(params.sessionId, params.methodId),
       'session.setDraft': (params) => {
         if (!journal.getSession(params.sessionId)) {
           return undefined;
@@ -422,6 +463,7 @@ export class Runtime {
           );
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
+      'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
       'board.get': () => buildBoard(journal, orchestration),
       'gate.resolve': (params) => {
         const resolved = this.orchestrator.gateResolve('user', params);
@@ -442,6 +484,12 @@ export class Runtime {
       },
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
+      'usage.get': () => ({ limits: this.usage.list() }),
+      'usage.refresh': async (params) => {
+        const kinds = params.runnerKind ? [params.runnerKind] : [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
+        await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
+        return { limits: this.usage.list() };
+      },
       'answers.list': () => this.consents.list(),
       'answers.remove': (params) => {
         this.consents.remove(params.key);

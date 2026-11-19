@@ -4,8 +4,8 @@ import { useLive } from './BoardView';
 /** Settings: the answers given once to stand for later, the agents, and the knowledge packs. */
 export function SettingsView({ bridge }: { bridge: Bridge }) {
   const data = useLive(bridge, async () => {
-    const [answers, agents, packs, worktrees] = await Promise.all([bridge.request('answers.list', {}), bridge.request('agents.list', {}), bridge.request('knowledge.list', {}), bridge.request('worktrees.list', {})]);
-    return { answers: answers.ok ? answers.value : [], agents: agents.ok ? agents.value : [], packs: packs.ok ? packs.value : [], worktrees: worktrees.ok ? worktrees.value : [] };
+    const [answers, agents, packs, worktrees, usage] = await Promise.all([bridge.request('answers.list', {}), bridge.request('agents.list', {}), bridge.request('knowledge.list', {}), bridge.request('worktrees.list', {}), bridge.request('usage.get', {})]);
+    return { answers: answers.ok ? answers.value : [], agents: agents.ok ? agents.value : [], packs: packs.ok ? packs.value : [], worktrees: worktrees.ok ? worktrees.value : [], usage: usage.ok ? usage.value.limits : [] };
   });
   if (!data) {
     return <p className="empty">Loading…</p>;
@@ -13,6 +13,35 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
   return (
     <div className="run">
       <h1>Relay settings</h1>
+
+      <h2>Usage</h2>
+      {data.usage.length ? (
+        <table className="run-table">
+          <thead>
+            <tr>
+              <th>Runs on</th>
+              <th>Limit</th>
+              <th>Used</th>
+              <th>Starts again</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.usage.map((limit) => (
+              <tr key={`${limit.runnerKind}:${limit.label}`} className={limit.usedPercent >= 90 ? 'check-failed' : ''}>
+                <td>{limit.runnerKind}</td>
+                <td>{limit.label}</td>
+                <td className="state">{Math.round(limit.usedPercent)}%</td>
+                <td>{limit.resetsAt ? new Date(limit.resetsAt).toLocaleString() : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="hint">Nothing heard yet. Usage appears after an agent has replied once.</p>
+      )}
+      <button type="button" className="link" onClick={() => void bridge.request('usage.refresh', {})}>
+        Read usage again now
+      </button>
 
       <h2>Standing answers</h2>
       <p className="hint">Things you allowed once for this workspace. Remove one and Relay asks again next time.</p>

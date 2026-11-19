@@ -3,7 +3,7 @@ import type { ContentBlock } from '@agentclientprotocol/sdk';
 import type { QuestionAnswer } from '../../../shared/contracts/items';
 import type { ProcessRegistry } from '../../processes/ProcessRegistry';
 import type { ProcessSpawner } from '../../processes/ProcessSpawner';
-import type { OpenRequest, OpenResult, RunnerAdapter, RunnerCapabilities, RunnerLaunch, RunnerOption, SessionSink, TurnEnd, TurnRequest } from '../../runners/RunnerAdapter';
+import { SignInNeededError, type OpenRequest, type OpenResult, type RunnerAdapter, type RunnerCapabilities, type RunnerLaunch, type RunnerOption, type SessionSink, type TurnEnd, type TurnRequest } from '../../runners/RunnerAdapter';
 import type { LogFacts, RuntimeLog } from '../../store/StoreCore';
 import type { AcpDialect } from '../dialects';
 import { AcpClient } from '../protocol/AcpClient';
@@ -25,6 +25,8 @@ export interface AcpAdapterDeps {
   clientInfo: { name: string; version: string };
   /** Whether the agent may use its runner's own subagents. */
   nativeSubagents?: boolean;
+  /** A notification the runner sent outside the protocol proper (its usage limits, its sign-in state). */
+  onNotification?(method: string, params: Record<string, unknown>): void;
   /** How long to keep asking a runner that says the session is still busy with its earlier process. */
   resumeBusyWaitMs?: number;
   /** How long a polite close may take before the caller closes the process anyway. */
@@ -78,7 +80,10 @@ export class AcpAdapter implements RunnerAdapter {
       {
         update: (update) => this.timeline.handle(update),
         permission: (params) => this.permissions.request(params),
-        notification: (method) => deps.log.info('acp.notification', { ...this.facts, method }),
+        notification: (method, params) => {
+          deps.log.info('acp.notification', { ...this.facts, method });
+          deps.onNotification?.(method, params);
+        },
       },
       deps.log,
       this.facts,
@@ -94,6 +99,21 @@ export class AcpAdapter implements RunnerAdapter {
       }),
     );
     this.capabilities = capabilitiesOf(initialize);
+    const methods = (Array.isArray((initialize as { authMethods?: unknown }).authMethods) ? ((initialize as { authMethods: { id?: unknown; name?: unknown; description?: unknown }[] }).authMethods) : [])
+      .filter((method) => typeof method.id === 'string')
+      .map((method) => ({ id: method.id as string, name: typeof method.name === 'string' ? method.name : (method.id as string), ...(typeof method.description === 'string' ? { description: method.description } : {}) }));
+    if (request.authenticate) {
+      await this.orGone(connection.authenticate({ methodId: request.authenticate }));
+      deps.log.info('acp.authenticated', { ...this.facts });
+    }
+    /** A runner that is not signed in refuses with -32000: that is a card for the user, not a failure to start. */
+    const signIn = (error: unknown): never => {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (!this.gone && (code === -32000 || /auth.?required/i.test(String((error as Error)?.message ?? '')))) {
+        throw new SignInNeededError(methods);
+      }
+      throw error;
+    };
 
     const meta = deps.dialect.sessionMeta?.({ nativeSubagents: deps.nativeSubagents ?? true });
     const base = {
@@ -151,7 +171,7 @@ export class AcpAdapter implements RunnerAdapter {
       }
     }
     if (!resumed) {
-      const created = await this.orGone(connection.newSession(base));
+      const created = await this.orGone(connection.newSession(base)).catch(signIn);
       this.runnerSessionId = created.sessionId;
       response = created;
     }

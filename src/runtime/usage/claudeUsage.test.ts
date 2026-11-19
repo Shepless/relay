@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { parseUsageMarkdown } from '../core/ClaudeUsageParse';
+import { parseUsageMarkdown } from './claudeUsage';
 
 // claude-agent-acp's /usage reply as it was on 2026-11-15 (trimmed)
 const NOV_2026 = `You are currently using your subscription to power your Claude Code usage

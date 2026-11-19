@@ -3,7 +3,7 @@ import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/jou
 import { splitSummary } from '../../shared/summary';
 import type { Changes } from '../changes/Changes';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import type { McpServerSpec, PromptPart, RunnerAdapter, RunnerOption, SessionSink, TurnEnd } from '../runners/RunnerAdapter';
+import { SignInNeededError, type McpServerSpec, type PromptPart, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
 import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/StoreCore';
 
@@ -139,7 +139,7 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean }): Promise<Outcome<Session>> {
     const session = this.deps.journal.createSession(input);
     return this.start(session, undefined);
   }
@@ -159,22 +159,36 @@ export class SessionManager {
     return this.start(moved.value, moved.value.runnerSessionId ?? undefined);
   }
 
-  private async start(session: Session, earlierRunnerSessionId: string | undefined): Promise<Outcome<Session>> {
+  /** Signs in to the session's runner with the method the user chose on the sign-in card, then starts the session. */
+  async signIn(sessionId: string, methodId: string): Promise<Outcome<Session>> {
+    if (this.live.has(sessionId)) {
+      return refuse('conflict', `session ${sessionId} is already running`);
+    }
+    const moved = this.deps.journal.setSessionState(sessionId, 'starting');
+    if (!moved.ok) {
+      return moved;
+    }
+    return this.start(moved.value, moved.value.runnerSessionId ?? undefined, methodId);
+  }
+
+  private async start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
+    const internal = journal.isInternal(session.id);
     try {
       const adapter = this.deps.adapterFor(session, this.sinkFor(session.id));
       const opened = await adapter.open({
         cwd: session.cwd ?? process.cwd(),
         resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
-        mcpServers: this.deps.mcpServersFor?.(session),
+        mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
+        authenticate,
       });
       journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { capabilities: opened.capabilities, options: opened.options } });
       if (earlierRunnerSessionId && !opened.resumed) {
         // Said in the transcript: the agent no longer remembers what came before
         journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
       }
-      if (!session.baseTree && session.cwd && this.deps.changes) {
+      if (!internal && !session.baseTree && session.cwd && this.deps.changes) {
         const base = await this.deps.changes.snapshot(session.cwd, facts);
         if (base) {
           journal.setBaseTree(session.id, base);
@@ -186,7 +200,7 @@ export class SessionManager {
         turnId: undefined,
         stopRequested: false,
         held: journal.queuedTurns(session.id).length > 0, // turns left queued by a restart wait for the user
-        preambleDue: !opened.resumed,
+        preambleDue: !opened.resumed && !internal,
         pumping: undefined,
         closing: false,
         gone: false,
@@ -194,7 +208,9 @@ export class SessionManager {
         lastActivity: this.deps.clock.now(),
       };
       this.live.set(session.id, live);
-      await this.applySettings(session, live, opened.options);
+      if (!internal) {
+        await this.applySettings(session, live, opened.options);
+      }
       void adapter.exited.then(() => {
         live.gone = true;
         return this.runnerExited(session.id, live);
@@ -217,7 +233,10 @@ export class SessionManager {
       journal.upsertItem({
         sessionId: session.id,
         kind: 'notice',
-        payload: { noticeKind: error instanceof Error && error.name === 'SessionBusyError' ? 'resume_busy' : 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
+        payload:
+          error instanceof SignInNeededError
+            ? { noticeKind: 'sign_in_needed', methods: error.methods, text: error.message }
+            : { noticeKind: error instanceof Error && error.name === 'SessionBusyError' ? 'resume_busy' : 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
       });
       await this.deps.registry.closeSession(session.id);
       const failed = journal.setSessionState(session.id, 'failed');
@@ -489,7 +508,9 @@ export class SessionManager {
       }
 
       // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
-      const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: this.promptFor(sessionId, next, live) });
+      const prompt = this.promptFor(sessionId, next, live);
+      journal.setTurnSent(next.id, prompt.sentChars, prompt.preambleChars);
+      const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: prompt.parts });
       if (folder && before && this.deps.changes) {
         const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
         if (after) {
@@ -509,7 +530,7 @@ export class SessionManager {
     }
   }
 
-  private promptFor(sessionId: string, turn: Turn, live: Live): PromptPart[] {
+  private promptFor(sessionId: string, turn: Turn, live: Live): { parts: PromptPart[]; sentChars: number; preambleChars: number } {
     const parts: PromptPart[] = [];
     const session = this.deps.journal.getSession(sessionId) as Session;
     const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
@@ -526,7 +547,8 @@ export class SessionManager {
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });
     }
-    return parts;
+    const sentChars = parts.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
+    return { parts, sentChars, preambleChars: preamble?.length ?? 0 };
   }
 
   private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
@@ -652,6 +674,12 @@ export class SessionManager {
         }
       },
       options: (options) => this.recordOptions(sessionId, options),
+      context: (used, size) => {
+        const session = journal.getSession(sessionId);
+        if (session) {
+          journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), context: { used, size } } });
+        }
+      },
     };
   }
 

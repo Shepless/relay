@@ -93,6 +93,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       },
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: vscode.workspace.getConfiguration('relay').get<string>('permissions', 'auto') === 'ask' ? 'ask' : 'auto',
+      // Antigravity prints its usage for `<its command> -p /usage`
+      runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // The agent file decides what a chat runs on, and whether its agent may only look
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;
@@ -110,6 +112,11 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         return parts.length ? parts.join('\n\n') : undefined;
       },
     });
+    // Usage is read at start and every five minutes, whether or not anything shows it
+    const readUsage = () => void runtime.request('usage.refresh', {});
+    const usageTimer = setInterval(readUsage, 5 * 60_000);
+    context.subscriptions.push({ dispose: () => clearInterval(usageTimer) });
+    setTimeout(readUsage, 10_000);
     const ready = runtime.start().then(
       () => undefined,
       () => log('[runtime] start did not finish cleanly'),

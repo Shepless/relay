@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { boardSchema } from './board';
+import { boardSchema, measuresSchema } from './board';
 import { fileChangeSchema } from './changes';
 import { questionAnswerSchema } from './items';
+import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -28,6 +29,7 @@ export const STORE_TABLES = [
   'worktrees',
   'standing_answers',
   'loops',
+  'usage_limits',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -91,6 +93,8 @@ export const runtimeRequests = {
   },
   'session.close': { params: sessionOnly, result: sessionSchema },
   'session.resume': { params: sessionOnly, result: sessionSchema },
+  /** Signs in to the chat's AI tool with the method chosen on its sign-in card, then starts the chat. */
+  'session.signIn': { params: z.object({ sessionId, methodId: z.string().min(1) }), result: sessionSchema },
   'session.setDraft': { params: z.object({ sessionId, text: z.string() }), result: z.object({}) },
   /** The files that differ from the session's base snapshot: what there is to keep or undo. */
   'session.changes': { params: sessionOnly, result: z.object({ tracked: z.boolean(), files: z.array(fileChangeSchema) }) },
@@ -119,6 +123,8 @@ export const runtimeRequests = {
       }),
     ),
   },
+  /** What a run has cost so far, from the store: time, replies, and how much text Relay sent. Counts only. */
+  'run.measures': { params: z.object({ runId: z.string().min(1) }), result: measuresSchema },
   /** Stops a run and every worker in it. */
   'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
   /** Every session as a card in its column, and every run with its counters. */
@@ -137,6 +143,10 @@ export const runtimeRequests = {
   /** Removes a worktree. Refused while it holds unmerged work unless `discard` carries the user's confirmation. */
   'worktree.remove': { params: z.object({ worktreeId: z.string().min(1), discard: z.boolean().optional() }), result: worktreeSchema },
   /** The answers the user gave once to stand for later, for the settings screen. */
+  /** Every runner's usage limits, as last heard. */
+  'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
+  /** Reads the limits again now, for one runner or for all. Costs no model call. */
+  'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },
   'answers.list': { params: z.object({}), result: z.array(z.object({ key: z.string(), label: z.string(), value: z.string(), createdAt: z.number() })) },
   'answers.remove': { params: z.object({ key: z.string().min(1) }), result: z.object({}) },
   'runs.list': {
