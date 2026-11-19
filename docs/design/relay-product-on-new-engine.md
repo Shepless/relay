@@ -132,7 +132,7 @@ The rewrite's stricter rules are kept on top: one type scale and one spacing sca
 | Rival model family | **Checked by a different AI** | |
 | Fallback | **Backup** | "Using the backup: Claude is at its limit" |
 | Usage limit, quota | **Usage** | "Claude: 82% of this week used" |
-| Read-only | **Can look, cannot change** | |
+| Read-only | **Read only** | Kept as is at the owner's request (2026-11-19) |
 | Knowledge pack | **Knowledge**: "notes about ..." | "Notes about the ingest service" |
 | Injected | **Given to** | "Given to Coder because it is editing ingest/" |
 | Stale | **Out of date** | |

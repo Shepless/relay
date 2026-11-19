@@ -366,7 +366,7 @@ export function Notice({ item }: { item: Item }) {
     const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
     return (
       <div className="notice notice-turn_failed" role="alert">
-        This agent can look but must not change anything, and it changed {files.length} file{files.length === 1 ? '' : 's'}: {files.join(', ')}. Undo the change below if you did not want it.
+        This agent is read only, and it changed {files.length} file{files.length === 1 ? '' : 's'}: {files.join(', ')}. Undo the change below if you did not want it.
       </div>
     );
   }

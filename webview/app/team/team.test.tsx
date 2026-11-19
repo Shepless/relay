@@ -17,7 +17,7 @@ suite('Team tab and agent editor', () => {
   test('an agent card says who it is, what it runs on, where it comes from when that is not built in, what it is doing now, and what will not work', () => {
     const html = renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { icon: 'eye', model: 'fable', effort: 'high', readOnly: true, source: 'builtin_changed', description: 'Reviews', checks: ['Runs on "Cursor", which is not set up.'] })} state="working" onOpen={() => undefined} />);
     assert.match(html, /<span class="agent-face" aria-hidden="true"><span class="codicon codicon-eye" aria-hidden="true"><\/span><\/span>/);
-    assert.match(html, /<span class="node-agent">Reviewer<\/span><span class="read-only" title="Can look, cannot change">/);
+    assert.match(html, /<span class="node-agent">Reviewer<\/span><span class="read-only" title="Read only">/);
     assert.match(html, /<span class="agent-card-desc">Reviews<\/span><span class="agent-card-meta">Claude Code · fable · high<span class="agent-source source-builtin_changed">Built-in, changed by you<\/span><\/span>/);
     assert.match(html, /class="pill tone-working">.*Working<\/span>/);
     assert.match(html, /class="agent-card has-checks"/);

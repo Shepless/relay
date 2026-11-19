@@ -113,7 +113,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
           {text('max-rounds', '3')}
         </Field>
-        <Field label="Can look, cannot change" hint="For reviewers and researchers. Relay checks after every reply that nothing was changed.">
+        <Field label="Read only" hint="For reviewers and researchers: it may read anything and change nothing. Relay checks after every reply that nothing was changed.">
           <YesNo value={values['read-only']} fallback={false} inherited={layered ? inherited['read-only'] : undefined} onChange={(value) => onValue('read-only', value)} />
         </Field>
       </section>

@@ -32,8 +32,8 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('an opened agent row shows why, its result, and the two things you can do: open its chat, or stop it while it works', () => {
-    const working = renderToStaticMarkup(<AgentNode node={node('Coder', { state: 'working', since: 0, reasons: ['opus · high', 'attempt 2', 'can look, cannot change'], result: '**Requested → Done**\n- parser → added' })} from="Lead" now={0} actions={actions} open />);
-    assert.match(working, /<span class="work-pill">opus · high<\/span><span class="work-pill">attempt 2<\/span><span class="work-pill">can look, cannot change<\/span>/);
+    const working = renderToStaticMarkup(<AgentNode node={node('Coder', { state: 'working', since: 0, reasons: ['opus · high', 'attempt 2', 'read only'], result: '**Requested → Done**\n- parser → added' })} from="Lead" now={0} actions={actions} open />);
+    assert.match(working, /<span class="work-pill">opus · high<\/span><span class="work-pill">attempt 2<\/span><span class="work-pill">read only<\/span>/);
     assert.match(working, /<strong>Requested → Done<\/strong>/);
     assert.match(working, /Open its chat<\/button><button type="button" class="btn sm danger">.*Stop<\/button>/);
     const done = renderToStaticMarkup(<AgentNode node={node('Coder', { state: 'done' })} from="Lead" now={0} actions={actions} open />);

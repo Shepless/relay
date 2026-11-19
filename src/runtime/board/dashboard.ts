@@ -153,7 +153,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       reasons: [
         [current('model'), current('effort')].filter(Boolean).join(' · '),
         attempt && attempt.dispatch.attempt > 1 ? `attempt ${attempt.dispatch.attempt}` : '',
-        session.runner?.readOnly ? 'can look, cannot change' : '',
+        session.runner?.readOnly ? 'read only' : '',
         typeof (session.runner?.route as { tag?: unknown } | undefined)?.tag === 'string' ? String((session.runner?.route as { tag: string }).tag) : '',
       ].filter(Boolean),
       result: typeof summary?.payload.text === 'string' ? summary.payload.text : (reported ?? null),

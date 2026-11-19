@@ -54,7 +54,7 @@ export function AgentCard({ agent, state, onOpen }: { agent: TeamAgent; state: W
         <span className="agent-card-head">
           <span className="node-agent">{agent.name}</span>
           {agent.readOnly ? (
-            <span className="read-only" title="Can look, cannot change">
+            <span className="read-only" title="Read only">
               <Icon name="lock" />
             </span>
           ) : null}
