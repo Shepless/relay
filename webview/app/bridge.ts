@@ -14,6 +14,8 @@ export interface Bridge {
   request<K extends RuntimeRequestName>(name: K, params: RuntimeParams<K>): Promise<RuntimeResponse<K>>;
   host<K extends HostRequestName>(name: K, params: HostParams<K>): Promise<{ ok: true; value: HostResult<K> } | Failure>;
   onChanges(listener: (events: ChangeEvent[]) => void): () => void;
+  /** The chat this view was showing before it was last hidden or reloaded, if any. */
+  readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
   showing(sessionId: string): void;
 }
@@ -50,6 +52,7 @@ export function connect(): Bridge {
     });
 
   return {
+    remembered: rememberedSession(vscode.getState()),
     request: ask,
     host: ask,
     onChanges(listener) {
@@ -61,4 +64,14 @@ export function connect(): Bridge {
       post({ type: 'session', sessionId });
     },
   };
+}
+
+/**
+ * VS Code throws a hidden tab's page away and builds it again, from the same starting page, when the
+ * tab is shown again. A chat that was started from the tab itself is not in that starting page, so
+ * the view remembers it in the state VS Code keeps for the tab.
+ */
+export function rememberedSession(state: unknown): string | undefined {
+  const sessionId = (state as { sessionId?: unknown } | null | undefined)?.sessionId;
+  return typeof sessionId === 'string' && sessionId ? sessionId : undefined;
 }

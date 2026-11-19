@@ -31,7 +31,8 @@ if (container) {
       ) : route === 'settings' ? (
         <SettingsView bridge={bridge} />
       ) : (
-        <ChatView bridge={bridge} sessionId={sessionId} />
+        // A tab that is shown again goes back to the chat it had, not to "New chat"
+        <ChatView bridge={bridge} sessionId={sessionId ?? bridge.remembered} />
       ),
     );
   }

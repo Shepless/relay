@@ -4,6 +4,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import { columnOf, type Board, type BoardCard, type BoardRun } from '../../../src/shared/contracts/board';
 import { BoardColumns, groupCards } from '../board/BoardView';
 import { RunTasks } from '../board/RunView';
+import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { TurnView, type ItemActions } from './Items';
 import { buildTranscript, chatStatus } from './model';
@@ -203,6 +204,14 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /#1 Coder: failed \(no_report\)/);
     assert.match(html, /#2 Coder: unknown: could not be seen to stop/);
     assert.equal(/succeeded|completed/.test(html), false);
+  });
+
+  test('a tab that is hidden and shown again goes back to the chat it had', () => {
+    // What VS Code hands back is whatever the view last saved for the tab
+    assert.equal(rememberedSession({ sessionId: 's-42' }), 's-42');
+    for (const nothing of [undefined, null, {}, { sessionId: '' }, { sessionId: 7 }, 'text']) {
+      assert.equal(rememberedSession(nothing), undefined);
+    }
   });
 
   test('markdown is drawn as elements: raw HTML stays text, images are never loaded, links do not navigate', () => {
