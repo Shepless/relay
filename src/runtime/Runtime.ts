@@ -563,24 +563,33 @@ export class Runtime {
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     const report = await this.processes.reconcile();
-    if (this.carryOn) {
-      await this.continueAfterRestart();
+    // A build, check and review that was under way is picked up from its saved progress (it starts
+    // waiting on its tasks again before their chats are continued); one that cannot be is ended.
+    const running = this.orchestration.lastRecovery.loops;
+    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
+    for (const loopId of cut) {
+      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
     }
-    // After the store's own recovery: work that could not be continued has no runner any more
-    this.orchestrator.recover();
+    if (this.carryOn) {
+      await this.continueAfterRestart(cut);
+    }
+    // Work that could not be continued has no runner any more
+    this.orchestrator.recover(cut);
+    this.orchestration.lastRecovery = { loops: [] };
     return report;
   }
 
   /**
    * Carries on after a restart that cut work off (the owner's decision of 2026-11-19): each chat that
    * was working is continued with its memory and told to pick up where it left off; chats that were
-   * idle may be started again by mail. A worker of a build, check and review is not continued: that
-   * procedure has nothing driving it any more, and its coordinator is told to start it again.
+   * idle may be started again by mail. A build, check and review is picked up from its saved progress
+   * with the same builder and reviewers; only one that cannot be picked up is handed back to its
+   * coordinator to start again, and its workers are then not continued.
    */
-  private async continueAfterRestart(): Promise<void> {
+  private async continueAfterRestart(cutLoops: string[]): Promise<void> {
     const { interrupted, closed } = this.journal.lastRecovery;
     this.sessions.markRetired(closed);
-    const cutLoopRuns = new Set(this.orchestration.lastRecovery.loops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
+    const cutLoopRuns = new Set(cutLoops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
     await Promise.all(
       interrupted.map(async (sessionId) => {
         const session = this.journal.getSession(sessionId);

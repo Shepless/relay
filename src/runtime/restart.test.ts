@@ -120,6 +120,57 @@ suite('Carrying on after a restart', function () {
     assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
   });
 
+  test('a build, check and review cut off mid-build picks up where it was: the same builder continues, then it is reviewed and approved', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the builder to be mid-reply', () => {
+      const [dispatch] = first.orchestration.listRunDispatches(runId);
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const [dispatch] = first.orchestration.listRunDispatches(runId);
+    const builder = dispatch.sessionId as string;
+    await first.shutdown();
+
+    // The rows as a host that died mid-build would have left them
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, builder);
+    raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
+    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, builder);
+    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL, last_error = NULL WHERE id = ?`, dispatch.id);
+    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, dispatch.taskId);
+    raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL WHERE id = ?`, loopId);
+    raw.run(`DELETE FROM messages`);
+    raw.run(`DELETE FROM gates`);
+    raw.close();
+
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    await runtime.reviewLoop.quiet();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+
+    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
+    // The same builder, in the same chat, on the same attempt: no second builder was started
+    const attempts = runtime.orchestration.listRunDispatches(runId);
+    assert.deepEqual(attempts.map((attempt) => [attempt.agentName, attempt.attempt, attempt.state, attempt.id === dispatch.id]), [
+      ['Coder', 1, 'succeeded', true],
+      ['Critic', 1, 'succeeded', false],
+    ]);
+    assert.equal(attempts[0].sessionId, builder);
+    assert.deepEqual(runtime.journal.listTurns(builder).map((turn) => [turn.source, turn.state]), [
+      ['dispatch', 'interrupted'],
+      ['system', 'ended'],
+    ]);
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict]), [['Critic', 'approved']]);
+    // The agent in charge hears once, at the end, as if nothing had happened; it is not asked to start anything again
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.subject]), [['worker_done', 'Review loop approved: Add the parser']]);
+  });
+
   test('with carrying on turned off, a restart leaves the work cut off and waits for the user', async () => {
     const { lead, worker, taskId, dispatchId } = await cutOff(false);
     const runtime: Runtime = await world.start();

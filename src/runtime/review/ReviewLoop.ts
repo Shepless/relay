@@ -40,6 +40,18 @@ export interface ReviewLoopDeps {
   requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
 }
 
+/** Where a loop is, saved at every step so that a restart can pick it up. */
+interface LoopProgress {
+  phase: 'build' | 'check' | 'review';
+  round: number;
+  input: ReviewLoopInput;
+  builderSession?: string;
+  builderTaskId?: string;
+  reviewedStamp?: string;
+  criticSessions: Record<string, string>;
+  reviewTasks?: { reviewer: RequiredReviewer; taskId: string | undefined }[];
+}
+
 const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
 
 /**
@@ -147,69 +159,125 @@ export class ReviewLoop {
     return ok({ loopId: loop.id, runId: run.id, state: 'running', next: 'The reviewers work on their own. End your turn; you will get one message with the result.' });
   }
 
-  private async drive(loopId: string, run: Run, input: ReviewLoopInput): Promise<void> {
+  /**
+   * Picks a loop up after a restart, from the progress it saved: the builder or the reviewers it was
+   * waiting on are waited on again (their chats are continued by the runtime), and a check that was
+   * cut off is run again. Returns false when the loop cannot be picked up; the caller then ends it.
+   */
+  resume(loopId: string): boolean {
+    const { store } = this.deps;
+    const loop = store.getLoop(loopId);
+    const run = loop && store.getRun(loop.runId);
+    const progress = loop?.config.progress as LoopProgress | undefined;
+    if (!loop || !run || loop.state !== 'running' || loop.kind !== 'review_loop' || !progress?.input) {
+      return false;
+    }
+    this.deps.log.info('loop.resumed', { loopId, runId: run.id, phase: progress.phase, round: progress.round });
+    const driving = this.drive(loopId, run, progress.input, progress)
+      .catch(() => this.finish(loopId, 'failed', 'internal_error'))
+      .finally(() => this.running.delete(driving));
+    this.running.add(driving);
+    return true;
+  }
+
+  /** How a task the loop was waiting on stands, when it came to rest while nothing was watching. */
+  private settled(taskId: string): TaskEvent | undefined {
+    const { store } = this.deps;
+    const task = store.getTask(taskId);
+    const dispatch = store.listDispatches(taskId).at(-1);
+    if (!task || !dispatch) {
+      return { kind: 'ended', reason: 'lost' };
+    }
+    if (task.state === 'completed' && dispatch.sessionId) {
+      return { kind: 'reported', outcome: 'succeeded', summary: String(task.result?.summary ?? ''), files: [], dispatchId: dispatch.id, sessionId: dispatch.sessionId };
+    }
+    return task.state === 'failed' ? { kind: 'ended', reason: String(task.result?.reason ?? 'failed') } : undefined;
+  }
+
+  private async drive(loopId: string, run: Run, input: ReviewLoopInput, resumed?: LoopProgress): Promise<void> {
     const { store, orchestrator, checks, changes } = this.deps;
     const config = () => (store.getLoop(loopId) as Loop).config as { reviewers: RequiredReviewer[]; checkRequired: boolean; lanes: string[]; specPath: string; builder: string };
     const maxRounds = (store.getLoop(loopId) as Loop).maxRounds;
-    let builderSession: string | undefined;
-    const criticSessions = new Map<string, string>();
-    let builderTask: string | undefined;
+    let builderSession = resumed?.builderSession;
+    const criticSessions = new Map<string, string>(Object.entries(resumed?.criticSessions ?? {}));
+    let builderTask = resumed?.builderTaskId;
     let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', BUILDER_NOTE].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
-    let reviewedStamp: string | undefined;
+    let reviewedStamp = resumed?.reviewedStamp;
+    let phase: LoopProgress['phase'] = resumed?.phase ?? 'build';
+    let round = resumed?.round ?? 1;
+    // Tasks that were under way when the host went: waited on again (or read, if they came to rest meanwhile)
+    const again = (taskId: string): Promise<TaskEvent> => {
+      const rested = this.settled(taskId);
+      return rested ? Promise.resolve(rested) : orchestrator.observe(taskId);
+    };
+    let waitingBuild = resumed?.phase === 'build' && resumed.builderTaskId ? again(resumed.builderTaskId) : undefined;
+    let waitingReviews = resumed?.phase === 'review' ? resumed.reviewTasks : undefined;
+    /** Saved at every step, so a restart can pick the loop up where it was. Ids, counts and the task as given: nothing an agent said. */
+    const save = (more: Partial<LoopProgress> = {}) =>
+      store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), ...more } satisfies LoopProgress);
 
-    for (let round = 1; ; round++) {
+    for (; ; round++) {
       store.setLoopRound(loopId, round);
-      // 1. Build, or fix: always the same builder session, which has the work so far
-      const build = orchestrator.startTask(run, { title: buildTitle, spec: buildSpec, role: 'build', agent: input.builder, sessionId: builderSession });
-      if (!build.ok) {
-        return this.finish(loopId, 'failed', 'builder_not_started');
+      if (phase === 'build') {
+        // 1. Build, or fix: always the same builder session, which has the work so far
+        let ended = waitingBuild;
+        waitingBuild = undefined;
+        if (!ended) {
+          const build = orchestrator.startTask(run, { title: buildTitle, spec: buildSpec, role: 'build', agent: input.builder, sessionId: builderSession });
+          if (!build.ok) {
+            return this.finish(loopId, 'failed', 'builder_not_started');
+          }
+          builderTask = build.value.taskId;
+          ended = build.value.ended;
+        }
+        save();
+        const built = await ended;
+        if (built.kind !== 'reported' || built.outcome !== 'succeeded') {
+          return this.finish(loopId, 'failed', built.kind === 'reported' ? 'builder_failed' : `builder_${built.reason}`);
+        }
+        builderSession = built.sessionId;
+        phase = 'check';
       }
-      builderTask = build.value.taskId;
-      const built = await build.value.ended;
-      if (built.kind !== 'reported' || built.outcome !== 'succeeded') {
-        return this.finish(loopId, 'failed', built.kind === 'reported' ? 'builder_failed' : `builder_${built.reason}`);
-      }
-      builderSession = built.sessionId;
       const folder = this.folderOf(run);
       const stamp = await changes.snapshot(folder, { runId: run.id, loopId });
 
-      // 2. A fix round that changed nothing will not change the verdict either: stop, and ask
-      if (round > 1 && stamp !== undefined && stamp === reviewedStamp) {
-        this.gate(loopId, run, builderTask, 'The builder reported a fix but left the files exactly as they were, so another round would give the same result.');
-        return this.finish(loopId, 'changes_needed', 'unchanged');
-      }
-
-      // 3. The project check, run by Relay on what the builder left
-      const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run) });
-      if (checked.kind === 'refused') {
-        this.gate(loopId, run, builderTask, 'The project check was not allowed to run, so the work cannot be verified.');
-        return this.finish(loopId, 'changes_needed', 'check_refused');
-      }
-      if (checked.kind === 'ran') {
-        store.setLoopConfigFlag(loopId, 'checkRequired', true);
-      }
-      if (checked.kind === 'ran' && checked.check.state !== 'passed') {
-        if (round >= maxRounds) {
-          this.gate(loopId, run, builderTask, `The project check still fails after ${maxRounds} rounds.`);
-          return this.finish(loopId, 'changes_needed', 'rounds');
+      if (phase === 'check') {
+        save();
+        // 2. A fix round that changed nothing will not change the verdict either: stop, and ask
+        if (round > 1 && stamp !== undefined && stamp === reviewedStamp) {
+          this.gate(loopId, run, builderTask as string, 'The builder reported a fix but left the files exactly as they were, so another round would give the same result.');
+          return this.finish(loopId, 'changes_needed', 'unchanged');
         }
-        reviewedStamp = stamp;
-        buildTitle = `${input.title}: fix the failing check (round ${round + 1})`;
-        buildSpec = [`The project check failed on what you left (\`${checked.check.command}\`, exit code ${checked.check.exitCode ?? 'none'}). Fix it, then report again.`, 'The end of its output:', '```', checked.tail.slice(-4000), '```', BUILDER_NOTE].join('\n\n');
-        continue;
+        // 3. The project check, run by Relay on what the builder left
+        const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run) });
+        if (checked.kind === 'refused') {
+          this.gate(loopId, run, builderTask as string, 'The project check was not allowed to run, so the work cannot be verified.');
+          return this.finish(loopId, 'changes_needed', 'check_refused');
+        }
+        if (checked.kind === 'ran') {
+          store.setLoopConfigFlag(loopId, 'checkRequired', true);
+        }
+        if (checked.kind === 'ran' && checked.check.state !== 'passed') {
+          if (round >= maxRounds) {
+            this.gate(loopId, run, builderTask as string, `The project check still fails after ${maxRounds} rounds.`);
+            return this.finish(loopId, 'changes_needed', 'rounds');
+          }
+          reviewedStamp = stamp;
+          buildTitle = `${input.title}: fix the failing check (round ${round + 1})`;
+          buildSpec = [`The project check failed on what you left (\`${checked.check.command}\`, exit code ${checked.check.exitCode ?? 'none'}). Fix it, then report again.`, 'The end of its output:', '```', checked.tail.slice(-4000), '```', BUILDER_NOTE].join('\n\n');
+          phase = 'build';
+          continue;
+        }
+        phase = 'review';
       }
 
       // 4. Reviews, in parallel: the reviewers named, plus any a path rule requires for what changed
       const files = await this.changedFiles(run);
-      const required = [...config().reviewers];
-      for (const extra of this.deps.requiredReviewersFor?.(files, folder) ?? []) {
-        if (!required.some((reviewer) => reviewer.agent === extra.agent)) {
-          required.push({ agent: extra.agent, shard: '', reason: extra.reason });
-        }
-      }
-      store.setLoopConfigFlag(loopId, 'reviewers', required);
-      const reviews = required.map((reviewer) => {
+      const passed = store.listChecks(run.id).filter((check) => check.state === 'passed' && check.treeStamp === stamp).at(-1);
+      let required: RequiredReviewer[];
+      let reviews: { reviewer: RequiredReviewer; key: string; ended: Promise<TaskEvent> }[];
+      const start = (reviewer: RequiredReviewer) => {
         const key = `${reviewer.agent}\0${reviewer.shard}`;
         const started = orchestrator.startTask(run, {
           title: `Review${reviewer.shard ? ` (${reviewer.shard})` : ''}: ${input.title} (round ${round})`,
@@ -217,16 +285,36 @@ export class ReviewLoop {
             `Review the work for this task. Do not change any file. ${reviewer.shard ? `Your part: ${reviewer.shard}.` : ''}`,
             `The task was:\n\n${input.spec}`,
             files.length ? `Files changed so far:\n${files.map((file) => `- ${file}`).join('\n')}` : 'No files are changed yet.',
-            checked.kind === 'ran' ? `Relay ran the project check on this exact state and it passed (\`${checked.check.command}\`). Do not run it again.` : 'This project has no check command.',
+            passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'This project has no check command.',
             'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',
           ].join('\n\n'),
           role: 'review',
           agent: reviewer.agent,
           sessionId: criticSessions.get(key),
         });
-        return { reviewer, key, started };
-      });
-      const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, started }) => ({ reviewer, key, event: started.ok ? await started.value.ended : ({ kind: 'ended', reason: 'not_started' } as TaskEvent) })));
+        return { reviewer, key, taskId: started.ok ? started.value.taskId : undefined, ended: started.ok ? started.value.ended : Promise.resolve<TaskEvent>({ kind: 'ended', reason: 'not_started' }) };
+      };
+      if (waitingReviews) {
+        // Picked up after a restart: a review still under way is waited on again; one that came to rest unseen is asked again
+        required = waitingReviews.map((review) => review.reviewer);
+        reviews = waitingReviews.map((review) => {
+          const key = `${review.reviewer.agent}\0${review.reviewer.shard}`;
+          return review.taskId && !this.settled(review.taskId) ? { reviewer: review.reviewer, key, ended: orchestrator.observe(review.taskId) } : start(review.reviewer);
+        });
+        waitingReviews = undefined;
+      } else {
+        required = [...config().reviewers];
+        for (const extra of this.deps.requiredReviewersFor?.(files, folder) ?? []) {
+          if (!required.some((reviewer) => reviewer.agent === extra.agent)) {
+            required.push({ agent: extra.agent, shard: '', reason: extra.reason });
+          }
+        }
+        store.setLoopConfigFlag(loopId, 'reviewers', required);
+        const started = required.map(start);
+        reviews = started;
+        save({ reviewTasks: started.map((review) => ({ reviewer: review.reviewer, taskId: review.taskId })) });
+      }
+      const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, ended }) => ({ reviewer, key, event: await ended })));
       // Stamped with the tree as it is when the verdicts are in: a reviewer who edited files has not reviewed this tree
       const after = (await changes.snapshot(folder, { runId: run.id, loopId })) ?? '';
       const findings: string[] = [];
@@ -257,12 +345,13 @@ export class ReviewLoop {
         return this.finish(loopId, 'approved', null);
       }
       if (round >= maxRounds) {
-        this.gate(loopId, run, builderTask, `The reviewers still ask for changes after ${maxRounds} rounds.`);
+        this.gate(loopId, run, builderTask as string, `The reviewers still ask for changes after ${maxRounds} rounds.`);
         return this.finish(loopId, 'changes_needed', 'rounds');
       }
       reviewedStamp = after;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;
       buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, BUILDER_NOTE].join('\n\n');
+      phase = 'build';
     }
   }
 

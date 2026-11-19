@@ -118,12 +118,12 @@ export class Orchestrator {
    * runner any more. It is `abandoned`, its task failed with the reason, and its coordinator is
    * written to; the mail is delivered when the coordinator's session is resumed.
    */
-  recover(): number {
+  recover(cutLoops: string[] = []): number {
     const { store } = this.deps;
     let abandoned = 0;
-    const cutLoopRuns = new Set(store.lastRecovery.loops.map((loopId) => store.getLoop(loopId)?.runId));
+    const cutLoopRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
     // A build, check and review that was under way has nothing driving it any more: its coordinator is told, once
-    for (const loopId of store.lastRecovery.loops) {
+    for (const loopId of cutLoops) {
       const loop = store.getLoop(loopId);
       const run = loop && store.getRun(loop.runId);
       if (loop && run) {
@@ -137,12 +137,14 @@ export class Orchestrator {
         }
         const task = store.getTask(dispatch.taskId) as Task;
         store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
+        // (a procedure that was picked up again and is waiting on this task hears that it will not finish)
+        const watched = this.notify(task.id, { kind: 'ended', reason: 'interrupted' });
         if (task.state === 'dispatched' || task.state === 'blocked') {
           store.setTaskState(task.id, 'failed', { result: { reason: 'interrupted', dispatchId: dispatch.id } });
         }
         abandoned++;
-        // (a worker of a cut-off build, check and review: its coordinator has already been told about the whole of it)
-        if (cutLoopRuns.has(run.id)) {
+        // (a worker of a build, check and review: its coordinator hears about the whole of it, once)
+        if (watched || cutLoopRuns.has(run.id)) {
           continue;
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });

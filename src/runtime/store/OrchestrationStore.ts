@@ -623,11 +623,8 @@ export class OrchestrationStore {
       for (const check of checks) {
         this.finishCheck(check.id, 'interrupted');
       }
-      const loops = this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`);
-      for (const loop of loops) {
-        this.endLoop(loop.id, 'interrupted', { reason: 'host_restart' });
-      }
-      this.lastRecovery = { loops: loops.map((loop) => loop.id) };
+      // Loops that were running: whoever starts the runtime picks them up or ends them (see Runtime.start)
+      this.lastRecovery = { loops: this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`).map((loop) => loop.id) };
       return { dispatchesUnknown: dispatches.length, checksInterrupted: checks.length };
     });
   }
