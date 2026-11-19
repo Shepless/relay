@@ -561,7 +561,7 @@ suite('Sessions on the fake runner', function () {
     assert.equal(review()?.payload.state, 'open');
     // Undo puts the file back and tells the agent
     value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'undo' }));
-    await waitFor('the file to be put back', () => fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'original\n');
+    await waitFor('the file to be put back', () => fs.existsSync(path.join(repo, 'a.txt')) && fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'original\n');
     await waitFor('the agent to be told', () => items(quiet).some((item) => item.kind === 'user_message' && String(item.payload.text).startsWith('The user undid the changes you made to: a.txt.')));
     await runtime.sessions.settled(quiet.id);
     // Keep makes the change the chat's new starting point: nothing is left to review

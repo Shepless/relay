@@ -390,7 +390,7 @@ export class ReviewLoop {
       const files = await this.changedFiles(run);
       const passed = store.listChecks(run.id).filter((check) => check.state === 'passed' && check.treeStamp === stamp).at(-1);
       let required: RequiredReviewer[];
-      let reviews: { reviewer: RequiredReviewer; key: string; ended: Promise<TaskEvent> }[];
+      let reviews: { reviewer: RequiredReviewer; key: string; taskId?: string; ended: Promise<TaskEvent> }[];
       const accepting = this.acceptanceOf(run, config().specPath);
       const start = (reviewer: RequiredReviewer) => {
         const key = `${reviewer.agent}\0${reviewer.shard}`;
@@ -426,9 +426,12 @@ export class ReviewLoop {
         reviews = waitingReviews.map((review) => {
           const key = `${review.reviewer.agent}\0${review.reviewer.shard}`;
           const rested = review.taskId ? this.settled(review.taskId) : undefined;
-          return review.taskId && (!rested || rested.kind === 'reported') ? { reviewer: review.reviewer, key, ended: rested ? Promise.resolve(rested) : orchestrator.observe(review.taskId) } : start(review.reviewer);
+          return review.taskId && (!rested || rested.kind === 'reported') ? { reviewer: review.reviewer, key, taskId: review.taskId, ended: rested ? Promise.resolve(rested) : orchestrator.observe(review.taskId) } : start(review.reviewer);
         });
         waitingReviews = undefined;
+        // (one that was asked again has a new task: saved, so another restart waits on that and does not ask a third time)
+        asked = reviews.map((review) => ({ reviewer: review.reviewer, taskId: review.taskId }));
+        save();
       } else {
         required = [...config().reviewers];
         for (const extra of this.deps.requiredReviewersFor?.(files, folder) ?? []) {
@@ -501,8 +504,15 @@ export class ReviewLoop {
         this.gate(loopId, run, builderTask as string, `The reviewers still ask for changes after ${maxRounds} rounds.`);
         return this.finish(loopId, 'changes_needed', 'rounds');
       }
-      reviewedStamp = after;
       asked = undefined;
+      // Nobody asked for a change (the files moved under the review, or a verdict could not be counted):
+      // there is nothing for the builder to do, so the same work is reviewed again as it now stands
+      if (!verdicts.some(({ event }) => event.kind === 'reported' && event.verdict === 'changes_needed')) {
+        phase = 'review';
+        save();
+        continue;
+      }
+      reviewedStamp = after;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;
       buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, note].join('\n\n');
       phase = 'build';
@@ -537,6 +547,7 @@ export class ReviewLoop {
     if (state === 'approved' && loop.kind === 'review_loop' && run.worktreeId) {
       await this.deps.worktrees?.commit((store.getRun(run.id) as Run).worktreeId as string, loop.title);
     }
+    const { data } = await receipts.build(run, { ...loop, endedReason: reason }, acceptance);
     const receipt = await receipts.write(run, { ...loop, endedReason: reason }, acceptance);
     store.endLoop(loopId, state, { reason: reason ?? undefined, receiptPath: receipt });
     if (state === 'approved' && loop.kind === 'review_loop') {
@@ -551,7 +562,6 @@ export class ReviewLoop {
     if (loop.config.silent === true) {
       return;
     }
-    const { data } = await receipts.build(run, store.getLoop(loopId), acceptance);
     const caller = journal.getSession(loop.callerSessionId) as Session;
     const gate = store.listRunGates(run.id).filter((candidate) => candidate.state === 'open').at(-1);
     orchestrator.notifyCoordinator(run, caller.id, {
@@ -623,7 +633,8 @@ export class ReviewLoop {
       }
       const title = `Check the acceptance items: ${loop.title}`;
       // Picked up after a restart: a check already asked for is waited on (or read), never asked for twice
-      const earlier = store.listTasks(run.id).filter((task) => task.title === title && task.role === 'other').at(-1);
+      const own = new Set(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []);
+      const earlier = store.listTasks(run.id).filter((task) => own.has(task.id) && task.title === title && task.role === 'other').at(-1);
       const rested = earlier && this.settled(earlier.id);
       const waiting = earlier && (!rested || rested.kind === 'reported') ? { ok: true as const, value: { taskId: earlier.id, ended: rested ? Promise.resolve(rested) : orchestrator.observe(earlier.id) } } : undefined;
       const started =

@@ -275,9 +275,18 @@ export class Worktrees {
     if (Number(ahead.stdout.trim()) === 0) {
       return ok({ merged: false, files: files.ok ? files.value : [] });
     }
+    // The user's own checkout: a merge of theirs that is under way is theirs to finish, never Relay's to
+    // abort; and work is only added to a branch, never onto a commit checked out with no branch
+    if ((await git.run(worktree.repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
+      return refuse('conflict', 'your project has a merge of its own under way. Finish or abort that merge, then try again.');
+    }
+    if ((await git.run(worktree.repoRoot, ['symbolic-ref', '-q', 'HEAD'])).code !== 0) {
+      return refuse('conflict', 'your project is not on a branch (a single commit is checked out). Switch to the branch the work belongs on, then try again.');
+    }
     const named = (await git.run(worktree.repoRoot, ['config', 'user.email'])).stdout.trim();
     const merged = await git.run(worktree.repoRoot, ['merge', '--no-ff', '-m', message, worktree.branch], named ? {} : { env: identity });
     if (merged.code !== 0) {
+      // (only a merge Relay itself just started is undone)
       await git.run(worktree.repoRoot, ['merge', '--abort']);
       this.deps.log.info('worktree.merge_refused', { worktreeId: id });
       return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);

@@ -294,10 +294,17 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 }
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
+/** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge']);
+
 export async function callTool(context: ToolContext, caller: string, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
   const found = toolsFor(context, caller).find((candidate) => candidate.name === name);
   if (!found) {
     return { text: `Refused: you have no tool named ${name}.`, isError: true };
+  }
+  // An agent asked only to look and answer (a consult, a spec's reviewer) cannot start work through others
+  if (context.session(caller)?.runner?.lookOnly && LOOK_ONLY_REFUSED.has(name)) {
+    return { text: `Refused: you were asked to look and answer, so you cannot use ${name}. Say in your report what you found.`, isError: true };
   }
   const checked = validate(found.input, args ?? {});
   if (!checked.ok) {

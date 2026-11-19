@@ -682,6 +682,34 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
   });
 
+  test('work whose tests failed once combined is tested again before any later attempt to add it; a merge of the user\'s own is never touched', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
+    // Both builds pass their own tests; combined with the first, the second fails once, then passes
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 1, tail: '  1 failing\n' }, { code: 0, tail: '  9 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const one = start(lead);
+    const two = start(lead, { title: 'Add b', builder: 'Second' });
+    await Promise.all([ended(one.loopId), ended(two.loopId)]);
+    await settle(lead);
+    const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    assert.equal((await land(one.runId)).state, 'added');
+    const failed = await land(two.runId);
+    assert.deepEqual([failed.state, /1 failing/.test(failed.text), fs.existsSync(path.join(repo, 'b.txt'))], ['tests_failed', true, false]);
+    // A merge of the user's own is under way in the project: Relay adds nothing and leaves that merge exactly as it is
+    fs.writeFileSync(path.join(repo, '.git', 'MERGE_HEAD'), `${git('rev-parse', 'HEAD').trim()}\n`);
+    const during = await land(two.runId);
+    assert.deepEqual([during.state, /a merge of its own under way/.test(during.text), fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), fs.existsSync(path.join(repo, 'b.txt'))], ['blocked', true, true, false]);
+    fs.rmSync(path.join(repo, '.git', 'MERGE_HEAD'));
+    // Trying again does not wave the failed combination through: the tests ran again (for the blocked try, and passed), and only then is it added
+    const checks = runtime.orchestration.listChecks(two.runId).map((check) => check.state);
+    assert.deepEqual(checks, ['passed', 'failed', 'passed']);
+    const again = await land(two.runId);
+    assert.deepEqual([again.state, read('b.txt')], ['added', 'second\n']);
+    assert.equal(runtime.orchestration.listChecks(two.runId).length, 3);
+  });
+
   test('check commands are found and their counts read; lanes match paths', () => {
     // The Plan tab's "Set the test command" writes one line into the project's rules, and nothing else changes
     assert.equal(withCheckCommand('', 'node --test calculator/'), 'check-command: node --test calculator/\n');

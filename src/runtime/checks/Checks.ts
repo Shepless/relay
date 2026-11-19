@@ -61,7 +61,8 @@ export class Checks {
    */
   async run(input: { runId: string; cwd: string; askSessionId: string; command?: string; project?: string }): Promise<CheckOutcome> {
     const { store, changes, consents, log } = this.deps;
-    const resolved = resolveProjectCheck(input.cwd, input.command);
+    // (worked out in the project, where the user's own `.relay/rules.md` is, even when it is run in a job's copy made from the last commit)
+    const resolved = resolveProjectCheck(input.project ?? input.cwd, input.command);
     if (!resolved.command) {
       return { kind: 'none' };
     }

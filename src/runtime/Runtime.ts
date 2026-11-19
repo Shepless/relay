@@ -388,37 +388,41 @@ export class Runtime {
           if (!session) {
             return refuse('not_found', `session ${caller} does not exist`);
           }
+          // (an agent that was itself only asked a question answers it: it does not pass the question on, so questions cannot go round in circles)
+          if (session.runner?.lookOnly) {
+            return refuse('conflict', 'you were asked a question and can only answer it; say in your answer what you could not find out');
+          }
           const allowed = this.orchestrator.mayGive(caller, input.agent);
           if (!allowed.ok) {
             return allowed;
           }
-          // In the job the asker is part of: its own when it is in charge of one, else the one it works in
-          const dispatch = this.orchestrator.currentDispatch(caller);
-          const working = dispatch ? this.orchestration.getTask(dispatch.taskId)?.runId : undefined;
-          const own = this.orchestration.listRuns().filter((run) => run.coordinatorSessionId === caller && run.state === 'active').at(-1)?.id;
-          let runId = own ?? working;
-          if (!runId) {
-            const created = this.orchestrator.runCreate(caller, { objective: `A question for ${input.agent}` });
-            if (!created.ok) {
-              return created;
-            }
-            runId = created.value.runId as string;
+          // A short job of its own, so nothing it leaves behind (an unanswered question) gets in the way of the asker's real job
+          const created = this.orchestrator.runCreate(caller, { objective: `A question for ${input.agent}` });
+          if (!created.ok) {
+            return created;
           }
-          const run = this.orchestration.getRun(runId) as NonNullable<ReturnType<OrchestrationStore['getRun']>>;
+          const run = this.orchestration.getRun(created.value.runId as string) as NonNullable<ReturnType<OrchestrationStore['getRun']>>;
           const started = this.orchestrator.startTask(run, {
             title: `Question from ${session.agentName}`,
             spec: [`${session.agentName} asks you a question. Look at whatever you need to answer it well. Do not change any file and do not start any work: only answer.`, input.question, 'Put your answer in the summary of your report (report_done).'].join('\n\n'),
             role: 'other',
             agent: input.agent,
             lookOnly: true,
+            // (where the asker is working, with its files as they are now: not a fresh copy of the last commit)
+            worktree: 'current',
           });
           if (!started.ok) {
+            this.orchestration.setRunState(run.id, 'stopped');
             return started;
           }
           void started.value.ended.then((event) => {
             const current = this.orchestration.getRun(run.id);
             if (current) {
               this.orchestrator.notifyCoordinator(current, caller, { subject: `${input.agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${input.agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true, taskId: started.value.taskId } });
+              // The question's own job is over, whichever way it went
+              if (current.state === 'active') {
+                this.orchestration.setRunState(run.id, event.kind === 'reported' ? 'completed' : 'stopped');
+              }
             }
           });
           log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
@@ -532,6 +536,17 @@ export class Runtime {
         }
       }
       return { session, tracked: true, files: ownChanges(differing, touched, (session.runner?.kept as Kept | undefined) ?? {}), now };
+    };
+    // Keeping and undoing in one chat happen one after another: two close together would each start
+    // from the same baseline and the second would lose what the first kept
+    const queues = new Map<string, Promise<unknown>>();
+    const inTurn = <T,>(sessionId: string, work: () => Promise<T>): Promise<T> => {
+      const next = (queues.get(sessionId) ?? Promise.resolve()).then(work, work);
+      queues.set(
+        sessionId,
+        next.catch(() => undefined),
+      );
+      return next;
     };
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
@@ -679,7 +694,8 @@ export class Runtime {
         const found = await pending(params.sessionId);
         return found && { tracked: found.tracked, files: found.files };
       },
-      'session.keep': async (params) => {
+      'session.keep': (params) =>
+        inTurn(params.sessionId, async () => {
         const found = await pending(params.sessionId);
         if (!found) {
           return undefined;
@@ -700,8 +716,9 @@ export class Runtime {
         journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), kept: inside === undefined ? { all: at } : { ...kept, files: { ...(kept.files ?? {}), [inside]: at } } } });
         await changes.pin(session.cwd, `sessions/${session.id}`, base);
         return { files: (await pending(session.id))?.files ?? [] };
-      },
-      'session.undo': async (params) => {
+        }),
+      'session.undo': (params) =>
+        inTurn(params.sessionId, async () => {
         const found = await pending(params.sessionId);
         if (!found) {
           return undefined;
@@ -717,7 +734,7 @@ export class Runtime {
         }
         await changes.restoreFile(session.cwd, session.baseTree, inside);
         return { files: (await pending(session.id))?.files ?? [] };
-      },
+        }),
       'session.fileAtBase': async (params) => {
         const session = journal.getSession(params.sessionId);
         if (!session) {
@@ -877,6 +894,11 @@ export class Runtime {
     return this.orchestration
       .listRuns()
       .filter((run) => run.state === 'active' && run.specPath)
+      // (reviewers reading a spec before it is built are not building it)
+      .filter((run) => {
+        const loops = this.orchestration.listLoops(run.id);
+        return !loops.length || loops.some((loop) => loop.kind !== 'spec_signoff');
+      })
       .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') || ['working', 'starting'].includes(this.journal.getSession(run.coordinatorSessionId)?.state ?? ''))
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
   }
@@ -896,7 +918,10 @@ export class Runtime {
         return { state: 'nothing' as const, files: [], text: '' };
       }
       const title = run.objective.split('\n')[0].slice(0, 120);
-      await this.worktrees.commit(worktree.id, title);
+      const committed = await this.worktrees.commit(worktree.id, title);
+      if (!committed.ok) {
+        return { state: 'blocked' as const, files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
+      }
       const synced = await this.worktrees.sync(worktree.id);
       if (!synced.ok) {
         return { state: 'blocked' as const, files: [], text: synced.detail };
@@ -904,9 +929,20 @@ export class Runtime {
       if (synced.value.clash.length) {
         return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
       }
-      // Combined with newer work: the tests are run again on the combination before the project sees it
-      if (synced.value.updated) {
-        const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot });
+      // The tests must have passed on exactly what is about to be added. They are run now unless they
+      // already did (the job's own last test run, on files that have not changed since). Whether the
+      // work was combined with newer work just now is not asked: a combination left by an earlier
+      // attempt, whose tests failed, must be tested again too.
+      const stamp = await this.changes.snapshot(worktree.path, { runId });
+      const earlier = this.orchestration.listChecks(runId);
+      if (!stamp) {
+        return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
+      }
+      if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
+        const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
+        if (checked.kind === 'no_stamp') {
+          return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
+        }
         if (checked.kind === 'refused') {
           return { state: 'refused' as const, files: [], text: 'The tests were not allowed to run on the combined work, so it was not added.' };
         }
@@ -916,8 +952,8 @@ export class Runtime {
       }
       const merged = await this.worktrees.merge(worktree.id, title);
       if (!merged.ok) {
-        // (the user's own checkout has changes in the way: theirs to move, never Relay's to overwrite)
-        return { state: 'blocked' as const, files: [], text: 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' };
+        // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
+        return { state: 'blocked' as const, files: [], text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}` };
       }
       await this.worktrees.remove(worktree.id).catch(() => undefined);
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });

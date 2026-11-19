@@ -11,6 +11,8 @@ import type { Clock, RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 
 export interface ReceiptData {
+  /** The loop ended approved with nobody asked to review it (the chat was set to quick). */
+  quick?: boolean;
   title: string;
   date: string;
   spec: string;
@@ -112,6 +114,7 @@ export class Receipts {
     return {
       root,
       data: {
+        quick: loop?.endedReason === 'not_reviewed',
         title: `Run receipt: ${spec ? path.posix.basename(spec, '.md') : (loop?.title ?? run.objective)}`,
         date: new Date(this.deps.clock.now()).toISOString().slice(0, 10),
         spec,
@@ -134,7 +137,8 @@ export class Receipts {
   render(data: ReceiptData): string {
     const sha = (value: string | undefined) => (value && /^[0-9a-f]{7,40}$/i.test(value) ? value : 'none');
     const files = [...data.filesInside, ...data.filesOutside].sort();
-    const verdict = data.verdict.verdict === 'changes_needed' ? 'changes-needed' : data.verdict.verdict;
+    // (a chat set to quick: built and tested, and nobody was asked to review. With passing tests that is "clean"; without, it stays unreviewed.)
+    const verdict = data.verdict.verdict === 'changes_needed' ? 'changes-needed' : data.verdict.verdict === 'unreviewed' && data.quick && data.verdict.checkPassed === true ? 'clean' : data.verdict.verdict;
     const check = data.verdict.checkPassed;
     const head = [
       '---',

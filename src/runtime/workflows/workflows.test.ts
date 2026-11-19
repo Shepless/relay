@@ -210,6 +210,11 @@ suite('Workflows and steering', function () {
     const helper = runtime.journal.getSession(runtime.orchestration.listRunDispatches(run?.id as string)[0].sessionId as string);
     assert.deepEqual([helper?.agentName, helper?.runner?.lookOnly, helper?.runner?.access], ['Critic', true, 'read']);
     assert.match(String(runtime.journal.listItems(helper?.id as string).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /Lead asks you a question\. Look at whatever you need to answer it well\. Do not change any file and do not start any work: only answer\.\n\nWhere is the file size limit read\?/);
+    // Asked only to answer, it cannot pass the question on or start work through others; and the question's own short job is closed
+    assert.match((await callTool(runtime.tools, helper?.id as string, 'consult', { agent: 'Coder', question: 'And you?' })).text, /^Refused: you were asked to look and answer, so you cannot use consult\./);
+    assert.match((await callTool(runtime.tools, helper?.id as string, 'review_loop_start', { title: 'x', spec: 'y', builder: 'Coder', reviewers: [] })).text, /^Refused: you (were asked to look and answer|have no tool named)/);
+    assert.equal(runtime.orchestration.getRun(run?.id as string)?.state, 'completed');
+    assert.equal(run?.objective, 'A question for Critic');
   });
 
   test('interrupting a working agent stops its reply where it is and gives it the message next; it is not treated as stopped', async () => {

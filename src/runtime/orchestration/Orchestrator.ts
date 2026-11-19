@@ -110,6 +110,7 @@ export class Orchestrator {
     const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
       this.observers.delete(taskId);
+      this.rivals.delete(taskId);
       this.deps.store.setTaskState(taskId, 'failed', { result: { reason: 'not_started' } });
       return started;
     }
