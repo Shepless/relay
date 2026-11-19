@@ -27,6 +27,8 @@ function toItem(row: ItemRow): Item {
 export interface RecoveryCounts {
   turnsInterrupted: number;
   sessionsInterrupted: number;
+  /** Chats that were idle: closed, because their runner went with the host. */
+  sessionsClosed: number;
 }
 
 /** The journal: the chat's source of truth (brief, section 7.1). */
@@ -294,7 +296,8 @@ export class JournalStore {
 
   /**
    * Run once when the store opens after a restart: nothing that was in flight is known to have
-   * finished, so running turns and live sessions become `interrupted`. Queued turns stay queued.
+   * finished, so running turns and live sessions become `interrupted`, and idle sessions are closed.
+   * Queued turns stay queued.
    * Nothing is marked ended or succeeded, and nothing is resumed.
    */
   recover(): RecoveryCounts {
@@ -307,7 +310,13 @@ export class JournalStore {
       for (const session of sessions) {
         this.setSessionState(session.id, 'interrupted');
       }
-      return { turnsInterrupted: turns.length, sessionsInterrupted: sessions.length };
+      // A chat that was idle has no runner any more either: it is closed, so nothing shows it as ready to
+      // take a message. It keeps its history and is continued like any closed chat.
+      const idle = this.core.all<{ id: string }>(`SELECT id FROM sessions WHERE state = 'idle'`);
+      for (const session of idle) {
+        this.setSessionState(session.id, 'stopped');
+      }
+      return { turnsInterrupted: turns.length, sessionsInterrupted: sessions.length, sessionsClosed: idle.length };
     });
   }
 }

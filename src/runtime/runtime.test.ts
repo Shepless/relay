@@ -54,14 +54,15 @@ suite('Runtime', () => {
 
     world.time = 7000;
     const second = world.open();
-    assert.deepEqual(second.recovery, { turnsInterrupted: 1, sessionsInterrupted: 3, dispatchesUnknown: 2, checksInterrupted: 1 });
+    assert.deepEqual(second.recovery, { turnsInterrupted: 1, sessionsInterrupted: 3, sessionsClosed: 2, dispatchesUnknown: 2, checksInterrupted: 1 });
     assert.deepEqual(
       second.journal.listSessions().map((session) => [session.agentName, session.state]),
       [
-        ['Lead', 'idle'],
+        // (an idle chat has no runner after a restart either: closed, not shown as ready)
+        ['Lead', 'stopped'],
         ['Coder', 'interrupted'],
         ['Critic', 'interrupted'],
-        ['Idle', 'idle'],
+        ['Idle', 'stopped'],
         ['New', 'interrupted'],
       ],
     );
@@ -81,7 +82,7 @@ suite('Runtime', () => {
     second.close();
 
     // A third open finds nothing more to recover
-    assert.deepEqual(world.open().recovery, { turnsInterrupted: 0, sessionsInterrupted: 0, dispatchesUnknown: 0, checksInterrupted: 0 });
+    assert.deepEqual(world.open().recovery, { turnsInterrupted: 0, sessionsInterrupted: 0, sessionsClosed: 0, dispatchesUnknown: 0, checksInterrupted: 0 });
   });
 
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
