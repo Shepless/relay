@@ -367,7 +367,12 @@ suite('Cockpit and agent cards', () => {
     assert.equal(card.split('class="btn sm primary"').length - 1, 2);
     // Pointing at a slice lights up what it needs and what it unlocks, and dims the rest
     const pointed = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="c.md" />);
-    assert.match(pointed, /plan-slice finished link-needed.*needed first.*plan-slice link-needed.*plan-slice link-this.*plan-slice link-unlocked.*unlocked by this/);
+    assert.match(pointed, /<div class="plan-legend" aria-live="polite"><b>Graph screen<\/b><span> needs <i class="plan-key needed"><\/i> 2 first<\/span>,<span> unlocks <i class="plan-key unlocked"><\/i> 1<\/span><\/div>/);
+    assert.match(pointed, /plan-slice finished link-needed.*plan-slice link-needed.*plan-slice link-this.*plan-slice link-unlocked/);
+    // Pointing adds nothing inside a row (a row that grew under the pointer would flicker)
+    const rows = (html: string) => html.slice(html.indexOf('plan-step')).replace(/ link-(this|needed|unlocked|other)/g, '');
+    assert.equal(rows(pointed), rows(card));
+    assert.match(card, /Point at a slice to see what it needs first and what it unlocks\./);
     assert.equal(renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="a.md" />).split('link-other').length - 1, 2);
     // Slices that need nothing of each other are a plain list, with no step headings
     assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone()} actions={planActions} />).includes('Step 1'), false);

@@ -2835,19 +2835,42 @@ button.tree-ref:hover {
   border-top: 0;
   transition: opacity 0.12s;
 }
+/* Pointing at a slice only changes colour and opacity: nothing changes size, so nothing moves under the pointer */
 .plan-slice.link-other {
   opacity: 0.4;
 }
-.plan-slice.link-needed,
-.plan-slice.link-unlocked,
 .plan-slice.link-this {
-  border-left-color: var(--vscode-focusBorder);
-  border-left-width: 2px;
-  padding-left: 15px;
+  box-shadow: inset 2px 0 0 var(--vscode-foreground);
 }
-.plan-link {
-  font-size: 11px;
-  color: var(--vscode-focusBorder);
+.plan-slice.link-needed {
+  box-shadow: inset 3px 0 0 var(--vscode-charts-blue, #3794ff);
+  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 10%, transparent);
+}
+.plan-slice.link-unlocked {
+  box-shadow: inset 3px 0 0 var(--vscode-charts-green, #89d185);
+  background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 10%, transparent);
+}
+.plan-legend {
+  height: 20px;
+  line-height: 20px;
+  margin-bottom: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--vscode-descriptionForeground);
+}
+.plan-key {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  vertical-align: baseline;
+}
+.plan-key.needed {
+  background: var(--vscode-charts-blue, #3794ff);
+}
+.plan-key.unlocked {
+  background: var(--vscode-charts-green, #89d185);
 }
 .plan-signoff {
   margin: 6px 0 2px 24px;

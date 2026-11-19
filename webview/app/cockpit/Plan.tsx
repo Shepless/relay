@@ -87,7 +87,6 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
         ) : (
           <span className="plan-slice-title">{slice.title}</span>
         )}
-        {link === 'needed' ? <span className="plan-link">needed first</span> : link === 'unlocked' ? <span className="plan-link">unlocked by this</span> : null}
         {waiting ? (
           <span className="work-pill" title={`Waiting on: ${slice.blockedOn.join(', ')}`}>
             <Icon name="clock" /> Needs {slice.blockedOn.length}
@@ -189,6 +188,31 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
               <Icon name="play" /> Build next
             </button>
             <span className="hint">{next.title}</span>
+          </div>
+        ) : null}
+        {/* One line of fixed height says what the pointed-at slice is linked to, so pointing never moves anything */}
+        {steps.length > 1 ? (
+          <div className="plan-legend" aria-live="polite">
+            {focus ? (
+              <>
+                <b>{focus.title}</b>
+                {focus.needs.length ? (
+                  <span>
+                    {' '}
+                    needs <i className="plan-key needed" /> {focus.needs.length} first
+                  </span>
+                ) : null}
+                {focus.needs.length && focus.unlocks.length ? ',' : null}
+                {focus.unlocks.length ? (
+                  <span>
+                    {' '}
+                    unlocks <i className="plan-key unlocked" /> {focus.unlocks.length}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              'Point at a slice to see what it needs first and what it unlocks.'
+            )}
           </div>
         ) : null}
         {steps.map((step) => (
