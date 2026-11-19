@@ -1,7 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
-import { RunTasks } from '../board/RunView';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { NowLine, StartForm } from './ChatView';
@@ -246,21 +245,6 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(waiting, /<span class="tool-state">Needs you<\/span>/);
   });
 
-  test('the run view shows each attempt with the state the store holds: a failed attempt reads failed', () => {
-    const data = {
-      run: { id: 'r1' },
-      tasks: [{ id: 't1', title: 'Add the parser', role: 'build', state: 'failed' }],
-      dispatches: [
-        { id: 'd1', taskId: 't1', attempt: 1, agentName: 'Coder', sessionId: 's1', state: 'failed', lastError: 'no_report' },
-        { id: 'd2', taskId: 't1', attempt: 2, agentName: 'Coder', sessionId: null, state: 'stop_unknown', lastError: null },
-      ],
-    } as unknown as Parameters<typeof RunTasks>[0]['data'];
-    const html = renderToStaticMarkup(<RunTasks data={data} onOpen={() => undefined} />);
-    assert.match(html, /<tr class="task-failed"><td>Add the parser<\/td><td>build<\/td><td class="state">failed<\/td>/);
-    assert.match(html, /Coder: failed \(no_report\)/);
-    assert.match(html, /Coder \(attempt 2\): lost track: could not be seen to stop/);
-    assert.equal(/succeeded|completed/.test(html), false);
-  });
 
   test('a new chat is one screen: say what you want, see who starts, and go; recent chats are one click away', () => {
     const draw = (more: Partial<Parameters<typeof StartForm>[0]> = {}) =>

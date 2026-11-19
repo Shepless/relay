@@ -3117,13 +3117,6 @@ button.tree-ref:hover {
   text-align: left;
   color: var(--vscode-foreground);
 }
-.run-tables {
-  margin-top: 14px;
-}
-.run-tables > summary {
-  cursor: pointer;
-  color: var(--vscode-descriptionForeground);
-}
 .map-node-title {
   font-weight: 600;
   white-space: nowrap;
