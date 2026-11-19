@@ -15,6 +15,10 @@ import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { MilestoneCard, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
+import { MilestoneMap } from './PlanMap';
+import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
+import { Inspector, JobGraph } from '../board/JobGraph';
+import { layoutGraph } from '../graph/layout';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
@@ -389,5 +393,70 @@ suite('Cockpit and agent cards', () => {
     const row = renderToStaticMarkup(<SliceRow slice={unwritten} actions={planActions} />);
     assert.match(row, /<span class="plan-slice-title">Add the parser<\/span><span class="pill tone-idle"[^>]*>No spec yet<\/span>/);
     assert.equal(row.includes('Build</button>'), false);
+  });
+  const jobNode = (id: string, more: Partial<JobNode> = {}): JobNode => ({ id, kind: 'agent', agent: 'Coder', title: 'Add the parser', role: 'build', state: 'done', word: 'Built', tone: 'done', attempt: 1, loopId: 'l1', sessionId: `s-${id}`, startedAt: 0, endedAt: 65_000, activity: '', detail: { task: 'Write **a.txt**', why: ['opus · high'], knowledge: [], tools: [], files: [], result: null, tests: null, problem: null }, ...more });
+  const job = (): JobView => ({
+    runId: 'r1',
+    title: 'Ship the parser',
+    nodes: [
+      jobNode('lead', { kind: 'lead', role: 'lead', agent: 'Lead', title: 'Ship the parser', word: 'In charge', tone: 'working', state: 'working', endedAt: null, loopId: null }),
+      jobNode('b1'),
+      jobNode('c1', { kind: 'tests', role: 'check', agent: 'Tests', title: 'npm test', word: 'Failed (2)', tone: 'failed', state: 'failed', sessionId: null, detail: { task: 'Runs the project\'s tests: npm test', why: [], knowledge: [], tools: [], files: [], result: null, tests: { command: 'npm test', passed: 3, failed: 2 }, problem: null } }),
+      jobNode('b2', { word: 'Fixing', tone: 'working', state: 'working', attempt: 2, endedAt: null, activity: 'Edit src/parser.ts', detail: { task: 'Fix the failing check', why: ['opus · high', 'read only'], knowledge: [{ name: 'ingest', reason: 'covers src/parser.ts' }], tools: [{ name: 'Read files', count: 4 }, { name: 'Edited files', count: 2 }], files: ['src/parser.ts'], result: 'Fixed the **empty input** case', tests: null, problem: null } }),
+    ],
+    edges: [{ from: 'lead', to: 'b1', kind: 'gave' }, { from: 'b1', to: 'c1', kind: 'then' }, { from: 'c1', to: 'b2', kind: 'back' }],
+    timeline: [{ at: 0, text: 'Lead gave "Add the parser" to Coder', nodeId: 'b1', tone: 'working' }, { at: 70_000, text: 'Tests failed: 2 failing', nodeId: 'c1', tone: 'failed' }, { at: 90_000, text: '"Add the parser" was approved', nodeId: null, tone: 'done' }],
+  });
+
+  test('a graph is laid out by itself: every box has its own place, in the order the arrows run, and every arrow a line', () => {
+    const view = job();
+    const down = layoutGraph({ nodes: view.nodes.map((entry) => ({ id: entry.id, data: entry })), edges: view.edges }, { direction: 'TB', width: 220, height: 78 });
+    const y = (id: string) => down.nodes.find((entry) => entry.id === id)?.y ?? -1;
+    assert.deepEqual([y('lead') < y('b1'), y('b1') < y('c1'), y('c1') < y('b2')], [true, true, true]);
+    const across = layoutGraph({ nodes: view.nodes.map((entry) => ({ id: entry.id, data: entry })), edges: [...view.edges, { from: 'gone', to: 'b1', kind: 'then' }] }, { direction: 'LR', width: 220, height: 78 });
+    const x = (id: string) => across.nodes.find((entry) => entry.id === id)?.x ?? -1;
+    assert.deepEqual([x('lead') < x('b1'), x('b1') < x('c1'), x('c1') < x('b2')], [true, true, true]);
+    // An arrow to a box that is not there is left out, not drawn to nowhere
+    assert.equal(across.edges.length, 3);
+    assert.ok(across.edges.every((edge) => /^M\d+ \d+( L\d+ \d+)+$/.test(edge.path)));
+    assert.ok(across.width > 3 * 220 && across.height >= 78);
+  });
+
+  test('the job view draws each step as a box that says who, what and how it went, with the story of the job under it', () => {
+    const html = renderToStaticMarkup(<JobGraph view={job()} onOpenChat={() => undefined} wide />);
+    assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Click a box to see more\./);
+    assert.match(html, /class="job-node tone-edge-done">.*<span class="job-node-agent">Coder<\/span>.*<span class="job-node-time">1m 05s<\/span>.*Add the parser<\/span><span class="pill tone-done"> Built<\/span>/);
+    assert.match(html, /<span class="job-node-agent">Tests<\/span>.*npm test.*<span class="pill tone-failed"> Failed \(2\)<\/span>/);
+    assert.match(html, /<span class="work-pill">try 2<\/span>.*relay-mark.*Fixing/);
+    assert.match(html, /class="graph-line kind-back" d="M[^"]+" marker-end="url\(#graph-arrow-back\)"/);
+    assert.match(html, /What happened<\/h2><ol class="job-timeline"><li class="tone-dot-working">.*Lead gave &quot;Add the parser&quot; to Coder<\/button>.*Tests failed: 2 failing.*<span class="job-line">&quot;Add the parser&quot; was approved<\/span>/);
+    // Nothing is picked until a box is clicked
+    assert.equal(html.includes('job-inspector'), false);
+    assert.match(renderToStaticMarkup(<JobGraph view={job()} onOpenChat={() => undefined} wide={false} initial="c1" />), /<div class="job">.*aria-pressed="true".*<aside class="job-inspector" aria-label="Tests: npm test">.*What ran.*3 passed, 2 failed/);
+  });
+
+  test('a picked step shows what it was asked, how it ran, what it was given to know, what it did and what it reported', () => {
+    const html = renderToStaticMarkup(<Inspector node={job().nodes[3]} onOpenChat={() => undefined} onClose={() => undefined} />);
+    assert.match(html, /<b>Coder<\/b><span class="work-pill">try 2<\/span><span class="pill tone-working">Fixing<\/span>/);
+    assert.match(html, /Edit src\/parser\.ts.*What it was asked.*Fix the failing check.*What it reported.*<strong>empty input<\/strong>.*How it ran.*opus · high.*read only.*Knowledge it was given.*ingest.*covers src\/parser\.ts.*What it did.*Read files × 4.*Edited files × 2.*Files it changed \(1\).*src\/parser\.ts.*Open its chat/);
+    const tests = renderToStaticMarkup(<Inspector node={job().nodes[2]} onOpenChat={() => undefined} onClose={() => undefined} />);
+    assert.equal(tests.includes('Open its chat'), false);
+  });
+
+  test('a milestone as a map: its slices as boxes with an arrow to each slice that needs them; a picked slice can be built from there', () => {
+    const a = slice({ specPath: 'a.md', title: 'Parser', status: 'verified', unlocks: ['c.md'] });
+    const b = slice({ specPath: 'b.md', title: 'Window', unlocks: ['c.md'] });
+    const c = slice({ specPath: 'c.md', title: 'Graph screen', step: 2, needs: ['a.md', 'b.md'], blockedOn: ['Window'] });
+    const mapped = milestone({ slices: [a, b, c], total: 3, done: 1, next: 'b.md' });
+    const html = renderToStaticMarkup(<MilestoneMap milestone={mapped} actions={planActions} initial="c.md" />);
+    assert.equal(html.split('class="graph-line kind-then').length - 1, 2);
+    assert.match(html, /Step 1<\/span>.*<span class="map-node-title">Parser<\/span><span class="pill tone-done"> Built and checked<\/span>/);
+    assert.match(html, /<span class="work-pill">next<\/span>.*<span class="map-node-title">Window<\/span>/);
+    assert.match(html, /Step 2<\/span>.*Needs 1.*<span class="map-node-title">Graph screen<\/span>/);
+    assert.match(html, /<div class="plan-map-picked">.*Graph screen.*Build<\/button>.*Needs first: Parser, Window\./);
+    // The map is offered from the Plan tab for a milestone with more than one slice
+    const offered = { ...planActions, map: () => undefined };
+    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={mapped} actions={offered} />).includes('Show as map'), true);
+    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [a] })} actions={offered} />).includes('Show as map'), false);
   });
 });

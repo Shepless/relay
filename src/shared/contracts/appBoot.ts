@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The surfaces the one webview application can show (brief, section 11.1). */
-export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic']);
+export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic', 'map']);
 export type AppRoute = z.infer<typeof appRouteSchema>;
 
 /**
@@ -19,5 +19,7 @@ export const appBootSchema = z.looseObject({
   scope: z.enum(['shared', 'project_change', 'project']).optional(),
   /** The knowledge topic a topic page is for. */
   topicName: z.string().optional(),
+  /** The milestone a plan map is for. */
+  milestoneId: z.string().optional(),
 });
 export type AppBoot = z.infer<typeof appBootSchema>;

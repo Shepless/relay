@@ -55,7 +55,7 @@ export function activityOf(session: Session, turns: Turn[], items: Item[]): { ac
   }
 }
 
-function stateOf(session: Session, dispatch: Dispatch | undefined, openQuestions: number): WorkState {
+export function stateOf(session: Session, dispatch: Dispatch | undefined, openQuestions: number): WorkState {
   if (openQuestions > 0 || session.state === 'needs_user') {
     return 'waiting';
   }

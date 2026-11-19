@@ -233,6 +233,15 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(front(receiptOf(loopId), 'rounds'), '2');
     // "Once" was for that one check: nothing was remembered
     assert.deepEqual(runtime.consents.list(), []);
+    // The job as a graph: each step follows the one before, and the failed tests send the work back
+    const view = value(await runtime.request('job.view', { runId }) as Outcome<import('../../shared/contracts/jobView').JobView>);
+    const name = (id: string) => { const node = view.nodes.find((candidate) => candidate.id === id); return `${node?.agent} ${node?.word}`; };
+    assert.deepEqual(view.nodes.map((node) => [node.agent, node.word, node.tone, node.attempt]), [['Lead', 'In charge', 'working', 1], ['Coder', 'Built', 'done', 1], ['Tests', 'Failed (2)', 'failed', 1], ['Coder', 'Fixed', 'done', 2], ['Tests', 'Passed (5)', 'done', 2], ['Critic', 'Approved', 'done', 2]]);
+    assert.deepEqual(view.edges.map((edge) => [name(edge.from), edge.kind, name(edge.to)]), [['Lead In charge', 'gave', 'Coder Built'], ['Coder Built', 'then', 'Tests Failed (2)'], ['Tests Failed (2)', 'back', 'Coder Fixed'], ['Coder Fixed', 'then', 'Tests Passed (5)'], ['Tests Passed (5)', 'then', 'Critic Approved']]);
+    assert.deepEqual(view.timeline.map((line) => line.text), ['Lead took charge of the job', 'Lead gave "Add the parser" to Coder', 'Coder finished "Add the parser"', 'Tests failed: 2 failing', 'It went back to Coder to fix (try 2)', 'Coder finished "Add the parser: fix the failing check (round 2)"', 'Tests passed: 5 passing', 'Lead gave "Review: Add the parser (round 2)" to Critic', 'Critic approved it', '"Add the parser" was approved after 2 tries']);
+    // Picking a node shows what it was asked and what the tests said
+    assert.match(view.nodes[1].detail.task, /Write a\.txt/);
+    assert.deepEqual(view.nodes[2].detail.tests, { command: './run-checks', passed: 3, failed: 2 });
   });
 
   test('a builder that leaves the tree unchanged between rounds stops the loop early, with a decision to make', async () => {

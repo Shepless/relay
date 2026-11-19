@@ -22,6 +22,8 @@ export interface PlanActions {
   openChat(sessionId: string): void;
   planMilestone(id: string, title: string): void;
   planRoadmap(): void;
+  /** Opens a milestone as a map in its own tab. Not offered on the map itself. */
+  map?(id: string, title: string): void;
   /** Closes the question about a spec that is not agreed. */
   cancel(): void;
 }
@@ -240,6 +242,11 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
               <Icon name="list-ordered" /> Plan this milestone
             </button>
           ) : null}
+          {milestone.slices.length > 1 && actions.map ? (
+            <button type="button" className="btn sm" title="Opens this milestone as a picture: its slices as boxes, with arrows from each to the ones that need it" onClick={() => actions.map?.(milestone.id, milestone.title)}>
+              <Icon name="type-hierarchy" /> Show as map
+            </button>
+          ) : null}
           {milestone.roadmapPath ? (
             <button type="button" className="btn sm" onClick={() => actions.open(milestone.roadmapPath as string)}>
               <Icon name="go-to-file" /> Open its list
@@ -322,8 +329,8 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
   );
 }
 
-/** The Plan tab: the roadmap, what is done, and a button to build what is next. */
-export function PlanTab({ bridge }: { bridge: Bridge }) {
+/** The plan, kept up to date, with everything that can be done to it. Shared by the Plan tab and the map. */
+export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; actions: PlanActions } {
   const [plan, setPlan] = useState<Plan | undefined>();
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
   const [note, setNote] = useState<string | undefined>();
@@ -345,14 +352,11 @@ export function PlanTab({ bridge }: { bridge: Bridge }) {
       window.clearTimeout(waiting);
     };
   }, [bridge]);
-  if (!plan) {
-    return <p className="empty">Loading…</p>;
-  }
   const said = (answer: { ok: true; value: { problem: string | null } } | { ok: false }, fallback: string) => setNote(answer.ok ? (answer.value.problem ?? undefined) : fallback);
   const actions: PlanActions = {
     build: (specPath, agree, anyway = false) => {
       // A slice that waits on others is only built after a yes
-      const waits = plan.milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath)?.blockedOn.length;
+      const waits = plan?.milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath)?.blockedOn.length;
       if (waits && !anyway) {
         setAsking({ specPath, why: 'blocked' });
         return;
@@ -372,8 +376,18 @@ export function PlanTab({ bridge }: { bridge: Bridge }) {
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
     planMilestone: (id, title) => void bridge.host('host.plan.milestone', { id, title }).then((answer) => said(answer, 'It could not be started.')),
     planRoadmap: () => void bridge.host('host.plan.roadmap', {}).then((answer) => said(answer, 'It could not be started.')),
+    map: (id, title) => void bridge.host('host.plan.map', { id, title }),
     cancel: () => setAsking(undefined),
   };
+  return { plan, asking, note, actions };
+}
+
+/** The Plan tab: the roadmap, what is done, and a button to build what is next. */
+export function PlanTab({ bridge }: { bridge: Bridge }) {
+  const { plan, asking, note, actions } = usePlan(bridge);
+  if (!plan) {
+    return <p className="empty">Loading…</p>;
+  }
   return (
     <>
       {note ? (

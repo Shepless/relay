@@ -4,6 +4,7 @@ import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { useLive } from './BoardView';
+import { JobGraph } from './JobGraph';
 
 type RunData = RuntimeResult<'run.get'>;
 
@@ -105,6 +106,14 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     const answer = await bridge.request('run.get', { runId });
     return answer.ok ? answer.value : undefined;
   });
+  const view = useLive(
+    bridge,
+    async () => {
+      const answer = await bridge.request('job.view', { runId });
+      return answer.ok ? answer.value : undefined;
+    },
+    500,
+  );
   const measures = useLive(bridge, async () => {
     const answer = await bridge.request('run.measures', { runId });
     return answer.ok ? answer.value : undefined;
@@ -169,6 +178,10 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
 
       {measures ? <JobCost measures={measures} /> : null}
 
+      {view ? <JobGraph view={view} onOpenChat={(sessionId) => void bridge.host('host.openChat', { sessionId })} /> : null}
+
+      <details className="run-tables">
+        <summary>The same as tables</summary>
       <h2>Tasks</h2>
       {data.tasks.length ? <RunTasks data={data} onOpen={(sessionId) => void bridge.host('host.openChat', { sessionId })} /> : <p className="hint">No tasks yet.</p>}
 
@@ -266,6 +279,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           </table>
         </>
       ) : null}
+      </details>
 
       {data.worktree ? (
         <>

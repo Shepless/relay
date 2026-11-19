@@ -8,6 +8,7 @@ import { ChatView } from './chat/ChatView';
 import { Cockpit } from './cockpit/Cockpit';
 import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
+import { PlanMap } from './cockpit/PlanMap';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
 const container = document.getElementById('root');
@@ -24,12 +25,14 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    const { route, sessionId, runId, popped, agentName, scope, topicName } = checked.value;
+    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId } = checked.value;
     root.render(
       route === 'cockpit' ? (
         <Cockpit bridge={bridge} popped={popped === true} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
+      ) : route === 'map' && milestoneId ? (
+        <PlanMap bridge={bridge} milestoneId={milestoneId} />
       ) : route === 'agent' ? (
         <AgentEditor bridge={bridge} agentName={agentName} scope={scope} />
       ) : route === 'run' && runId ? (

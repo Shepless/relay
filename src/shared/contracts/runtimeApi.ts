@@ -1,3 +1,4 @@
+import { jobViewSchema } from './jobView';
 import { z } from 'zod';
 import { boardSchema, measuresSchema } from './board';
 import { fileChangeSchema } from './changes';
@@ -239,6 +240,8 @@ export const runtimeRequests = {
     params: z.object({}),
     result: z.array(runSchema),
   },
+  /** One job as a graph of who was given what, with its story in plain words. */
+  'job.view': { params: z.object({ runId: z.string().min(1) }), result: jobViewSchema },
   'run.get': {
     params: z.object({ runId: z.string().min(1) }),
     result: z.object({

@@ -162,6 +162,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
     'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
+    'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', { milestoneId: id }, `${title || id} (map)`), {}),
     'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
     'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
@@ -332,8 +333,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string }, title: string): void {
-    const key = `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}`;
+  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic' | 'map', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string; milestoneId?: string }, title: string): void {
+    const key = `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}:${boot.milestoneId ?? ''}`;
     const existing = pages.get(key);
     if (existing) {
       return existing.reveal();

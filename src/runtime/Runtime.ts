@@ -1,3 +1,4 @@
+import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
@@ -709,6 +710,7 @@ export class Runtime {
         return {};
       },
       'runs.list': () => orchestration.listRuns(),
+      'job.view': (params) => buildJobView(journal, orchestration, params.runId),
       'run.get': (params) => {
         const run = orchestration.getRun(params.runId);
         return (
