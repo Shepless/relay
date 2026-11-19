@@ -3650,9 +3650,15 @@ details.pending[open] > summary > .codicon {
 }
 .plan-nocheck > .codicon {
   color: var(--waiting);
+  flex: none;
 }
-.plan-nocheck > span {
+/* (the icon is a span too: only the sentence takes the spare width) */
+.plan-nocheck > span:not(.codicon) {
   flex: 1 1 20ch;
+  min-width: 0;
+}
+.plan-nocheck > .btn {
+  flex: none;
 }
 .plan-check {
   margin-bottom: 8px;
