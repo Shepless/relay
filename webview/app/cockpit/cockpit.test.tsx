@@ -204,7 +204,7 @@ suite('Cockpit and agent cards', () => {
     const draw = (session: Session, helper = false) => renderToStaticMarkup(<HistoryRow session={session} helper={helper} onOpen={() => undefined} onTitle={() => undefined} />);
     const named = draw(chat({ runner: { autoTitle: 'Add a parser', title: 'Parser work' } }));
     assert.match(named, /<span class="chat-title" title="Parser work">Parser work<\/span><span role="button" tabindex="0" class="icon-btn title-pencil" title="Name this chat"/);
-    assert.match(named, /<span class="hint">Lead<\/span><span class="pill tone-working">Working<\/span>/);
+    assert.match(named, /<span class="hist-who" title="Lead">Lead<\/span><span class="pill tone-working">Working<\/span>/);
     assert.match(draw(chat({})), /<span class="chat-title unnamed" title="Untitled chat">Untitled chat<\/span>/);
     const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
     assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
@@ -212,7 +212,7 @@ suite('Cockpit and agent cards', () => {
     // A chat with helpers is one line with a way to open it: closed to begin with, and it says how many helped
     const withHelpers = (expanded: boolean) => renderToStaticMarkup(<HistoryRow session={chat({})} helper={false} helpers={3} expanded={expanded} onToggle={() => undefined} onOpen={() => undefined} onTitle={() => undefined} />);
     assert.match(withHelpers(false), /<button type="button" class="icon-btn hist-toggle" aria-expanded="false" title="Show the 3 agent chats that helped"><span class="codicon codicon-chevron-right"/);
-    assert.match(withHelpers(false), /<span class="hint">Lead \+ 3 helpers<\/span>/);
+    assert.match(withHelpers(false), /<span class="hist-who" title="Lead, with 3 agent chats that helped">Lead \+3<\/span>/);
     assert.match(withHelpers(true), /aria-expanded="true" title="Hide the agents that helped"><span class="codicon codicon-chevron-down"/);
     assert.equal(draw(chat({})).includes('<button type="button" class="icon-btn hist-toggle"'), false);
     // An open chat says so; one marked done says so and can be reopened

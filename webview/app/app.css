@@ -2621,3 +2621,13 @@ button.tree-ref:hover {
 .hist-row.helper {
   padding-left: 46px;
 }
+
+.hist-who {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.hist-row .chat-title {
+  flex: 0 1 auto;
+}

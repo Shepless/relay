@@ -492,9 +492,9 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
       ) : null}
       <span className="spacer" />
       {!helper ? (
-        <span className="hint">
+        <span className="hist-who" title={helpers > 0 ? `${session.agentName}, with ${helpers} agent chat${helpers === 1 ? '' : 's'} that helped` : session.agentName}>
           {session.agentName}
-          {helpers > 0 ? ` + ${helpers} helper${helpers === 1 ? '' : 's'}` : ''}
+          {helpers > 0 ? ` +${helpers}` : ''}
         </span>
       ) : null}
       {!helper && session.doneAt ? (
