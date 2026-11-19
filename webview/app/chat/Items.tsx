@@ -62,7 +62,14 @@ export function Mark({ tone }: { tone: string }) {
 
 /** The HTML files a piece of text names, each once: what an agent made that can be looked at, not only read. */
 export function pagesIn(text: string): string[] {
-  return [...new Set([...text.matchAll(/(?<![\w/:.@-])(?:~?\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.html?(?![\w.-])/g)].map((match) => match[0]))];
+  // Where a link says where the page is ("[index.html](file:///…/calculator/index.html)"), that is the page,
+  // not the short name shown for it
+  const linked = [...text.matchAll(/\]\(\s*(?:file:\/\/)?([^)\s]+?\.html?)(?:#[^)\s]*)?\s*\)/g)].map((match) => decodeURIComponent(match[1]));
+  // (names inside a link's address are already counted above)
+  const named = [...text.replace(/\]\([^)]*\)/g, ']()').matchAll(/(?<![\w/:.@-])(?:~?\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.html?(?![\w.-])/g)].map((match) => match[0]);
+  const all = [...new Set([...linked, ...named])].filter((page) => !/^[a-z]+:\/\//i.test(page));
+  // (a short name that is only the end of a fuller path found too is the same page)
+  return all.filter((page) => !all.some((other) => other !== page && other.endsWith(`/${page.replace(/^\.\//, '')}`)));
 }
 
 /** A button per page an agent made: one click shows it as a page, beside the chat. */

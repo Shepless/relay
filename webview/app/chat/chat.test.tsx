@@ -145,6 +145,10 @@ suite('Chat rendering from journal fixtures', () => {
   test('a page an agent made can be looked at from the chat: where it reports back, in the summary, and among the changed files', () => {
     assert.deepEqual(pagesIn('Wrote `design/calculator/mockup.html` and design/calculator/spec.md. See also ./a.htm, /abs/path/b.html and https://example.com/index.html. Again: design/calculator/mockup.html.'), ['design/calculator/mockup.html', './a.htm', '/abs/path/b.html']);
     assert.deepEqual(pagesIn('No pages here: html, x.htmlx, notes.md'), []);
+    // A link that says where the page is: that path, not the short name it shows
+    assert.deepEqual(pagesIn('Reviewed [calculator.js](file:///Users/me/proj/calculator/calculator.js), [index.html](file:///Users/me/proj/calculator/index.html) and [b](design/a%20b.html#top).'), ['/Users/me/proj/calculator/index.html', 'design/a b.html']);
+    assert.deepEqual(pagesIn('See [index.html](calculator/index.html).'), ['calculator/index.html']);
+    assert.deepEqual(pagesIn('Open https://example.com/page.html'), []);
     const seen: string[] = [];
     const can = { ...actions, agent: 'Lead', preview: (page: string) => void seen.push(page) };
     assert.match(renderToStaticMarkup(<Previews pages={['design/calculator/mockup.html']} actions={can} />), /<div class="previews"><button type="button" class="btn sm preview" title="Show design\/calculator\/mockup\.html as a page">.*Preview calculator\/mockup\.html<\/button><\/div>/);

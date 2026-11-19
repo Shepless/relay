@@ -96,7 +96,17 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         .filter((run) => run.coordinatorSessionId === sessionId || run.coordinatorSessionId === top)
         .map((run) => (run.worktreeId ? runtime.worktrees?.get(run.worktreeId)?.path : undefined));
       const folders = [session?.cwd, ...copies.reverse(), vscode.workspace.workspaceFolders?.[0]?.uri.fsPath].filter((folder): folder is string => !!folder);
-      const file = path.isAbsolute(target) ? (fs.existsSync(target) ? target : undefined) : folders.map((folder) => path.join(folder, target)).find((candidate) => fs.existsSync(candidate));
+      let file = path.isAbsolute(target) ? (fs.existsSync(target) ? target : undefined) : folders.map((folder) => path.join(folder, target)).find((candidate) => fs.existsSync(candidate));
+      // A bare name ("index.html") said by an agent: the one page of that name in those folders, when there is only one
+      if (!file && !target.includes('/')) {
+        for (const folder of folders) {
+          const found = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${target}`), '**/{node_modules,.git,dist,out}/**', 3);
+          if (found.length === 1) {
+            file = found[0].fsPath;
+            break;
+          }
+        }
+      }
       if (!file) {
         void vscode.window.showWarningMessage(`${target} is not there to preview. It may not have been written yet, or it was written somewhere else.`);
         return undefined;
