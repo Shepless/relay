@@ -420,7 +420,12 @@ suite('Orchestration', function () {
     fail = true;
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: 'The disk is full.' });
     fail = false;
+    // (settling it is announced at once, so the list on screen drops it without waiting for other work)
+    const heard: string[] = [];
+    const off = runtime.onChange((event) => event.table === 'proposals' && heard.push(`${event.op} ${event.id}`));
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: null });
+    off();
+    assert.deepEqual(heard, [`update ${waiting[0].id}`]);
     assert.deepEqual(written, [['note', 'ingest', null, 'Files over 2 MB are skipped on purpose.', 'Coder']]);
     // Rejecting writes nothing; neither can be settled twice
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[1].id, accept: false }) as Outcome<{ problem: string | null }>), { problem: null });

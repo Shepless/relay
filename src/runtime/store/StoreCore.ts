@@ -126,6 +126,11 @@ export class StoreCore {
       throw error;
     }
     this.depth = 0;
+    this.announce();
+    return result;
+  }
+
+  private announce(): void {
     const events = this.pending;
     this.pending = [];
     for (const event of events) {
@@ -137,12 +142,18 @@ export class StoreCore {
         }
       }
     }
-    return result;
   }
 
-  /** Records a change to announce when the current transaction commits. Call inside `transaction`. */
+  /**
+   * Records a change to announce when the current transaction commits. A change written outside
+   * a transaction is already saved, so it is announced straight away: held back, nobody would
+   * hear of it until some unrelated write happened to commit.
+   */
   emit(event: ChangeEvent): void {
     this.pending.push(event);
+    if (this.depth === 0) {
+      this.announce();
+    }
   }
 
   onChange(listener: (event: ChangeEvent) => void): () => void {
