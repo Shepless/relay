@@ -1,0 +1,268 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FileChange } from '../../../src/shared/contracts/changes';
+import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
+import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
+import type { Bridge } from '../bridge';
+import { Composer, type RunnerOptionView } from './Composer';
+import { TurnView, type ItemActions } from './Items';
+import { buildTranscript, changeCounts, chatStatus } from './model';
+
+interface Data {
+  session: Session;
+  turns: Turn[];
+  items: Item[];
+  draft: string;
+}
+
+/** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
+export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessionId: string | undefined }) {
+  const [sessionId, setSessionId] = useState(initial);
+  const [data, setData] = useState<Data | undefined>();
+  const [missing, setMissing] = useState(false);
+  const [pending, setPending] = useState<{ tracked: boolean; files: FileChange[] }>({ tracked: true, files: [] });
+  const [problem, setProblem] = useState<string | undefined>();
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  const load = useCallback(async () => {
+    if (!sessionId) {
+      return;
+    }
+    const answer = await bridge.request('session.transcript', { sessionId });
+    if (answer.ok) {
+      setData(answer.value);
+    } else {
+      setMissing(true);
+    }
+  }, [bridge, sessionId]);
+
+  const loadPending = useCallback(async () => {
+    if (sessionId) {
+      const answer = await bridge.request('session.changes', { sessionId });
+      if (answer.ok) {
+        setPending(answer.value);
+      }
+    }
+  }, [bridge, sessionId]);
+
+  useEffect(() => {
+    void load();
+    void loadPending();
+    if (!sessionId) {
+      return;
+    }
+    bridge.showing(sessionId);
+    // Many events arrive while an answer streams; one query per frame answers them all
+    let frame = 0;
+    let turnChanged = false;
+    return bridge.onChanges((events) => {
+      const mine = events.filter((event) => event.sessionId === sessionId);
+      if (!mine.length) {
+        return;
+      }
+      turnChanged ||= mine.some((event) => event.table === 'turns' || event.table === 'sessions');
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        void load();
+        if (turnChanged) {
+          turnChanged = false;
+          void loadPending();
+        }
+      });
+    });
+  }, [bridge, sessionId, load, loadPending]);
+
+  // Follows the newest content unless the user has scrolled up to read
+  useEffect(() => {
+    const view = scroller.current;
+    if (view && stick.current) {
+      view.scrollTop = view.scrollHeight;
+    }
+  }, [data]);
+
+  const blocks = useMemo(() => (data ? buildTranscript(data.turns, data.items) : []), [data]);
+  const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
+
+  const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }) => setProblem(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
+
+  if (!sessionId) {
+    return <Start bridge={bridge} onStarted={setSessionId} />;
+  }
+  if (missing) {
+    return <p className="empty">This chat is no longer in this workspace's history.</p>;
+  }
+  if (!data || !status) {
+    return <p className="empty">Loading…</p>;
+  }
+
+  const { session } = data;
+  const actions: ItemActions = {
+    cwd: session.cwd,
+    openLink: (href) => {
+      if (/^(https?|mailto):/i.test(href)) {
+        void bridge.host('host.openExternal', { url: href });
+      } else {
+        const [, file, line] = /^(?:file:\/\/)?([^#]+?)(?:[#:]L?(\d+))?$/.exec(href) ?? [];
+        if (file) {
+          void bridge.host('host.openFile', { path: decodeURIComponent(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined });
+        }
+      }
+    },
+    openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line }),
+    openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
+    answer: (questionId, answer) => void bridge.request('session.answer', { sessionId, questionId, answer }).then(say),
+  };
+  const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
+
+  return (
+    <div className="chat">
+      <header className="chat-head">
+        <span className="chat-agent">{session.agentName}</span>
+        <span className={`chat-state chat-state-${session.state}`}>{STATE_LABEL[session.state] ?? session.state}</span>
+      </header>
+      <div
+        className="transcript"
+        ref={scroller}
+        onScroll={(event) => {
+          const view = event.currentTarget;
+          stick.current = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+        }}
+      >
+        {blocks.length ? blocks.map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
+      </div>
+      {!pending.tracked ? <div className="pending-note">This folder is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
+      {pending.files.length ? (
+        <div className="pending">
+          <div className="pending-head">
+            <span className="label">
+              {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to review
+            </span>
+            <button type="button" className="secondary" onClick={() => void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending()))}>
+              Keep all
+            </button>
+          </div>
+          {pending.files.map((file) => (
+            <div key={file.path} className="pending-file">
+              <button type="button" className="file-ref" onClick={() => actions.openDiff(file.path)} title="Open the diff">
+                {file.path}
+              </button>
+              <span className="edit-counts">{file.status === 'modified' ? changeCounts(file) : `${file.status} ${changeCounts(file)}`}</span>
+              <button type="button" className="link" onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
+                Keep
+              </button>
+              <button type="button" className="link" onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
+                Undo
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {problem ? (
+        <div className="problem" role="alert">
+          {problem}
+        </div>
+      ) : null}
+      <Composer
+        bridge={bridge}
+        cwd={session.cwd}
+        status={status}
+        options={options}
+        initialDraft={data.draft}
+        onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
+        onSend={(text, images) => {
+          stick.current = true;
+          void bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined }).then(say);
+        }}
+        onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
+        onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
+        onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
+        onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
+      />
+    </div>
+  );
+}
+
+const STATE_LABEL: Record<string, string> = {
+  starting: 'Starting',
+  idle: 'Idle',
+  working: 'Working',
+  needs_user: 'Needs you',
+  stopped: 'Closed',
+  failed: 'Failed',
+  interrupted: 'Interrupted',
+};
+
+/** A new chat: pick the agent and the folder, then it opens. */
+function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: string): void }) {
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
+  const [agent, setAgent] = useState('');
+  const [folder, setFolder] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [problem, setProblem] = useState<string | undefined>();
+
+  useEffect(() => {
+    void bridge.request('agents.list', {}).then((answer) => {
+      if (answer.ok) {
+        setAgents(answer.value);
+        setAgent((current) => current || answer.value[0]?.name || '');
+      }
+    });
+    void bridge.host('host.folders', {}).then((answer) => {
+      if (answer.ok) {
+        setFolders(answer.value.folders);
+        setFolder((current) => current || answer.value.folders[0]?.path || '');
+      }
+    });
+  }, [bridge]);
+
+  const start = async () => {
+    setStarting(true);
+    setProblem(undefined);
+    const answer = await bridge.request('session.open', { agentName: agent, cwd: folder });
+    setStarting(false);
+    if (answer.ok) {
+      onStarted(answer.value.id);
+    } else {
+      setProblem(answer.error.issues[0] || 'The agent could not be started.');
+    }
+  };
+
+  return (
+    <div className="start">
+      <h1>New chat</h1>
+      {!folders.length ? <p className="empty">Open a folder first: a chat runs in a folder.</p> : null}
+      <label>
+        Agent
+        <select value={agent} onChange={(event) => setAgent(event.target.value)}>
+          {agents.map((candidate) => (
+            <option key={candidate.name} value={candidate.name}>
+              {candidate.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {agents.find((candidate) => candidate.name === agent)?.description ? <p className="hint">{agents.find((candidate) => candidate.name === agent)?.description}</p> : null}
+      {folders.length > 1 ? (
+        <label>
+          Folder
+          <select value={folder} onChange={(event) => setFolder(event.target.value)}>
+            {folders.map((candidate) => (
+              <option key={candidate.path} value={candidate.path}>
+                {candidate.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <button type="button" className="primary" disabled={!agent || !folder || starting} onClick={() => void start()}>
+        {starting ? 'Starting…' : 'Start'}
+      </button>
+      {problem ? (
+        <div className="problem" role="alert">
+          {problem}
+        </div>
+      ) : null}
+    </div>
+  );
+}

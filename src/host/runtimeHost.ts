@@ -1,0 +1,54 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { getAgentConfigs } from '../config/AgentConfig';
+import { runnerKindOfCommand } from '../runtime/acp/dialects';
+import { Runtime } from '../runtime/Runtime';
+import type { LogFacts } from '../runtime/store/StoreCore';
+import { rulesForAgents } from '../team/AgentKnowledge';
+import { log } from '../utils/Logger';
+import { version } from '../../package.json';
+
+/**
+ * Starts the headless runtime for this window: one store under the workspace's own storage folder,
+ * runners taken from the agent files and `relay.agents`. The host is thin (brief, section 6): what
+ * it knows about VS Code is passed in here, and the runtime knows nothing of VS Code.
+ */
+export function startRuntime(context: vscode.ExtensionContext): Runtime | undefined {
+  const folder = (context.storageUri ?? context.globalStorageUri).fsPath;
+  const line = (level: string) => (event: string, facts: LogFacts = {}) => log(`[runtime] ${level} ${event} ${JSON.stringify(facts)}`);
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    const runtime = new Runtime({
+      storePath: path.join(folder, 'relay.db'),
+      log: { info: line('info'), warn: line('warn') },
+      clientInfo: { name: 'relay', version },
+      agents: () =>
+        Object.entries(getAgentConfigs())
+          .filter(([, config]) => !config.definition?.variantOf)
+          .map(([name, config]) => ({ name, runnerKind: runnerKindOfCommand(config.command, config.args ?? []), description: config.definition?.description })),
+      launchFor: (session) => {
+        const config = getAgentConfigs()[session.agentName];
+        return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
+      },
+      // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
+      preambleFor: (session) => {
+        const definition = getAgentConfigs()[session.agentName]?.definition;
+        const rules = rulesForAgents();
+        const parts = [
+          rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
+          definition?.instructions ? `<agent-instructions name="${definition.name}">\n${definition.instructions}\n</agent-instructions>` : '',
+        ].filter(Boolean);
+        return parts.length ? parts.join('\n\n') : undefined;
+      },
+    });
+    void runtime.start();
+    context.subscriptions.push({ dispose: () => void runtime.shutdown() });
+    return runtime;
+  } catch (error) {
+    // (for example a store written by a newer Relay: left untouched, and said plainly)
+    log(`[runtime] could not start: ${error instanceof Error ? error.message : String(error)}`);
+    void vscode.window.showErrorMessage(`Relay's new engine could not start: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}

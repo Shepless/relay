@@ -1,19 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
+import { connect } from './bridge';
+import { ChatView } from './chat/ChatView';
 
-/**
- * The one webview application for every Relay surface (brief, section 11.1). Phase 0: it only
- * reads and checks what the host booted it with; the screens arrive in phases 3 and 7.
- */
-function App({ boot }: { boot: unknown }) {
-  const checked = validate(appBootSchema, boot);
-  if (!checked.ok) {
-    return <p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>;
-  }
-  return <p>Relay {checked.value.route}</p>;
-}
-
+/** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
 const container = document.getElementById('root');
 if (container) {
   let boot: unknown;
@@ -22,5 +13,12 @@ if (container) {
   } catch {
     boot = null;
   }
-  createRoot(container).render(<App boot={boot} />);
+  const checked = validate(appBootSchema, boot);
+  const root = createRoot(container);
+  if (!checked.ok) {
+    root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
+  } else {
+    const bridge = connect();
+    root.render(<ChatView bridge={bridge} sessionId={checked.value.sessionId} />);
+  }
 }

@@ -1,0 +1,230 @@
+import { useState } from 'react';
+import type { FileChange } from '../../../src/shared/contracts/changes';
+import { relativeInside } from '../../../src/shared/contracts/changes';
+import type { Item } from '../../../src/shared/contracts/journal';
+import { Markdown } from '../Markdown';
+import { changeCounts, turnEndLabel, type TurnBlock } from './model';
+
+/** What the items can ask of the view around them. */
+export interface ItemActions {
+  cwd: string | null;
+  openLink(href: string): void;
+  openFile(path: string, line?: number): void;
+  openDiff(path: string): void;
+  answer(questionId: string, answer: { optionId: string } | { cancel: true }): void;
+}
+
+const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
+
+export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemActions }) {
+  const ended = turnEndLabel(block.turn);
+  return (
+    <section className={`turn turn-${block.turn?.state ?? 'none'}`} data-turn={block.turn?.id}>
+      {block.opening ? <Opening item={block.opening} queued={block.turn?.state === 'queued'} /> : null}
+      {block.entries.map((item) => (
+        <Entry key={item.itemId} item={item} actions={actions} />
+      ))}
+      {block.summary ? (
+        <div className="summary">
+          <Markdown text={text(block.summary)} onLink={actions.openLink} />
+        </div>
+      ) : null}
+      {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
+      {ended && block.turn?.state !== 'queued' ? <div className={`turn-end turn-end-${block.turn?.state}`}>{ended}</div> : null}
+    </section>
+  );
+}
+
+function Opening({ item, queued }: { item: Item; queued: boolean }) {
+  const from = typeof item.payload.from === 'string' ? item.payload.from : undefined;
+  const source = typeof item.payload.source === 'string' ? item.payload.source : 'user';
+  const images = Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : [];
+  return (
+    <div className={`opening opening-${source}`}>
+      {source !== 'user' ? <div className="label">{from ? `Message from ${from}` : source === 'mail' ? 'Mail' : source === 'dispatch' ? 'Task' : 'Relay'}</div> : null}
+      {queued ? <div className="label">Queued</div> : null}
+      <div className="opening-text">{text(item)}</div>
+      {images.map((image, index) => (
+        <img key={index} className="attachment" alt="Attached image" src={`data:${image.mimeType};base64,${image.data}`} />
+      ))}
+    </div>
+  );
+}
+
+function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
+  switch (item.kind) {
+    case 'assistant_message':
+      return (
+        <div className="message">
+          <Markdown text={text(item)} onLink={actions.openLink} />
+        </div>
+      );
+    case 'reasoning':
+      return (
+        <details className="reasoning">
+          <summary>Thinking</summary>
+          <div className="reasoning-text">{text(item)}</div>
+        </details>
+      );
+    case 'tool_call':
+      return <ToolRow item={item} actions={actions} />;
+    case 'question':
+      return <QuestionCard item={item} actions={actions} />;
+    case 'notice':
+      return <Notice item={item} />;
+    case 'user_message':
+      // A message that arrived after the turn had begun
+      return <Opening item={item} queued={false} />;
+    default:
+      return null;
+  }
+}
+
+const TOOL_STATE_LABEL: Record<string, string> = { pending: 'Waiting', running: 'Running', completed: 'Done', failed: 'Failed' };
+
+export function ToolRow({ item, actions }: { item: Item; actions: ItemActions }) {
+  const [open, setOpen] = useState(false);
+  const state = typeof item.payload.state === 'string' ? item.payload.state : 'pending';
+  const title = typeof item.payload.title === 'string' && item.payload.title ? item.payload.title : String(item.payload.runnerTool ?? item.payload.toolKind ?? 'Tool');
+  const locations = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown; line?: unknown }[]).filter((location) => typeof location.path === 'string') : [];
+  const detail = toolDetail(item);
+  return (
+    <div className={`tool tool-${state}`} data-call={String(item.payload.callId ?? '')}>
+      <button type="button" className="tool-head" aria-expanded={open} disabled={!detail} onClick={() => setOpen(!open)}>
+        <span className={`dot dot-${state}`} aria-hidden="true" />
+        <span className="tool-title">{title.split('\n')[0]}</span>
+        <span className="tool-state">{TOOL_STATE_LABEL[state] ?? state}</span>
+      </button>
+      {locations.length ? (
+        <div className="tool-files">
+          {locations.map((location, index) => (
+            <FileRef key={index} path={location.path as string} line={typeof location.line === 'number' ? location.line : undefined} actions={actions} />
+          ))}
+        </div>
+      ) : null}
+      {open && detail ? <pre className="tool-detail">{detail}</pre> : null}
+    </div>
+  );
+}
+
+/** The text of a tool call's result, cut to a size a transcript can hold. */
+function toolDetail(item: Item): string {
+  const parts: string[] = [];
+  for (const piece of Array.isArray(item.payload.content) ? (item.payload.content as any[]) : []) {
+    if (piece?.type === 'content' && piece.content?.type === 'text') {
+      parts.push(String(piece.content.text));
+    } else if (piece?.type === 'diff' && typeof piece.path === 'string') {
+      parts.push(`Changed ${piece.path}`);
+    }
+  }
+  if (!parts.length && item.payload.rawOutput !== undefined) {
+    parts.push(typeof item.payload.rawOutput === 'string' ? item.payload.rawOutput : JSON.stringify(item.payload.rawOutput, null, 2));
+  }
+  const joined = parts.join('\n');
+  return joined.length > 20000 ? `${joined.slice(0, 20000)}\n… (${joined.length - 20000} more characters)` : joined;
+}
+
+/**
+ * A path an agent mentioned. Inside the session's folder it opens in the editor; outside it is a
+ * plain reference with its full path, never something to keep or undo.
+ */
+export function FileRef({ path, line, actions }: { path: string; line?: number; actions: ItemActions }) {
+  const inside = actions.cwd ? relativeInside(actions.cwd, path) : undefined;
+  if (!inside) {
+    return (
+      <span className="file-ref file-ref-outside" title="Outside this chat's folder">
+        {path}
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="file-ref" onClick={() => actions.openFile(inside, line)}>
+      {inside}
+      {line ? `:${line}` : ''}
+    </button>
+  );
+}
+
+export function QuestionCard({ item, actions }: { item: Item; actions: ItemActions }) {
+  const state = String(item.payload.state ?? 'open');
+  const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string; kind?: string }[]) : [];
+  const chosen = options.find((option) => option.id === item.payload.answer);
+  return (
+    <div className={`question question-${state}`} role={state === 'open' ? 'alert' : undefined}>
+      <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
+      <div className="question-title">{String(item.payload.title ?? '')}</div>
+      {state === 'open' ? (
+        <div className="question-actions">
+          {options.map((option) => (
+            <button
+              type="button"
+              key={option.id}
+              className={option.kind?.startsWith('reject') ? 'secondary' : 'primary'}
+              onClick={() => actions.answer(String(item.payload.questionId), { optionId: option.id })}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="question-result">{state === 'answered' ? `Answered: ${chosen?.label ?? String(item.payload.answer ?? '')}` : 'No longer needed'}</div>
+      )}
+    </div>
+  );
+}
+
+const NOTICES: Record<string, string> = {
+  turn_failed: 'The turn failed',
+  turn_limited: 'The turn ended early',
+  runner_exited: 'The agent\'s runner stopped',
+  runner_start_failed: 'The agent\'s runner could not be started',
+  context_not_restored: 'The runner started a new session: the agent does not remember the conversation above',
+};
+const REASONS: Record<string, string> = {
+  max_tokens: 'it reached the output limit',
+  max_turn_requests: 'it reached the limit of steps for one turn',
+  refusal: 'the model refused',
+  runner_exited: 'its runner\'s process ended',
+};
+
+export function Notice({ item }: { item: Item }) {
+  const kind = String(item.payload.noticeKind ?? '');
+  if (kind === 'plan') {
+    const entries = Array.isArray(item.payload.entries) ? (item.payload.entries as { content?: unknown; status?: unknown }[]) : [];
+    return (
+      <ul className="plan">
+        {entries.map((entry, index) => (
+          <li key={index} className={`plan-${String(entry.status ?? 'pending')}`}>
+            {String(entry.content ?? '')}
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const reason = typeof item.payload.reason === 'string' ? REASONS[item.payload.reason] : undefined;
+  const detail = text(item);
+  return (
+    <div className={`notice notice-${kind}`}>
+      {NOTICES[kind] ?? kind}
+      {reason ? `: ${reason}` : ''}
+      {detail && !reason ? `: ${detail}` : ''}
+    </div>
+  );
+}
+
+export function Edits({ files, actions }: { files: FileChange[]; actions: ItemActions }) {
+  return (
+    <div className="edits">
+      <div className="label">
+        {files.length} file{files.length === 1 ? '' : 's'} changed
+      </div>
+      {files.map((file) => (
+        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => actions.openDiff(file.path)} title="Open the diff">
+          <span className="edit-path">{file.path}</span>
+          <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
+          <span className="edit-counts">{changeCounts(file)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

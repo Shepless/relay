@@ -1,0 +1,153 @@
+import * as assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
+import { Markdown } from '../Markdown';
+import { TurnView, type ItemActions } from './Items';
+import { buildTranscript, chatStatus } from './model';
+
+/** Fixed journal fixtures: what the runtime would hand the chat. */
+let ordinal = 0;
+const item = (kind: Item['kind'], turnId: string | null, payload: Record<string, unknown>, more: Partial<Item> = {}): Item => ({
+  sessionId: 's1',
+  itemId: `i${++ordinal}`,
+  turnId,
+  ordinal,
+  revision: 1,
+  kind,
+  payload,
+  hidden: false,
+  createdAt: 0,
+  updatedAt: 0,
+  ...more,
+});
+const turn = (id: string, n: number, source: Turn['source'], state: Turn['state']): Turn => ({
+  id,
+  sessionId: 's1',
+  ordinal: n,
+  source,
+  state,
+  stopReason: null,
+  createdAt: 0,
+  startedAt: 0,
+  endedAt: null,
+  treeBefore: null,
+  treeAfter: null,
+});
+const session = (state: Session['state']): Session => ({
+  id: 's1',
+  agentName: 'Lead',
+  runnerKind: 'generic',
+  runnerSessionId: 'r1',
+  worktreeId: null,
+  parentSessionId: null,
+  dispatchId: null,
+  state,
+  cwd: '/work/project',
+  runner: null,
+  baseTree: null,
+  createdAt: 0,
+  updatedAt: 0,
+});
+const actions: ItemActions = { cwd: '/work/project', openLink: () => undefined, openFile: () => undefined, openDiff: () => undefined, answer: () => undefined };
+const count = (html: string, piece: string) => html.split(piece).length - 1;
+
+suite('Chat rendering from journal fixtures', () => {
+  setup(() => {
+    ordinal = 0;
+  });
+
+  test('items are grouped by turn; queued turns come last; hidden items are left out', () => {
+    const turns = [turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'user', 'queued'), turn('t3', 3, 'mail', 'running')];
+    const items = [
+      item('user_message', 't1', { text: 'first' }),
+      item('user_message', 't2', { text: 'typed while busy' }),
+      item('assistant_message', 't1', { text: 'answer' }),
+      item('assistant_message', 't1', { text: '' }, { hidden: true }),
+      item('summary', 't1', { text: 'Requested → Done\n- first → answered' }),
+      item('edits', 't1', { files: [{ path: 'a.ts', status: 'modified', added: 2, removed: 1 }] }),
+      item('notice', null, { noticeKind: 'context_not_restored' }),
+      item('user_message', 't3', { text: 'report', source: 'mail', from: 'Coder' }),
+      item('tool_call', 't3', { callId: 'c1', title: 'Read', state: 'running' }),
+    ];
+    const blocks = buildTranscript(turns, items);
+    assert.deepEqual(
+      blocks.map((block) => [block.turn?.id ?? null, block.opening?.payload.text ?? null, block.entries.map((entry) => entry.kind), !!block.summary, block.edits.length]),
+      [
+        ['t1', 'first', ['assistant_message'], true, 1],
+        [null, null, ['notice'], false, 0],
+        ['t3', 'report', ['tool_call'], false, 0],
+        ['t2', 'typed while busy', [], false, 0],
+      ],
+    );
+    assert.deepEqual(chatStatus(session('working'), turns, items), { busy: true, queued: 1, openQuestions: 0, held: false, needsResume: false });
+    assert.deepEqual(chatStatus(session('idle'), [turns[0], turns[1]], items), { busy: false, queued: 1, openQuestions: 0, held: true, needsResume: false });
+    assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
+  });
+
+  test('a turn started by mail is drawn, labelled with its sender', () => {
+    const [block] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', { text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), item('assistant_message', 't1', { text: 'Thanks.' })]);
+    const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
+    assert.match(html, /<div class="opening opening-mail"><div class="label">Message from Coder<\/div><div class="opening-text">Task 4 is done\.<\/div><\/div>/);
+    assert.match(html, /<div class="message"><div class="md"><p>Thanks\.<\/p><\/div><\/div>/);
+  });
+
+  test('one tool call item is one row, with its latest state', () => {
+    const [block] = buildTranscript([turn('t1', 1, 'user', 'running')], [item('user_message', 't1', { text: 'go' }), item('tool_call', 't1', { callId: 'call-7', title: 'Run npm test\nsecond line', state: 'completed' }, { revision: 6 })]);
+    const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
+    assert.equal(count(html, 'class="tool '), 1);
+    assert.match(html, /data-call="call-7"/);
+    assert.match(html, /<span class="tool-title">Run npm test<\/span><span class="tool-state">Done<\/span>/);
+  });
+
+  test('a file inside the folder is a link to open; one outside is a plain reference', () => {
+    const [block] = buildTranscript(
+      [turn('t1', 1, 'user', 'ended')],
+      [item('tool_call', 't1', { callId: 'c', title: 'Edit', state: 'completed', locations: [{ path: '/work/project/src/a.ts', line: 12 }, { path: '/etc/hosts' }, { path: '/work/project-other/b.ts' }] })],
+    );
+    const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
+    assert.match(html, /<button type="button" class="file-ref">src\/a\.ts:12<\/button>/);
+    assert.match(html, /<span class="file-ref file-ref-outside" title="Outside this chat&#x27;s folder">\/etc\/hosts<\/span>/);
+    assert.match(html, /<span class="file-ref file-ref-outside"[^>]*>\/work\/project-other\/b\.ts<\/span>/);
+    assert.equal(count(html, '<button type="button" class="file-ref"'), 1);
+  });
+
+  test('an open question shows its options; an answered one shows the answer and no buttons', () => {
+    const question = { questionId: 'q1', questionKind: 'permission', title: 'Run npm test', options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }, { id: 'reject', label: 'Reject', kind: 'reject_once' }] };
+    const open = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'open' })])[0]} actions={actions} />);
+    assert.match(open, /<div class="question question-open" role="alert"><div class="label">Permission needed<\/div><div class="question-title">Run npm test<\/div>/);
+    assert.match(open, /<button type="button" class="primary">Allow<\/button><button type="button" class="secondary">Reject<\/button>/);
+    const answered = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'answered', answer: 'reject' })])[0]} actions={actions} />);
+    assert.match(answered, /<div class="question-result">Answered: Reject<\/div>/);
+    assert.equal(count(answered, '<button'), 0);
+  });
+
+  test('the summary is drawn whole, outside any fold, and edits list their counts', () => {
+    const [block] = buildTranscript(
+      [turn('t1', 1, 'user', 'stopped')],
+      [
+        item('user_message', 't1', { text: 'do it' }),
+        item('reasoning', 't1', { text: 'hmm' }),
+        item('summary', 't1', { text: '**Requested → Done**\n\n- do it → done' }),
+        item('edits', 't1', { files: [{ path: 'src/a.ts', status: 'modified', added: 3, removed: 1 }, { path: 'pic.png', status: 'added', added: null, removed: null }] }),
+      ],
+    );
+    const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
+    assert.match(html, /<details class="reasoning"><summary>Thinking<\/summary><div class="reasoning-text">hmm<\/div><\/details><div class="summary">/);
+    assert.match(html, /<div class="summary"><div class="md"><p><strong>Requested → Done<\/strong><\/p><ul><li><span>do it → done<\/span><\/li><\/ul><\/div><\/div>/);
+    assert.match(html, /<div class="label">2 files changed<\/div>/);
+    assert.match(html, /<span class="edit-path">src\/a\.ts<\/span><span class="edit-status"><\/span><span class="edit-counts">\+3 −1<\/span>/);
+    assert.match(html, /<span class="edit-path">pic\.png<\/span><span class="edit-status">added<\/span><span class="edit-counts">binary<\/span>/);
+    assert.match(html, /<div class="turn-end turn-end-stopped">Stopped<\/div>/);
+  });
+
+  test('markdown is drawn as elements: raw HTML stays text, images are never loaded, links do not navigate', () => {
+    const html = renderToStaticMarkup(<Markdown text={'Hi <img src=x onerror=alert(1)> **bold** `a<b`\n\n<script>alert(1)</script>\n\n![logo](https://example.com/x.png) [site](https://example.com)\n\n```ts\nconst a = 1 < 2;\n```'} />);
+    assert.equal(html.includes('<script'), false);
+    assert.equal(html.includes('<img'), false);
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.match(html, /<strong>bold<\/strong> <code>a&lt;b<\/code>/);
+    assert.match(html, /\[logo\]/);
+    assert.match(html, /<a href="#" title="https:\/\/example\.com">site<\/a>/);
+    assert.match(html, /<pre data-lang="ts"><code>const a = 1 &lt; 2;<\/code><\/pre>/);
+  });
+});

@@ -15,6 +15,8 @@
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
  *   {"echoPrompt": true}                   says back the whole prompt text it received
  *   {"unknown": true}                      sends an update of a kind Relay does not know
+ *   {"write": {"path", "text"}}            writes a file (relative to the session folder, or absolute)
+ *   {"remove": "path"}                     deletes a file
  *
  * Arguments: --no-resume (cannot resume or load), --load-only (loads by replaying, cannot resume),
  * --options (offers a model option), --fail-start (exits before answering initialize).
@@ -22,6 +24,8 @@
 import { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } from '@agentclientprotocol/sdk';
 import type { Agent, PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
 const flag = (name: string) => process.argv.includes(name);
@@ -166,6 +170,12 @@ class FakeAgent implements Agent {
         stopReason = step.stop;
       } else if (step.echoPrompt) {
         await say(text);
+      } else if (step.write) {
+        const target = nodePath.resolve(process.cwd(), step.write.path);
+        fs.mkdirSync(nodePath.dirname(target), { recursive: true });
+        fs.writeFileSync(target, step.write.text);
+      } else if (step.remove) {
+        fs.rmSync(nodePath.resolve(process.cwd(), step.remove), { force: true });
       } else if (step.unknown) {
         await send({ sessionUpdate: 'usage_update', used: 1, size: 2 });
       }

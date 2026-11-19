@@ -1,14 +1,17 @@
-import { runtimeRequests, type ChangeEvent, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
-import { StoreCore, silentLog, type Clock, type IdSource, type RuntimeLog } from './store/StoreCore';
+import { StoreCore, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
 import { AcpAdapter } from './acp/session/AcpAdapter';
 import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager } from './sessions/SessionManager';
+import { Changes } from './changes/Changes';
+import { NodeGitRunner, type GitRunner } from './git/Git';
 import type { Session } from '../shared/contracts/journal';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
@@ -18,10 +21,13 @@ export interface RuntimeDeps {
   clock?: Clock;
   ids?: IdSource;
   log?: RuntimeLog;
+  git?: GitRunner;
   spawner?: ProcessSpawner;
   inspector?: ProcessInspector;
   /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
   launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
+  /** The agents a chat can be started with. */
+  agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
@@ -31,7 +37,10 @@ export interface RuntimeDeps {
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
 
-type Handlers = { [K in RuntimeRequestName]: (params: never) => RuntimeResult<K> | undefined };
+type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
+type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
+
+const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean';
 
 /**
  * The headless core (brief, section 6). It owns the store, and answers its clients (the VS Code
@@ -44,6 +53,7 @@ export class Runtime {
   readonly recovery: RecoveryReport;
   readonly processes: ProcessRegistry;
   readonly sessions: SessionManager;
+  readonly changes: Changes;
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
 
@@ -64,7 +74,9 @@ export class Runtime {
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
       pollMs: deps.timing?.pollMs ?? 50,
     });
+    this.changes = new Changes(deps.git ?? new NodeGitRunner(), log);
     this.sessions = new SessionManager({
+      changes: this.changes,
       journal: this.journal,
       registry: this.processes,
       clock,
@@ -93,14 +105,102 @@ export class Runtime {
 
     const journal = this.journal;
     const orchestration = this.orchestration;
+    const sessions = this.sessions;
+    const changes = this.changes;
+    /** The session's pending files, or a refusal when the session is unknown. */
+    const pending = async (id: string) => {
+      const session = journal.getSession(id);
+      if (!session) {
+        return undefined;
+      }
+      if (!session.cwd || !session.baseTree) {
+        return { session, tracked: false, files: [] };
+      }
+      const now = await changes.snapshot(session.cwd, { sessionId: id });
+      return { session, tracked: true, files: now ? await changes.diff(session.cwd, session.baseTree, now) : [], now };
+    };
     this.handlers = {
+      'agents.list': () => deps.agents?.() ?? [],
       'sessions.list': () => journal.listSessions(),
-      'session.transcript': (params: { sessionId: string; afterOrdinal?: number }) => {
+      'session.transcript': (params) => {
         const session = journal.getSession(params.sessionId);
-        return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal) };
+        return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal), draft: journal.getDraft(session.id) };
+      },
+      'session.open': (params) => {
+        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
+        return sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
+      },
+      'session.send': (params) => sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images }),
+      'session.stop': async (params) => {
+        const stopped = await sessions.stop(params.sessionId);
+        return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
+      },
+      'session.continue': (params) => {
+        const waiting = sessions.continueQueue(params.sessionId);
+        return waiting.ok ? { waiting: waiting.value } : waiting;
+      },
+      'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
+      'session.setOption': async (params) => {
+        const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
+        return set.ok ? journal.getSession(params.sessionId) : set;
+      },
+      'session.close': (params) => sessions.close(params.sessionId),
+      'session.resume': (params) => sessions.resume(params.sessionId),
+      'session.setDraft': (params) => {
+        if (!journal.getSession(params.sessionId)) {
+          return undefined;
+        }
+        journal.setDraft(params.sessionId, params.text);
+        return {};
+      },
+      'session.changes': async (params) => {
+        const found = await pending(params.sessionId);
+        return found && { tracked: found.tracked, files: found.files };
+      },
+      'session.keep': async (params) => {
+        const found = await pending(params.sessionId);
+        if (!found) {
+          return undefined;
+        }
+        const { session } = found;
+        if (!session.cwd || !session.baseTree || !found.now) {
+          return refuse('conflict', 'this session\'s folder is not tracked by git');
+        }
+        const base = params.path === undefined ? found.now : await changes.keepFile(session.cwd, session.baseTree, params.path);
+        if (!base) {
+          return refuse('conflict', 'that file is not inside the session\'s folder');
+        }
+        journal.setBaseTree(session.id, base);
+        await changes.pin(session.cwd, `sessions/${session.id}`, base);
+        return { files: await changes.diff(session.cwd, base, found.now) };
+      },
+      'session.undo': async (params) => {
+        const found = await pending(params.sessionId);
+        if (!found) {
+          return undefined;
+        }
+        const { session } = found;
+        if (!session.cwd || !session.baseTree) {
+          return refuse('conflict', 'this session\'s folder is not tracked by git');
+        }
+        // Only a file that is pending can be undone: never a path outside the folder, never an unchanged file
+        const inside = relativeInside(session.cwd, params.path);
+        if (!inside || !found.files.some((file) => file.path === inside)) {
+          return refuse('conflict', 'that file has no pending change in this session');
+        }
+        await changes.restoreFile(session.cwd, session.baseTree, inside);
+        return { files: (await pending(session.id))?.files ?? [] };
+      },
+      'session.fileAtBase': async (params) => {
+        const session = journal.getSession(params.sessionId);
+        if (!session) {
+          return undefined;
+        }
+        const text = session.cwd && session.baseTree ? await changes.fileAt(session.cwd, session.baseTree, params.path) : undefined;
+        return { text: text ?? null };
       },
       'runs.list': () => orchestration.listRuns(),
-      'run.get': (params: { runId: string }) => {
+      'run.get': (params) => {
         const run = orchestration.getRun(params.runId);
         return (
           run && {
@@ -113,13 +213,15 @@ export class Runtime {
           }
         );
       },
-      'inbox.list': (params: { to: string; unreadOnly?: boolean; afterSequence?: number }) =>
-        orchestration.inbox(params.to, { unreadOnly: params.unreadOnly, afterSequence: params.afterSequence }),
+      'inbox.list': (params) => orchestration.inbox(params.to, { unreadOnly: params.unreadOnly, afterSequence: params.afterSequence }),
     };
   }
 
-  /** Answers one request. The parameters come from another process or a webview, so they are checked first. */
-  request<K extends RuntimeRequestName>(name: K, params: unknown): RuntimeResponse<K> {
+  /**
+   * Answers one request. The parameters come from another process or a webview, so they are checked
+   * first. Never rejects: a failure is an answer too.
+   */
+  async request<K extends RuntimeRequestName>(name: K, params: unknown): Promise<RuntimeResponse<K>> {
     const contract = Object.hasOwn(runtimeRequests, name) ? runtimeRequests[name] : undefined;
     if (!contract) {
       return { ok: false, error: { code: 'unknown_request', issues: [] } };
@@ -128,8 +230,19 @@ export class Runtime {
     if (!checked.ok) {
       return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
     }
-    const value = (this.handlers[name] as (params: unknown) => RuntimeResult<K> | undefined)(checked.value);
-    return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
+    try {
+      const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
+      if (answer === undefined) {
+        return { ok: false, error: { code: 'not_found', issues: [] } };
+      }
+      if (isOutcome(answer)) {
+        return answer.ok ? { ok: true, value: answer.value as RuntimeResult<K> } : { ok: false, error: { code: answer.reason === 'not_found' ? 'not_found' : 'refused', issues: [answer.detail] } };
+      }
+      return { ok: true, value: answer as RuntimeResult<K> };
+    } catch {
+      this.core.log.warn('runtime.request_failed', { request: name });
+      return { ok: false, error: { code: 'failed', issues: [] } };
+    }
   }
 
   /** Committed changes, in order. Returns the function that stops listening. */

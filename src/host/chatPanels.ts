@@ -1,0 +1,187 @@
+import { randomBytes } from 'node:crypto';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import type { Runtime } from '../runtime/Runtime';
+import type { AppBoot } from '../shared/contracts/appBoot';
+import { relativeInside } from '../shared/contracts/changes';
+import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
+import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
+import { validate } from '../shared/validate';
+
+const VIEW_TYPE = 'relay.chat';
+const BASE_SCHEME = 'relay-base';
+
+type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> };
+
+/**
+ * Chats as editor tabs (brief, section 11.1). Each panel hosts the one webview application, booted
+ * with its session id. The panel keeps no state: everything it shows comes from the runtime, so a
+ * hidden, reloaded or restored panel rebuilds from a query.
+ */
+export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime): void {
+  const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined }>();
+
+  // Committed changes go to every open panel, gathered so a burst of chunks is one message
+  let gathered: ChangeEvent[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  context.subscriptions.push({
+    dispose: runtime.onChange((event) => {
+      gathered.push(event);
+      timer ??= setTimeout(() => {
+        const events = gathered;
+        gathered = [];
+        timer = undefined;
+        const message: HostToWebview = { type: 'changes', events };
+        for (const panel of panels.keys()) {
+          void panel.webview.postMessage(message);
+        }
+      }, 30);
+    }),
+  });
+
+  // The left side of a diff: a file as it was in the session's base snapshot
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(BASE_SCHEME, {
+      async provideTextDocumentContent(uri) {
+        const [, sessionId, ...rest] = uri.path.split('/');
+        const answer = await runtime.request('session.fileAtBase', { sessionId, path: rest.join('/') });
+        return answer.ok ? (answer.value.text ?? '') : '';
+      },
+    }),
+  );
+
+  const host: HostHandlers = {
+    'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
+      const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
+      const position = line ? new vscode.Position(Math.max(0, line - 1), 0) : undefined;
+      await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true, selection: position && new vscode.Range(position, position) });
+      return {};
+    },
+    'host.openDiff': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
+      const session = runtime.journal.getSession(sessionId);
+      const inside = session?.cwd ? relativeInside(session.cwd, target) : undefined;
+      if (!session?.cwd || !inside) {
+        return undefined;
+      }
+      const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${sessionId}/${inside}` });
+      await vscode.commands.executeCommand('vscode.diff', base, vscode.Uri.file(path.join(session.cwd, inside)), `${path.basename(inside)} (${session.agentName}'s changes)`);
+      return {};
+    },
+    'host.openExternal': async ({ url }: { url: string }) => {
+      if (/^(https?|mailto):/i.test(url)) {
+        await vscode.env.openExternal(vscode.Uri.parse(url));
+      }
+      return {};
+    },
+    'host.searchFiles': async ({ query }: { query: string }) => {
+      const pattern = `**/*${query.replace(/[^\w.\-/]/g, '').split('').join('*')}*`;
+      const found = await vscode.workspace.findFiles(pattern, undefined, 30);
+      return { paths: found.map((uri) => vscode.workspace.asRelativePath(uri, false)).sort((a, b) => a.length - b.length) };
+    },
+    'host.folders': async () => ({ folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => ({ name: folder.name, path: folder.uri.fsPath })) }),
+  };
+
+  async function answer(name: string, params: unknown): Promise<unknown> {
+    if (Object.hasOwn(hostRequests, name)) {
+      const contract = hostRequests[name as HostRequestName];
+      const checked = validate(contract.params, params);
+      if (!checked.ok) {
+        return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
+      }
+      try {
+        const value = await host[name as HostRequestName](checked.value);
+        return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
+      } catch {
+        return { ok: false, error: { code: 'failed', issues: [] } };
+      }
+    }
+    if ((RUNTIME_REQUEST_NAMES as string[]).includes(name)) {
+      return runtime.request(name as RuntimeRequestName, params);
+    }
+    return { ok: false, error: { code: 'unknown_request', issues: [] } };
+  }
+
+  function attach(panel: vscode.WebviewPanel, sessionId: string | undefined): void {
+    const state = { sessionId };
+    panels.set(panel, state);
+    const media = vscode.Uri.joinPath(context.extensionUri, 'dist', 'app');
+    panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
+    const retitle = () => {
+      const session = state.sessionId ? runtime.journal.getSession(state.sessionId) : undefined;
+      panel.title = session ? session.agentName : 'New chat';
+    };
+    retitle();
+    panel.webview.html = html(panel.webview, media, { route: 'chat', ...(sessionId ? { sessionId } : {}) });
+    panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+      const message = validate(webviewToHostSchema, raw);
+      if (!message.ok) {
+        return;
+      }
+      if (message.value.type === 'request') {
+        const response = await answer(message.value.name, message.value.params);
+        void panel.webview.postMessage({ type: 'response', id: message.value.id, response });
+      } else if (message.value.type === 'session') {
+        state.sessionId = message.value.sessionId;
+        retitle();
+      }
+    });
+    panel.onDidDispose(() => panels.delete(panel));
+  }
+
+  function open(sessionId: string | undefined): void {
+    for (const [panel, state] of panels) {
+      if (sessionId && state.sessionId === sessionId) {
+        panel.reveal();
+        return;
+      }
+    }
+    attach(vscode.window.createWebviewPanel(VIEW_TYPE, 'New chat', vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: false }), sessionId);
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('relay.chat.new', () => open(undefined)),
+    vscode.commands.registerCommand('relay.chat.open', async (sessionId?: string) => {
+      if (typeof sessionId === 'string') {
+        return open(sessionId);
+      }
+      const sessions = runtime.journal.listSessions().reverse();
+      const picked = await vscode.window.showQuickPick(
+        sessions.map((session) => ({ label: session.agentName, description: session.state, detail: new Date(session.updatedAt).toLocaleString(), sessionId: session.id })),
+        { placeHolder: sessions.length ? 'Open a chat' : 'No chats yet. Use "Relay: New Chat (new engine)".' },
+      );
+      if (picked) {
+        open(picked.sessionId);
+      }
+    }),
+    // A window that reopens gets its chat tabs back; each rebuilds from the journal
+    vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
+      async deserializeWebviewPanel(panel, saved: unknown) {
+        const sessionId = typeof (saved as { sessionId?: unknown } | undefined)?.sessionId === 'string' ? (saved as { sessionId: string }).sessionId : undefined;
+        attach(panel, sessionId && runtime.journal.getSession(sessionId) ? sessionId : undefined);
+      },
+    }),
+  );
+}
+
+/** The page: one script, one stylesheet, both from the extension, under a policy that allows nothing else. */
+function html(webview: vscode.Webview, media: vscode.Uri, boot: AppBoot): string {
+  const nonce = randomBytes(16).toString('base64');
+  const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'app.js'));
+  const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'app.css'));
+  const csp = [`default-src 'none'`, `img-src ${webview.cspSource} data:`, `style-src ${webview.cspSource}`, `font-src ${webview.cspSource}`, `script-src 'nonce-${nonce}'`].join('; ');
+  const escaped = JSON.stringify(boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${style}">
+</head>
+<body>
+<div id="root" data-boot="${escaped}"></div>
+<script nonce="${nonce}" src="${script}"></script>
+</body>
+</html>`;
+}

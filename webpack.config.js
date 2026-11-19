@@ -87,6 +87,20 @@ const planFlowConfig = {
 const appConfig = {
   ...planFlowConfig,
   entry: "./webview/app/index.tsx",
+  plugins: [
+    {
+      // The app's one stylesheet is a plain file beside the bundle (no injected styles under the CSP)
+      apply(compiler) {
+        const source = path.resolve(__dirname, "webview", "app", "app.css");
+        compiler.hooks.thisCompilation.tap("RelayAppCss", (compilation) => {
+          compilation.fileDependencies.add(source);
+          compilation.hooks.processAssets.tap({ name: "RelayAppCss", stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
+            compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(require("fs").readFileSync(source)));
+          });
+        });
+      },
+    },
+  ],
   output: {
     path: path.resolve(__dirname, "dist", "app"),
     filename: "app.js",

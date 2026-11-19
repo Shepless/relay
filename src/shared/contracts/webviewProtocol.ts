@@ -1,0 +1,35 @@
+import { z } from 'zod';
+import { changeEventSchema } from './runtimeApi';
+
+/**
+ * What crosses between a webview and the host (brief, section 6). The webview asks; the host
+ * answers runtime requests by passing them to the runtime, and answers `host.*` requests itself
+ * (things only VS Code can do: open a file, open a diff, search file names).
+ */
+
+export const hostRequests = {
+  /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
+  'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional() }), result: z.object({}) },
+  /** Opens VS Code's diff editor: the session's base snapshot on the left, the file on the right. */
+  'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
+  'host.openExternal': { params: z.object({ url: z.string().min(1) }), result: z.object({}) },
+  /** File names in the workspace matching what was typed after `#`. */
+  'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
+  /** The folders a new chat can run in. */
+  'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+} as const;
+export type HostRequestName = keyof typeof hostRequests;
+
+export const webviewToHostSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ready') }),
+  z.object({ type: z.literal('request'), id: z.number().int(), name: z.string().min(1), params: z.unknown() }),
+  /** A chat view moved to another session (it was started from the view): the host retitles its tab. */
+  z.object({ type: z.literal('session'), sessionId: z.string().min(1) }),
+]);
+export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
+
+export const hostToWebviewSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('response'), id: z.number().int(), response: z.looseObject({ ok: z.boolean() }) }),
+  z.object({ type: z.literal('changes'), events: z.array(changeEventSchema) }),
+]);
+export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

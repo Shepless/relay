@@ -183,4 +183,24 @@ ALTER TABLE sessions ADD COLUMN cwd TEXT;
 ALTER TABLE sessions ADD COLUMN runner_json TEXT;
 `,
   },
+  {
+    // Snapshots of the session's folder (git tree ids): where a session started, and each turn's before and after
+    version: 3,
+    sql: `
+ALTER TABLE sessions ADD COLUMN base_tree TEXT;
+ALTER TABLE turns ADD COLUMN tree_before TEXT;
+ALTER TABLE turns ADD COLUMN tree_after TEXT;
+`,
+  },
+  {
+    // What the user has typed into a chat's composer and not sent yet
+    version: 4,
+    sql: `
+CREATE TABLE drafts (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+  text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`,
+  },
 ];

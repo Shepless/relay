@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { registerSqliteProof } from './host/sqliteProof';
+import { registerChatPanels } from './host/chatPanels';
+import { startRuntime } from './host/runtimeHost';
 
 import { AgentManager } from './core/AgentManager';
 import { ConnectionManager } from './core/ConnectionManager';
@@ -119,7 +120,11 @@ export interface RelayExtensionApi {
 }
 
 export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
-  registerSqliteProof(context);
+  // The rewrite's engine and chat (docs/design/relay-rewrite-brief.md), beside the old ones until phase 8
+  const runtime = startRuntime(context);
+  if (runtime) {
+    registerChatPanels(context, runtime);
+  }
   log('Relay extension activating...');
   // The built-in agents and workflows first: project files that `extends:` one (Security) are
   // skipped as "no agent of that name" when anything reads the agent files before they exist

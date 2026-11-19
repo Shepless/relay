@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { fileChangeSchema } from './changes';
+import { questionAnswerSchema } from './items';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -33,15 +35,66 @@ export const changeEventSchema = z.object({
 });
 export type ChangeEvent = z.infer<typeof changeEventSchema>;
 
+/** An agent the user can start a chat with. */
+export const agentInfoSchema = z.object({
+  name: z.string(),
+  runnerKind: z.string(),
+  description: z.string().optional(),
+});
+export type AgentInfo = z.infer<typeof agentInfoSchema>;
+
+const sessionId = z.string().min(1);
+const sessionOnly = z.object({ sessionId });
+
 export const runtimeRequests = {
+  'agents.list': {
+    params: z.object({}),
+    result: z.array(agentInfoSchema),
+  },
   'sessions.list': {
     params: z.object({}),
     result: z.array(sessionSchema),
   },
   'session.transcript': {
-    params: z.object({ sessionId: z.string().min(1), afterOrdinal: z.number().int().optional() }),
-    result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema) }),
+    params: z.object({ sessionId, afterOrdinal: z.number().int().optional() }),
+    result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema), draft: z.string() }),
   },
+  /** Starts a chat with an agent in a folder. */
+  'session.open': {
+    params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1) }),
+    result: sessionSchema,
+  },
+  /** The user's message. Runs at once, or is queued behind the running turn. */
+  'session.send': {
+    params: z.object({
+      sessionId,
+      text: z.string(),
+      images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
+    }),
+    result: turnSchema,
+  },
+  'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
+  /** Lets turns that a stop or a restart left queued run. */
+  'session.continue': { params: sessionOnly, result: z.object({ waiting: z.number() }) },
+  'session.answer': {
+    params: z.object({ sessionId, questionId: z.string().min(1), answer: questionAnswerSchema }),
+    result: itemSchema,
+  },
+  'session.setOption': {
+    params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
+    result: sessionSchema,
+  },
+  'session.close': { params: sessionOnly, result: sessionSchema },
+  'session.resume': { params: sessionOnly, result: sessionSchema },
+  'session.setDraft': { params: z.object({ sessionId, text: z.string() }), result: z.object({}) },
+  /** The files that differ from the session's base snapshot: what there is to keep or undo. */
+  'session.changes': { params: sessionOnly, result: z.object({ tracked: z.boolean(), files: z.array(fileChangeSchema) }) },
+  /** Keep one file's changes (or all, without a path): they stop counting as pending. */
+  'session.keep': { params: z.object({ sessionId, path: z.string().optional() }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** Undo one file's pending changes: the file goes back to the base snapshot. */
+  'session.undo': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** A file's text in the base snapshot, for the diff editor's left side. */
+  'session.fileAtBase': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ text: z.string().nullable() }) },
   'runs.list': {
     params: z.object({}),
     result: z.array(runSchema),
@@ -69,4 +122,7 @@ export type RuntimeResult<K extends RuntimeRequestName> = z.infer<(typeof runtim
 
 export type RuntimeResponse<K extends RuntimeRequestName> =
   | { ok: true; value: RuntimeResult<K> }
-  | { ok: false; error: { code: 'unknown_request' | 'invalid_params' | 'not_found'; issues: string[] } };
+  | { ok: false; error: { code: 'unknown_request' | 'invalid_params' | 'not_found' | 'refused' | 'failed'; issues: string[] } };
+
+/** The names of every request, for a client that must check one it was handed. */
+export const RUNTIME_REQUEST_NAMES = Object.keys(runtimeRequests) as RuntimeRequestName[];

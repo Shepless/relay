@@ -86,13 +86,13 @@ suite('Runtime', () => {
 
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
     const first = world.open();
-    assert.equal(first.schemaVersion, 2);
+    assert.equal(first.schemaVersion, 4);
     first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
     first.close();
     const second = world.open();
-    assert.equal(second.schemaVersion, 2);
+    assert.equal(second.schemaVersion, 4);
     assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
-    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 2);
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 4);
     assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
   });
 
@@ -149,7 +149,7 @@ suite('Runtime', () => {
     assert.equal(events.length, 4);
   });
 
-  test('requests check their parameters and answer with rows that match the published contract', () => {
+  test('requests check their parameters and answer with rows that match the published contract', async () => {
     const runtime = world.open();
     const { journal, orchestration } = runtime;
     const lead = journal.createSession({ id: 'lead', agentName: 'Lead', runnerKind: 'fake' });
@@ -164,13 +164,13 @@ suite('Runtime', () => {
     orchestration.recordReview({ runId: run.id, dispatchId: dispatch.id, reviewerAgent: 'Critic', shard: 'ui', round: 1, verdict: 'changes_needed', treeStamp: 's1' });
     orchestration.sendMessage({ runId: run.id, from: 'Critic', to: 'lead', type: 'worker_done', subject: 'done', body: 'b' });
 
-    const transcript = runtime.request('session.transcript', { sessionId: 'lead', afterOrdinal: 1 });
+    const transcript = await runtime.request('session.transcript', { sessionId: 'lead', afterOrdinal: 1 });
     assert.equal(transcript.ok, true);
     if (transcript.ok) {
       assert.deepEqual(transcript.value.items.map((item) => [item.itemId, item.hidden]), [['m2', true]]);
       assert.equal(transcript.value.turns.length, 1);
     }
-    const got = runtime.request('run.get', { runId: 'run' });
+    const got = await runtime.request('run.get', { runId: 'run' });
     assert.equal(got.ok, true);
     if (got.ok) {
       assert.deepEqual(
@@ -181,11 +181,11 @@ suite('Runtime', () => {
     }
     // Every answer parses against the schema its clients validate with
     const answers = {
-      'sessions.list': runtime.request('sessions.list', {}),
+      'sessions.list': await runtime.request('sessions.list', {}),
       'session.transcript': transcript,
-      'runs.list': runtime.request('runs.list', {}),
+      'runs.list': await runtime.request('runs.list', {}),
       'run.get': got,
-      'inbox.list': runtime.request('inbox.list', { to: 'lead', unreadOnly: true }),
+      'inbox.list': await runtime.request('inbox.list', { to: 'lead', unreadOnly: true }),
     };
     for (const [name, answer] of Object.entries(answers)) {
       assert.equal(answer.ok, true, name);
@@ -197,9 +197,9 @@ suite('Runtime', () => {
       }
     }
 
-    assert.deepEqual(runtime.request('run.get', { runId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
-    assert.deepEqual(runtime.request('run.get', { runId: 7 }), { ok: false, error: { code: 'invalid_params', issues: ['runId: invalid_type'] } });
-    assert.deepEqual(runtime.request('session.transcript', {}), { ok: false, error: { code: 'invalid_params', issues: ['sessionId: invalid_type'] } });
-    assert.deepEqual(runtime.request('toString' as never, {}), { ok: false, error: { code: 'unknown_request', issues: [] } });
+    assert.deepEqual(await runtime.request('run.get', { runId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
+    assert.deepEqual(await runtime.request('run.get', { runId: 7 }), { ok: false, error: { code: 'invalid_params', issues: ['runId: invalid_type'] } });
+    assert.deepEqual(await runtime.request('session.transcript', {}), { ok: false, error: { code: 'invalid_params', issues: ['sessionId: invalid_type'] } });
+    assert.deepEqual(await runtime.request('toString' as never, {}), { ok: false, error: { code: 'unknown_request', issues: [] } });
   });
 });

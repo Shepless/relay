@@ -300,6 +300,25 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(runtime.journal.getSession(session.id)?.runner?.options, expected('fake-fast'));
   });
 
+  test('the closing Requested → Done block becomes the turn\'s summary item', async () => {
+    const session = await open();
+    const turn = send(session, script({ say: 'Fixed the parser.\n\n' }, { say: '**Requested → Done**\n- Fix parser → done, 3 tests pass' }));
+    send(session, script({ say: 'Requested → Done\n- only a summary → yes' }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(
+      runtime.journal.listItems(session.id).map((item) => [item.kind, item.payload.text, item.hidden]),
+      [
+        ['user_message', script({ say: 'Fixed the parser.\n\n' }, { say: '**Requested → Done**\n- Fix parser → done, 3 tests pass' }), false],
+        ['user_message', script({ say: 'Requested → Done\n- only a summary → yes' }), false],
+        ['assistant_message', 'Fixed the parser.', false],
+        ['summary', '**Requested → Done**\n- Fix parser → done, 3 tests pass', false],
+        ['assistant_message', '', true],
+        ['summary', 'Requested → Done\n- only a summary → yes', false],
+      ],
+    );
+    assert.equal(runtime.journal.getItem(session.id, `${turn.id}:summary`)?.turnId, turn.id);
+  });
+
   test('log lines of concurrent turns carry their own turn ids', async () => {
     const a = await open('A');
     const b = await open('B');

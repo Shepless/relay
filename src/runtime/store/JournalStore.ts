@@ -4,9 +4,9 @@ import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
   worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
-  runner_json AS runnerJson, created_at AS createdAt, updated_at AS updatedAt`;
+  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
-  created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt`;
+  created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
   payload_json AS payloadJson, hidden, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -102,6 +102,20 @@ export class JournalStore {
       this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
       return ok(this.getSession(id) as Session);
     });
+  }
+
+  /** Moves the snapshot that pending changes are measured against (a session start, or a keep). */
+  setBaseTree(id: string, tree: string): void {
+    this.core.transaction(() => {
+      if (this.core.run('UPDATE sessions SET base_tree = ?, updated_at = ? WHERE id = ?', tree, this.core.clock.now(), id).changes) {
+        this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      }
+    });
+  }
+
+  /** Records the folder's snapshot at a turn's start or end. */
+  setTurnTree(id: string, when: 'before' | 'after', tree: string): void {
+    this.core.run(`UPDATE turns SET ${when === 'before' ? 'tree_before' : 'tree_after'} = ? WHERE id = ?`, tree, id);
   }
 
   // Turns
@@ -241,6 +255,26 @@ export class JournalStore {
 
   listTurnItems(turnId: string): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE turn_id = ? ORDER BY ordinal`, turnId).map(toItem);
+  }
+
+  // Drafts (the one thing a chat view holds that is not in the transcript)
+
+  getDraft(sessionId: string): string {
+    return this.core.get<{ text: string }>('SELECT text FROM drafts WHERE session_id = ?', sessionId)?.text ?? '';
+  }
+
+  /** Saves the composer's text. No change event: only the view that typed it shows it. */
+  setDraft(sessionId: string, text: string): void {
+    if (text) {
+      this.core.run(
+        'INSERT INTO drafts (session_id, text, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at',
+        sessionId,
+        text,
+        this.core.clock.now(),
+      );
+    } else {
+      this.core.run('DELETE FROM drafts WHERE session_id = ?', sessionId);
+    }
   }
 
   // Recovery

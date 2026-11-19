@@ -1,5 +1,7 @@
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
+import { splitSummary } from '../../shared/summary';
+import type { Changes } from '../changes/Changes';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import type { McpServerSpec, PromptPart, RunnerAdapter, RunnerOption, SessionSink, TurnEnd } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
@@ -19,6 +21,8 @@ export interface SessionManagerDeps {
    */
   preambleFor?(session: Session): string | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
+  /** Reads what turns change from git. Without it, turns carry no edits. */
+  changes?: Changes;
   /** How long a stopped turn may take to return before its runner is closed. */
   stopGraceMs?: number;
 }
@@ -102,6 +106,13 @@ export class SessionManager {
       if (earlierRunnerSessionId && !opened.resumed) {
         // Said in the transcript: the agent no longer remembers what came before
         journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
+      }
+      if (!session.baseTree && session.cwd && this.deps.changes) {
+        const base = await this.deps.changes.snapshot(session.cwd, facts);
+        if (base) {
+          journal.setBaseTree(session.id, base);
+          await this.deps.changes.pin(session.cwd, `sessions/${session.id}`, base);
+        }
       }
       const live: Live = {
         adapter,
@@ -333,8 +344,24 @@ export class SessionManager {
       live.stopRequested = false;
       journal.setSessionState(sessionId, 'working');
       log.info('turn.started', { sessionId, turnId: next.id, source: next.source, ordinal: next.ordinal });
+      const folder = journal.getSession(sessionId)?.cwd;
+      const before = folder ? await this.deps.changes?.snapshot(folder, { sessionId, turnId: next.id }) : undefined;
+      if (before) {
+        journal.setTurnTree(next.id, 'before', before);
+      }
 
-      const end = await live.adapter.sendTurn({ turnId: next.id, parts: this.promptFor(sessionId, next, live) });
+      // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
+      const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: this.promptFor(sessionId, next, live) });
+      if (folder && before && this.deps.changes) {
+        const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
+        if (after) {
+          journal.setTurnTree(next.id, 'after', after);
+          const files = await this.deps.changes.diff(folder, before, after);
+          if (files.length) {
+            journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files } });
+          }
+        }
+      }
       this.finishTurn(sessionId, live, next, end);
     }
   }
@@ -367,6 +394,7 @@ export class SessionManager {
       live.preambleDue = false; // a prompt that carried it got through
     }
     this.cancelOpenQuestions(sessionId, turn.id);
+    this.liftSummary(sessionId, turn.id);
     if (final.state === 'failed') {
       journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'turn_failed', reason: final.stopReason, text: final.error ?? '' } });
     } else if (final.state === 'ended' && final.stopReason !== 'end_turn') {
@@ -397,6 +425,18 @@ export class SessionManager {
         log.warn('turn.listener_failed', { sessionId, turnId: turn.id });
       }
     }
+  }
+
+  /** Lifts the answer's closing Requested → Done block into a summary item of its own (brief, section 11.3). */
+  private liftSummary(sessionId: string, turnId: string): void {
+    const { journal } = this.deps;
+    const last = journal.listTurnItems(turnId).filter((item) => item.kind === 'assistant_message').at(-1);
+    const split = last && typeof last.payload.text === 'string' ? splitSummary(last.payload.text) : undefined;
+    if (!last || !split) {
+      return;
+    }
+    journal.upsertItem({ sessionId, itemId: last.itemId, kind: 'assistant_message', mode: 'merge', payload: { text: split.before }, hidden: split.before === '' });
+    journal.upsertItem({ sessionId, itemId: `${turnId}:summary`, turnId, kind: 'summary', payload: { text: split.summary } });
   }
 
   /** The runner's process ended. Unless the session was being closed, that is a failure. */

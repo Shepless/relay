@@ -23,6 +23,8 @@ export const ITEM_KINDS = [
   'notice',
   'summary',
   'attachment',
+  /** The files a turn changed, with line counts, written when the turn ends. */
+  'edits',
 ] as const;
 export const itemKindSchema = z.enum(ITEM_KINDS);
 export type ItemKind = z.infer<typeof itemKindSchema>;
@@ -43,6 +45,8 @@ export const sessionSchema = z.object({
   cwd: z.string().nullable(),
   /** What the runner reported about itself: capabilities and the options it offers. Kept as sent. */
   runner: z.record(z.string(), z.unknown()).nullable(),
+  /** A snapshot of the folder that pending changes are measured against; null outside git. */
+  baseTree: z.string().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -58,6 +62,9 @@ export const turnSchema = z.object({
   createdAt: z.number(),
   startedAt: z.number().nullable(),
   endedAt: z.number().nullable(),
+  /** Snapshots of the folder when the turn started and ended; null outside git. */
+  treeBefore: z.string().nullable(),
+  treeAfter: z.string().nullable(),
 });
 export type Turn = z.infer<typeof turnSchema>;
 

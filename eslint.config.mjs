@@ -101,4 +101,12 @@ export default defineConfig(
       ],
     },
   },
+  {
+    // The app's component tests run in plain Node and may use its modules
+    files: ["webview/app/**/*.test.ts", "webview/app/**/*.test.tsx"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": ["error", { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode"] }],
+    },
+  },
 );

@@ -1,0 +1,64 @@
+import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
+import { hostToWebviewSchema, type HostRequestName, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
+import { validate } from '../../src/shared/validate';
+import type { z } from 'zod';
+
+declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
+
+type HostResult<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['result']>;
+type HostParams<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['params']>;
+type Failure = { ok: false; error: { code: string; issues: string[] } };
+
+/** The webview's one line to the host: requests out, answers and change events in. */
+export interface Bridge {
+  request<K extends RuntimeRequestName>(name: K, params: RuntimeParams<K>): Promise<RuntimeResponse<K>>;
+  host<K extends HostRequestName>(name: K, params: HostParams<K>): Promise<{ ok: true; value: HostResult<K> } | Failure>;
+  onChanges(listener: (events: ChangeEvent[]) => void): () => void;
+  /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
+  showing(sessionId: string): void;
+}
+
+export function connect(): Bridge {
+  const vscode = acquireVsCodeApi();
+  const waiting = new Map<number, (response: unknown) => void>();
+  const listeners = new Set<(events: ChangeEvent[]) => void>();
+  let next = 1;
+  const post = (message: WebviewToHost) => vscode.postMessage(message);
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    // Checked like any other message that crosses a boundary
+    const message = validate(hostToWebviewSchema, event.data);
+    if (!message.ok) {
+      return;
+    }
+    if (message.value.type === 'response') {
+      waiting.get(message.value.id)?.(message.value.response);
+      waiting.delete(message.value.id);
+    } else {
+      for (const listener of [...listeners]) {
+        listener(message.value.events);
+      }
+    }
+  });
+  post({ type: 'ready' });
+
+  const ask = (name: string, params: unknown) =>
+    new Promise<any>((resolve) => {
+      const id = next++;
+      waiting.set(id, resolve);
+      post({ type: 'request', id, name, params });
+    });
+
+  return {
+    request: ask,
+    host: ask,
+    onChanges(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    showing(sessionId) {
+      vscode.setState({ sessionId });
+      post({ type: 'session', sessionId });
+    },
+  };
+}
