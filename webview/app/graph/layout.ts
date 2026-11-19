@@ -35,3 +35,28 @@ export function layoutGraph<N>(input: { nodes: { id: string; data: N }[]; edges:
   const size = graph.graph() as { width?: number; height?: number };
   return { nodes, edges, width: Math.ceil(size.width ?? 0), height: Math.ceil(size.height ?? 0) };
 }
+
+/** Where a canvas is looking: moved by x and y, scaled by k. */
+export interface Look {
+  x: number;
+  y: number;
+  k: number;
+}
+
+export const ZOOM = { min: 0.25, max: 2 } as const;
+
+/** Zooms by a factor, keeping the point under the pointer where it is. */
+export function zoomAt(look: Look, point: { x: number; y: number }, factor: number): Look {
+  const k = Math.min(ZOOM.max, Math.max(ZOOM.min, look.k * factor));
+  const ratio = k / look.k;
+  return { k, x: point.x - (point.x - look.x) * ratio, y: point.y - (point.y - look.y) * ratio };
+}
+
+/** The look that shows the whole picture, centred, never enlarged past its real size. */
+export function fitTo(content: { width: number; height: number }, box: { width: number; height: number }, pad = 16): Look {
+  if (!content.width || !content.height || !box.width || !box.height) {
+    return { x: 0, y: 0, k: 1 };
+  }
+  const k = Math.min(1, Math.max(ZOOM.min, Math.min((box.width - pad * 2) / content.width, (box.height - pad * 2) / content.height)));
+  return { k, x: (box.width - content.width * k) / 2, y: (box.height - content.height * k) / 2 };
+}

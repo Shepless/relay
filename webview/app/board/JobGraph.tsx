@@ -178,7 +178,7 @@ export function JobGraph({ view, onOpenChat, wide: fixed, initial }: { view: Job
           <span>
             <i className="job-key kind-back" /> sent back
           </span>
-          <span>Click a box to see more.</span>
+          <span>Drag to move around, scroll to zoom. Click a box to see more.</span>
         </div>
         <Graph label="The job, step by step" nodes={view.nodes.map((entry) => ({ id: entry.id, data: entry }))} edges={view.edges} direction={wide ? 'LR' : 'TB'} size={NODE_SIZE} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <JobNodeCard node={data} now={now} />} />
         <h2>What happened</h2>

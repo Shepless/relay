@@ -2910,16 +2910,52 @@ button.tree-ref:hover {
 }
 
 /* Graphs (the job view and the plan map): boxes and arrows, laid out by Relay */
-.graph-scroll {
-  overflow: auto;
-  max-height: 70vh;
+.graph-frame {
+  position: relative;
+}
+.graph-canvas {
+  position: relative;
+  overflow: hidden;
+  height: clamp(260px, 52vh, 640px);
   border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.25));
   border-radius: 6px;
-  background: var(--vscode-editor-background);
+  background-color: var(--vscode-editor-background);
+  /* a dotted floor, so moving and zooming can be felt */
+  background-image: radial-gradient(var(--vscode-widget-border, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
+  background-size: 18px 18px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.graph-canvas.dragging {
+  cursor: grabbing;
+}
+.graph-canvas.dragging .graph-node {
+  pointer-events: none;
 }
 .graph {
-  position: relative;
-  margin: 0 auto;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.graph-tools {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+}
+.graph-zoom {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  min-width: 34px;
+  text-align: right;
 }
 .graph-lines {
   position: absolute;

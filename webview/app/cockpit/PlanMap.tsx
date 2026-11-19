@@ -46,7 +46,7 @@ export function MilestoneMap({ milestone, asking, actions, initial }: { mileston
         <span>
           <i className="job-key kind-then" /> is needed by
         </span>
-        <span>Work runs left to right. Click a slice to build it or open its spec.</span>
+        <span>Work runs left to right. Drag to move around, scroll to zoom. Click a slice to build it or open its spec.</span>
       </div>
       <Graph label={`${milestone.title}: its slices and what each needs`} nodes={milestone.slices.map((slice) => ({ id: slice.specPath, data: slice }))} edges={edges} direction="LR" size={SIZE} picked={shown?.specPath} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(slice) => <MapNode slice={slice} next={slice.specPath === milestone.next} />} />
       {shown ? (
@@ -98,7 +98,7 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
   return (
     <>
       <div className="job-legend hint">
-        <span>The roadmap runs left to right. Click a milestone to see its slices.</span>
+        <span>The roadmap runs left to right. Drag to move around, scroll to zoom. Click a milestone to see its slices.</span>
       </div>
       <Graph label="The roadmap, milestone by milestone" nodes={plan.milestones.map((entry, index) => ({ id: entry.id, data: { entry, n: index + 1 } }))} edges={plan.milestones.slice(1).map((entry, index) => ({ from: plan.milestones[index].id, to: entry.id, kind: 'then' }))} direction="LR" size={ROADMAP_SIZE} picked={picked} onPick={setPicked} render={(data) => <RoadmapNode milestone={data.entry} n={data.n} />} />
       {milestone ? (

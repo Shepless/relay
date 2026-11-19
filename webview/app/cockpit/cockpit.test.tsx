@@ -18,7 +18,7 @@ import { MilestoneCard, PlanView, SliceRow, stepsIn, type PlanActions } from './
 import { MilestoneMap, RoadmapMap } from './PlanMap';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
-import { layoutGraph } from '../graph/layout';
+import { fitTo, layoutGraph, zoomAt } from '../graph/layout';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
@@ -423,11 +423,20 @@ suite('Cockpit and agent cards', () => {
     assert.equal(across.edges.length, 3);
     assert.ok(across.edges.every((edge) => /^M\d+ \d+( L\d+ \d+)+$/.test(edge.path)));
     assert.ok(across.width > 3 * 220 && across.height >= 78);
+    // The canvas: zooming keeps the point under the pointer where it is, within limits; fitting shows everything, centred, never enlarged
+    const zoomed = zoomAt({ x: 10, y: 20, k: 1 }, { x: 110, y: 120 }, 2);
+    assert.deepEqual(zoomed, { k: 2, x: -90, y: -80 });
+    assert.deepEqual([(110 - zoomed.x) / zoomed.k, (120 - zoomed.y) / zoomed.k], [(110 - 10) / 1, (120 - 20) / 1]);
+    assert.deepEqual([zoomAt(zoomed, { x: 0, y: 0 }, 10).k, zoomAt(zoomed, { x: 0, y: 0 }, 0.001).k], [2, 0.25]);
+    assert.deepEqual(fitTo({ width: 2000, height: 500 }, { width: 1032, height: 600 }), { k: 0.5, x: 16, y: 175 });
+    assert.deepEqual(fitTo({ width: 200, height: 100 }, { width: 1000, height: 600 }), { k: 1, x: 400, y: 250 });
+    const canvas = renderToStaticMarkup(<JobGraph view={view} onOpenChat={() => undefined} wide />);
+    assert.match(canvas, /<div class="graph-canvas" role="group" aria-label="The job, step by step"><div class="graph" style="[^"]*transform:translate\(0px, 0px\) scale\(1\)">.*aria-label="Zoom in".*aria-label="Zoom out".*aria-label="Fit everything in view".*<span class="graph-zoom">100%<\/span>/);
   });
 
   test('the job view draws each step as a box that says who, what and how it went, with the story of the job under it', () => {
     const html = renderToStaticMarkup(<JobGraph view={job()} onOpenChat={() => undefined} wide />);
-    assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Click a box to see more\./);
+    assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Drag to move around, scroll to zoom\. Click a box to see more\./);
     assert.match(html, /class="job-node tone-edge-done">.*<span class="job-node-agent">Coder<\/span>.*<span class="job-node-time">1m 05s<\/span>.*Add the parser<\/span><span class="pill tone-done"> Built<\/span>/);
     assert.match(html, /<span class="job-node-agent">Tests<\/span>.*npm test.*<span class="pill tone-failed"> Failed \(2\)<\/span>/);
     assert.match(html, /<span class="work-pill">try 2<\/span>.*relay-mark.*Fixing/);
