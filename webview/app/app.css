@@ -2744,3 +2744,44 @@ button.tree-ref:hover {
   position: relative;
   top: 2px;
 }
+
+/* Plan tab */
+.plan-sum {
+  gap: 8px;
+}
+.plan-bar {
+  width: 72px;
+  flex: none;
+}
+.plan-slice {
+  padding: 6px 0;
+  border-top: 1px solid var(--vscode-widget-border, transparent);
+}
+.plan-slice:first-of-type {
+  border-top: 0;
+}
+.plan-slice-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plan-slice-title {
+  text-align: left;
+  color: var(--vscode-foreground);
+}
+.plan-slice.finished .plan-slice-title {
+  color: var(--vscode-descriptionForeground);
+}
+.plan-waits {
+  margin: 2px 0 0 24px;
+}
+.plan-signoff {
+  margin: 6px 0 2px 24px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--vscode-editorWarning-foreground);
+  background: var(--vscode-textBlockQuote-background);
+  border-radius: 4px;
+  display: grid;
+  gap: 6px;
+}

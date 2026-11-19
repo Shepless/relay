@@ -1,4 +1,5 @@
 import type { Session } from '../../shared/contracts/journal';
+import type { AcceptanceRuling } from '../receipts/Receipts';
 import type { Loop, Run } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
 import type { Checks } from '../checks/Checks';
@@ -35,6 +36,18 @@ export interface ReviewLoopDeps {
   log: RuntimeLog;
   /** Resolves when a chat's running reply has ended and been checked. */
   settled?(sessionId: string): Promise<void>;
+  /**
+   * A slice's acceptance items, and the ruling on what a verifier claims about them. The host reads
+   * the spec and applies the rules; the runtime only runs the verifier and records the ruling.
+   */
+  acceptance?: {
+    /** The spec's acceptance items, with the fingerprint of the spec they belong to; undefined when the spec has none. */
+    items(input: { root: string; specPath: string }): { spec: string; items: { n: number; text: string }[] } | undefined;
+    /** Each item ruled from the verifier's reply: met only with evidence that exists in the job's folder and a passing check. */
+    rule(input: { root: string; folder: string; specPath: string; reply: string; checkPassed: boolean | undefined }): AcceptanceRuling | undefined;
+  };
+  /** Told when a spec's sign-off was approved, with the spec as it was read: the host records that it is agreed. */
+  onSpecApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Told when a build has been approved: the knowledge its changes made out of date is brought up to date in the same job. */
   onApproved?(run: Run): void;
   /**
@@ -173,6 +186,10 @@ export class ReviewLoop {
       const result = loopVerdict({ reviews: store.listReviews(run.id), checks: [], required: reviewers, stamp: input.specStamp, checkRequired: false });
       const state = result.verdict === 'approved' ? 'approved' : 'changes_needed';
       store.endLoop(loop.id, state);
+      if (state === 'approved') {
+        // Signed off: the spec is recorded as agreed, as it was read (a spec edited meanwhile is not)
+        this.deps.onSpecApproved?.({ root: this.projectOf(run), specPath: input.specPath, specText: input.specText });
+      }
       store.setRunState(run.id, 'completed');
       orchestrator.notifyCoordinator(run, caller, {
         subject: `Spec sign-off ${state === 'approved' ? 'approved' : 'asks for changes'}: ${input.specPath}`,
@@ -417,13 +434,20 @@ export class ReviewLoop {
     if (!loop || !run || loop.state !== 'running') {
       return;
     }
-    const receipt = await receipts.write(run, { ...loop, endedReason: reason });
+    // An approved build of a slice: its acceptance items are checked, then its changes are committed
+    // on the job's own branch, and only then is the report written, so the report names the commit
+    // that holds the work (a report written first would name the commit before it)
+    const acceptance = state === 'approved' && loop.kind === 'review_loop' ? await this.checkAcceptance(run, loop).catch(() => undefined) : undefined;
+    if (state === 'approved' && loop.kind === 'review_loop' && run.worktreeId) {
+      await this.deps.worktrees?.commit((store.getRun(run.id) as Run).worktreeId as string, loop.title);
+    }
+    const receipt = await receipts.write(run, { ...loop, endedReason: reason }, acceptance);
     store.endLoop(loopId, state, { reason: reason ?? undefined, receiptPath: receipt });
     if (state === 'approved' && loop.kind === 'review_loop') {
       this.deps.onApproved?.(run);
     }
     this.deps.log.info('loop.ended', { loopId, runId: run.id, state, reason, round: loop.round });
-    const { data } = await receipts.build(run, store.getLoop(loopId));
+    const { data } = await receipts.build(run, store.getLoop(loopId), acceptance);
     const caller = journal.getSession(loop.callerSessionId) as Session;
     const gate = store.listRunGates(run.id).filter((candidate) => candidate.state === 'open').at(-1);
     orchestrator.notifyCoordinator(run, caller.id, {
@@ -433,6 +457,7 @@ export class ReviewLoop {
         `Rounds: ${loop.round} of ${loop.maxRounds}`,
         `Project check on the final tree: ${data.verdict.checkPassed === undefined ? 'none ran' : data.verdict.checkPassed ? 'passed' : 'failed'}`,
         data.verdict.rows.length ? `Reviewers:\n${data.verdict.rows.map((row) => `- ${row.reviewer}${row.shard ? ` (${row.shard})` : ''}: ${row.verdict}${row.verdict !== 'none' && !row.current ? ' (on an earlier state of the files)' : ''}`).join('\n')}` : '',
+        acceptance ? `Acceptance: ${acceptance.results.filter((row) => row.status === 'met').length} of ${acceptance.results.length} items met${acceptance.results.some((row) => row.status !== 'met') ? `. Not met or not shown: ${acceptance.results.filter((row) => row.status !== 'met').map((row) => `item ${row.n} (${row.reason ?? row.status})`).join(', ')}` : ''}` : '',
         `Files changed: ${data.filesInside.length + data.filesOutside.length}${data.filesOutside.length ? ` (${data.filesOutside.length} outside the task's lanes)` : ''}`,
         receipt ? `Receipt: ${receipt}` : '',
         gate ? `A decision is waiting: ${gate.question} Answer with gate_resolve (gate ${gate.id}).` : '',
@@ -441,6 +466,57 @@ export class ReviewLoop {
         .join('\n'),
       payload: { loopId, verdict: data.verdict.verdict, state, ...(gate ? { gateId: gate.id } : {}) },
     });
+  }
+
+  /**
+   * Checks a slice's acceptance items after its build is approved. A verifier that did not build
+   * the work says, item by item, whether it is met and where the evidence is; the rules decide.
+   * Nothing is taken on the verifier's word: an item is met only when its evidence exists and the
+   * tests passed. Without a spec, or a spec without items, there is nothing to check.
+   */
+  private async checkAcceptance(run: Run, loop: Loop): Promise<AcceptanceRuling | undefined> {
+    const { store, orchestrator } = this.deps;
+    const config = loop.config as { specPath?: string; reviewers?: RequiredReviewer[]; progress?: LoopProgress };
+    const specPath = run.specPath ?? config.specPath;
+    const host = this.deps.acceptance;
+    const root = this.projectOf(run);
+    const found = host && specPath ? host.items({ root, specPath }) : undefined;
+    const verifier = config.reviewers?.[0]?.agent;
+    if (!host || !specPath || !found?.items.length || !verifier) {
+      return undefined;
+    }
+    const folder = this.folderOf(run);
+    const started = orchestrator.startTask(run, {
+      title: `Check the acceptance items: ${loop.title}`,
+      spec: [
+        `The work for the slice in ${specPath} has been built, tested and reviewed. Check each of its acceptance items against the files as they are now. Do not change any file.`,
+        `Acceptance items:\n${found.items.map((item) => `${item.n}. ${item.text}`).join('\n')}`,
+        'For each item, say whether it is met, and name up to five files that show it (paths from the project\'s top folder). Use exactly this form, one line per item, in the summary of your report:',
+        'ACCEPTANCE 1: MET (evidence: src/a.ts, test/a.test.ts)\nACCEPTANCE 2: NOT MET\nACCEPTANCE 3: UNKNOWN',
+        'An item counts as met only with evidence that exists. If you cannot show it, say UNKNOWN. Report with report_done.',
+      ].join('\n\n'),
+      role: 'other',
+      agent: verifier,
+      differFromSession: config.progress?.builderSession,
+    });
+    if (!started.ok) {
+      return undefined;
+    }
+    // (part of this build, check and review: drawn inside its step, not as a step of its own)
+    store.setLoopConfigFlag(loop.id, 'tasks', [...(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []), started.value.taskId]);
+    const event = await started.value.ended;
+    if (event.kind === 'reported') {
+      await this.deps.settled?.(event.sessionId);
+    }
+    const said = event.kind === 'reported' ? [event.summary, ...this.deps.journal.listItems(event.sessionId).filter((item) => item.kind === 'assistant_message' || item.kind === 'summary').map((item) => String(item.payload.text ?? ''))].join('\n') : '';
+    const checks = store.listChecks(run.id);
+    const stamp = (await this.deps.changes.snapshot(folder, { runId: run.id })) ?? '';
+    const lastCheck = checks.filter((check) => check.treeStamp === stamp && (check.state === 'passed' || check.state === 'failed' || check.state === 'errored')).at(-1);
+    // (a project with no tests is not held to a passing run of them)
+    const checkPassed = lastCheck ? lastCheck.state === 'passed' : checks.length ? undefined : true;
+    const ruling = host.rule({ root, folder, specPath, reply: said, checkPassed });
+    this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0 });
+    return ruling && { ...ruling, verifier };
   }
 
   /** The checkout the run's worktree came from (the project), else the coordinator's folder. */

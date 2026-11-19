@@ -313,6 +313,47 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.warnings('session.read_only_broken').length, 1);
   });
 
+  test('an approved slice has its acceptance items checked by a verifier, is committed on its branch, and only then gets its report', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }]);
+    world.permissions = 'auto';
+    const asked: unknown[] = [];
+    world.acceptance = {
+      items: ({ specPath }) => (specPath.endsWith('parser.md') ? { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }, { n: 2, text: 'There is a readme' }] } : undefined),
+      rule: ({ reply, checkPassed, folder }) => {
+        asked.push([checkPassed, path.basename(folder) !== 'ws']);
+        const claim = (n: number) => new RegExp(`ACCEPTANCE ${n}: MET`).test(reply);
+        return { spec: '120c#abcd1234', verifier: '', results: [1, 2].map((n) => ({ n, hash: `9c#0000000${n}`, status: claim(n) && checkPassed ? ('met' as const) : ('not-met' as const), reason: claim(n) ? undefined : 'claimed-not-met', evidence: claim(n) ? ['a.txt'] : [] })) };
+      },
+    };
+    world.agents.Critic.onDispatch = [{ echoPrompt: true }, report({ verdict: 'approved', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: NOT MET' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
+    await ended(loopId);
+    await settle(lead);
+    // The verifier was a separate task, given the items by number, after the review
+    const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
+    assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review', 'Check the acceptance items']);
+    const verifier = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
+    assert.match(String(runtime.journal.listItems(verifier.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /Acceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
+    // Ruled against the job's folder, with the tests having passed on these files
+    assert.deepEqual(asked, [[true, true]]);
+    // The report carries the ruling, and names a commit that holds the work
+    const receipt = receiptOf(loopId);
+    assert.deepEqual(['acceptance-met', 'acceptance-total', 'acceptance-spec', 'verdict'].map((key) => front(receipt, key)), ['1', '2', '120c#abcd1234', 'approved']);
+    assert.match(receipt, /## Acceptance items\n\n\| Item \| Hash \| Status \| Reason \| Evidence \| Verifier \|\n\| --- \| --- \| --- \| --- \| --- \| --- \|\n\| 1 \| `9c#00000001` \| met \| — \| `a\.txt` \| Critic \|\n\| 2 \| `9c#00000002` \| not-met \| claimed-not-met \| — \| Critic \|/);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree?.path, encoding: 'utf8' }).trim();
+    assert.deepEqual([front(receipt, 'head-sha') === head, front(receipt, 'head-sha') !== front(receipt, 'base-sha'), execFileSync('git', ['status', '--porcelain'], { cwd: worktree?.path, encoding: 'utf8' })], [true, true, '']);
+    // The agent in charge is told how the items came out, and which did not
+    assert.match(runtime.orchestration.inbox(lead.id).at(-1)?.body ?? '', /Acceptance: 1 of 2 items met\. Not met or not shown: item 2 \(claimed-not-met\)/);
+    // A build with no spec, or a spec with no items, is not held up by any of this
+    const plain = start(lead);
+    await ended(plain.loopId);
+    assert.equal(front(receiptOf(plain.loopId), 'acceptance-total'), undefined);
+    assert.equal(asked.length, 1);
+  });
+
   test('after a build is approved, the knowledge it made out of date is updated in the same job, by an agent held to the knowledge folder', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
     world.permissions = 'auto';

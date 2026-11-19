@@ -12,6 +12,7 @@ import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWeb
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { knowledgeHost } from './knowledge';
+import { planHost } from './plan';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
 
@@ -73,6 +74,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const subs = subscriptionsHost(runtime, tellTeam);
   const team = teamHost(context, runtime, subs.catalogs, tellTeam);
   const knowledge = knowledgeHost(context, runtime, tellTeam);
+  const plan = planHost(context, runtime, tellTeam, (sessionId) => open(sessionId));
   // What each AI tool offers is read the moment Relay is up, then every 15 minutes
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
@@ -154,6 +156,13 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
+    'host.plan.get': async () => plan.get(),
+    'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
+    'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
+    'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
+    'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
+    'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
+    'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
     'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
       openPage('topic', { topicName: name }, `${name} (knowledge)`);

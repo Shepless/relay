@@ -1,0 +1,55 @@
+import { z } from 'zod';
+
+/**
+ * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
+ * in each, with where every slice stands. Read from the roadmap files, the job reports and the
+ * jobs that are running.
+ */
+export const SLICE_STATUSES = ['draft', 'agreed', 'drifted', 'building', 'verified', 'shipped'] as const;
+
+export const planSliceSchema = z.object({
+  specPath: z.string(),
+  specFile: z.string(),
+  title: z.string(),
+  /** draft: not agreed yet. agreed: ready to build. drifted: changed since it was agreed. building, verified (built and checked), shipped (done). */
+  status: z.enum(SLICE_STATUSES),
+  /** Ticked off by hand in the milestone's list. */
+  checked: z.boolean(),
+  /** The slices it needs first that are not done yet, by title. */
+  blockedOn: z.array(z.string()),
+  /** How many acceptance items it has, and how many its last job report shows as met. */
+  acceptance: z.object({ total: z.number(), met: z.number().nullable() }),
+  /** Its last job report, when it has one. */
+  report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
+  /** The job and the chat building it now. */
+  runId: z.string().nullable(),
+  sessionId: z.string().nullable(),
+});
+export type PlanSlice = z.infer<typeof planSliceSchema>;
+
+export const planMilestoneSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  summary: z.array(z.string()),
+  roadmapPath: z.string().nullable(),
+  total: z.number(),
+  done: z.number(),
+  /** Scoped, with no slices written yet: it can be planned. */
+  canPlan: z.boolean(),
+  slices: z.array(planSliceSchema),
+});
+export type PlanMilestone = z.infer<typeof planMilestoneSchema>;
+
+export const planSchema = z.object({
+  title: z.string(),
+  /** Whether the project has a roadmap at all. */
+  hasRoadmap: z.boolean(),
+  hasProject: z.boolean(),
+  milestones: z.array(planMilestoneSchema),
+  total: z.number(),
+  done: z.number(),
+  /** Things in the roadmap files that could not be read as written. */
+  problems: z.array(z.string()),
+});
+export type Plan = z.infer<typeof planSchema>;

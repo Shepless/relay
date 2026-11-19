@@ -7,6 +7,7 @@ import {
   deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
+import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
 import { roadmapBoardModel } from '../roadmap/BoardModel';
 import { acceptanceItems, checkAcceptance } from '../roadmap/Verification';
 import { listRunReceipts, parseRunReceipt, receiptInputFrom, receiptLine, writeRunReceipt, type RunReceipt } from '../roadmap/Receipts';
@@ -479,5 +480,40 @@ suite('Roadmap', () => {
     assert.match(text, /- .* · acceptance 2\/2/);
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  });
+  test('agreeing a spec stamps its fingerprint, so it reads as agreed until its body is edited', () => {
+    const statusOf = (text: string) => deriveSliceStatus({ specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 }, 'a/01-journal.md', parseSliceSpec(text, '/x'), {}).status;
+    const root = tmp();
+    const rel = '.relay/milestones/v2-live/01-journal.md';
+    const file = write(root, rel, specText());
+    assert.strictEqual(statusOf(fs.readFileSync(file, 'utf8')), 'draft');
+    assert.strictEqual(agreeSpec(root, rel), undefined);
+    const agreed = fs.readFileSync(file, 'utf8');
+    assert.strictEqual(statusOf(agreed), 'agreed');
+    assert.match(agreed, /^---\ntitle: Journal\n/);
+    // Stamping again changes nothing; an old stamp is replaced, not added to
+    assert.strictEqual(stampAgreed(agreed), agreed);
+    fs.writeFileSync(file, agreed.replace('Body text.', 'Body text, edited.'));
+    assert.strictEqual(statusOf(fs.readFileSync(file, 'utf8')), 'drifted');
+    assert.strictEqual(agreeSpec(root, rel), undefined);
+    const again = fs.readFileSync(file, 'utf8');
+    assert.strictEqual(statusOf(again), 'agreed');
+    assert.strictEqual(again.split('agreed-hash').length - 1, 1);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a spec changed after reviewers read it is not marked as agreed; nor is a file outside .relay', () => {
+    const root = tmp();
+    const rel = '.relay/milestones/v2-live/01-journal.md';
+    const file = write(root, rel, specText());
+    const read = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, read.replace('Body text.', 'Something else.'));
+    assert.match(agreeSpec(root, rel, read) ?? '', /was changed after it was reviewed/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8').includes('agreed-hash'), false);
+    write(root, 'notes.md', 'x');
+    assert.ok(agreeSpec(root, 'notes.md'));
+    assert.strictEqual(fs.readFileSync(nodePath.join(root, 'notes.md'), 'utf8'), 'x');
+    assert.match(agreeSpec(root, '.relay/milestones/none.md') ?? '', /is not there/);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 });

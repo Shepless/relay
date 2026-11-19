@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
+import { planSchema } from './plan';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -32,6 +33,23 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** The project's roadmap: its milestones and slices, with where each slice stands. */
+  'host.plan.get': { params: z.object({}), result: planSchema },
+  /**
+   * Builds a slice. A spec that is not agreed (or changed since it was) is not built unless `agree`
+   * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
+   */
+  'host.plan.build': { params: z.object({ specPath: z.string().min(1), agree: z.boolean() }), result: z.object({ problem: z.string().nullable(), needsAgreement: z.enum(['draft', 'drifted']).nullable() }) },
+  /** Has a slice's spec reviewed before anything is built. */
+  'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Ticks a slice off as done in its milestone's list, or back on. */
+  'host.plan.tick': { params: z.object({ specPath: z.string().min(1), checked: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Has a milestone broken into slices by the agent in charge. */
+  'host.plan.milestone': { params: z.object({ id: z.string().min(1), title: z.string() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Starts a roadmap for a project that has none. */
+  'host.plan.roadmap': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens a roadmap file, a spec or a job report from the project's .relay folder. */
+  'host.plan.open': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
   /** The project's knowledge topics, with their health and how much use each gets. */
   'host.knowledge.get': { params: z.object({}), result: knowledgeMapSchema },
   /** Checks every topic's health again now. No model is used. */

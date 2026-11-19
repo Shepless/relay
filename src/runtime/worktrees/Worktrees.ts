@@ -204,6 +204,27 @@ export class Worktrees {
    * Merge: commits whatever the run left uncommitted on its branch, then merges the branch into the
    * checkout it came from. A merge that conflicts is undone and refused; nothing is half-merged.
    */
+  /**
+   * Commits what a job has changed, on the job's own branch. Nothing reaches the project until the
+   * branch is merged. Returns whether there was anything to commit.
+   */
+  async commit(id: string, message: string): Promise<Outcome<{ committed: boolean }>> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready') {
+      return refuse('not_found', `worktree ${id} is not ready`);
+    }
+    const dirty = await git.run(worktree.path, ['status', '--porcelain']);
+    if (!dirty.stdout.trim()) {
+      return ok({ committed: false });
+    }
+    await git.run(worktree.path, ['add', '-A']);
+    // (the user's own git identity when they have one; Relay's only as a fallback)
+    const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
+    const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', 'the run\'s changes could not be committed on its branch');
+  }
+
   async merge(id: string, message: string): Promise<Outcome<{ merged: boolean; files: FileChange[] }>> {
     const { git } = this.deps;
     const worktree = this.get(id);

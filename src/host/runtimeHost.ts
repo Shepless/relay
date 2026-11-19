@@ -6,7 +6,9 @@ import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
+import { formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { agreeSpec } from '../roadmap/SpecAgree';
+import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { upkeepHost } from './knowledgeUpkeep';
@@ -121,6 +123,29 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       },
       // The knowledge a worker starts a task with: found from the task's words and the files it names
       // (a named pack, a path a pack covers, files that change together), each with its reason
+      // A slice's acceptance items, and the ruling on what a verifier claims: met only with evidence
+      // that exists in the job's folder and tests that passed. The spec is read from the project.
+      acceptance: {
+        items: ({ root, specPath }) => {
+          const spec = readSliceSpec(root, specPath);
+          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text })) };
+        },
+        rule: ({ root, folder, specPath, reply, checkPassed }) => {
+          const spec = readSliceSpec(root, specPath);
+          if (typeof spec === 'string') {
+            return undefined;
+          }
+          const results = checkAcceptance({ items: acceptanceItems(spec), claims: parseAcceptanceClaims(reply), checkPassed, pathExists: (relative) => fs.existsSync(path.join(folder, relative)) });
+          return { spec: spec.bodyHash, verifier: '', results };
+        },
+      },
+      // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
+      specApproved: ({ root, specPath, specText }) => {
+        const problem = agreeSpec(root, specPath, specText);
+        if (problem) {
+          log(`[plan] a signed-off spec was not marked as agreed`);
+        }
+      },
       knowledgeUpkeep: upkeepHost,
       // A suggestion the user accepted: a note is added to its topic's notes; a new topic gets its folder and front page
       applyProposal: async (proposal) => {

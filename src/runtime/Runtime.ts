@@ -24,7 +24,7 @@ import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
-import { ReviewLoop } from './review/ReviewLoop';
+import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import { SliceRuns } from './slices/SliceRuns';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
@@ -71,6 +71,10 @@ export interface RuntimeDeps {
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
   knowledgeFor?(session: Session): KnowledgePack[];
+  /** A slice's acceptance items and the ruling on a verifier's claims about them (see `ReviewLoopDeps.acceptance`). */
+  acceptance?: ReviewLoopDeps['acceptance'];
+  /** Told when a spec's sign-off was approved: the host records the spec as agreed. */
+  specApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
   /** What the host knows and decides about keeping knowledge up to date. */
@@ -326,6 +330,8 @@ export class Runtime {
     this.reviewLoop = new ReviewLoop({
       settled: (sessionId) => this.sessions.settled(sessionId),
       onApproved: (run) => this.upkeep.afterApproved(run),
+      acceptance: deps.acceptance,
+      onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
       journal: this.journal,
       orchestrator: this.orchestrator,
@@ -759,6 +765,19 @@ export class Runtime {
    * Run once after construction: closes what an earlier host left running and can prove is ours
    * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
    */
+  /**
+   * The specs being built right now: a job for the spec is open, and an agent or a build, check and
+   * review in it is still at work. Read from the store, so it is right after a reload, and a job
+   * that was left open with nothing happening in it does not count.
+   */
+  activeSpecs(): { specPath: string; runId: string; sessionId: string }[] {
+    return this.orchestration
+      .listRuns()
+      .filter((run) => run.state === 'active' && run.specPath)
+      .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') || ['working', 'starting'].includes(this.journal.getSession(run.coordinatorSessionId)?.state ?? ''))
+      .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
+  }
+
   /** Who each kind of AI tool says is signed in, when it has said. */
   accounts(): Record<string, { label: string | null; email: string | null; plan: string | null }> {
     return Object.fromEntries(this.signedIn);

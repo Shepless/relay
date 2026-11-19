@@ -27,6 +27,26 @@ export interface ReceiptData {
   filesOutside: string[];
   lanes: string[];
   stalePacks: string[];
+  /** How each of the spec's acceptance items was ruled, when they were checked. */
+  acceptance?: AcceptanceRuling;
+}
+
+/** One acceptance item's ruling: met only with evidence that exists and a passing check. */
+export interface AcceptanceRow {
+  n: number;
+  hash: string;
+  status: 'met' | 'not-met' | 'unknown';
+  reason?: string;
+  evidence: string[];
+}
+
+/** The acceptance items of a spec as they were ruled, against the spec's text at the time. */
+export interface AcceptanceRuling {
+  /** The fingerprint of the spec's body the items were judged against. */
+  spec: string;
+  results: AcceptanceRow[];
+  /** The agent that claimed each item. */
+  verifier: string;
 }
 
 /** One front matter value on one line; quoted when plain text would be misread (the format the roadmap code reads). */
@@ -70,7 +90,7 @@ export class Receipts {
   ) {}
 
   /** Everything a receipt says, read from the store and the run's folder in one go. */
-  async build(run: Run, loop: Loop | undefined): Promise<{ data: ReceiptData; root: string }> {
+  async build(run: Run, loop: Loop | undefined, acceptance?: AcceptanceRuling): Promise<{ data: ReceiptData; root: string }> {
     const { store, journal, worktrees, changes, git } = this.deps;
     const coordinator = journal.getSession(run.coordinatorSessionId);
     const worktree = run.worktreeId ? worktrees?.get(run.worktreeId) : undefined;
@@ -106,6 +126,7 @@ export class Receipts {
         filesOutside: files.filter((file) => !inside.includes(file)),
         lanes,
         stalePacks: this.deps.stalePacks?.(root) ?? [],
+        ...(acceptance ? { acceptance } : {}),
       },
     };
   }
@@ -129,6 +150,8 @@ export class Receipts {
       `rounds: ${Math.max(0, Math.floor(data.rounds))}`,
       `files: ${list(files)}`,
       `stale-packs: ${list(data.stalePacks)}`,
+      // (the three lines the roadmap reads to call a slice "built and checked")
+      ...(data.acceptance ? [`acceptance-met: ${data.acceptance.results.filter((row) => row.status === 'met').length}`, `acceptance-total: ${data.acceptance.results.length}`, `acceptance-spec: ${data.acceptance.spec}`] : []),
       '---',
     ];
     const body = [
@@ -163,6 +186,14 @@ export class Receipts {
     );
     table('Changed files', ['File'], data.filesInside.map((file) => [`\`${file}\``]));
     table(`Changed outside the task's lanes (${data.lanes.join(', ')})`, ['File'], data.filesOutside.map((file) => [`\`${file}\``]));
+    if (data.acceptance) {
+      body.push('', '## Acceptance', '', `Judged against spec body \`${data.acceptance.spec}\`.`);
+      table(
+        'Acceptance items',
+        ['Item', 'Hash', 'Status', 'Reason', 'Evidence', 'Verifier'],
+        data.acceptance.results.map((row) => [String(row.n), `\`${row.hash}\``, row.status, row.reason ?? '—', row.evidence.slice(0, 5).map((file) => `\`${file}\``).join(', ') || '—', data.acceptance?.verifier ?? 'none']),
+      );
+    }
     return `${head.join('\n')}\n${body.join('\n')}\n`;
   }
 
@@ -170,8 +201,8 @@ export class Receipts {
    * Writes a run's receipt into the project's `.relay/reports/` (the checkout the run came from, not
    * its worktree). The file is created, never replaced: a finished run's receipt is not rewritten.
    */
-  async write(run: Run, loop: Loop | undefined): Promise<string | undefined> {
-    const { data, root } = await this.build(run, loop);
+  async write(run: Run, loop: Loop | undefined, acceptance?: AcceptanceRuling): Promise<string | undefined> {
+    const { data, root } = await this.build(run, loop, acceptance);
     const dir = path.join(root, '.relay', 'reports');
     const name = `${data.date}-receipt-${slug(`${data.spec ? path.posix.basename(data.spec, '.md') : (loop?.title ?? 'run')}-${run.id.slice(0, 8)}`)}`;
     try {
