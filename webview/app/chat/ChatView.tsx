@@ -203,7 +203,8 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
             </button>
           ) : null
         ) : null}
-        <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>
+        {/* (closed, but its helpers are still at work: it is waiting, and wakes by itself) */}
+        <span className={`pill tone-${session.state === 'stopped' && waitingOn.length ? 'working' : (HEAD_TONE[session.state] ?? 'idle')}`}>{session.state === 'stopped' && waitingOn.length ? `Waiting for ${waitingOn.join(' and ')}` : (STATE_LABEL[session.state] ?? session.state)}</span>
       </header>
       <div
         className="transcript"
@@ -252,6 +253,8 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         bridge={bridge}
         cwd={session.cwd}
         status={status}
+        agent={session.agentName}
+        waitingOn={waitingOn}
         options={session.parentSessionId ? shownOptions : [...shownOptions, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}

@@ -37,6 +37,9 @@ export function Composer(props: {
   onStop(): void;
   onContinue(): void;
   onResume(): void;
+  /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
+  agent?: string;
+  waitingOn?: string[];
   onOption(optionId: string, value: string): void;
 }) {
   const { status } = props;
@@ -150,10 +153,23 @@ export function Composer(props: {
   if (status.needsResume) {
     return (
       <div className="composer composer-resume">
-        <span>This chat's agent is not running.</span>
-        <button type="button" className="primary" onClick={props.onResume}>
-          Resume
-        </button>
+        {props.waitingOn?.length ? (
+          <>
+            <span>
+              {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
+            </span>
+            <button type="button" className="secondary" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
+              Start it now
+            </button>
+          </>
+        ) : (
+          <>
+            <span>This chat's agent is not running.</span>
+            <button type="button" className="primary" onClick={props.onResume}>
+              Resume
+            </button>
+          </>
+        )}
       </div>
     );
   }

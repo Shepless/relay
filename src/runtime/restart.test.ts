@@ -65,6 +65,9 @@ suite('Carrying on after a restart', function () {
     const { lead, worker, runId, taskId, dispatchId } = await cutOff(false);
     world.continueAfterRestart = true;
     const runtime: Runtime = await world.start();
+    // The agent in charge was resting while its worker worked. It is started again straight away,
+    // so its chat does not read as closed while work it is in charge of goes on.
+    assert.deepEqual([runtime.sessions.isLive(lead.id), runtime.journal.getSession(lead.id)?.state === 'stopped'], [true, false]);
     await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
     await runtime.orchestrator.quiet();
     await runtime.sessions.settled(lead.id);
@@ -95,7 +98,7 @@ suite('Carrying on after a restart', function () {
     const dispatch = runtime.orchestration.getDispatch(dispatchId);
     assert.deepEqual([dispatch?.state, dispatch?.outcome, runtime.orchestration.listRunDispatches(runId).length], ['succeeded', 'succeeded', 1]);
     assert.equal(runtime.orchestration.getTask(taskId)?.result?.summary, 'finished after the restart');
-    // The agent in charge was idle, so it was closed by the restart; the worker's report started it again
+    // The worker's report reached the agent in charge, which replied to it
     assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.deliveredAt !== null]), [['worker_done', true]]);
     assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
     assert.equal(runtime.sessions.isLive(lead.id), true);

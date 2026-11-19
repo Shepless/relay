@@ -806,7 +806,9 @@ export class Runtime {
     // Chats from before chats had titles are named after what was first asked in them, once
     for (const session of this.journal.listSessions()) {
       if (!session.parentSessionId && typeof session.runner?.autoTitle !== 'string') {
-        const asked = this.journal.listItems(session.id).find((item) => item.kind === 'user_message' && !item.payload.source);
+        // (what the user first asked; for a chat Relay started itself, what it was first told)
+        const messages = this.journal.listItems(session.id).filter((item) => item.kind === 'user_message');
+        const asked = messages.find((item) => !item.payload.source) ?? messages[0];
         const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
         if (title) {
           this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } });
@@ -875,6 +877,25 @@ export class Runtime {
         this.sessions.continueQueue(sessionId);
         this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });
       }),
+    );
+    // A chat that was resting while its helpers worked was closed by the restart. Its helpers carry
+    // on, so it is started again now, to be there when they report: a chat in charge of running
+    // work must not read as closed. (If it cannot be started, their report still starts it later.)
+    const cut = new Set(cutLoops);
+    const inCharge = new Set(
+      this.orchestration
+        .listRuns()
+        .filter((run) => run.state === 'active')
+        .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running' && !cut.has(loop.id)) || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready'))
+        .map((run) => run.coordinatorSessionId),
+    );
+    await Promise.all(
+      closed
+        .filter((sessionId) => inCharge.has(sessionId) && !this.sessions.isLive(sessionId) && !this.journal.isInternal(sessionId))
+        .map(async (sessionId) => {
+          const resumed = await this.sessions.resume(sessionId);
+          this.core.log[resumed.ok ? 'info' : 'warn'](resumed.ok ? 'runtime.woken_for_helpers' : 'runtime.wake_failed', { sessionId });
+        }),
     );
   }
 
