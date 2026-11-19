@@ -99,7 +99,7 @@ export class Orchestrator {
     }
     const taskId = created.value.taskId as string;
     const ended = this.observe(taskId);
-    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree });
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
       this.observers.delete(taskId);
       this.deps.store.setTaskState(taskId, 'failed', { result: { reason: 'not_started' } });
@@ -216,7 +216,24 @@ export class Orchestrator {
    * Starts one attempt at a task and returns at once. The worker's runner is started in the
    * background; its report, or the failure to start, arrives as mail.
    */
-  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string }): Reply {
+  /**
+   * Whether the agent in a chat may give work to another agent: its file's `handoffs` says who.
+   * An agent with no file may ask anyone.
+   */
+  mayGive(caller: string, agent: string): Outcome<true> {
+    const from = this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName);
+    if (!from?.handoffs || from.handoffs.includes(agent)) {
+      return ok(true);
+    }
+    return refuse('conflict', `${from.name} may not give work to ${agent}. ${from.handoffs.length ? `It may give work to: ${from.handoffs.join(', ')}.` : 'It gives work to nobody: do the work yourself, or tell the user who should do it.'}`);
+  }
+
+  /** How many tries a build, check and review started from this chat gets: its agent's `max-rounds`, or 3. */
+  triesFor(caller: string): number {
+    return this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName)?.maxRounds ?? 3;
+  }
+
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean }): Reply {
     const { store, journal } = this.deps;
     const task = store.getTask(input.taskId);
     const run = task && this.activeRunOf(caller, task.runId);
@@ -231,6 +248,11 @@ export class Orchestrator {
     }
     if (!this.deps.agents().some((agent) => agent.name === input.agent)) {
       return refuse('conflict', `there is no agent named ${input.agent}. Agents: ${this.deps.agents().map((agent) => agent.name).join(', ')}`);
+    }
+    // (work Relay itself hands out, such as a reviewer a rule requires, is not the caller's choice)
+    const allowed = input.byRelay ? ok(true as const) : this.mayGive(caller, input.agent);
+    if (!allowed.ok) {
+      return allowed;
     }
     const running = this.activeDispatches(task.runId).length;
     if (running >= this.limits.maxParallel) {

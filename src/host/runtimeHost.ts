@@ -52,7 +52,15 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       agents: () =>
         Object.entries(getAgentConfigs())
           .filter(([, config]) => !config.definition?.variantOf)
-          .map(([name, config]) => ({ name, runnerKind: runnerKindOfCommand(config.command, config.args ?? []), description: config.definition?.description })),
+          .map(([name, config]) => ({
+            name,
+            runnerKind: runnerKindOfCommand(config.command, config.args ?? []),
+            description: config.definition?.description,
+            icon: config.definition?.icon,
+            isDefault: config.definition?.isDefault,
+            handoffs: config.definition?.handoffs,
+            maxRounds: config.definition?.maxRounds,
+          })),
       launchFor: (session) => {
         const config = getAgentConfigs()[session.agentName];
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };

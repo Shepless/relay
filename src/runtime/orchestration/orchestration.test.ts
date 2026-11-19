@@ -397,6 +397,32 @@ suite('Orchestration', function () {
     assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
   });
 
+  test('an agent gives work only to the agents its file names; work Relay hands out is not held to that', async () => {
+    world.agents.Lead.handoffs = ['Coder'];
+    world.agents.Coder.handoffs = [];
+    world.agents.Lead.maxRounds = 5;
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    const refused = runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Critic' });
+    assert.deepEqual([refused.ok, !refused.ok && refused.detail], [false, 'Lead may not give work to Critic. It may give work to: Coder.']);
+    assert.deepEqual(dispatchesOf(runId), []);
+    // A build, check and review names its agents too, and takes its number of tries from the agent
+    const loop = runtime.reviewLoop.start(lead.id, { title: 't', spec: 's', builder: 'Coder', reviewers: [{ agent: 'Critic' }] });
+    assert.deepEqual([loop.ok, !loop.ok && loop.detail], [false, 'Lead may not give work to Critic. It may give work to: Coder.']);
+    assert.equal(runtime.orchestrator.triesFor(lead.id), 5);
+    // What Relay itself hands out on the job's behalf goes through
+    const run = runtime.orchestration.getRun(runId)!;
+    assert.equal(runtime.orchestrator.startTask(run, { title: 'required review', spec: 's', role: 'review', agent: 'Critic' }).ok, true);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    // An agent that gives work to nobody is told so
+    const coder = await open('Coder');
+    const own = runWithTask(coder);
+    const none = runtime.orchestrator.workerStart(coder.id, { taskId: own.taskId, agent: 'Critic' });
+    assert.match(String(!none.ok && none.detail), /^Coder may not give work to Critic\. It gives work to nobody/);
+    await runtime.orchestrator.quiet();
+  });
+
   test('an agent\'s own question is settled by a reply in the chat, by its card, or by dismissing it; a decision on a job is not', async () => {
     runtime = await world.start();
     const lead = await open('Lead');

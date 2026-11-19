@@ -73,6 +73,13 @@ export class ReviewLoop {
 
   start(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>> {
     const { store, orchestrator } = this.deps;
+    // The builder and the reviewers are the caller's choice, so its team settings apply to them
+    for (const agent of [input.builder, ...input.reviewers.map((reviewer) => reviewer.agent)]) {
+      const allowed = orchestrator.mayGive(caller, agent);
+      if (!allowed.ok) {
+        return allowed;
+      }
+    }
     let run: Run | undefined;
     if (input.runId) {
       run = store.getRun(input.runId);
@@ -95,7 +102,7 @@ export class ReviewLoop {
       callerSessionId: caller,
       kind: 'review_loop',
       title: input.title,
-      maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? 3)),
+      maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? orchestrator.triesFor(caller))),
       config: { builder: input.builder, reviewers, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false },
     });
     this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
@@ -117,6 +124,12 @@ export class ReviewLoop {
     const { store, orchestrator } = this.deps;
     if (!input.reviewers.length) {
       return refuse('conflict', 'a sign-off needs at least one reviewer');
+    }
+    for (const agent of input.reviewers) {
+      const allowed = orchestrator.mayGive(caller, agent);
+      if (!allowed.ok) {
+        return allowed;
+      }
     }
     const created = orchestrator.runCreate(caller, { objective: `Sign off ${input.specPath}`, specPath: input.specPath });
     if (!created.ok) {

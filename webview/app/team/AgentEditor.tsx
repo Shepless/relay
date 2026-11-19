@@ -110,7 +110,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
           </div>
           <span className="hint">{layered ? 'A project can add to who the shared agent may give work to, not take away.' : "Agents of this project only are added by themselves. Nobody ticked means it does the work itself."}</span>
         </div>
-        <Field label="Follow-ups to the same agent in one go" hint="How many times it may send work back to one agent before it has to stop and report. Also how many tries a build, check and review gets.">
+        <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
           {text('max-rounds', '3')}
         </Field>
         <Field label="Can look, cannot change" hint="For reviewers and researchers. Relay checks after every reply that nothing was changed.">

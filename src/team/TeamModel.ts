@@ -203,7 +203,7 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
     return `"${values.agent}" is not an AI tool that is set up (${places.runners.join(', ')}).`;
   }
   if (values['max-rounds'] && !/^[1-9]\d?$/.test(values['max-rounds'])) {
-    return 'The number of follow-ups is a whole number from 1 to 99.';
+    return 'The number of tries is a whole number from 1 to 99.';
   }
   const meta: Record<string, string | string[] | undefined> = {};
   for (const [key, value] of Object.entries(found.raw?.meta ?? {})) {

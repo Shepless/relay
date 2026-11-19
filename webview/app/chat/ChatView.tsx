@@ -253,7 +253,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
     void bridge.request('agents.list', {}).then((answer) => {
       if (answer.ok) {
         setAgents(answer.value);
-        setAgent((current) => current || answer.value[0]?.name || '');
+        setAgent((current) => current || (answer.value.find((candidate) => candidate.isDefault) ?? answer.value[0])?.name || '');
       }
     });
     void bridge.host('host.folders', {}).then((answer) => {

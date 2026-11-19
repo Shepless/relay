@@ -48,6 +48,13 @@ export const agentInfoSchema = z.object({
   name: z.string(),
   runnerKind: z.string(),
   description: z.string().optional(),
+  icon: z.string().optional(),
+  /** The agent new chats start with. */
+  isDefault: z.boolean().optional(),
+  /** The agents it may give work to. Left out for an agent with no file: it may ask anyone. */
+  handoffs: z.array(z.string()).optional(),
+  /** How many tries a build, check and review it starts gets, unless it says otherwise. */
+  maxRounds: z.number().optional(),
 });
 export type AgentInfo = z.infer<typeof agentInfoSchema>;
 

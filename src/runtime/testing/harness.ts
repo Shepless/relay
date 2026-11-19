@@ -28,7 +28,7 @@ export class TestWorld {
   fakeArgs: string[] = [];
   preamble: string | undefined;
   /** The agents of this world, each with what its fake runner does for a task and for other mail. */
-  agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
+  agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[]; handoffs?: string[]; maxRounds?: number }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   resumeBusyWaitMs: number | undefined;
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
@@ -62,7 +62,7 @@ export class TestWorld {
           shell: 'none',
         };
       },
-      agents: () => Object.keys(this.agents).map((name) => ({ name, runnerKind: 'generic' })),
+      agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds })),
       knowledgeFor: () => this.packs,
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,
