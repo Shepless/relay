@@ -4,7 +4,7 @@ import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { Runtime } from '../runtime/Runtime';
-import { buildSubscriptions, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
+import { buildSubscriptions, commandOfListed, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
 const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
@@ -36,21 +36,30 @@ export function subscriptionsHost(runtime: Runtime) {
       const OWN = 'Type a command yourself…';
       const listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Relay: reading the list of AI tools…' }, () => fetchRegistry());
       const picked = await vscode.window.showQuickPick(
-        [...listed.map((entry) => ({ label: entry.name, description: [entry.command, ...(entry.args ?? [])].join(' '), detail: entry.description ?? '', entry })), { label: OWN, description: '', detail: 'For a tool that is not in the list', entry: undefined }],
+        [
+          ...listed.map((entry) => {
+            const start = commandOfListed(entry);
+            return { label: entry.name, description: start ? [start.command, ...start.args].join(' ') : 'install it yourself, then give its command', detail: entry.description ?? '', entry, start };
+          }),
+          { label: OWN, description: '', detail: 'For a tool that is not in the list', entry: undefined, start: undefined },
+        ],
         { title: 'Add a subscription', placeHolder: 'Which AI tool?', matchOnDescription: true, matchOnDetail: true },
       );
       if (!picked) {
         return;
       }
-      let command = picked.entry?.command;
-      let args = picked.entry?.args ?? [];
-      if (!picked.entry) {
-        const line = await vscode.window.showInputBox({ title: 'Add a subscription', prompt: 'The command that starts the tool in agent protocol mode', placeHolder: 'npx -y @my-org/agent' });
-        const parts = line?.trim().split(/\s+/).filter(Boolean) ?? [];
-        if (!parts.length) {
+      let start = picked.start;
+      if (!start) {
+        const line = await vscode.window.showInputBox({
+          title: 'Add a subscription',
+          prompt: picked.entry ? `${picked.entry.name} is not published as a package. Install it${picked.entry.website ? ` (${picked.entry.website})` : ''}, then give the command that starts it in agent protocol mode` : 'The command that starts the tool in agent protocol mode',
+          placeHolder: 'npx -y @my-org/agent',
+        });
+        const [command, ...args] = line?.trim().split(/\s+/).filter(Boolean) ?? [];
+        if (!command) {
           return;
         }
-        [command, ...args] = parts;
+        start = { command, args, env: {} };
       }
       const set = runners();
       const name = await vscode.window.showInputBox({
@@ -59,10 +68,15 @@ export function subscriptionsHost(runtime: Runtime) {
         value: picked.entry?.name ?? '',
         validateInput: (value) => (!value.trim() ? 'Give it a name.' : value.includes('/') || value.includes('@') ? 'A name may not contain / or @.' : set[value.trim()] ? 'There is already one of that name.' : undefined),
       });
-      if (!name?.trim() || !command) {
+      if (!name?.trim()) {
         return;
       }
-      await save({ ...set, [name.trim()]: { command, args, env: {} } });
+      try {
+        await save({ ...set, [name.trim()]: start });
+        void vscode.window.showInformationMessage(`Added the subscription "${name.trim()}". Use Sign in on its card if it needs it.`);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`The subscription could not be added: ${error instanceof Error ? error.message : String(error)}`);
+      }
     },
     async remove(name: string): Promise<void> {
       const set = runners();

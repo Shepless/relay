@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { buildSubscriptions, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
+import { buildSubscriptions, commandOfListed, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
 
 suite('Subscriptions: the AI tools that are set up, and what each offers', () => {
   const facts: SubscriptionFacts = {
@@ -29,6 +29,14 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
         ['Mine', 'generic', 'my-agent', 0, false, [], [], []],
       ],
     );
+  });
+
+  test('a tool from the public list is started with its package runner, on its newest version; one that is only a download has no command', () => {
+    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: '@agentclientprotocol/codex-acp@2.8.0' } } }), { command: 'npx', args: ['@agentclientprotocol/codex-acp@latest'], env: {} });
+    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: 'some-agent', args: ['--acp'], env: { A: '1' } } } }), { command: 'npx', args: ['some-agent@latest', '--acp'], env: { A: '1' } });
+    assert.deepStrictEqual(commandOfListed({ distribution: { uvx: { package: 'py-agent==1.0', args: ['acp'] } } }), { command: 'uvx', args: ['py-agent==1.0', 'acp'], env: {} });
+    assert.strictEqual(commandOfListed({ distribution: {} }), undefined);
+    assert.strictEqual(commandOfListed({}), undefined);
   });
 
   test('the editor\'s choices are what the tool last offered, plus the models the team already names', () => {

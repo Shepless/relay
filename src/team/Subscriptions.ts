@@ -80,3 +80,20 @@ export function runnerCatalogs(facts: SubscriptionFacts): Record<string, RunnerC
     }),
   );
 }
+
+/**
+ * The command that starts a tool from the public list. A tool published as a package is run with
+ * the package runner (always its newest version, as Relay's own defaults are); one published only
+ * as a download has no command Relay can make up, so the user gives its command themselves.
+ */
+export function commandOfListed(entry: { distribution?: { npx?: { package: string; args?: string[]; env?: Record<string, string> }; uvx?: { package: string; args?: string[]; env?: Record<string, string> } } }): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  const { npx, uvx } = entry.distribution ?? {};
+  if (npx?.package) {
+    // ("@scope/name@1.2.3" → "@scope/name@latest")
+    return { command: 'npx', args: [`${npx.package.replace(/(?<=.)@[^@/]+$/, '')}@latest`, ...(npx.args ?? [])], env: npx.env ?? {} };
+  }
+  if (uvx?.package) {
+    return { command: 'uvx', args: [uvx.package, ...(uvx.args ?? [])], env: uvx.env ?? {} };
+  }
+  return undefined;
+}

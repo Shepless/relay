@@ -23,5 +23,8 @@ export function runnerKind(name: string, reportedName?: string): RunnerKind {
 /** The provider's own CLI to sign in with (Claude Code's agent adapter signs in through `claude`). */
 export function signInCli(name: string): string {
   const config = getAgentConfigs()[name];
-  return config?.args?.some(a => /claude-agent-acp/.test(a)) ? 'claude' : config?.command ?? name;
+  if (config?.args?.some(a => /claude-agent-acp/.test(a))) { return 'claude'; }
+  // (Codex's adapter signs in through the `codex` CLI)
+  if (config?.args?.some(a => /codex-acp/.test(a))) { return 'codex login'; }
+  return config?.command ?? name;
 }
