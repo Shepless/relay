@@ -8,7 +8,7 @@ import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { pickRoute } from '../team/RoutePick';
+import { pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -132,7 +132,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         const builder = need.differFromSession ? runtime.journal.getSession(need.differFromSession) : undefined;
         const built = builder && configOf(builder)?.definition;
         const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
-        const pick = pickRoute({
+        const question: RouteQuestion = {
           agent: definition,
           runners,
           switchAtPercent: vscode.workspace.getConfiguration('relay').get<number>('fallbacks.switchAtPercent', 95),
@@ -140,7 +140,10 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
           modelsOf: (runner) =>
             Object.values(configs).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : [])).filter((model): model is string => !!model),
           differFrom: builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined,
-        });
+        };
+        // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
+        const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
+        const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions

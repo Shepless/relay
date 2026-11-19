@@ -1,5 +1,5 @@
 import type { UsageLimit } from '../shared/contracts/usage';
-import { blockingLimit, limitsFor, planRoute, routeKey, routeOrder, words, type Route } from './ModelRouting';
+import { blockingLimit, limitsFor, modelProviderOf, planRoute, routeKey, routeOrder, words, type Route } from './ModelRouting';
 
 /**
  * Which AI tool and model a new chat for an agent starts on (design, section 5.2): the agent's own,
@@ -17,6 +17,8 @@ export interface RouteQuestion {
   switchAtPercent: number;
   /** Who built the work this agent is about to review. */
   differFrom?: Route;
+  /** A second opinion: also differ from what the first reviewer runs on. */
+  avoid?: Route;
   /** Every model named anywhere in the team, by AI tool: tells a limit for one model from a limit for all. */
   modelsOf(runner: string): string[];
   now?: number;
@@ -40,7 +42,10 @@ const label = (route: Route) => `${route.runner} · ${route.model ?? "the tool's
 /** The pick, or nothing when the agent simply starts on its own AI tool and model. */
 export function pickRoute(question: RouteQuestion): RoutePick | undefined {
   const { agent } = question;
-  const routes = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner));
+  const set = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner));
+  // A second opinion leaves out the first reviewer's model family, when that still leaves something
+  const others = question.avoid ? set.filter((route) => modelProviderOf(route) !== modelProviderOf(question.avoid as Route)) : set;
+  const routes = others.length ? others : set;
   if (!routes.length) {
     return undefined;
   }
@@ -49,13 +54,16 @@ export function pickRoute(question: RouteQuestion): RoutePick | undefined {
     return blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
   };
   const choice = planRoute(routes, blockedBy, question.differFrom ? { diverseFrom: question.differFrom } : {}, { defaultEffort: agent.effort });
-  const own = routeKey(choice.route) === routeKey(routes[0]);
+  const own = routeKey(choice.route) === routeKey(set[0]);
   const skipped = choice.skipped.filter((entry, index, all) => all.findIndex((other) => routeKey(other.route) === routeKey(entry.route)) === index);
   const full = (entry: (typeof skipped)[number]) => `${label(entry.route)} is at ${Math.round(entry.limit.usedPercent)}% of its usage (${entry.limit.label})`;
   // Effort names belong to an AI tool: on another tool the agent runs on that tool's own choice
   const pick = { runner: choice.route.runner, model: choice.route.model, effort: choice.route.runner === agent.agent ? agent.effort : undefined };
   if (skipped.some((entry) => routeKey(entry.route) === routeKey(choice.route))) {
     return { ...pick, why: `Every option for ${agent.name} is at its usage limit: ${skipped.map(full).join('; ')}. Trying ${label(choice.route)} anyway.`, tag: 'every option is at its usage limit' };
+  }
+  if (question.avoid && !own && !skipped.length) {
+    return { ...pick, why: `${agent.name} runs on ${label(choice.route)} here: a second opinion from a different model family than the first reviewer.`, tag: 'a second opinion from another model family' };
   }
   if (choice.reason && question.differFrom) {
     return own && !skipped.length

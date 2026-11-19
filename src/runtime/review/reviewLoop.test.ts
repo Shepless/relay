@@ -137,6 +137,40 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(fs.readFileSync(loop?.receiptPath as string, 'utf8'), receipt);
   });
 
+  test('how careful the chat is set to be decides who reviews: nobody when quick, a second opinion when careful', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  3 passing\n' }]);
+    world.permissions = 'auto';
+    const second: [string, boolean][] = [];
+    world.routeFor = (agentName, need) => (second.push([agentName, need.secondOpinion === true]), undefined);
+    runtime = await world.start();
+    const lead = await open();
+    // Balanced is the default, and still needs a reviewer named
+    assert.equal(runtime.reviewLoop.start(lead.id, { title: 't', spec: 's', builder: 'Coder', reviewers: [] }).ok, false);
+
+    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'fast' }) as Outcome<unknown>);
+    const quick = start(lead);
+    await ended(quick.loopId);
+    await settle(lead);
+    assert.deepEqual([loopOf(quick.loopId)?.state, loopOf(quick.loopId)?.endedReason, runtime.orchestration.listReviews(quick.runId).length], ['approved', 'not_reviewed', 0]);
+    assert.deepEqual(runtime.orchestration.listRunDispatches(quick.runId).map((dispatch) => dispatch.agentName), ['Coder']);
+    const mail = runtime.orchestration.inbox(lead.id).at(-1);
+    assert.deepEqual([mail?.subject, mail?.body.split('\n')[0]], ['Review loop built and tested, not reviewed: Add the parser', 'Built and tested, not reviewed: this chat is set to quick.']);
+    const story = await runtime.request('session.work', { sessionId: lead.id });
+    assert.equal(story.ok && story.value.loops.find((entry) => entry.loopId === quick.loopId)?.lines[0].text, 'Coder built it · tests passed (3) · not reviewed (quick)');
+
+    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'thorough' }) as Outcome<unknown>);
+    const careful = start(lead);
+    await ended(careful.loopId);
+    await settle(lead);
+    assert.deepEqual(runtime.orchestration.listReviews(careful.runId).map((review) => [review.reviewerAgent, review.shard, review.verdict, review.reason]).sort(), [
+      ['Critic', '', 'approved', 'named by the coordinator'],
+      ['Critic', 'second opinion', 'approved', 'this chat is set to careful: a second opinion from another model family'],
+    ]);
+    assert.equal(loopOf(careful.loopId)?.state, 'approved');
+    // Two reviewer chats, and only the second was started as a second opinion
+    assert.deepEqual(second.filter(([agent]) => agent === 'Critic').map(([, flag]) => flag).sort(), [false, true]);
+  });
+
   test('a failing check goes back to the builder with its output; the next round passes and is approved on the new tree', async () => {
     world.commands = new ScriptedCommands([{ code: 1, tail: '  3 passing\n  2 failing\n\n  1) parser handles empty input\n' }, { code: 0, tail: '  5 passing\n' }]);
     runtime = await world.start();

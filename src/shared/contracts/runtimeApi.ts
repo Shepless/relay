@@ -99,6 +99,8 @@ export const runtimeRequests = {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,
   },
+  /** How careful work started from this chat is: quick (built and tested), balanced (and reviewed), careful (and a second opinion). */
+  'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
   'session.close': { params: sessionOnly, result: sessionSchema },
   'session.resume': { params: sessionOnly, result: sessionSchema },
   /** Signs in to the chat's AI tool with the method chosen on its sign-in card, then starts the chat. */

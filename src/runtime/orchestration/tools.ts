@@ -153,7 +153,7 @@ export const TOOLS: readonly Tool[] = [
       title: z.string().min(1),
       spec: z.string().min(1).describe('The whole build task: what to change, where, the limits, and what proves it done.'),
       builder: z.string().min(1).describe('The agent that builds.'),
-      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).min(1),
+      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).describe('Who reviews. Name at least one; a chat the user set to "quick" builds and tests without them.'),
       maxRounds: z.number().int().min(1).max(10).optional(),
       lanes: z.array(z.string().min(1)).optional().describe('The paths the build may change, as globs.'),
       specPath: z.string().optional(),

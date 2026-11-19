@@ -39,7 +39,7 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
-  routeFor?: (agentName: string, need: { differFromSession?: string }) => SessionRoute | undefined;
+  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }) => SessionRoute | undefined;
   settings: Record<string, { model?: string; effort?: string; mode?: string; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** Reviewers a path rule requires for a set of changed files. */

@@ -67,6 +67,14 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
     assert.strictEqual(ask({ agent: { ...reviewer, fallbacks: ['opus'] }, differFrom: { runner: 'Claude Code', model: 'opus' } }), undefined);
   });
 
+  test('a second opinion keeps away from the first reviewer\'s model family too, when that still leaves an option', () => {
+    const reviewer = { name: 'Reviewer', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['Antigravity/gemini-4-argon'] };
+    const second = ask({ agent: reviewer, differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } });
+    assert.deepStrictEqual([second?.runner, second?.model, second?.tag], ['Antigravity', 'gemini-4-argon', 'a second opinion from another model family']);
+    // Nothing else to run on: the same as the first reviewer, and nothing claimed
+    assert.strictEqual(ask({ agent: { ...reviewer, fallbacks: [] }, differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } }), undefined);
+  });
+
   test('an agent whose AI tool is not set up is left alone', () => {
     assert.strictEqual(ask({ runners: [] }), undefined);
   });

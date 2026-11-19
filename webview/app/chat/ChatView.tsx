@@ -214,7 +214,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         bridge={bridge}
         cwd={session.cwd}
         status={status}
-        options={options}
+        options={session.parentSessionId ? options : [...options, { id: CAREFUL, category: 'other', label: 'How careful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Careful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Careful' }] }]}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
         onSend={(text, images) => {
@@ -224,11 +224,13 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
         onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
-        onOption={(optionId, value) => void bridge.request('session.setOption', { sessionId, optionId, value }).then(say)}
+        onOption={(optionId, value) => void (optionId === CAREFUL ? bridge.request('session.setCareful', { sessionId, level: value as 'fast' | 'balanced' | 'thorough' }) : bridge.request('session.setOption', { sessionId, optionId, value })).then(say)}
       />
     </div>
   );
 }
+
+const CAREFUL = 'relay:careful';
 
 const STATE_LABEL: Record<string, string> = {
   starting: 'Starting',

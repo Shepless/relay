@@ -27,7 +27,7 @@ export interface SessionManagerDeps {
    */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
   /**
    * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
    * unless its agent file names one, and a permission request that still arrives is allowed at once
@@ -163,10 +163,10 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean }): Promise<Outcome<Session>> {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
-    const route = input.internal ? undefined : this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession });
-    const { differFromSession: _unused, ...row } = input;
+    const route = input.internal ? undefined : this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion });
+    const { differFromSession: _unused, secondOpinion: _second, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { route } });

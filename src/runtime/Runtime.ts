@@ -59,7 +59,7 @@ export interface RuntimeDeps {
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -390,6 +390,10 @@ export class Runtime {
       'session.setOption': async (params) => {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;
+      },
+      'session.setCareful': (params) => {
+        const session = journal.getSession(params.sessionId);
+        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), careful: params.level } }) : undefined;
       },
       'session.close': (params) => sessions.close(params.sessionId),
       'session.resume': (params) => sessions.resume(params.sessionId),
