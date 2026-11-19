@@ -27,9 +27,10 @@
  * --on-dispatch=<base64 json steps> for a task, --on-mail=<base64 json steps> for any other mail.
  *
  * Arguments: --no-resume (cannot resume or load), --load-only (loads by replaying, cannot resume),
- * --options (offers a model option), --fail-start (exits before answering initialize).
+ * --options (offers a model option), --fail-start (exits before answering initialize),
+ * --resume-busy=N (refuses the first N resumes as Codex does while its service still holds the session).
  */
-import { AgentSideConnection, PROTOCOL_VERSION, ndJsonStream } from '@agentclientprotocol/sdk';
+import { AgentSideConnection, PROTOCOL_VERSION, RequestError, ndJsonStream } from '@agentclientprotocol/sdk';
 import type { Agent, PromptRequest, PromptResponse } from '@agentclientprotocol/sdk';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -110,7 +111,14 @@ class FakeAgent implements Agent {
     return { sessionId, configOptions: this.configOptions() };
   }
 
+  private resumeTries = 0;
+
   async resumeSession(params: { sessionId: string; mcpServers?: unknown }) {
+    // --resume-busy=N: like Codex, refuses the first N resumes because the session is "still in use"
+    const busy = Number(process.argv.find((arg) => arg.startsWith('--resume-busy='))?.split('=')[1] ?? 0);
+    if (this.resumeTries++ < busy) {
+      throw new RequestError(-32600, 'Invalid request: session in use', { reason: 'thread_active_writer' });
+    }
     this.remember(params.sessionId, params);
     return { configOptions: this.configOptions() };
   }

@@ -2,7 +2,17 @@ import type { AcpDialect } from './AcpDialect';
 import { claudeDialect } from './claude';
 
 /** codex-acp. No session `_meta`; its sign-in state arrives as `_auth/status_update` notifications. */
-export const codexDialect: AcpDialect = { kind: 'codex' };
+export const codexDialect: AcpDialect = {
+  kind: 'codex',
+  // Codex keeps conversations in a background service of its own, shared with its app and CLI. After
+  // Relay's Codex process is closed, that service still counts the conversation as being written to
+  // for a short while, and refuses a resume with reason `thread_active_writer`.
+  // Measured on 2026-11-19 with codex-acp 2.7.0: still held at 32 s, released by 60 s.
+  resumeBusyWaitMs: 90_000,
+  resumeIsBusy(error) {
+    return (error as { data?: { reason?: unknown } } | null)?.data?.reason === 'thread_active_writer';
+  },
+};
 
 /** Antigravity (`agy acp`). No session `_meta`; it ignores the folder filter when listing sessions. */
 export const antigravityDialect: AcpDialect = { kind: 'antigravity' };

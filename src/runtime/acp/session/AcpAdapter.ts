@@ -25,8 +25,18 @@ export interface AcpAdapterDeps {
   clientInfo: { name: string; version: string };
   /** Whether the agent may use its runner's own subagents. */
   nativeSubagents?: boolean;
+  /** How long to keep asking a runner that says the session is still busy with its earlier process. */
+  resumeBusyWaitMs?: number;
   /** How long a polite close may take before the caller closes the process anyway. */
   closeGraceMs?: number;
+}
+
+/** The runner still holds the earlier session elsewhere and will not open it yet. Trying again later can work. */
+export class SessionBusyError extends Error {
+  constructor() {
+    super('The runner still has this conversation open from before and will not reopen it yet. Try again in a moment.');
+    this.name = 'SessionBusyError';
+  }
 }
 
 const GONE = Symbol('runner gone');
@@ -101,23 +111,43 @@ export class AcpAdapter implements RunnerAdapter {
     let response: unknown;
     const earlier = request.resume?.runnerSessionId;
     if (earlier && (this.capabilities.resume || this.capabilities.load)) {
-      try {
-        if (this.capabilities.resume) {
-          response = await this.orGone(connection.resumeSession({ ...base, sessionId: earlier }));
-        } else {
-          // A load replays the old conversation as updates; the journal already has it
-          this.timeline.muted = true;
-          response = await this.orGone(connection.loadSession({ ...base, sessionId: earlier }));
+      // Resume first (no replay); a runner whose resume fails may still load the session by replaying it
+      const ways: ('resume' | 'load')[] = [...(this.capabilities.resume ? (['resume'] as const) : []), ...(this.capabilities.load ? (['load'] as const) : [])];
+      // (a runner that says the session is still busy with its earlier process is asked again for up to half a minute)
+      const busyUntil = Date.now() + (deps.resumeBusyWaitMs ?? deps.dialect.resumeBusyWaitMs ?? 30_000);
+      for (let index = 0; index < ways.length && !resumed; ) {
+        const how = ways[index];
+        try {
+          if (how === 'resume') {
+            response = await this.orGone(connection.resumeSession({ ...base, sessionId: earlier }));
+          } else {
+            // A load replays the old conversation as updates; the journal already has it
+            this.timeline.muted = true;
+            response = await this.orGone(connection.loadSession({ ...base, sessionId: earlier }));
+          }
+          this.runnerSessionId = earlier;
+          resumed = true;
+        } catch (error) {
+          if (this.gone) {
+            throw error;
+          }
+          if (deps.dialect.resumeIsBusy?.(error)) {
+            if (Date.now() < busyUntil) {
+              await new Promise((resolve) => setTimeout(resolve, Math.min(3000, Math.max(50, (busyUntil - Date.now()) / 4))));
+              continue;
+            }
+            // Not a reason to start afresh: that would lose the conversation for good. The caller can try again.
+            deps.log.warn('acp.resume_busy', { ...this.facts, how });
+            throw new SessionBusyError();
+          }
+          const code = (error as { code?: unknown } | null)?.code;
+          // (the runner's own error text is shown only when a developer asks for it: it is not ours to log by default)
+          const text: LogFacts = process.env.RELAY_ACP_ERROR_TEXT ? { text: `${(error as Error)?.message ?? ''} ${JSON.stringify((error as { data?: unknown })?.data ?? null)}`.slice(0, 400) } : {};
+          deps.log.warn('acp.resume_failed', { ...this.facts, how, code: typeof code === 'number' ? code : null, ...text });
+          index++;
+        } finally {
+          this.timeline.muted = false;
         }
-        this.runnerSessionId = earlier;
-        resumed = true;
-      } catch (error) {
-        if (this.gone) {
-          throw error;
-        }
-        deps.log.warn('acp.resume_failed', { ...this.facts, how: this.capabilities.resume ? 'resume' : 'load' });
-      } finally {
-        this.timeline.muted = false;
       }
     }
     if (!resumed) {
@@ -192,7 +222,18 @@ export class AcpAdapter implements RunnerAdapter {
   async close(): Promise<void> {
     this.permissions.cancelAll();
     if (this.connection && this.runnerSessionId && !this.gone && this.capabilities.close) {
-      await Promise.race([this.connection.closeSession({ sessionId: this.runnerSessionId }).catch(() => undefined), this.exited, timeout(this.deps.closeGraceMs ?? 2000)]);
+      // A runner may keep the session in a service of its own (Codex does): unless it is told the session
+      // is closed and given time to act on it, that service goes on holding it and refuses a later resume
+      const began = Date.now();
+      const how = await Promise.race([
+        this.connection.closeSession({ sessionId: this.runnerSessionId }).then(
+          () => 'closed' as const,
+          (error: unknown) => `refused:${String((error as { code?: unknown } | null)?.code ?? 'error')}` as const,
+        ),
+        this.exited.then(() => 'runner_gone' as const),
+        timeout(this.deps.closeGraceMs ?? 8000),
+      ]);
+      this.deps.log.info('acp.session_closed', { ...this.facts, how, ms: Date.now() - began });
     }
   }
 

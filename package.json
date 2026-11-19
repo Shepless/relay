@@ -157,6 +157,19 @@
               "env": {}
             }
           }
+        },
+        "relay.permissions": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "ask"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "Agents get on with the work. Relay never asks you to allow an action; what it allowed is recorded in the chat. Agents marked read-only are still refused.",
+            "Each permission an agent asks for, and each project command Relay wants to run, is a card for you to answer."
+          ],
+          "description": "Whether agents may act without asking you first."
         }
       }
     }

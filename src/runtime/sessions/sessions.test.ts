@@ -272,6 +272,34 @@ suite('Sessions on the fake runner', function () {
     ]);
   });
 
+  test('a runner that says the conversation is still in use is asked again; if it stays busy the chat is not replaced by a fresh one', async () => {
+    const codex = async (busy: number, waitMs: number) => {
+      await world.shutdown();
+      world = new TestWorld();
+      world.fakeArgs = [`--resume-busy=${busy}`];
+      world.resumeBusyWaitMs = waitMs;
+      runtime = world.open();
+      const session = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'codex', cwd: world.dir }));
+      send(session, 'hello');
+      await runtime.sessions.settled(session.id);
+      await runtime.sessions.close(session.id);
+      return session;
+    };
+    // Busy twice, then free: the chat continues, with its memory
+    const freed = await codex(2, 5000);
+    assert.equal(value(await runtime.sessions.resume(freed.id)).state, 'idle');
+    assert.deepEqual(items(freed).filter((item) => item.kind === 'notice'), []);
+    assert.equal(runtime.journal.getSession(freed.id)?.runnerSessionId, freed.runnerSessionId);
+
+    // Busy for longer than Relay waits: said plainly, the earlier conversation is kept, and a later try can work
+    const held = await codex(4, 150);
+    assert.equal((await runtime.sessions.resume(held.id)).ok, false);
+    assert.equal(state(held), 'failed');
+    assert.deepEqual(items(held).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['resume_busy']);
+    assert.equal(runtime.journal.getSession(held.id)?.runnerSessionId, held.runnerSessionId);
+    world.resumeBusyWaitMs = 5000;
+  });
+
   test('a runner that cannot start leaves a failed session with a notice, and nothing running', async () => {
     world.fakeArgs = ['--fail-start'];
     const outcome = await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
@@ -341,6 +369,30 @@ suite('Sessions on the fake runner', function () {
         ['setting_unavailable', 'effort', 'max', ['low', 'medium', 'high']],
       ],
     );
+  });
+
+  test('with automatic permissions, agents get on with it: automatic mode, requests allowed at once and recorded, nothing waits on the user', async () => {
+    await world.shutdown();
+    world = new TestWorld();
+    world.permissions = 'auto';
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Planner: { mode: 'plan' } };
+    runtime = world.open();
+    const coder = await open('Coder');
+    const modeOf = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current;
+    assert.equal(modeOf(coder), 'auto');
+    // An agent file that names a mode keeps it
+    assert.equal(modeOf(await open('Planner')), 'plan');
+
+    send(coder, script({ permission: { id: 'e', title: 'Edit a.ts' } }, { say: ' carried on' }));
+    await runtime.sessions.settled(coder.id);
+    const card = items(coder).find((item) => item.kind === 'question');
+    assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.automatic], ['answered', 'allow', true]);
+    assert.equal(items(coder).at(-1)?.payload.text, 'permission: allow carried on');
+    assert.equal(world.events('question.asked').length, 0);
+    assert.deepEqual(world.events('question.allowed'), [{ sessionId: coder.id, questionId: card?.itemId as string, reason: 'automatic' }]);
+    // A project's own commands are not asked about either
+    assert.equal(runtime.consents.allowed('check:anything'), true);
   });
 
   test('an agent that may only look: planning mode, permission requests refused at once, and any change it makes is flagged', async () => {

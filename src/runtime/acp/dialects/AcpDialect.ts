@@ -9,6 +9,13 @@ export interface AcpDialect {
   sessionMeta?(options: { nativeSubagents: boolean }): Record<string, unknown> | undefined;
   /** The runner's own name for a tool, read from a tool call update. */
   runnerTool?(update: Record<string, unknown>): string | undefined;
+  /**
+   * True when a failed resume or load is worth trying again shortly: the runner says the session is
+   * still held by its earlier process, which is on its way out.
+   */
+  resumeIsBusy?(error: unknown): boolean;
+  /** How long to keep asking while the runner says the session is busy. Default 30 s. */
+  resumeBusyWaitMs?: number;
   /** For a subagent's own updates: the tool call that started it. */
   parentCallId?(update: Record<string, unknown>): string | undefined;
 }

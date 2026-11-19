@@ -44,6 +44,8 @@ export interface RuntimeDeps {
   /** The agents a chat can be started with. */
   agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;
+  /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
+  permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
@@ -66,7 +68,7 @@ export interface RuntimeDeps {
   commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number };
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -127,6 +129,7 @@ export class Runtime {
       log,
       stopGraceMs: deps.timing?.stopGraceMs,
       settingsFor: deps.settingsFor,
+      permissions: deps.permissions,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
       // never sent here: an agent reads a pack with knowledge_get when its task touches it.
       preambleFor: (session) => {
@@ -157,11 +160,12 @@ export class Runtime {
           sink,
           log,
           clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
+          resumeBusyWaitMs: deps.timing?.resumeBusyWaitMs,
         });
       },
     });
 
-    this.consents = new Consents(this.core);
+    this.consents = new Consents(this.core, deps.permissions !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
     this.worktrees = deps.worktreesHome
       ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })

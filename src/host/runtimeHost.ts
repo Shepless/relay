@@ -91,6 +91,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         }
         return required;
       },
+      // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
+      permissions: vscode.workspace.getConfiguration('relay').get<string>('permissions', 'auto') === 'ask' ? 'ask' : 'auto',
       // The agent file decides what a chat runs on, and whether its agent may only look
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;

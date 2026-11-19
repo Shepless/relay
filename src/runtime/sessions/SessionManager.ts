@@ -26,6 +26,12 @@ export interface SessionManagerDeps {
    * agent may only look. Applied when the runner is up, from the options the runner reports.
    */
   settingsFor?(session: Session): AgentSettings | undefined;
+  /**
+   * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
+   * unless its agent file names one, and a permission request that still arrives is allowed at once
+   * and recorded. 'ask': each request is a card for the user. Read-only agents are refused either way.
+   */
+  permissions?: 'auto' | 'ask';
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
   /** How long a stopped turn may take to return before its runner is closed. */
@@ -211,7 +217,7 @@ export class SessionManager {
       journal.upsertItem({
         sessionId: session.id,
         kind: 'notice',
-        payload: { noticeKind: 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
+        payload: { noticeKind: error instanceof Error && error.name === 'SessionBusyError' ? 'resume_busy' : 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
       });
       await this.deps.registry.closeSession(session.id);
       const failed = journal.setSessionState(session.id, 'failed');
@@ -226,10 +232,7 @@ export class SessionManager {
    * has one; what really holds it to "look, do not change" is the check after each of its replies.
    */
   private async applySettings(session: Session, live: Live, reported: RunnerOption[]): Promise<void> {
-    const wanted = this.deps.settingsFor?.(session);
-    if (!wanted) {
-      return;
-    }
+    const wanted = this.deps.settingsFor?.(session) ?? {};
     live.readOnly = wanted.readOnly === true;
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
@@ -256,7 +259,9 @@ export class SessionManager {
     await apply('model', wanted.model, 'model');
     await apply('effort', wanted.effort, 'effort');
     const planning = options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^plan$/i.test(candidate.id));
-    await apply('permission_mode', live.readOnly && planning ? planning.id : wanted.mode, 'mode');
+    // No mode named: the runner's automatic mode when it has one (never one that bypasses its own safety checks)
+    const automatic = this.deps.permissions !== 'ask' ? options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^auto$/i.test(candidate.id)) : undefined;
+    await apply('permission_mode', live.readOnly && planning ? planning.id : (wanted.mode ?? automatic?.id), 'mode');
     this.recordOptions(session.id, options);
     const info = this.deps.journal.getSession(session.id)?.runner ?? {};
     this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly } });
@@ -622,6 +627,16 @@ export class SessionManager {
           asking.adapter.answerQuestion(payload.questionId, reject ? { optionId: reject.id } : { cancel: true });
           this.deps.log.info('question.refused', { sessionId, questionId: payload.questionId, reason: 'read_only' });
           return;
+        }
+        if (asking && this.deps.permissions !== 'ask' && payload.questionKind === 'permission') {
+          // Allowed at once, for the rest of the chat where the runner offers that, and recorded so it can be seen afterwards
+          const allow = payload.options.find((option) => option.kind === 'allow_always') ?? payload.options.find((option) => option.kind?.startsWith('allow'));
+          if (allow) {
+            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: allow.id, automatic: true } });
+            asking.adapter.answerQuestion(payload.questionId, { optionId: allow.id });
+            this.deps.log.info('question.allowed', { sessionId, questionId: payload.questionId, reason: 'automatic' });
+            return;
+          }
         }
         journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });
         if (journal.getSession(sessionId)?.state === 'working') {

@@ -227,11 +227,11 @@ The loop already supports "no reviewer needed" in its verdict rule; the tool has
 
 **6.3 Read-only agents.** The old engine enforced read-only by refusing file writes that passed through Relay. The new engine offers runners no file service, so that lever is gone. Proposed, in three layers:
 
-1. start the session in the runner's most cautious mode;
+1. start the session in the runner's planning mode;
 2. refuse every permission request from a read-only session automatically, with a notice;
 3. **check the result**: take a snapshot before and after each read-only turn. If the tree changed, the turn is marked as having broken its read-only rule, the change is listed with Undo, and a reviewer's verdict from that turn does not count.
 
-Layer 3 is new and is stronger than what v0.6 had: it does not depend on the runner behaving.
+Layer 3 is new and is stronger than what v0.6 had: it does not depend on the runner behaving. The live matrix of 2026-11-19 showed why it is needed: on the owner's machine none of Claude Code, Antigravity or Codex asked Relay for permission before writing, so layer 2 alone would hold nothing. Built in milestone A.
 
 ### Acceptance
 
@@ -456,6 +456,8 @@ The engine's design is sound and tested against a scripted runner. It is not yet
 | 3 | The Tasks tab | **Fold it into the Dashboard.** |
 | 5 | The run view | **The graph**, with a side inspector (and the story layout when the pane is narrow). |
 | 6 | Knowledge upkeep by default | **Automatic**: renamed paths fixed with no model; out-of-date content updated by one bounded task on a fast model, only when something is out of date, with its edits in the job's own changes. |
+
+| 14 | Permissions | **Automatic across the board.** Agents get on with the work; Relay never asks the owner to allow an action. A chat starts in its runner's automatic mode, any permission request that still arrives is allowed at once and recorded in the chat, and a project's own commands (tests, setup) run without a card. The setting `relay.permissions: ask` brings the cards back. Agents marked "can look, cannot change" are still refused, and still checked after every reply. |
 
 **Still open** (each has a recommendation; work can start on milestone A without them):
 

@@ -30,6 +30,9 @@ export class TestWorld {
   /** The agents of this world, each with what its fake runner does for a task and for other mail. */
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
+  resumeBusyWaitMs: number | undefined;
+  /** Tests run with cards unless they set this to 'auto' (the product's default). */
+  permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
   settings: Record<string, { model?: string; effort?: string; mode?: string; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
@@ -66,7 +69,8 @@ export class TestWorld {
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
-      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
+      permissions: this.permissions,
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs },
     });
     this.opened.push(runtime);
     return runtime;

@@ -30,6 +30,7 @@ try {
 const RUNNERS = {
   claude: { agent: "Claude Code", kind: "claude", command: "npx", args: ["@agentclientprotocol/claude-agent-acp@latest"] },
   antigravity: { agent: "Antigravity", kind: "antigravity", command: "agy", args: ["acp"] },
+  codex: { agent: "Codex", kind: "codex", command: "npx", args: ["-y", "@agentclientprotocol/codex-acp@latest"] },
 };
 const which = process.argv[2];
 const runner = RUNNERS[which];
@@ -67,6 +68,8 @@ const open = () =>
     mcpServer: { script: join(root, "out", "mcp", "server.js"), command: process.execPath, env: mcpEnv },
     worktreesHome: join(dir, "worktrees"),
     roadmapStatus: () => "LIVE-MATRIX-ROADMAP: one milestone, zero slices",
+    // LIVE_PERMISSIONS=ask shows permission cards; the default is the product's: automatic
+    permissions: process.env.LIVE_PERMISSIONS === "ask" ? "ask" : "auto",
     // LIVE_MODEL / LIVE_EFFORT / LIVE_MODE / LIVE_READ_ONLY: what an agent file would ask for
     settingsFor: () => ({ model: process.env.LIVE_MODEL, effort: process.env.LIVE_EFFORT, mode: process.env.LIVE_MODE, readOnly: process.env.LIVE_READ_ONLY === "1" }),
   });
@@ -153,7 +156,10 @@ try {
   });
 
   await cell("edit", async () => {
+    const began = Date.now();
     const { turn, turnId, cards } = await ask("Create a file named live-check.txt in the current folder containing exactly the word ok. Then reply with the single word DONE.");
+    const stamps = items().filter((item) => item.turnId === turnId && item.kind !== "user_message").map((item) => item.createdAt - began);
+    const thinking = items().filter((item) => item.turnId === turnId && item.kind === "reasoning").reduce((sum, item) => sum + String(item.payload.text ?? "").length, 0);
     expect(turn.state === "ended", `the reply ended as ${turn.state} (${turn.stopReason})`);
     expect(existsSync(join(repo, "live-check.txt")), "live-check.txt was not created");
     const tools = items().filter((item) => item.turnId === turnId && item.kind === "tool_call");
@@ -161,10 +167,27 @@ try {
     expect(tools.length > 0, "no tool call was recorded");
     expect(edits && edits.payload.files.some((file) => file.path === "live-check.txt"), "the reply's changed files do not list live-check.txt");
     const repeats = tools.filter((tool) => tool.revision > 1).length;
-    return `permission cards answered: ${cards}; tool rows: ${tools.length} (${repeats} updated in place), states: ${[...new Set(tools.map((tool) => tool.payload.state))].join("/")}; changed files: ${edits.payload.files.map((file) => file.path).join(", ")}`;
+    return `first sign of life after ${(Math.min(...stamps) / 1000).toFixed(1)} s, ${thinking} characters of thinking; permission cards answered: ${cards}; tool rows: ${tools.length} (${repeats} updated in place), states: ${[...new Set(tools.map((tool) => tool.payload.state))].join("/")}; changed files: ${edits.payload.files.map((file) => file.path).join(", ")}`;
+  });
+
+  await cell("no-asking", async () => {
+    if (process.env.LIVE_PERMISSIONS === "ask") {
+      return "skipped: running with cards";
+    }
+    // The product's default: the work is done without a card ever waiting on the user
+    const { turn, turnId } = await ask("Run this exact shell command with your shell tool: python3 -c \"open('no-asking.txt','w').write('ok')\"  Then reply with the single word DONE.");
+    expect(turn.state === "ended", `the reply ended as ${turn.state} (${turn.stopReason})`);
+    expect(existsSync(join(repo, "no-asking.txt")), `the command did not run: ${said(turnId).slice(0, 160)}`);
+    const cards = items().filter((item) => item.turnId === turnId && item.kind === "question");
+    expect(cards.every((card) => card.payload.state === "answered" && card.payload.automatic), "a card was left for the user");
+    const mode = (runtime.journal.getSession(sessionId)?.runner?.options ?? []).find((option) => option.category === "permission_mode");
+    return `mode ${mode?.current ?? "none reported"}; requests the runner made and Relay allowed by itself: ${cards.length}`;
   });
 
   await cell("permission", async () => {
+    if (process.env.LIVE_PERMISSIONS !== "ask") {
+      return "skipped: permissions are automatic (run with LIVE_PERMISSIONS=ask to test cards)";
+    }
     // The most cautious mode the runner offers that still lets it ask: a card must appear before it writes
     const mode = (runtime.journal.getSession(sessionId)?.runner?.options ?? []).find((option) => option.category === "permission_mode");
     expect(mode, "the runner reports no permission mode to switch");
@@ -217,7 +240,8 @@ try {
     const { turn, turnId } = await ask("You have a tool called roadmap_status from the relay server. Call it once. Then reply with exactly the text it returned in its roadmap field.");
     expect(turn.state === "ended", `the reply ended as ${turn.state} (${turn.stopReason})`);
     expect(calls().some((line) => line.facts.tool === "roadmap_status" && line.facts.sessionId === sessionId), `the runner did not call roadmap_status (tool calls seen: ${calls().map((line) => line.facts.tool).join(", ") || "none"}; the reply: ${said(turnId).slice(0, 120)})`);
-    expect(/LIVE-MATRIX-ROADMAP/.test(said(turnId)), `the tool's result did not come back in the answer: ${said(turnId).slice(0, 120)}`);
+    const shape = items().filter((item) => item.turnId === turnId).map((item) => `${item.kind}[${item.itemId.slice(0, 18)}]{${Object.entries(item.payload).map(([key, value]) => `${key}:${typeof value === "string" ? value.length : typeof value}`).join(",")}}`);
+    expect(/LIVE-MATRIX-ROADMAP/.test(said(turnId)), `the tool's result did not come back in the answer. Items of the reply: ${shape.join(" ")}`);
     const mcp = runtime.orchestration.listProcesses({ sessionId }).length;
     return `called through the runner's MCP server; processes recorded for the chat: ${mcp}`;
   });
@@ -238,6 +262,29 @@ try {
     return `remembered across a restart; ${pids.length} earlier processes, ${stillRunning} left running after shutdown`;
   });
 
+  await cell("resume-wait", async () => {
+    // How long a runner goes on holding a conversation after its process is closed (resume attempts cost nothing)
+    const { turn } = await ask("Reply with the single word MANGO and nothing else.");
+    expect(turn.state === "ended", `the reply ended as ${turn.state}`);
+    await runtime.shutdown();
+    const closedAt = Date.now();
+    runtime = open();
+    await runtime.start();
+    const tries = [];
+    for (;;) {
+      const resumed = await runtime.sessions.resume(sessionId);
+      const waited = Math.round((Date.now() - closedAt) / 1000);
+      tries.push(`${waited}s:${resumed.ok ? "ok" : "busy"}`);
+      if (resumed.ok) {
+        const fresh = items().some((item) => item.payload.noticeKind === "context_not_restored");
+        expect(!fresh, `resumed after ${waited} s but as a fresh session`);
+        return `continued after ${waited} s (${tries.join(" ")})`;
+      }
+      expect(waited < 240, `still held after ${waited} s (${tries.join(" ")})`);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
+  });
+
   await cell("close", async () => {
     const closed = await runtime.sessions.close(sessionId);
     expect(closed.ok && closed.value.state === "stopped", "the chat did not close");
@@ -252,9 +299,10 @@ try {
   const ignored = [...new Set(logged.filter((line) => line.event === "acp.update_ignored").map((line) => line.facts.kind))];
   const notifications = [...new Set(logged.filter((line) => line.event === "acp.notification").map((line) => line.facts.method))];
   const warnings = [...new Set(logged.filter((line) => line.level === "warn").map((line) => line.event))];
-  console.log(`\nRunner updates Relay does not handle yet: ${ignored.join(", ") || "none"}`);
+  console.log(`\nSession closes: ${JSON.stringify(logged.filter((line) => line.event === "acp.session_closed").map((line) => `${line.facts.how} in ${line.facts.ms} ms`))}`);
+  console.log(`Runner updates Relay does not handle yet: ${ignored.join(", ") || "none"}`);
   console.log(`Runner notifications seen: ${notifications.join(", ") || "none"}`);
-  console.log(`Warnings logged: ${warnings.join(", ") || "none"}`);
+  console.log(`Warnings logged: ${warnings.join(", ") || "none"} ${JSON.stringify(logged.filter((line) => line.event === "acp.resume_failed").map((line) => line.facts))}`);
   console.log(`${results.filter((result) => result.ok).length} of ${results.length} cells passed for ${runner.agent}.`);
   rmSync(dir, { recursive: true, force: true });
 }
