@@ -14,7 +14,6 @@ const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
 export function subscriptionsHost(runtime: Runtime, changed: () => void) {
   const asking = new Set<string>();
   const failed = new Set<string>();
-  let round: Promise<void> | undefined;
   const runners = () => ({ ...vscode.workspace.getConfiguration('relay').get<Record<string, RunnerConfig>>('agents', {}) });
   const facts = (): SubscriptionFacts => {
     const set = runners();
@@ -36,29 +35,42 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
   const save = (set: Record<string, RunnerConfig>) => vscode.workspace.getConfiguration('relay').update('agents', set, vscode.ConfigurationTarget.Global);
 
   /**
-   * Asks each AI tool what it offers, one after another: the tool is started and closed again, no
-   * message is sent. Run when the window opens, every 15 minutes, when a tool is added, and on request.
+   * Asks each AI tool what it offers: the tool is started and closed again, no message is sent.
+   * Every tool is asked at the same time, so the slowest one sets how long it takes, not the sum.
+   * Run as soon as Relay is up, every 15 minutes, when a tool is added, and on request.
    */
-  const readModels = (only?: string): Promise<void> => {
-    round ??= (async () => {
-      const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
-      const set = runners();
-      for (const name of Object.keys(set).filter((candidate) => !only || candidate === only)) {
-        asking.add(name);
-        changed();
-        const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(set[name].command, set[name].args ?? []), cwd });
-        asking.delete(name);
-        if (answer.ok && answer.value.read) {
-          failed.delete(name);
-        } else {
-          failed.add(name);
-        }
-        changed();
+  const inFlight = new Map<string, Promise<void>>();
+  const readOne = (name: string, config: RunnerConfig, cwd: string): Promise<void> => {
+    const running = inFlight.get(name);
+    if (running) {
+      return running;
+    }
+    asking.add(name);
+    const work = (async () => {
+      const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(config.command, config.args ?? []), cwd });
+      if (answer.ok && answer.value.read) {
+        failed.delete(name);
+      } else {
+        failed.add(name);
       }
-    })().finally(() => {
-      round = undefined;
-    });
-    return round;
+    })()
+      .catch(() => void failed.add(name))
+      .finally(() => {
+        asking.delete(name);
+        inFlight.delete(name);
+        changed();
+      });
+    inFlight.set(name, work);
+    return work;
+  };
+  const readModels = async (only?: string): Promise<void> => {
+    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+    const set = runners();
+    const all = Object.keys(set)
+      .filter((candidate) => !only || candidate === only)
+      .map((name) => readOne(name, set[name], cwd));
+    changed();
+    await Promise.all(all);
   };
 
   return {

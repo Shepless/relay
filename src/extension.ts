@@ -30,7 +30,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     return { runtime: undefined, ready: Promise.resolve() };
   }
   const { runtime, ready } = started;
-  const panels = registerChatPanels(context, runtime);
+  const panels = registerChatPanels(context, runtime, ready);
   registerDiffNotes(context, runtime);
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);

@@ -86,7 +86,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
               ))}
             </div>
           ) : (
-            <div className="sub-note">{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked what models it offers. It may need signing in: press Sign in below, then the refresh button here.' : 'Not read yet. Relay asks shortly after the window opens.'}</div>
+            <div className="sub-note">{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked what models it offers. It may need signing in: press Sign in below, then the refresh button here.' : 'Not read yet. Press the refresh button here to ask it now.'}</div>
           )}
         </div>
         <div className="sub-section">

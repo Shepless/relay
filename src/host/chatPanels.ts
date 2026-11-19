@@ -22,7 +22,7 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
  * with its session id. The panel keeps no state: everything it shows comes from the runtime, so a
  * hidden, reloaded or restored panel rebuilds from a query.
  */
-export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime): { needsYou(count: number): void } {
+export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void } {
   const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined; retitle(): void }>();
 
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
@@ -69,10 +69,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   };
   const subs = subscriptionsHost(runtime, tellTeam);
   const team = teamHost(context, runtime, subs.catalogs, tellTeam);
-  // What each AI tool offers is read shortly after the window opens, then every 15 minutes
-  const firstRead = setTimeout(() => void subs.readModels(), 20_000);
+  // What each AI tool offers is read the moment Relay is up, then every 15 minutes
+  void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
-  context.subscriptions.push({ dispose: () => (clearTimeout(firstRead), clearInterval(reading)) });
+  context.subscriptions.push({ dispose: () => clearInterval(reading) });
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
