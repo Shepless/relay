@@ -1,0 +1,325 @@
+import type { Session } from '../../shared/contracts/journal';
+import type { Loop, Run } from '../../shared/contracts/orchestration';
+import type { Changes } from '../changes/Changes';
+import type { Checks } from '../checks/Checks';
+import type { Orchestrator, TaskEvent } from '../orchestration/Orchestrator';
+import type { Receipts } from '../receipts/Receipts';
+import type { JournalStore } from '../store/JournalStore';
+import type { OrchestrationStore } from '../store/OrchestrationStore';
+import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
+import type { Worktrees } from '../worktrees/Worktrees';
+import { loopVerdict, type RequiredReviewer } from './verdict';
+
+export interface ReviewLoopInput {
+  /** An existing run of the caller's to work in; a new one is made when left out. */
+  runId?: string;
+  title: string;
+  /** The whole build task: what to change, where, the limits, and what proves it done. */
+  spec: string;
+  builder: string;
+  reviewers: { agent: string; shard?: string }[];
+  maxRounds?: number;
+  /** The paths the build may change; changes elsewhere are listed apart in the receipt. */
+  lanes?: string[];
+  specPath?: string;
+}
+
+export interface ReviewLoopDeps {
+  store: OrchestrationStore;
+  journal: JournalStore;
+  orchestrator: Orchestrator;
+  checks: Checks;
+  changes: Changes;
+  receipts: Receipts;
+  worktrees: Worktrees | undefined;
+  log: RuntimeLog;
+  /**
+   * Reviewers a change must have because of what it touches: explicit lane and path rules only
+   * (brief, section 12). Each comes with the rule that named it.
+   */
+  requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+}
+
+const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
+
+/**
+ * The review loop (brief, section 10.3): a procedure the runtime runs over tasks. It returns at
+ * once; the build, the project check and the reviews happen as tasks of the caller's run, and the
+ * caller is written to once, when the loop ends. No call waits for it.
+ */
+export class ReviewLoop {
+  private readonly running = new Set<Promise<void>>();
+
+  constructor(private readonly deps: ReviewLoopDeps) {}
+
+  /** Resolves when no loop is under way. For tests and shutdown. */
+  async quiet(): Promise<void> {
+    while (this.running.size) {
+      await Promise.all([...this.running]);
+    }
+  }
+
+  start(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>> {
+    const { store, orchestrator } = this.deps;
+    let run: Run | undefined;
+    if (input.runId) {
+      run = store.getRun(input.runId);
+      if (!run || run.coordinatorSessionId !== caller || run.state !== 'active') {
+        return refuse('conflict', `run ${input.runId} is not an active run of yours`);
+      }
+    } else {
+      const created = orchestrator.runCreate(caller, { objective: input.title, specPath: input.specPath });
+      if (!created.ok) {
+        return created;
+      }
+      run = store.getRun(created.value.runId as string) as Run;
+    }
+    if (!input.reviewers.length) {
+      return refuse('conflict', 'a review loop needs at least one reviewer');
+    }
+    const reviewers: RequiredReviewer[] = input.reviewers.map((reviewer) => ({ agent: reviewer.agent, shard: reviewer.shard ?? '', reason: 'named by the coordinator' }));
+    const loop = store.createLoop({
+      runId: run.id,
+      callerSessionId: caller,
+      kind: 'review_loop',
+      title: input.title,
+      maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? 3)),
+      config: { builder: input.builder, reviewers, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false },
+    });
+    this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
+    const driving = this.drive(loop.id, run, input)
+      .catch(() => this.finish(loop.id, 'failed', 'internal_error'))
+      .finally(() => this.running.delete(driving));
+    this.running.add(driving);
+    return ok({ loopId: loop.id, runId: run.id, state: 'running', next: 'The loop runs on its own: build, project check, reviews, and fixes. End your turn; you will get one message when it ends.' });
+  }
+
+  /**
+   * Spec sign-off: the named reviewers read a spec and approve it or ask for changes, in parallel.
+   * Returns at once; the caller gets one message with the result. Each verdict is recorded against
+   * the spec's content as it was read.
+   */
+  startSignoff(caller: string, input: { specPath: string; specText: string; specStamp: string; reviewers: string[] }): Outcome<Record<string, unknown>> {
+    const { store, orchestrator } = this.deps;
+    if (!input.reviewers.length) {
+      return refuse('conflict', 'a sign-off needs at least one reviewer');
+    }
+    const created = orchestrator.runCreate(caller, { objective: `Sign off ${input.specPath}`, specPath: input.specPath });
+    if (!created.ok) {
+      return created;
+    }
+    const run = store.getRun(created.value.runId as string) as Run;
+    const reviewers: RequiredReviewer[] = input.reviewers.map((agent) => ({ agent, shard: 'spec', reason: 'named by the coordinator' }));
+    const loop = store.createLoop({ runId: run.id, callerSessionId: caller, kind: 'spec_signoff', title: `Sign off ${input.specPath}`, maxRounds: 1, config: { reviewers, specPath: input.specPath, checkRequired: false } });
+    const driving = (async () => {
+      const started = reviewers.map((reviewer) => ({
+        reviewer,
+        started: orchestrator.startTask(run, {
+          title: `Sign off: ${input.specPath}`,
+          spec: [`Read the spec at ${input.specPath} and decide whether it is ready to build from: clear scope, testable acceptance items, nothing missing that a builder would have to guess. Do not change any file.`, 'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.'].join('\n\n'),
+          role: 'review',
+          agent: reviewer.agent,
+          worktree: 'current',
+        }),
+      }));
+      const findings: string[] = [];
+      for (const { reviewer, started: task } of started) {
+        const event: TaskEvent = task.ok ? await task.value.ended : { kind: 'ended', reason: 'not_started' };
+        const verdict = event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict ? event.verdict : 'failed';
+        store.recordReview({ runId: run.id, dispatchId: event.kind === 'reported' ? event.dispatchId : null, reviewerAgent: reviewer.agent, shard: 'spec', round: 1, verdict, treeStamp: input.specStamp, reason: reviewer.reason });
+        if (verdict !== 'approved') {
+          findings.push(`From ${reviewer.agent}: ${event.kind === 'reported' ? event.summary : `no verdict (${event.reason})`}`);
+        }
+      }
+      const result = loopVerdict({ reviews: store.listReviews(run.id), checks: [], required: reviewers, stamp: input.specStamp, checkRequired: false });
+      const state = result.verdict === 'approved' ? 'approved' : 'changes_needed';
+      store.endLoop(loop.id, state);
+      store.setRunState(run.id, 'completed');
+      orchestrator.notifyCoordinator(run, caller, {
+        subject: `Spec sign-off ${state === 'approved' ? 'approved' : 'asks for changes'}: ${input.specPath}`,
+        body: [`Verdict: ${result.verdict}`, `Reviewers:\n${result.rows.map((row) => `- ${row.reviewer}: ${row.verdict}`).join('\n')}`, ...findings, `Judged against the spec as it was (${input.specStamp}).`].join('\n\n'),
+        payload: { loopId: loop.id, verdict: result.verdict, state, specStamp: input.specStamp },
+      });
+    })()
+      .catch(() => void store.endLoop(loop.id, 'failed', { reason: 'internal_error' }))
+      .finally(() => this.running.delete(driving));
+    this.running.add(driving);
+    return ok({ loopId: loop.id, runId: run.id, state: 'running', next: 'The reviewers work on their own. End your turn; you will get one message with the result.' });
+  }
+
+  private async drive(loopId: string, run: Run, input: ReviewLoopInput): Promise<void> {
+    const { store, orchestrator, checks, changes } = this.deps;
+    const config = () => (store.getLoop(loopId) as Loop).config as { reviewers: RequiredReviewer[]; checkRequired: boolean; lanes: string[]; specPath: string; builder: string };
+    const maxRounds = (store.getLoop(loopId) as Loop).maxRounds;
+    let builderSession: string | undefined;
+    const criticSessions = new Map<string, string>();
+    let builderTask: string | undefined;
+    let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', BUILDER_NOTE].filter(Boolean).join('\n\n');
+    let buildTitle = input.title;
+    let reviewedStamp: string | undefined;
+
+    for (let round = 1; ; round++) {
+      store.setLoopRound(loopId, round);
+      // 1. Build, or fix: always the same builder session, which has the work so far
+      const build = orchestrator.startTask(run, { title: buildTitle, spec: buildSpec, role: 'build', agent: input.builder, sessionId: builderSession });
+      if (!build.ok) {
+        return this.finish(loopId, 'failed', 'builder_not_started');
+      }
+      builderTask = build.value.taskId;
+      const built = await build.value.ended;
+      if (built.kind !== 'reported' || built.outcome !== 'succeeded') {
+        return this.finish(loopId, 'failed', built.kind === 'reported' ? 'builder_failed' : `builder_${built.reason}`);
+      }
+      builderSession = built.sessionId;
+      const folder = this.folderOf(run);
+      const stamp = await changes.snapshot(folder, { runId: run.id, loopId });
+
+      // 2. A fix round that changed nothing will not change the verdict either: stop, and ask
+      if (round > 1 && stamp !== undefined && stamp === reviewedStamp) {
+        this.gate(loopId, run, builderTask, 'The builder reported a fix but left the files exactly as they were, so another round would give the same result.');
+        return this.finish(loopId, 'changes_needed', 'unchanged');
+      }
+
+      // 3. The project check, run by Relay on what the builder left
+      const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run) });
+      if (checked.kind === 'refused') {
+        this.gate(loopId, run, builderTask, 'The project check was not allowed to run, so the work cannot be verified.');
+        return this.finish(loopId, 'changes_needed', 'check_refused');
+      }
+      if (checked.kind === 'ran') {
+        store.setLoopConfigFlag(loopId, 'checkRequired', true);
+      }
+      if (checked.kind === 'ran' && checked.check.state !== 'passed') {
+        if (round >= maxRounds) {
+          this.gate(loopId, run, builderTask, `The project check still fails after ${maxRounds} rounds.`);
+          return this.finish(loopId, 'changes_needed', 'rounds');
+        }
+        reviewedStamp = stamp;
+        buildTitle = `${input.title}: fix the failing check (round ${round + 1})`;
+        buildSpec = [`The project check failed on what you left (\`${checked.check.command}\`, exit code ${checked.check.exitCode ?? 'none'}). Fix it, then report again.`, 'The end of its output:', '```', checked.tail.slice(-4000), '```', BUILDER_NOTE].join('\n\n');
+        continue;
+      }
+
+      // 4. Reviews, in parallel: the reviewers named, plus any a path rule requires for what changed
+      const files = await this.changedFiles(run);
+      const required = [...config().reviewers];
+      for (const extra of this.deps.requiredReviewersFor?.(files, folder) ?? []) {
+        if (!required.some((reviewer) => reviewer.agent === extra.agent)) {
+          required.push({ agent: extra.agent, shard: '', reason: extra.reason });
+        }
+      }
+      store.setLoopConfigFlag(loopId, 'reviewers', required);
+      const reviews = required.map((reviewer) => {
+        const key = `${reviewer.agent}\0${reviewer.shard}`;
+        const started = orchestrator.startTask(run, {
+          title: `Review${reviewer.shard ? ` (${reviewer.shard})` : ''}: ${input.title} (round ${round})`,
+          spec: [
+            `Review the work for this task. Do not change any file. ${reviewer.shard ? `Your part: ${reviewer.shard}.` : ''}`,
+            `The task was:\n\n${input.spec}`,
+            files.length ? `Files changed so far:\n${files.map((file) => `- ${file}`).join('\n')}` : 'No files are changed yet.',
+            checked.kind === 'ran' ? `Relay ran the project check on this exact state and it passed (\`${checked.check.command}\`). Do not run it again.` : 'This project has no check command.',
+            'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',
+          ].join('\n\n'),
+          role: 'review',
+          agent: reviewer.agent,
+          sessionId: criticSessions.get(key),
+        });
+        return { reviewer, key, started };
+      });
+      const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, started }) => ({ reviewer, key, event: started.ok ? await started.value.ended : ({ kind: 'ended', reason: 'not_started' } as TaskEvent) })));
+      // Stamped with the tree as it is when the verdicts are in: a reviewer who edited files has not reviewed this tree
+      const after = (await changes.snapshot(folder, { runId: run.id, loopId })) ?? '';
+      const findings: string[] = [];
+      for (const { reviewer, key, event } of verdicts) {
+        const reported = event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict;
+        if (event.kind === 'reported') {
+          criticSessions.set(key, event.sessionId);
+        }
+        store.recordReview({
+          runId: run.id,
+          dispatchId: event.kind === 'reported' ? event.dispatchId : null,
+          reviewerAgent: reviewer.agent,
+          shard: reviewer.shard,
+          round,
+          verdict: reported ? (event.verdict as 'approved' | 'changes_needed') : 'failed',
+          // (the state that was reviewed: the one the check ran on)
+          treeStamp: reported ? (stamp ?? after) : '',
+          reason: reviewer.reason,
+        });
+        if (event.kind === 'reported' && event.verdict !== 'approved') {
+          findings.push(`From ${reviewer.agent}${reviewer.shard ? ` (${reviewer.shard})` : ''}:\n${event.summary}`);
+        } else if (event.kind !== 'reported') {
+          findings.push(`${reviewer.agent} did not give a verdict (${event.reason}).`);
+        }
+      }
+      const result = loopVerdict({ reviews: store.listReviews(run.id), checks: store.listChecks(run.id), required, stamp: after, checkRequired: config().checkRequired });
+      if (result.verdict === 'approved') {
+        return this.finish(loopId, 'approved', null);
+      }
+      if (round >= maxRounds) {
+        this.gate(loopId, run, builderTask, `The reviewers still ask for changes after ${maxRounds} rounds.`);
+        return this.finish(loopId, 'changes_needed', 'rounds');
+      }
+      reviewedStamp = after;
+      buildTitle = `${input.title}: address the review (round ${round + 1})`;
+      buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, BUILDER_NOTE].join('\n\n');
+    }
+  }
+
+  /** Stops early with a decision for the coordinator, instead of using up rounds that cannot help. */
+  private gate(loopId: string, run: Run, taskId: string, why: string): void {
+    const gate = this.deps.store.createGate({ taskId, question: `${why} What now?`, options: ['Continue with more rounds', 'Stop here'] });
+    if (gate.ok) {
+      this.deps.log.info('loop.gated', { loopId, runId: run.id, gateId: gate.value.id });
+    }
+  }
+
+  private async finish(loopId: string, state: 'approved' | 'changes_needed' | 'failed', reason: string | null): Promise<void> {
+    const { store, journal, receipts, orchestrator } = this.deps;
+    const loop = store.getLoop(loopId);
+    const run = loop && store.getRun(loop.runId);
+    if (!loop || !run || loop.state !== 'running') {
+      return;
+    }
+    const receipt = await receipts.write(run, { ...loop, endedReason: reason });
+    store.endLoop(loopId, state, { reason: reason ?? undefined, receiptPath: receipt });
+    this.deps.log.info('loop.ended', { loopId, runId: run.id, state, reason, round: loop.round });
+    const { data } = await receipts.build(run, store.getLoop(loopId));
+    const caller = journal.getSession(loop.callerSessionId) as Session;
+    const gate = store.listRunGates(run.id).filter((candidate) => candidate.state === 'open').at(-1);
+    orchestrator.notifyCoordinator(run, caller.id, {
+      subject: `Review loop ${state === 'approved' ? 'approved' : state === 'failed' ? 'failed' : 'ended with changes needed'}: ${loop.title}`,
+      body: [
+        `Verdict: ${data.verdict.verdict}${reason ? ` (ended because: ${reason})` : ''}`,
+        `Rounds: ${loop.round} of ${loop.maxRounds}`,
+        `Project check on the final tree: ${data.verdict.checkPassed === undefined ? 'none ran' : data.verdict.checkPassed ? 'passed' : 'failed'}`,
+        data.verdict.rows.length ? `Reviewers:\n${data.verdict.rows.map((row) => `- ${row.reviewer}${row.shard ? ` (${row.shard})` : ''}: ${row.verdict}${row.verdict !== 'none' && !row.current ? ' (on an earlier state of the files)' : ''}`).join('\n')}` : '',
+        `Files changed: ${data.filesInside.length + data.filesOutside.length}${data.filesOutside.length ? ` (${data.filesOutside.length} outside the task's lanes)` : ''}`,
+        receipt ? `Receipt: ${receipt}` : '',
+        gate ? `A decision is waiting: ${gate.question} Answer with gate_resolve (gate ${gate.id}).` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      payload: { loopId, verdict: data.verdict.verdict, state, ...(gate ? { gateId: gate.id } : {}) },
+    });
+  }
+
+  /** The checkout the run's worktree came from (the project), else the coordinator's folder. */
+  private projectOf(run: Run): string {
+    const current = this.deps.store.getRun(run.id) as Run;
+    const worktree = current.worktreeId ? this.deps.worktrees?.get(current.worktreeId) : undefined;
+    return worktree?.repoRoot ?? this.deps.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd();
+  }
+
+  private folderOf(run: Run): string {
+    const current = this.deps.store.getRun(run.id) as Run;
+    const worktree = current.worktreeId ? this.deps.worktrees?.get(current.worktreeId) : undefined;
+    return worktree?.state === 'ready' ? worktree.path : (this.deps.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
+  }
+
+  private async changedFiles(run: Run): Promise<string[]> {
+    const current = this.deps.store.getRun(run.id) as Run;
+    const diff = current.worktreeId ? await this.deps.worktrees?.diff(current.worktreeId) : undefined;
+    return diff?.ok ? diff.value.map((file) => file.path) : [];
+  }
+}

@@ -26,6 +26,7 @@ export const STORE_TABLES = [
   'knowledge_deliveries',
   'worktrees',
   'standing_answers',
+  'loops',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Session } from '../../shared/contracts/journal';
 import { validate } from '../../shared/validate';
 import type { Outcome } from '../store/StoreCore';
+import type { ReviewLoopInput } from '../review/ReviewLoop';
 import type { Orchestrator } from './Orchestrator';
 
 /** A knowledge pack as the tools hand it out (brief, section 12). */
@@ -22,6 +23,14 @@ export interface ToolContext {
   recordDelivery(sessionId: string, pack: KnowledgePack): boolean;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
+  /** The procedures the runtime runs itself: each returns at once and reports by mail. */
+  procedures: {
+    reviewLoop(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
+    specSignoff(caller: string, input: { specPath: string; reviewers: string[] }): Outcome<Record<string, unknown>>;
+    check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
+    roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
+    writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
+  };
 }
 
 type Reply = Outcome<Record<string, unknown>> | Promise<Outcome<Record<string, unknown>>>;
@@ -135,6 +144,51 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => context.orchestrator.gateResolve(caller, args),
   }),
   tool({
+    name: 'review_loop_start',
+    audience: 'coordinator',
+    description:
+      'Have a change built, checked and reviewed. Relay gives the build to the builder, runs the project check itself, gives the result to the reviewers in parallel, and sends findings back to the builder, round after round. Returns at once; you get one message when it ends, with the verdict and the receipt.',
+    input: z.object({
+      runId: z.string().optional().describe('A run of yours to work in. A new one is made when left out.'),
+      title: z.string().min(1),
+      spec: z.string().min(1).describe('The whole build task: what to change, where, the limits, and what proves it done.'),
+      builder: z.string().min(1).describe('The agent that builds.'),
+      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).min(1),
+      maxRounds: z.number().int().min(1).max(10).optional(),
+      lanes: z.array(z.string().min(1)).optional().describe('The paths the build may change, as globs.'),
+      specPath: z.string().optional(),
+    }),
+    run: (context, caller, args) => context.procedures.reviewLoop(caller, args),
+  }),
+  tool({
+    name: 'spec_signoff_start',
+    audience: 'coordinator',
+    description: 'Have reviewers sign off a spec before it is built. Returns at once; you get one message with the result.',
+    input: z.object({ specPath: z.string().min(1).describe('The spec, relative to the project.'), reviewers: z.array(z.string().min(1)).min(1) }),
+    run: (context, caller, args) => context.procedures.specSignoff(caller, args),
+  }),
+  tool({
+    name: 'check_start',
+    audience: 'coordinator',
+    description: 'Have Relay run the project check on a run of yours, as its files are now. Returns at once; the result arrives as a message.',
+    input: z.object({ runId: id('The run.') }),
+    run: (context, caller, args) => context.procedures.check(caller, args),
+  }),
+  tool({
+    name: 'roadmap_status',
+    audience: 'any',
+    description: 'The project roadmap: milestones, slices and their derived status, and recent run receipts.',
+    input: z.object({}),
+    run: (context, caller) => context.procedures.roadmapStatus(caller),
+  }),
+  tool({
+    name: 'write_report',
+    audience: 'any',
+    description: 'Save a report (markdown) in the project\'s .relay/reports folder, where the user and later runs can find it. Returns its path.',
+    input: z.object({ title: z.string().min(1), content: z.string().min(1) }),
+    run: (context, caller, args) => context.procedures.writeReport(caller, args),
+  }),
+  tool({
     name: 'report_done',
     audience: 'worker',
     description: 'Report the end of your task, exactly once, even when you could not do it. Then end your turn.',
@@ -144,6 +198,7 @@ export const TOOLS: readonly Tool[] = [
       outcome: z.enum(['succeeded', 'failed']),
       summary: z.string().min(1).describe('What you did, or what stopped you. A few lines.'),
       files: z.array(z.string()).optional().describe('The files you changed.'),
+      verdict: z.enum(['approved', 'changes_needed']).optional().describe('For a review task only: your verdict. Put what must change in the summary.'),
     }),
     run: (context, caller, args) => context.orchestrator.reportDone(caller, args),
   }),

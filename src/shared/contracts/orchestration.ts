@@ -156,6 +156,8 @@ export const reviewSchema = z.object({
   round: z.number(),
   verdict: reviewVerdictSchema,
   treeStamp: z.string(),
+  /** Why this reviewer was asked: named by the caller, or required by a path rule. */
+  reason: z.string().nullable(),
   createdAt: z.number(),
 });
 export type Review = z.infer<typeof reviewSchema>;
@@ -180,3 +182,26 @@ export const knowledgeDeliverySchema = z.object({
   deliveredAt: z.number(),
 });
 export type KnowledgeDelivery = z.infer<typeof knowledgeDeliverySchema>;
+
+/** A review loop or a spec sign-off: a procedure the runtime runs over tasks (brief, section 10.3). */
+export const LOOP_STATES = ['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const;
+export const loopStateSchema = z.enum(LOOP_STATES);
+export type LoopState = z.infer<typeof loopStateSchema>;
+
+export const loopSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  callerSessionId: z.string(),
+  kind: z.enum(['review_loop', 'spec_signoff']),
+  title: z.string(),
+  state: loopStateSchema,
+  round: z.number(),
+  maxRounds: z.number(),
+  config: json,
+  /** Why it ended as it did, when that needs saying: rounds, unchanged, check_refused, builder_failed, ... */
+  endedReason: z.string().nullable(),
+  receiptPath: z.string().nullable(),
+  createdAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type Loop = z.infer<typeof loopSchema>;

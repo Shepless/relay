@@ -3,7 +3,7 @@ import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
-import { StoreCore, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
+import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
 import { AcpAdapter } from './acp/session/AcpAdapter';
 import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
@@ -13,7 +13,14 @@ import { SessionManager } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
+import { Checks } from './checks/Checks';
+import { Receipts } from './receipts/Receipts';
+import { ReviewLoop } from './review/ReviewLoop';
+import { SliceRuns } from './slices/SliceRuns';
 import { RunFolders } from './worktrees/RunFolders';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import { Worktrees } from './worktrees/Worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
@@ -42,6 +49,12 @@ export interface RuntimeDeps {
   knowledgeFor?(session: Session): KnowledgePack[];
   /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
+  /** The roadmap's status as text, for the roadmap_status tool. */
+  roadmapStatus?(folder: string): string;
+  /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
+  requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** Knowledge packs whose review is overdue. */
+  stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
   worktreesHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
@@ -74,6 +87,10 @@ export class Runtime {
   readonly changes: Changes;
   readonly orchestrator: Orchestrator;
   readonly consents: Consents;
+  readonly checks: Checks;
+  readonly receipts: Receipts;
+  readonly reviewLoop: ReviewLoop;
+  readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
   readonly tools: ToolContext;
@@ -155,6 +172,9 @@ export class Runtime {
       if (answer.optionId === 'always') {
         this.consents.set(consent.key, String(consent.label ?? ''), 'allow');
       }
+      if ((consent as { check?: unknown }).check) {
+        this.checks.answered(consent.key, answer.optionId === 'always' || answer.optionId === 'once');
+      }
       if ((answer.optionId === 'always' || answer.optionId === 'once') && typeof consent.worktreeId === 'string') {
         void this.worktrees?.runSetup(consent.worktreeId);
       }
@@ -169,12 +189,89 @@ export class Runtime {
       folderFor: (input) => folders.folderFor(input),
       limits: deps.limits,
     });
+    const gitRunner = deps.git ?? new NodeGitRunner();
+    this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
+    this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
+    this.reviewLoop = new ReviewLoop({
+      store: this.orchestration,
+      journal: this.journal,
+      orchestrator: this.orchestrator,
+      checks: this.checks,
+      changes: this.changes,
+      receipts: this.receipts,
+      worktrees: this.worktrees,
+      log,
+      requiredReviewersFor: deps.requiredReviewersFor,
+    });
+    this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
+    /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
+    const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
     const maxDepth = deps.limits?.maxDepth ?? 2;
     this.tools = {
       orchestrator: this.orchestrator,
       session: (id) => this.journal.getSession(id),
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash }),
+      procedures: {
+        reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
+        specSignoff: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          const root = session ? projectOf(session) : undefined;
+          const file = root ? nodePath.resolve(root, input.specPath) : undefined;
+          // A spec is read from inside the project only
+          if (!root || !file || !file.startsWith(root + nodePath.sep) || !fs.existsSync(file)) {
+            return refuse('not_found', `there is no spec at ${input.specPath} in this project`);
+          }
+          const text = fs.readFileSync(file, 'utf8');
+          return this.reviewLoop.startSignoff(caller, { ...input, specText: text, specStamp: `${text.length}c#${createHash('sha1').update(text).digest('hex').slice(0, 8)}` });
+        },
+        check: (caller, input) => {
+          const run = this.orchestration.getRun(input.runId);
+          if (!run || run.coordinatorSessionId !== caller) {
+            return refuse('conflict', `run ${input.runId} is not a run of yours`);
+          }
+          const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+          const cwd = worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(caller)?.cwd ?? process.cwd());
+          void this.checks.run({ runId: run.id, cwd, askSessionId: caller, project: worktree?.repoRoot }).then((outcome) => {
+            const said =
+              outcome.kind === 'ran'
+                ? `The project check ${outcome.check.state} (\`${outcome.check.command}\`, exit code ${outcome.check.exitCode ?? 'none'}).${outcome.check.state === 'passed' ? '' : `\n\nThe end of its output:\n\n${outcome.tail.slice(-4000)}`}`
+                : outcome.kind === 'none'
+                  ? 'This project has no check command.'
+                  : outcome.kind === 'refused'
+                    ? 'The user did not allow the check command to run.'
+                    : 'This folder is not in git, so a check result could not be tied to a state of the files.';
+            this.orchestrator.notifyCoordinator(run, caller, { subject: `Project check: ${outcome.kind === 'ran' ? outcome.check.state : outcome.kind}`, body: said, payload: outcome.kind === 'ran' ? { checkId: outcome.check.id, state: outcome.check.state } : { state: outcome.kind } });
+          });
+          return ok({ runId: run.id, state: 'started', next: 'The check runs on its own. End your turn; the result arrives as a message.' });
+        },
+        roadmapStatus: (caller) => {
+          const session = this.journal.getSession(caller);
+          return session ? ok({ roadmap: deps.roadmapStatus?.(projectOf(session)) ?? 'This project has no roadmap.' }) : refuse('not_found', 'unknown session');
+        },
+        writeReport: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', 'unknown session');
+          }
+          const dir = nodePath.join(projectOf(session), '.relay', 'reports');
+          const name = `${new Date(clock.now()).toISOString().slice(0, 10)}-${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report'}`;
+          fs.mkdirSync(dir, { recursive: true });
+          for (let n = 1; n < 100; n++) {
+            const file = nodePath.join(dir, `${name}${n === 1 ? '' : `-${n}`}.md`);
+            try {
+              // Created, never replaced: an earlier report of the same name stays as it is
+              fs.writeFileSync(file, `---\ntitle: ${JSON.stringify(input.title)}\ndate: ${new Date(clock.now()).toISOString().slice(0, 10)}\nkind: report\nauthor: ${JSON.stringify(session.agentName)}\n---\n\n${input.content}\n`, { flag: 'wx' });
+              return ok({ path: file });
+            } catch (error) {
+              if ((error as { code?: string }).code !== 'EEXIST') {
+                return refuse('conflict', 'the report could not be written');
+              }
+            }
+          }
+          return refuse('conflict', 'the report could not be written');
+        },
+      },
       mayCoordinate: (session) => {
         let depth = 0;
         for (let current: Session | undefined = session; current?.parentSessionId; current = this.journal.getSession(current.parentSessionId)) {
@@ -386,7 +483,10 @@ export class Runtime {
    */
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
-    return this.processes.reconcile();
+    const report = await this.processes.reconcile();
+    // After the store's own recovery: work that was under way has no runner any more
+    this.orchestrator.recover();
+    return report;
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */
@@ -397,8 +497,11 @@ export class Runtime {
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
     this.toolServer.stop();
+    this.checks.cancelWaiting();
     await this.orchestrator.quiet();
     await this.sessions.closeAll();
+    await this.orchestrator.quiet();
+    await this.reviewLoop.quiet();
     await this.orchestrator.quiet();
     this.close();
   }

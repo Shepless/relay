@@ -5,6 +5,8 @@ import type {
   DispatchOutcome,
   DispatchState,
   Gate,
+  Loop,
+  LoopState,
   KnowledgeDelivery,
   Message,
   MessageType,
@@ -23,6 +25,7 @@ import {
   CHECK_TRANSITIONS,
   DISPATCH_TRANSITIONS,
   GATE_TRANSITIONS,
+  LOOP_TRANSITIONS,
   PROCESS_TRANSITIONS,
   RUN_TRANSITIONS,
   TASK_TRANSITIONS,
@@ -43,7 +46,9 @@ const GATE_COLUMNS = `id, task_id AS taskId, question, options_json AS optionsJs
 const CHECK_COLUMNS = `id, run_id AS runId, command, tree_stamp AS treeStamp, state, exit_code AS exitCode,
   pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt`;
 const REVIEW_COLUMNS = `id, run_id AS runId, dispatch_id AS dispatchId, reviewer_agent AS reviewerAgent, shard, round,
-  verdict, tree_stamp AS treeStamp, created_at AS createdAt`;
+  verdict, tree_stamp AS treeStamp, reason, created_at AS createdAt`;
+const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
+  config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
 const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
   recorded_at AS recordedAt, closed_at AS closedAt`;
 
@@ -425,12 +430,13 @@ export class OrchestrationStore {
     round: number;
     verdict: ReviewVerdict;
     treeStamp: string;
+    reason?: string | null;
   }): Review {
     return this.core.transaction(() => {
       const id = input.id ?? this.core.ids.next();
       this.core.run(
-        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.runId,
         input.dispatchId ?? null,
@@ -439,6 +445,7 @@ export class OrchestrationStore {
         input.round,
         input.verdict,
         input.treeStamp,
+        input.reason ?? null,
         this.core.clock.now(),
       );
       this.core.emit({ table: 'reviews', op: 'insert', id, runId: input.runId });
@@ -448,6 +455,70 @@ export class OrchestrationStore {
 
   listReviews(runId: string): Review[] {
     return this.core.all<Review>(`SELECT ${REVIEW_COLUMNS} FROM reviews WHERE run_id = ? ORDER BY created_at, rowid`, runId);
+  }
+
+  // Loops
+
+  createLoop(input: { runId: string; callerSessionId: string; kind: Loop['kind']; title: string; maxRounds: number; config: Json }): Loop {
+    return this.core.transaction(() => {
+      const id = this.core.ids.next();
+      this.core.run(
+        `INSERT INTO loops (id, run_id, caller_session_id, kind, title, state, round, max_rounds, config_json, created_at) VALUES (?, ?, ?, ?, ?, 'running', 1, ?, ?, ?)`,
+        id,
+        input.runId,
+        input.callerSessionId,
+        input.kind,
+        input.title,
+        input.maxRounds,
+        JSON.stringify(input.config),
+        this.core.clock.now(),
+      );
+      this.core.emit({ table: 'loops', op: 'insert', id, runId: input.runId });
+      return this.getLoop(id) as Loop;
+    });
+  }
+
+  getLoop(id: string): Loop | undefined {
+    const row = this.core.get<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops WHERE id = ?`, id);
+    if (!row) {
+      return undefined;
+    }
+    const { configJson, ...rest } = row;
+    return { ...rest, config: JSON.parse(configJson) as Json };
+  }
+
+  listLoops(runId?: string): Loop[] {
+    return this.core
+      .all<{ id: string }>(`SELECT id FROM loops WHERE (?1 IS NULL OR run_id = ?1) ORDER BY created_at, rowid`, runId ?? null)
+      .map((row) => this.getLoop(row.id) as Loop);
+  }
+
+  setLoopRound(id: string, round: number): void {
+    this.core.transaction(() => {
+      this.core.run('UPDATE loops SET round = ? WHERE id = ?', round, id);
+      this.core.emit({ table: 'loops', op: 'update', id, runId: this.getLoop(id)?.runId });
+    });
+  }
+
+  /** Updates one field of a loop's recorded configuration (the reviewers it ended up needing, whether a check applies). */
+  setLoopConfigFlag(id: string, key: string, value: unknown): void {
+    const loop = this.getLoop(id);
+    if (loop) {
+      this.core.run('UPDATE loops SET config_json = ? WHERE id = ?', JSON.stringify({ ...loop.config, [key]: value }), id);
+    }
+  }
+
+  /** A loop ends once. */
+  endLoop(id: string, to: Exclude<LoopState, 'running'>, detail: { reason?: string; receiptPath?: string } = {}): Outcome<Loop> {
+    return this.core.move({
+      table: 'loops',
+      id,
+      to,
+      map: LOOP_TRANSITIONS,
+      read: (key) => this.getLoop(key),
+      set: { ended_at: this.core.clock.now(), ended_reason: detail.reason ?? null, receipt_path: detail.receiptPath ?? null },
+      event: (loop) => ({ id: loop.id, runId: loop.runId }),
+    });
   }
 
   // Processes
@@ -545,6 +616,9 @@ export class OrchestrationStore {
       const checks = this.core.all<{ id: string }>(`SELECT id FROM checks WHERE state = 'running'`);
       for (const check of checks) {
         this.finishCheck(check.id, 'interrupted');
+      }
+      for (const loop of this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`)) {
+        this.endLoop(loop.id, 'interrupted', { reason: 'host_restart' });
       }
       return { dispatchesUnknown: dispatches.length, checksInterrupted: checks.length };
     });

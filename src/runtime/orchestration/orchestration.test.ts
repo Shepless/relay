@@ -289,8 +289,27 @@ suite('Orchestration', function () {
 
     // What a session is offered follows its place: a worker reports, and at the depth limit it coordinates nothing
     const names = (session: Session) => describeTools(runtime.tools, session.id).map((tool) => tool.name);
-    assert.deepEqual(names(lead), ['run_create', 'task_create', 'worker_start', 'worker_stop', 'worker_read', 'run_finish', 'send', 'reply', 'inbox', 'gate_create', 'gate_resolve', 'ask_user', 'knowledge_get']);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'report_done', 'ask', 'status', 'ask_user', 'knowledge_get']);
+    assert.deepEqual(names(lead), [
+      'run_create',
+      'task_create',
+      'worker_start',
+      'worker_stop',
+      'worker_read',
+      'run_finish',
+      'send',
+      'reply',
+      'inbox',
+      'gate_create',
+      'gate_resolve',
+      'review_loop_start',
+      'spec_signoff_start',
+      'check_start',
+      'roadmap_status',
+      'write_report',
+      'ask_user',
+      'knowledge_get',
+    ]);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'write_report', 'report_done', 'ask', 'status', 'ask_user', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {

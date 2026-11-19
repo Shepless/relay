@@ -1,5 +1,5 @@
 import type { SessionState, TurnState } from '../../shared/contracts/journal';
-import type { CheckState, DispatchState, GateState, ProcessState, RunState, TaskState } from '../../shared/contracts/orchestration';
+import type { CheckState, DispatchState, GateState, LoopState, ProcessState, RunState, TaskState } from '../../shared/contracts/orchestration';
 import type { WorktreeState } from '../../shared/contracts/worktrees';
 
 /**
@@ -80,6 +80,15 @@ export const PROCESS_TRANSITIONS: TransitionMap<ProcessState> = {
   // Silence never proves an exit; only an observed exit closes the record
   exit_unknown: ['exited'],
   exited: [],
+};
+
+export const LOOP_TRANSITIONS: TransitionMap<LoopState> = {
+  running: ['approved', 'changes_needed', 'failed', 'stopped', 'interrupted'],
+  approved: [],
+  changes_needed: [],
+  failed: [],
+  stopped: [],
+  interrupted: [],
 };
 
 export const WORKTREE_TRANSITIONS: TransitionMap<WorktreeState> = {

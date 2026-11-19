@@ -31,6 +31,9 @@ export class TestWorld {
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   limits: { maxDepth?: number; maxParallel?: number } = {};
+  /** Reviewers a path rule requires for a set of changed files. */
+  requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
+  roadmap = 'Milestone v1: 2 slices';
   /** Set to script what project commands (setup, the check) do, instead of running them. */
   commands: CommandRunner | undefined;
 
@@ -57,6 +60,8 @@ export class TestWorld {
       worktreesHome: path.join(this.dir, 'worktrees'),
       commands: this.commands,
       commandShell: 'none',
+      requiredReviewersFor: (files) => this.requiredReviewers(files),
+      roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
       timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
     });
@@ -92,5 +97,16 @@ export class TestWorld {
       runtime.close();
     }
     fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+}
+
+/** Project commands that do not run: each call takes the next scripted result (the last one repeats). */
+export class ScriptedCommands implements CommandRunner {
+  readonly calls: { cwd: string; command: string }[] = [];
+  constructor(private readonly results: { code: number | null; tail?: string; timedOut?: boolean }[]) {}
+  async run(input: { cwd: string; command: string }) {
+    this.calls.push({ cwd: input.cwd, command: input.command });
+    const result = this.results[Math.min(this.calls.length - 1, this.results.length - 1)];
+    return { code: result.code, timedOut: result.timedOut ?? false, tail: result.tail ?? '' };
   }
 }

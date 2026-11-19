@@ -6,7 +6,9 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { areasOf, everyoneAreas, rulesForAgents } from '../team/AgentKnowledge';
+import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
+import { listRunReceipts } from '../roadmap/Receipts';
+import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
 import { version } from '../../package.json';
@@ -52,6 +54,28 @@ export function startRuntime(context: vscode.ExtensionContext): Runtime | undefi
           const text = area.files.map((file) => `## ${file.rel}\n\n${readText(file.path)}`).join('\n\n');
           return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
         });
+      },
+      roadmapStatus: (folder) => {
+        try {
+          const receipts = listRunReceipts(folder);
+          return formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts);
+        } catch {
+          return 'This project has no roadmap.';
+        }
+      },
+      // Explicit path rules only: a pack that names reviewers (`require-review:`) requires them for
+      // changes under the paths it covers (`include:`). Never a loose match on a pack's text.
+      requiredReviewersFor: (files) => {
+        const required: { agent: string; reason: string }[] = [];
+        for (const area of projectAreas()) {
+          const hit = (area.requireReview ?? []).length ? files.find((file) => area.include.some((covered) => file === covered || file.startsWith(`${covered.replace(/\/+$/, '')}/`))) : undefined;
+          for (const agent of hit ? (area.requireReview ?? []) : []) {
+            if (!required.some((entry) => entry.agent === agent)) {
+              required.push({ agent, reason: `pack "${area.name}" requires ${agent} for ${hit}` });
+            }
+          }
+        }
+        return required;
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

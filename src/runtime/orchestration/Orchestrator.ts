@@ -31,6 +31,11 @@ export interface OrchestratorDeps {
 
 type Reply = Outcome<Record<string, unknown>>;
 
+/** How a task a runtime procedure is waiting on came to rest. */
+export type TaskEvent =
+  | { kind: 'reported'; outcome: DispatchOutcome; summary: string; files: string[]; verdict?: 'approved' | 'changes_needed'; dispatchId: string; sessionId: string }
+  | { kind: 'ended'; reason: string };
+
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
 const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
 
@@ -41,6 +46,11 @@ const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'que
  */
 export class Orchestrator {
   private readonly limits: OrchestratorLimits;
+  /**
+   * Tasks a runtime procedure (the review loop) is waiting on. What happens to such a task is handed
+   * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
+   */
+  private readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -63,6 +73,72 @@ export class Orchestrator {
       .catch(() => this.deps.log.warn('orchestration.background_failed', {}))
       .finally(() => this.background.delete(tracked));
     this.background.add(tracked);
+  }
+
+  /** For a runtime procedure: resolves when the task's worker reports, or when its dispatch ends some other way. */
+  observe(taskId: string): Promise<TaskEvent> {
+    return new Promise((resolve) => this.observers.set(taskId, resolve));
+  }
+
+  private notify(taskId: string, event: TaskEvent): boolean {
+    const observer = this.observers.get(taskId);
+    if (!observer) {
+      return false;
+    }
+    this.observers.delete(taskId);
+    observer(event);
+    return true;
+  }
+
+  /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+    const caller = run.coordinatorSessionId;
+    const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
+    if (!created.ok) {
+      return created;
+    }
+    const taskId = created.value.taskId as string;
+    const ended = this.observe(taskId);
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree });
+    if (!started.ok) {
+      this.observers.delete(taskId);
+      this.deps.store.setTaskState(taskId, 'failed', { result: { reason: 'not_started' } });
+      return started;
+    }
+    return ok({ taskId, dispatchId: started.value.dispatchId as string, ended });
+  }
+
+  /** For a runtime procedure: its one message to the coordinator, when it ends. */
+  notifyCoordinator(run: Run, coordinatorSessionId: string, mail: { subject: string; body: string; payload: Record<string, unknown> }): void {
+    this.send({ runId: run.id, from: 'relay', to: coordinatorSessionId, type: 'worker_done', ...mail });
+  }
+
+  /**
+   * Run once at start-up, after the store's own recovery: a dispatch that was under way has no
+   * runner any more. It is `abandoned`, its task failed with the reason, and its coordinator is
+   * written to; the mail is delivered when the coordinator's session is resumed.
+   */
+  recover(): number {
+    const { store } = this.deps;
+    let abandoned = 0;
+    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
+      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
+        if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
+          continue;
+        }
+        const task = store.getTask(dispatch.taskId) as Task;
+        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
+        if (task.state === 'dispatched' || task.state === 'blocked') {
+          store.setTaskState(task.id, 'failed', { result: { reason: 'interrupted', dispatchId: dispatch.id } });
+        }
+        store.sendMessage({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });
+        abandoned++;
+      }
+    }
+    if (abandoned) {
+      this.deps.log.info('orchestration.recovered', { abandoned });
+    }
+    return abandoned;
   }
 
   // Runs and tasks
@@ -199,6 +275,9 @@ export class Orchestrator {
     if (!session) {
       store.setDispatchState(dispatch.id, 'failed', { lastError: 'runner_start_failed' });
       store.setTaskState(task.id, 'failed', { result: { reason: 'runner_start_failed' } });
+      if (this.notify(task.id, { kind: 'ended', reason: 'runner_start_failed' })) {
+        return;
+      }
       this.send({ runId: run.id, from: 'relay', to: coordinator.id, type: 'escalation', subject: `${dispatch.agentName} could not be started`, body: `The runner for ${dispatch.agentName} did not start, so task "${task.title}" was not worked on. Start it again with worker_start (another agent may work), or finish the run as failed.`, payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'runner_start_failed' } });
       return;
     }
@@ -223,7 +302,7 @@ export class Orchestrator {
   }
 
   /** The worker's one report for its dispatch. */
-  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[] }): Reply {
+  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; verdict?: 'approved' | 'changes_needed' }): Reply {
     const { store } = this.deps;
     const dispatch = store.getDispatch(input.dispatchId);
     if (!dispatch || dispatch.taskId !== input.taskId) {
@@ -238,6 +317,9 @@ export class Orchestrator {
     }
     const task = store.getTask(dispatch.taskId) as Task;
     const run = store.getRun(task.runId) as Run;
+    if (task.role === 'review' && input.outcome === 'succeeded' && !input.verdict) {
+      return refuse('conflict', 'this is a review task: report it with a verdict, "approved" or "changes_needed"');
+    }
     store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
     // Only the active dispatch may finish its task, and a reported failure is never a completion
     const result = { summary: input.summary, files: input.files ?? [], dispatchId: dispatch.id };
@@ -249,6 +331,9 @@ export class Orchestrator {
     }
     this.readyTasks(run.id);
     this.deps.log.info('dispatch.reported', { runId: run.id, taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: (input.files ?? []).length });
+    if (this.notify(task.id, { kind: 'reported', outcome: input.outcome, summary: input.summary, files: input.files ?? [], verdict: input.verdict, dispatchId: dispatch.id, sessionId: caller })) {
+      return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
+    }
     const ready = this.deps.store.listTasks(run.id).filter((candidate) => candidate.state === 'ready');
     this.send({
       runId: run.id,
@@ -506,6 +591,7 @@ export class Orchestrator {
         store.setTaskState(task.id, 'failed', { result: { reason: 'stopped', dispatchId } });
       }
     }
+    this.notify(dispatch.taskId, { kind: 'ended', reason: 'stopped' });
     this.deps.log.info('dispatch.stopped', { dispatchId, state: store.getDispatch(dispatch.id)?.state ?? null });
   }
 
@@ -518,14 +604,26 @@ export class Orchestrator {
       const task = store.getTask(dispatch.taskId) as Task;
       const run = store.getRun(task.runId) as Run;
       const about = { taskId: task.id, dispatchId: dispatch.id };
+      const observed = this.observers.has(task.id);
       if (turn.state === 'stopped') {
         // The user stopped the worker: recorded as a stop, with the clean-up a stop gets
         await this.stopDispatch(dispatch.id, { closeSession: false, taskTo: 'ready' });
+        if (observed) {
+          return this.deliverPending(session.id);
+        }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was stopped by the user: ${task.title}`, body: 'The user stopped this worker. The task is ready again; start it again only if the user wants that.', payload: { ...about, reason: 'stopped_by_user' } });
       } else if (turn.state === 'failed' || session.state === 'failed') {
         store.setDispatchState(dispatch.id, 'failed', { lastError: turn.stopReason ?? 'turn_failed' });
         store.setTaskState(task.id, 'failed', { result: { reason: turn.stopReason ?? 'turn_failed', dispatchId: dispatch.id } });
+        if (this.notify(task.id, { kind: 'ended', reason: turn.stopReason ?? 'turn_failed' })) {
+          return this.deliverPending(session.id);
+        }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
+      } else if (!this.isWaiting(session.id, dispatch) && observed) {
+        // A procedure's worker that ends without reporting has failed its step: the procedure is told, the dispatch closed
+        store.setDispatchState(dispatch.id, 'failed', { lastError: 'no_report' });
+        store.setTaskState(task.id, 'failed', { result: { reason: 'no_report', dispatchId: dispatch.id } });
+        this.notify(task.id, { kind: 'ended', reason: 'no_report' });
       } else if (!this.isWaiting(session.id, dispatch)) {
         // Ended without a report and without a question outstanding
         const already = store.inbox(run.coordinatorSessionId).some((message) => message.type === 'escalation' && message.payload?.dispatchId === dispatch.id && message.payload?.reason === 'no_report');

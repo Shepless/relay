@@ -1,0 +1,67 @@
+import type { Check, Review } from '../../shared/contracts/orchestration';
+
+export interface RequiredReviewer {
+  agent: string;
+  /** Which part of the change they look at; '' when the review is not split. */
+  shard: string;
+  /** Why they were asked: named by the caller, or the rule that required them. */
+  reason: string;
+}
+
+export interface ReviewerRow {
+  reviewer: string;
+  shard: string;
+  /** The round of their latest verdict; 0 when they have given none. */
+  round: number;
+  /** How their latest round stands: every verdict of it must approve for it to count as approved. */
+  verdict: 'approved' | 'changes_needed' | 'failed' | 'none';
+  /** Whether that verdict was given on the tree as it is now. */
+  current: boolean;
+  reason: string;
+}
+
+export interface LoopVerdict {
+  verdict: 'approved' | 'changes_needed' | 'unreviewed';
+  /** The last check on the current tree: true, false, or undefined when none ran on it. */
+  checkPassed: boolean | undefined;
+  rows: ReviewerRow[];
+}
+
+/**
+ * The one place a verdict is worked out (brief, section 10.3). The loop, the board and the receipt
+ * all call this with the same rows, so a header can never disagree with its table.
+ *
+ * Approved only when the latest verdict of every required reviewer and shard approves the tree as
+ * it is now, and the check passed on that same tree (or the project has no check). A reviewer who
+ * answered twice in their latest round with a split verdict has not approved.
+ */
+export function loopVerdict(input: { reviews: readonly Review[]; checks: readonly Check[]; required: readonly RequiredReviewer[]; stamp: string; checkRequired: boolean }): LoopVerdict {
+  const onTree = input.checks.filter((check) => check.treeStamp === input.stamp && (check.state === 'passed' || check.state === 'failed' || check.state === 'errored'));
+  const lastCheck = onTree.at(-1);
+  const checkPassed = lastCheck ? lastCheck.state === 'passed' : undefined;
+
+  // Everyone required, plus anyone who reviewed without being required: their verdict counts too
+  const keys = new Map<string, RequiredReviewer>();
+  for (const reviewer of input.required) {
+    keys.set(`${reviewer.agent}\0${reviewer.shard}`, reviewer);
+  }
+  for (const review of input.reviews) {
+    const key = `${review.reviewerAgent}\0${review.shard}`;
+    if (!keys.has(key)) {
+      keys.set(key, { agent: review.reviewerAgent, shard: review.shard, reason: review.reason ?? 'reviewed' });
+    }
+  }
+  const rows: ReviewerRow[] = [...keys.values()].map((reviewer) => {
+    const theirs = input.reviews.filter((review) => review.reviewerAgent === reviewer.agent && review.shard === reviewer.shard);
+    const round = Math.max(0, ...theirs.map((review) => review.round));
+    const latest = theirs.filter((review) => review.round === round);
+    const verdict = !latest.length ? 'none' : latest.every((review) => review.verdict === 'approved') ? 'approved' : latest.some((review) => review.verdict === 'changes_needed') ? 'changes_needed' : 'failed';
+    return { reviewer: reviewer.agent, shard: reviewer.shard, round, verdict, current: latest.length > 0 && latest.every((review) => review.treeStamp === input.stamp), reason: reviewer.reason };
+  });
+
+  const reviewed = rows.some((row) => row.verdict !== 'none');
+  const allApprove = rows.length > 0 && rows.every((row) => row.verdict === 'approved' && row.current);
+  const checkOk = input.checkRequired ? checkPassed === true : checkPassed !== false;
+  const verdict = !reviewed ? 'unreviewed' : allApprove && checkOk ? 'approved' : 'changes_needed';
+  return { verdict, checkPassed, rows };
+}

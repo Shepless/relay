@@ -228,4 +228,27 @@ CREATE TABLE standing_answers (
 );
 `,
   },
+  {
+    // Review loops (a runtime procedure over tasks), and where each run's receipt was written
+    version: 6,
+    sql: `
+CREATE TABLE loops (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  caller_session_id TEXT NOT NULL REFERENCES sessions(id),
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  max_rounds INTEGER NOT NULL,
+  config_json TEXT NOT NULL,
+  ended_reason TEXT,
+  receipt_path TEXT,
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX loops_run ON loops(run_id);
+ALTER TABLE reviews ADD COLUMN reason TEXT;
+`,
+  },
 ];
