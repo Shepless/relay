@@ -6,7 +6,7 @@ import * as nodePath from 'node:path';
 
 import {
   deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
-  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
+  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
 import { hadLastWord } from '../roadmap/Finished';
@@ -449,6 +449,18 @@ suite('Roadmap', () => {
     for (const extra of ['acceptance-met: 3\nacceptance-total: 2\nacceptance-spec: 10c#abcdef12', 'acceptance-met: x\nacceptance-total: 2\nacceptance-spec: 10c#abcdef12', 'acceptance-met: 1\nacceptance-total: 2\nacceptance-spec: secret text']) {
       assert.strictEqual(parseRunReceipt(v05.replace('stale-packs: []', `stale-packs: []\n${extra}`))!.acceptance, undefined, extra);
     }
+  });
+
+  test('shouldTickSlice: a built and checked slice is ticked whether or not its work has reached main yet', () => {
+    const spec = parseSliceSpec(specText(), '/x');
+    const good = receipt({ checkPassed: true, verdict: 'approved' });
+    // (merged into main makes it "shipped": it is ticked all the same)
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'shipped', receipt: good, spec }, false), true);
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, false), true);
+    assert.strictEqual(shouldTickSlice({ checked: true, status: 'shipped', receipt: good, spec }, false), false, 'already ticked');
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, true), false, 'its work still waits in a copy');
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'building', receipt: good, spec }, false), false);
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: { ...good, checkPassed: false }, spec }, false), false);
   });
 
   test('receiptVerified: acceptance for the current body adds a condition, never replaces approval', () => {

@@ -7,7 +7,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
@@ -173,7 +173,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const spoke = hadLastWord(last, entry.at);
       const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
       // (a chat in charge of other work still under way is not done, whatever this one slice did)
-      const stillRunning = runtime.orchestration.listRuns().some((run) => run.coordinatorSessionId === session.id && runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
+      // (nor while an agent it handed work to is still at it: a knowledge check after the build, say)
+      const stillRunning = runtime.orchestration.listRuns().some((run) => run.coordinatorSessionId === session.id && (runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || runtime.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')));
       if (spoke && !asking && !stillRunning && !runtime.chatBusy(session.id)) {
         entry.chatDone = true;
         changedNews = true;
@@ -197,7 +198,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       for (const milestone of roadmap.milestones) {
         for (const slice of milestone.slices) {
           const run = latest.get(slice.specPath);
-          if (!milestone.roadmapPath || slice.checked || slice.status !== 'verified' || !receiptVerified(slice.receipt, slice.spec) || (run && holdsWork(run.id))) {
+          if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id))) {
             continue;
           }
           ticked = tickSliceChecklistItem(path.join(root, milestone.roadmapPath), slice.specFile, true).changed || ticked;

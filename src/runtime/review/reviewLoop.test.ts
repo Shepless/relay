@@ -688,6 +688,29 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
   });
 
+  test('a job is not added to the project while a knowledge check still works in its copy: adding waits, and the check\'s edit goes in with the code', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const done: string[] = [];
+    world.upkeepHost = {
+      afterJob: async () => ({ mode: 'automatic', fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge' }] }),
+      finished: async ({ result }) => void done.push(result),
+      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
+    };
+    // A slow check: still at work when the job is asked to be added
+    world.agents.Docs = { onDispatch: [{ wait: 1500 }, { write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    await waitFor('the check to be at work', () => runtime.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.agentName === 'Docs' && dispatch.state === 'ready'));
+    const landed = value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[] }>);
+    assert.deepEqual(done, ['updated']);
+    assert.equal(landed.state, 'added');
+    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    assert.equal(runtime.journal.listSessions().filter((session) => session.agentName === 'Docs').every((session) => runtime.journal.listTurns(session.id).every((turn) => turn.state === 'ended')), true);
+  });
+
   test('work whose tests failed once combined is tested again before any later attempt to add it; a merge of the user\'s own is never touched', async () => {
     world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
     // Both builds pass their own tests; combined with the first, the second fails once, then passes

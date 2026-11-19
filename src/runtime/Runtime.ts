@@ -958,7 +958,17 @@ export class Runtime {
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
-  land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+  async land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+    // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
+    // the copy is removed once its work is added
+    await this.upkeep.quietFor(runId);
+    const deadline = Date.now() + 30 * 60_000;
+    while (this.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')) {
+      if (Date.now() > deadline || this.sessions.closing) {
+        return { state: 'blocked', files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
     const next = this.landing.then(async () => {
       const run = this.orchestration.getRun(runId);
       const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;

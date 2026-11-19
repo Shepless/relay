@@ -340,6 +340,14 @@ export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | str
 }
 
 /**
+ * Whether a slice should be ticked in its milestone's list by itself: not ticked yet, built and
+ * checked (whether or not its work has reached main), and its work no longer waiting in a job's copy.
+ */
+export function shouldTickSlice(slice: Pick<SliceState, 'checked' | 'status' | 'receipt' | 'spec'>, workWaiting: boolean): boolean {
+  return !slice.checked && (slice.status === 'verified' || slice.status === 'shipped') && receiptVerified(slice.receipt, slice.spec) && !workWaiting;
+}
+
+/**
  * A receipt that proves a slice works: the check passed and the critics approved (or nothing
  * needed review); and, when it holds acceptance results judged against the spec's current
  * body, every item met. Results judged against an older body are ignored. Acceptance results

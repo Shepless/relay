@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import type { Session } from '../../shared/contracts/journal';
 import type { Run } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
@@ -62,6 +63,8 @@ export interface UpkeepDeps {
  */
 export class Upkeep {
   private readonly running = new Set<Promise<unknown>>();
+  /** Upkeep under way for each job, which works in the job's own folder: the job's work is not added to the project until it ends. */
+  private readonly forRuns = new Map<string, Set<Promise<unknown>>>();
 
   constructor(private readonly deps: UpkeepDeps) {}
 
@@ -72,16 +75,35 @@ export class Upkeep {
     }
   }
 
-  private track<T>(work: Promise<T>): Promise<T> {
-    const tracked = work.finally(() => this.running.delete(tracked));
+  /** Resolves when no upkeep for this job is under way. */
+  async quietFor(runId: string): Promise<void> {
+    let pending = this.forRuns.get(runId);
+    while (pending?.size) {
+      await Promise.all([...pending]);
+      pending = this.forRuns.get(runId);
+    }
+  }
+
+  private track<T>(work: Promise<T>, runId?: string): Promise<T> {
+    const tracked = work.finally(() => {
+      this.running.delete(tracked);
+      const own = runId ? this.forRuns.get(runId) : undefined;
+      own?.delete(tracked);
+      if (runId && own && !own.size) {
+        this.forRuns.delete(runId);
+      }
+    });
     this.running.add(tracked);
+    if (runId) {
+      this.forRuns.set(runId, (this.forRuns.get(runId) ?? new Set()).add(tracked));
+    }
     return tracked;
   }
 
   /** After a job's build is approved. Returns at once; what follows runs by itself. */
   afterApproved(run: Run): void {
     if (this.deps.host) {
-      void this.track(this.forJob(run).catch(() => this.deps.log.warn('upkeep.failed', { runId: run.id })));
+      void this.track(this.forJob(run).catch(() => this.deps.log.warn('upkeep.failed', { runId: run.id })), run.id);
     }
   }
 
@@ -126,7 +148,7 @@ export class Upkeep {
   /** The user answered "update" on a job's card. */
   answered(payload: { runId?: unknown; folder?: unknown; tasks?: unknown }): void {
     if (typeof payload.runId === 'string' && typeof payload.folder === 'string' && Array.isArray(payload.tasks)) {
-      void this.track(this.runInJob(payload.runId, payload.folder, payload.tasks as UpkeepTask[]));
+      void this.track(this.runInJob(payload.runId, payload.folder, payload.tasks as UpkeepTask[]), payload.runId);
     }
   }
 
@@ -135,8 +157,11 @@ export class Upkeep {
     const { store, orchestrator, journal } = this.deps;
     for (const task of tasks) {
       const run = store.getRun(runId);
-      if (!run || run.state !== 'active') {
-        return; // the job was finished or stopped meanwhile: its knowledge stays as it is, and health will flag it
+      if (!run || run.state !== 'active' || !existsSync(folder)) {
+        // the job was finished or stopped meanwhile, or its work was already added and its copy removed:
+        // its knowledge stays as it is, and health will flag it
+        this.deps.log.info('upkeep.skipped', { runId, tasks: tasks.length });
+        return;
       }
       const before = await this.deps.changes.snapshot(folder, { runId });
       this.deps.host?.started?.({ task });
