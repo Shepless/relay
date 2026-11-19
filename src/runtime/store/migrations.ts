@@ -1,0 +1,178 @@
+/**
+ * Forward-only migrations. A released migration is never edited: a change to the schema is a new
+ * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
+ */
+export interface Migration {
+  version: number;
+  sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    sql: `
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  agent_name TEXT NOT NULL,
+  runner_kind TEXT NOT NULL,
+  runner_session_id TEXT,
+  worktree_id TEXT,
+  parent_session_id TEXT REFERENCES sessions(id),
+  dispatch_id TEXT,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_parent ON sessions(parent_session_id);
+
+CREATE TABLE turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  ordinal INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  state TEXT NOT NULL,
+  stop_reason TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  UNIQUE (session_id, ordinal)
+);
+CREATE INDEX turns_state ON turns(state);
+
+CREATE TABLE items (
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  item_id TEXT NOT NULL,
+  turn_id TEXT REFERENCES turns(id),
+  ordinal INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, item_id),
+  UNIQUE (session_id, ordinal)
+);
+
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  objective TEXT NOT NULL,
+  coordinator_session_id TEXT NOT NULL REFERENCES sessions(id),
+  spec_path TEXT,
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  title TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  role TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  result_json TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX tasks_run ON tasks(run_id);
+
+CREATE TABLE dispatches (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  attempt INTEGER NOT NULL,
+  agent_name TEXT NOT NULL,
+  session_id TEXT REFERENCES sessions(id),
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  outcome TEXT,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  UNIQUE (task_id, attempt)
+);
+
+CREATE TABLE messages (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  type TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  payload_json TEXT,
+  thread_id TEXT,
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  delivered_at INTEGER
+);
+CREATE INDEX messages_recipient ON messages(recipient, read, sequence);
+
+CREATE TABLE gates (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  question TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  resolution TEXT,
+  resolved_by TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX gates_task ON gates(task_id);
+
+CREATE TABLE checks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  command TEXT NOT NULL,
+  tree_stamp TEXT NOT NULL,
+  state TEXT NOT NULL,
+  exit_code INTEGER,
+  pass_count INTEGER,
+  fail_count INTEGER,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX checks_run ON checks(run_id);
+
+CREATE TABLE reviews (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  dispatch_id TEXT REFERENCES dispatches(id),
+  reviewer_agent TEXT NOT NULL,
+  shard TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  tree_stamp TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX reviews_run ON reviews(run_id);
+
+CREATE TABLE processes (
+  id TEXT PRIMARY KEY,
+  pid INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  command_hash TEXT NOT NULL,
+  session_id TEXT REFERENCES sessions(id),
+  state TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  UNIQUE (pid, started_at)
+);
+CREATE INDEX processes_session ON processes(session_id);
+
+CREATE TABLE knowledge_deliveries (
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  pack_name TEXT NOT NULL,
+  pack_hash TEXT NOT NULL,
+  delivered_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, pack_name, pack_hash)
+);
+`,
+  },
+];

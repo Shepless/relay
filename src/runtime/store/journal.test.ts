@@ -1,0 +1,127 @@
+import * as assert from 'node:assert/strict';
+import type { Runtime } from '../Runtime';
+import { TestWorld } from '../testing/harness';
+import type { Outcome } from './StoreCore';
+
+suite('Journal', () => {
+  let world: TestWorld;
+  let runtime: Runtime;
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true);
+    return (outcome as { ok: true; value: T }).value;
+  };
+
+  setup(() => {
+    world = new TestWorld();
+    runtime = world.open();
+  });
+  teardown(() => world.dispose());
+
+  test('one tool call id gives one row however many updates arrive', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    journal.upsertItem({ sessionId: session.id, itemId: 'msg-1', turnId: turn.id, kind: 'user_message', payload: { text: 'go' } });
+    journal.upsertItem({ sessionId: session.id, itemId: 'call-7', turnId: turn.id, kind: 'tool_call', payload: { state: 'pending', title: 'Read' } });
+    journal.upsertItem({ sessionId: session.id, itemId: 'msg-2', turnId: turn.id, kind: 'assistant_message', payload: { text: 'reading' } });
+    for (const state of ['running', 'running', 'running', 'completed']) {
+      journal.upsertItem({ sessionId: session.id, itemId: 'call-7', turnId: turn.id, kind: 'tool_call', payload: { state, title: 'Read' } });
+    }
+    // The same call re-sent whole, as a runner does on replay
+    const last = value(journal.upsertItem({ sessionId: session.id, itemId: 'call-7', kind: 'tool_call', payload: { state: 'completed', title: 'Read', result: 'ok' } }));
+
+    const items = journal.listItems(session.id);
+    assert.deepEqual(
+      items.map((item) => [item.itemId, item.ordinal, item.revision]),
+      [
+        ['msg-1', 1, 1],
+        ['call-7', 2, 6],
+        ['msg-2', 3, 1],
+      ],
+    );
+    assert.deepEqual(last.payload, { state: 'completed', title: 'Read', result: 'ok' });
+    assert.equal(last.turnId, turn.id);
+  });
+
+  test('the same item id in two sessions is two items', () => {
+    const { journal } = runtime;
+    const a = journal.createSession({ agentName: 'A', runnerKind: 'fake' });
+    const b = journal.createSession({ agentName: 'B', runnerKind: 'fake' });
+    journal.upsertItem({ sessionId: a.id, itemId: 'call-1', kind: 'tool_call', payload: { n: 1 } });
+    journal.upsertItem({ sessionId: b.id, itemId: 'call-1', kind: 'tool_call', payload: { n: 2 } });
+    assert.deepEqual(journal.getItem(a.id, 'call-1')?.payload, { n: 1 });
+    assert.deepEqual(journal.getItem(b.id, 'call-1')?.payload, { n: 2 });
+  });
+
+  test('merge lays new keys over the stored payload; replace drops what is not sent', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    journal.upsertItem({ sessionId: session.id, itemId: 'c', kind: 'tool_call', payload: { state: 'pending', title: 'Edit', futureField: [1] } });
+    const merged = value(journal.upsertItem({ sessionId: session.id, itemId: 'c', kind: 'tool_call', payload: { state: 'completed' }, mode: 'merge' }));
+    assert.deepEqual(merged.payload, { state: 'completed', title: 'Edit', futureField: [1] });
+    const replaced = value(journal.upsertItem({ sessionId: session.id, itemId: 'c', kind: 'tool_call', payload: { state: 'failed' } }));
+    assert.deepEqual(replaced.payload, { state: 'failed' });
+    assert.equal(replaced.revision, 3);
+  });
+
+  test('an item cannot change kind, and an item for an unknown session is refused', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    journal.upsertItem({ sessionId: session.id, itemId: 'x', kind: 'tool_call', payload: { a: 1 } });
+    assert.deepEqual(journal.upsertItem({ sessionId: session.id, itemId: 'x', kind: 'notice', payload: { a: 2 } }), {
+      ok: false,
+      reason: 'conflict',
+      detail: 'item x is a tool_call; it cannot become a notice',
+    });
+    assert.deepEqual(journal.getItem(session.id, 'x')?.payload, { a: 1 });
+    assert.equal(journal.upsertItem({ sessionId: 'nope', kind: 'notice', payload: {} }).ok, false);
+  });
+
+  test('a turn started by mail is recorded like any other, in order', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Lead', runnerKind: 'fake' });
+    const first = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    const second = value(journal.createTurn({ sessionId: session.id, source: 'mail' }));
+    assert.deepEqual(
+      journal.listTurns(session.id).map((turn) => [turn.id, turn.ordinal, turn.source, turn.state]),
+      [
+        [first.id, 1, 'user', 'queued'],
+        [second.id, 2, 'mail', 'queued'],
+      ],
+    );
+  });
+
+  test('a session runs one turn at a time: the next stays queued until the first ends', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Lead', runnerKind: 'fake' });
+    const first = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    const second = value(journal.createTurn({ sessionId: session.id, source: 'mail' }));
+    value(journal.setTurnState(first.id, 'running'));
+    assert.deepEqual(journal.setTurnState(second.id, 'running'), {
+      ok: false,
+      reason: 'conflict',
+      detail: `turn ${first.id} of session ${session.id} is still running`,
+    });
+    assert.equal(journal.getTurn(second.id)?.state, 'queued');
+    value(journal.setTurnState(first.id, 'ended'));
+    assert.equal(value(journal.setTurnState(second.id, 'running')).state, 'running');
+  });
+
+  test('a turn ends once: a user stop is stopped, keeps its time and reason, and logs no warning', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Lead', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    world.time = 2000;
+    value(journal.setTurnState(turn.id, 'running'));
+    world.time = 3000;
+    const stopped = value(journal.setTurnState(turn.id, 'stopped', { stopReason: 'user' }));
+    assert.deepEqual([stopped.state, stopped.stopReason, stopped.startedAt, stopped.endedAt], ['stopped', 'user', 2000, 3000]);
+    assert.deepEqual(world.logged.filter((line) => line.level === 'warn'), []);
+
+    world.time = 4000;
+    assert.equal(journal.setTurnState(turn.id, 'failed', { stopReason: 'late error' }).ok, false);
+    assert.equal(journal.setTurnState(turn.id, 'ended').ok, false);
+    const after = journal.getTurn(turn.id);
+    assert.deepEqual([after?.state, after?.stopReason, after?.endedAt], ['stopped', 'user', 3000]);
+  });
+});

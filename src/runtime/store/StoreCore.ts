@@ -1,0 +1,227 @@
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import type { ChangeEvent } from '../../shared/contracts/runtimeApi';
+import { MIGRATIONS, type Migration } from './migrations';
+import type { TransitionMap } from './transitions';
+
+/** Facts a log line may carry: ids, counts, hashes, statuses and file paths. Never content. */
+export type LogFacts = Record<string, string | number | boolean | null>;
+export interface RuntimeLog {
+  info(event: string, facts?: LogFacts): void;
+  warn(event: string, facts?: LogFacts): void;
+}
+export const silentLog: RuntimeLog = { info: () => undefined, warn: () => undefined };
+
+export interface Clock {
+  now(): number;
+}
+export interface IdSource {
+  next(): string;
+}
+
+export type RefusalReason = 'not_found' | 'illegal_transition' | 'conflict';
+export type Refusal = { ok: false; reason: RefusalReason; detail: string };
+export type Outcome<T> = { ok: true; value: T } | Refusal;
+
+export const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
+export const refuse = (reason: RefusalReason, detail: string): Refusal => ({ ok: false, reason, detail });
+
+/** The database was written by a newer Relay than this one. It is left untouched. */
+export class StoreTooNewError extends Error {
+  constructor(
+    readonly found: number,
+    readonly known: number,
+  ) {
+    super(`The Relay store is at schema version ${found}; this version of Relay knows up to ${known}.`);
+  }
+}
+
+export interface StoreOptions {
+  /** A file path, or ':memory:'. */
+  path: string;
+  clock?: Clock;
+  ids?: IdSource;
+  log?: RuntimeLog;
+  migrations?: readonly Migration[];
+}
+
+type Row = Record<string, unknown>;
+
+/**
+ * The one connection to the workspace's SQLite database, and the only writer. Opens it in WAL mode,
+ * brings the schema forward, runs transactions, and hands committed changes to listeners.
+ */
+export class StoreCore {
+  readonly clock: Clock;
+  readonly ids: IdSource;
+  readonly log: RuntimeLog;
+  private readonly db: DatabaseSync;
+  private readonly listeners = new Set<(event: ChangeEvent) => void>();
+  private pending: ChangeEvent[] = [];
+  private depth = 0;
+  private closed = false;
+
+  constructor(options: StoreOptions) {
+    this.clock = options.clock ?? { now: () => Date.now() };
+    this.ids = options.ids ?? { next: () => randomUUID() };
+    this.log = options.log ?? silentLog;
+    // Loaded here, not at the top of the module: a host without node:sqlite must fail where the
+    // caller can report it, and not while the extension is loading.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sqlite = require('node:sqlite') as typeof import('node:sqlite');
+    this.db = new sqlite.DatabaseSync(options.path);
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL');
+      this.db.exec('PRAGMA synchronous = NORMAL');
+      this.db.exec('PRAGMA foreign_keys = ON');
+      this.db.exec('PRAGMA busy_timeout = 5000');
+      this.migrate(options.migrations ?? MIGRATIONS);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  get schemaVersion(): number {
+    return (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  }
+
+  private migrate(migrations: readonly Migration[]): void {
+    const known = migrations.reduce((highest, migration) => Math.max(highest, migration.version), 0);
+    const found = this.schemaVersion;
+    if (found > known) {
+      throw new StoreTooNewError(found, known);
+    }
+    for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
+      if (migration.version <= found) {
+        continue;
+      }
+      this.transaction(() => {
+        this.db.exec(migration.sql);
+        // (PRAGMA takes no bound values; the version is a number from our own list)
+        this.db.exec(`PRAGMA user_version = ${Math.trunc(migration.version)}`);
+      });
+      this.log.info('store.migrated', { version: migration.version });
+    }
+  }
+
+  /**
+   * Runs `work` in one transaction. Nested calls join the outer one. Change events raised inside are
+   * handed to listeners only after the commit; a rollback drops them.
+   */
+  transaction<T>(work: () => T): T {
+    if (this.depth > 0) {
+      return work();
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    this.depth = 1;
+    let result: T;
+    try {
+      result = work();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.pending = [];
+      this.depth = 0;
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.depth = 0;
+    const events = this.pending;
+    this.pending = [];
+    for (const event of events) {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(event);
+        } catch {
+          this.log.warn('store.listener_failed', { table: event.table, op: event.op });
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Records a change to announce when the current transaction commits. Call inside `transaction`. */
+  emit(event: ChangeEvent): void {
+    this.pending.push(event);
+  }
+
+  onChange(listener: (event: ChangeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    // (node:sqlite rows have no prototype; callers get ordinary objects)
+    const row = this.db.prepare(sql).get(...params);
+    return row && ({ ...row } as T);
+  }
+
+  all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.db.prepare(sql).all(...params).map((row) => ({ ...row }) as T);
+  }
+
+  run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {
+    const result = this.db.prepare(sql).run(...params);
+    return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) };
+  }
+
+  /**
+   * The one way a row's state changes: reads the row, refuses a move the table's map does not list
+   * (and logs the refusal), otherwise writes the new state and any columns that go with it, in a
+   * transaction, and announces the change.
+   */
+  move<S extends string, R extends { state: S }>(spec: {
+    table: ChangeEvent['table'];
+    id: string;
+    to: S;
+    map: TransitionMap<S>;
+    read: (id: string) => R | undefined;
+    /** Extra columns to write with the state. */
+    set?: Record<string, SQLInputValue>;
+    /** A reason to refuse a move the map allows (for example, another turn is already running). */
+    guard?: (before: R) => string | undefined;
+    event: (after: R) => Omit<ChangeEvent, 'table' | 'op'>;
+  }): Outcome<R> {
+    return this.transaction(() => {
+      const before = spec.read(spec.id);
+      if (!before) {
+        this.log.warn('store.transition_refused', { table: spec.table, id: spec.id, to: spec.to, reason: 'not_found' });
+        return refuse('not_found', `${spec.table} ${spec.id} does not exist`);
+      }
+      if (!spec.map[before.state]?.includes(spec.to)) {
+        this.log.warn('store.transition_refused', {
+          table: spec.table,
+          id: spec.id,
+          from: before.state,
+          to: spec.to,
+          reason: 'illegal_transition',
+        });
+        return refuse('illegal_transition', `${spec.table} ${spec.id} cannot go from ${before.state} to ${spec.to}`);
+      }
+      const blocked = spec.guard?.(before);
+      if (blocked) {
+        this.log.warn('store.transition_refused', { table: spec.table, id: spec.id, from: before.state, to: spec.to, reason: 'conflict' });
+        return refuse('conflict', blocked);
+      }
+      const extra = spec.set ?? {};
+      const columns = ['state', ...Object.keys(extra)];
+      this.run(
+        `UPDATE ${spec.table} SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
+        spec.to,
+        ...Object.values(extra),
+        spec.id,
+      );
+      const after = spec.read(spec.id) as R;
+      this.emit({ table: spec.table, op: 'update', ...spec.event(after) });
+      return ok(after);
+    });
+  }
+
+  close(): void {
+    if (!this.closed) {
+      this.closed = true;
+      this.listeners.clear();
+      this.db.close();
+    }
+  }
+}

@@ -920,7 +920,7 @@
     "lint": "eslint src webview/app --max-warnings 0",
     "test:runtime": "npm run compile-tests && node scripts/runtime-test.mjs",
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
-    "test": "vscode-test --label unit",
+    "test": "node scripts/runtime-test.mjs && vscode-test --label unit",
     "test:e2e": "npm run compile && npm run compile-tests && vscode-test --label e2e",
     "test:ui": "zsh scripts/ui-screenshots.sh",
     "test:codex": "npm run compile && npm run compile-tests && vscode-test --label e2e --grep Codex && vscode-test --label ui-codex",
