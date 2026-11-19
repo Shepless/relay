@@ -10,7 +10,7 @@ import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } f
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
-import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings } from './Knowledge';
+import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings, summaryLine } from './Knowledge';
 import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
@@ -169,8 +169,8 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('the Knowledge tab is the map of what agents know: what needs a look comes first, and each topic says what it covers, whose it is and how much it is used', () => {
-    const topic = (name: string, more: Partial<KnowledgeTopic> = {}): KnowledgeTopic => ({ name, title: name, description: null, scope: 'project', everyone: false, dir: `/k/${name}`, files: 2, tokens: 1500, covers: [], owners: [], verified: null, toCheck: [], given: 0, saved: 0, tokensGiven: 0, lastGivenAt: null, upkeep: { state: 'none', kind: null, why: '' }, ...more });
-    const none = { refresh: () => undefined, open: () => undefined, everyone: () => undefined };
+    const topic = (name: string, more: Partial<KnowledgeTopic> = {}): KnowledgeTopic => ({ name, title: name, description: null, scope: 'project', everyone: false, dir: `/k/${name}`, files: 2, tokens: 1500, covers: [], owners: [], verified: null, toCheck: [], given: 0, saved: 0, tokensGiven: 0, lastGivenAt: null, upkeep: { state: 'none', kind: null, why: '', since: null, sessionId: null }, ...more });
+    const none = { openChat: () => undefined, refresh: () => undefined, open: () => undefined, everyone: () => undefined };
     const ingest = topic('Ingest', { description: 'How files are read in', covers: ['src/ingest'], owners: ['Coder'], verified: '2026-10-01', toCheck: [{ kind: 'missing-ref', text: 'overview.md points to src/old.ts, which no longer exists.', file: 'overview.md' }], given: 3, saved: 2, tokensGiven: 12400 });
     const card = renderToStaticMarkup(<TopicCard topic={ingest} actions={none} />);
     assert.match(card, /^<details class="sub topic needs"><summary>.*<span class="sub-name" title="How files are read in">Ingest<\/span>.*<span class="pill tone-waiting">1 to check<\/span><\/summary>/);
@@ -184,12 +184,29 @@ suite('Cockpit and agent cards', () => {
     assert.match(basics, /It names no part of the project, so it is only given when a task or an agent names it\./);
     assert.match(basics, /Every agent gets its essentials\..*Not given to any agent yet\..*Not for everyone<\/button>/);
     // Upkeep that is waiting or under way shows on the closed card; either kind can be started by hand
-    const waiting = renderToStaticMarkup(<TopicCard topic={topic('Old', { upkeep: { state: 'waiting', kind: 'deep', why: 'it is past its review date' } })} actions={none} />);
+    const waiting = renderToStaticMarkup(<TopicCard topic={topic('Old', { upkeep: { state: 'waiting', kind: 'deep', why: 'it is past its review date', since: null, sessionId: null } })} actions={none} />);
     assert.match(waiting, /<span class="pill tone-idle" title="it is past its review date">Waiting for deep research<\/span>/);
     assert.match(waiting, /Waiting for deep research, because it is past its review date\. Relay starts it by itself when no agent is busy, within its daily limit; or start it now below\./);
     assert.match(waiting, /Quick check<\/button><button type="button" class="btn sm" title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model\. Takes longer and uses more of your allowance\.">.*Research in depth<\/button>/);
-    const running = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'quick', why: '' } })} actions={none} />);
-    assert.match(running, /<span class="pill tone-working">.*Being checked<\/span>/);
+    const running = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'quick', why: '', since: 1000, sessionId: 's9' } })} actions={none} />);
+    assert.match(running, /<span class="pill tone-working" title="An agent is confirming what was flagged">.*Being checked<\/span>/);
+    // With the clock running: how long it has been going, on the row and inside, and a way to its chat
+    const timed = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'deep', why: '', since: 1000, sessionId: 's9' } })} actions={none} now={76_000} />);
+    assert.match(timed, /Being researched · 1m 15s<\/span>/);
+    assert.match(timed, /<div class="upkeep-now">.*An agent is researching this topic and rewriting it\. Started 1m 15s ago\. Its edits are yours to keep or undo when it finishes\.<\/span><button type="button" class="link">Open its chat<\/button>/);
+    // While Relay's own check runs, each row says so
+    assert.match(renderToStaticMarkup(<TopicCard topic={topic('Zed')} actions={none} checking />), /<span class="pill tone-working" title="Relay is looking for files this topic points to that are gone or changed\. No AI is used\.">.*Checking<\/span>/);
+    // The summary reads right for one topic or many
+    assert.deepEqual([summaryLine(1, 0), summaryLine(1, 1), summaryLine(2, 0), summaryLine(2, 2), summaryLine(3, 0), summaryLine(3, 1), summaryLine(3, 2), summaryLine(3, 3)], [
+      'Your topic is up to date.',
+      'Your topic needs a look.',
+      'Both topics are up to date.',
+      'Both topics need a look.',
+      'All 3 topics are up to date.',
+      '1 of 3 topics needs a look.',
+      '2 of 3 topics need a look.',
+      'All 3 topics need a look.',
+    ]);
     assert.equal(running.split('disabled=""').length - 1, 2);
     // A topic shared by all projects is not this project's to rewrite
     assert.equal(basics.includes('Research in depth'), false);
@@ -205,7 +222,7 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('a topic\'s page says what it is, when agents get it, how it is kept right, and lists its files to open', () => {
-    const topic: TopicEdit = { name: 'payments', scope: 'project', settings: { title: 'Payments', description: 'How cards are taken', covers: ['src/pay'], everyone: false, reviewEvery: '90d', minEffort: '', reviewers: ['Security', 'Gone'] }, files: [{ rel: 'overview.md', heading: 'How it works', tokens: 1500 }], owners: ['Coder'], agents: ['Coder', 'Security'], upkeep: { state: 'none', kind: null, why: '' } };
+    const topic: TopicEdit = { name: 'payments', scope: 'project', settings: { title: 'Payments', description: 'How cards are taken', covers: ['src/pay'], everyone: false, reviewEvery: '90d', minEffort: '', reviewers: ['Security', 'Gone'] }, files: [{ rel: 'overview.md', heading: 'How it works', tokens: 1500 }], owners: ['Coder'], agents: ['Coder', 'Security'], upkeep: { state: 'none', kind: null, why: '', since: null, sessionId: null } };
     const none = () => undefined;
     const html = renderToStaticMarkup(<TopicForm topic={topic} settings={topic.settings} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />);
     assert.match(html, /<span class="field-label">Name<\/span><input type="text" value="Payments"\/>/);

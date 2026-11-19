@@ -2728,3 +2728,19 @@ button.tree-ref:hover {
 .link-tag:hover {
   text-decoration: underline;
 }
+
+.upkeep-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: var(--s-2);
+  padding: 6px var(--s-2);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--working) 10%, transparent);
+  font-size: 12px;
+}
+.upkeep-now > .relay-mark {
+  position: relative;
+  top: 2px;
+}

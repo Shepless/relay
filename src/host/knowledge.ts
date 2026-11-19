@@ -11,7 +11,7 @@ import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { planFor, type Flag } from '../team/KnowledgeUpkeep';
 import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
 import { log } from '../utils/Logger';
-import { deepWanted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from './knowledgeUpkeep';
+import { deepWanted, upkeepStarted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from './knowledgeUpkeep';
 
 const DAY = 24 * 60 * 60 * 1000;
 const STORE_KEY = 'relay.knowledge.health';
@@ -33,7 +33,17 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
   type Waiting = { topic: string; kind: 'quick' | 'deep'; why: string };
   let queue = context.workspaceState.get<Waiting[]>(QUEUE_KEY) ?? [];
   let deepRuns = context.workspaceState.get<{ day: string; count: number }>(DEEP_KEY) ?? { day: '', count: 0 };
-  const active = new Map<string, 'quick' | 'deep'>();
+  const active = new Map<string, { kind: 'quick' | 'deep'; since: number; sessionId?: string }>();
+  /** A topic's upkeep as its card and page show it. */
+  const upkeepOf = (name: string) => {
+    const running = active.get(name);
+    const waiting = queue.find((entry) => entry.topic === name);
+    return running
+      ? { state: 'running' as const, kind: running.kind, why: '', since: running.since, sessionId: running.sessionId ?? null }
+      : waiting
+        ? { state: 'waiting' as const, kind: waiting.kind, why: waiting.why, since: null, sessionId: null }
+        : { state: 'none' as const, kind: null, why: '', since: null, sessionId: null };
+  };
   const today = () => new Date().toISOString().slice(0, 10);
   const saveQueue = () => void context.workspaceState.update(QUEUE_KEY, queue);
   const want = (entry: Waiting) => {
@@ -60,7 +70,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     if (!task) {
       return 'There is no agent to do it. Add one in the Team tab.';
     }
-    active.set(entry.topic, entry.kind);
+    active.set(entry.topic, { kind: entry.kind, since: Date.now() });
     queue = queue.filter((candidate) => candidate.topic !== entry.topic);
     saveQueue();
     changed();
@@ -103,6 +113,11 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
   context.subscriptions.push(
     { dispose: () => clearInterval(pumping) },
     deepWanted.event(({ topic, why }) => (want({ topic, kind: 'deep', why }), changed())),
+    // Under way, in a job or by itself: its topic says so, with the chat once there is one
+    upkeepStarted.event(({ task, sessionId }) => {
+      active.set(task.topic, { kind: task.kind, since: active.get(task.topic)?.since ?? Date.now(), sessionId: sessionId ?? active.get(task.topic)?.sessionId });
+      changed();
+    }),
     upkeepFinished.event(({ task, result }) => {
       active.delete(task.topic);
       if (result === 'updated' || result === 'still_true') {
@@ -208,11 +223,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
             saved: use?.saved ?? 0,
             tokensGiven: Math.round((use?.characters ?? 0) / 4),
             lastGivenAt: use?.last ?? null,
-            upkeep: active.has(area.name)
-              ? { state: 'running' as const, kind: active.get(area.name) ?? null, why: '' }
-              : queue.some((entry) => entry.topic === area.name)
-                ? { state: 'waiting' as const, kind: queue.find((entry) => entry.topic === area.name)?.kind ?? null, why: queue.find((entry) => entry.topic === area.name)?.why ?? '' }
-                : { state: 'none' as const, kind: null, why: '' },
+            upkeep: upkeepOf(area.name),
           };
         }),
         checkedAt,
@@ -228,7 +239,6 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       if (!area) {
         return { problem: 'That topic is no longer there.' };
       }
-      const waiting = queue.find((entry) => entry.topic === name);
       return {
         problem: null,
         topic: {
@@ -238,7 +248,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
           files: topicFileRows(area).map(({ rel, heading, tokens }) => ({ rel, heading, tokens })),
           owners: areaOwners().get(area.name) ?? [],
           agents: Object.values(getAgentConfigs()).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.name] : [])),
-          upkeep: active.has(name) ? { state: 'running', kind: active.get(name) ?? null, why: '' } : waiting ? { state: 'waiting', kind: waiting.kind, why: waiting.why } : { state: 'none', kind: null, why: '' },
+          upkeep: upkeepOf(name),
         },
       };
     },

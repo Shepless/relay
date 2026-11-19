@@ -12,6 +12,7 @@ import { log } from '../utils/Logger';
 
 /** Told when a piece of upkeep has ended, and when a job found a topic that needs researching properly. */
 export const upkeepFinished = new vscode.EventEmitter<{ task: UpkeepTask; result: UpkeepResult }>();
+export const upkeepStarted = new vscode.EventEmitter<{ task: UpkeepTask; sessionId?: string }>();
 export const deepWanted = new vscode.EventEmitter<{ topic: string; why: string }>();
 
 const setting = <T>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay').get<T>(`knowledge.${key}`, fallback);
@@ -126,5 +127,6 @@ export const upkeepHost: UpkeepHost = {
     }
     upkeepFinished.fire({ task, result });
   },
+  started: (input) => upkeepStarted.fire(input),
   resultOf: (reply) => resultOf(reply),
 };

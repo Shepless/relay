@@ -5,6 +5,15 @@ import { z } from 'zod';
  * each is, who owns it, and how much use it gets. "The map of the project: what is covered, what is
  * out of date, what is missing."
  */
+/** Upkeep waiting or under way for a topic: which kind, why, and while it runs, since when and in which chat. */
+export const upkeepStateSchema = z.object({
+  state: z.enum(['none', 'waiting', 'running']),
+  kind: z.enum(['quick', 'deep']).nullable(),
+  why: z.string(),
+  since: z.number().nullable(),
+  sessionId: z.string().nullable(),
+});
+
 export const knowledgeTopicSchema = z.object({
   name: z.string(),
   title: z.string(),
@@ -32,7 +41,7 @@ export const knowledgeTopicSchema = z.object({
   tokensGiven: z.number(),
   lastGivenAt: z.number().nullable(),
   /** Upkeep waiting or under way for it: none, a quick check, or deep research; and why. */
-  upkeep: z.object({ state: z.enum(['none', 'waiting', 'running']), kind: z.enum(['quick', 'deep']).nullable(), why: z.string() }),
+  upkeep: upkeepStateSchema,
 });
 export type KnowledgeTopic = z.infer<typeof knowledgeTopicSchema>;
 
@@ -53,7 +62,7 @@ export const topicEditSchema = z.object({
   owners: z.array(z.string()),
   /** Every agent, for the "who must review" choices. */
   agents: z.array(z.string()),
-  upkeep: z.object({ state: z.enum(['none', 'waiting', 'running']), kind: z.enum(['quick', 'deep']).nullable(), why: z.string() }),
+  upkeep: upkeepStateSchema,
 });
 export type TopicEdit = z.infer<typeof topicEditSchema>;
 

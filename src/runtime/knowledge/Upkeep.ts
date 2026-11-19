@@ -34,6 +34,8 @@ export interface UpkeepHost {
    * automatic upkeep is set to be and the tasks that remain for an agent.
    */
   afterJob(input: { folder: string; changed: string[]; renames: { from: string; to: string }[] }): Promise<{ mode: 'automatic' | 'ask' | 'off'; fixed: string[]; tasks: UpkeepTask[] }>;
+  /** Called when a task is about to start (and again with its chat, once that is open), so the topic can show that it is being worked on. */
+  started?(input: { task: UpkeepTask; sessionId?: string }): void;
   /** Called when a task has ended and its edits have been checked: the host records the result (the confirmed date, what is still out of date). */
   finished(input: { folder: string; task: UpkeepTask; result: UpkeepResult }): Promise<void>;
   /** The line an upkeep agent ends its reply with, read back. */
@@ -137,6 +139,7 @@ export class Upkeep {
         return; // the job was finished or stopped meanwhile: its knowledge stays as it is, and health will flag it
       }
       const before = await this.deps.changes.snapshot(folder, { runId });
+      this.deps.host?.started?.({ task });
       const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route });
       if (!started.ok) {
         await this.finish(folder, task, 'failed');
@@ -169,6 +172,7 @@ export class Upkeep {
       return undefined;
     }
     const session = opened.value;
+    this.deps.host?.started?.({ task, sessionId: session.id });
     journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), title: titleFrom(task.title), upkeep: { topic: task.topic, kind: task.kind } } });
     const before = await this.deps.changes.snapshot(cwd, { sessionId: session.id });
     const sent = sessions.send(session.id, { source: 'system', from: 'Relay', text: task.spec });

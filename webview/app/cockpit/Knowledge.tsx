@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
-import { Icon, RelayMark } from '../ui';
+import { Icon, RelayMark, elapsed, useNow } from '../ui';
 
 const tokens = (count: number) => (count >= 1000 ? `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k` : String(count));
 const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 export interface TopicActions {
+  openChat(sessionId: string): void;
   /** Starts a quick check or deep research of a topic now. */
   refresh(name: string, kind: 'quick' | 'deep'): void;
   open(name: string): void;
@@ -15,8 +16,10 @@ export interface TopicActions {
 }
 
 /** One topic: a line until opened; then what it covers, who owns it, what needs checking and how much use it gets. */
-export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTopic; actions: TopicActions; open?: boolean }) {
+export function TopicCard({ topic, actions, open = false, checking = false, now = 0 }: { topic: KnowledgeTopic; actions: TopicActions; open?: boolean; checking?: boolean; now?: number }) {
   const count = topic.toCheck.length;
+  const running = topic.upkeep.state === 'running';
+  const what = topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked';
   return (
     <details className={`sub topic${count ? ' needs' : ''}`} open={open}>
       <summary>
@@ -35,9 +38,14 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
           </span>
         ) : null}
         <span className="spacer" />
-        {topic.upkeep.state === 'running' ? (
-          <span className="pill tone-working">
-            <RelayMark /> {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
+        {running ? (
+          <span className="pill tone-working" title={topic.upkeep.kind === 'deep' ? 'An agent is researching this topic and rewriting it' : 'An agent is confirming what was flagged'}>
+            <RelayMark /> {what}
+            {topic.upkeep.since && now ? ` · ${elapsed(topic.upkeep.since, now)}` : ''}
+          </span>
+        ) : checking ? (
+          <span className="pill tone-working" title="Relay is looking for files this topic points to that are gone or changed. No AI is used.">
+            <RelayMark /> Checking
           </span>
         ) : topic.upkeep.state === 'waiting' ? (
           <span className="pill tone-idle" title={topic.upkeep.why}>
@@ -97,6 +105,20 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
               : 'Not given to any agent yet.'}
           </div>
         </div>
+        {running ? (
+          <div className="upkeep-now">
+            <RelayMark />
+            <span>
+              {topic.upkeep.kind === 'deep' ? 'An agent is researching this topic and rewriting it.' : 'An agent is confirming what was flagged.'}
+              {topic.upkeep.since && now ? ` Started ${elapsed(topic.upkeep.since, now)} ago.` : ''} Its edits are yours to keep or undo when it finishes.
+            </span>
+            {topic.upkeep.sessionId ? (
+              <button type="button" className="link" onClick={() => actions.openChat(topic.upkeep.sessionId as string)}>
+                Open its chat
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {topic.upkeep.state === 'waiting' ? (
           <div className="sub-note spaced">
             {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'A quick check is waiting'}, because {topic.upkeep.why}. Relay starts it by itself when no agent is busy{topic.upkeep.kind === 'deep' ? ', within its daily limit' : ''}; or start it now below.
@@ -123,6 +145,17 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
       </div>
     </details>
   );
+}
+
+/** How the topics stand, in a sentence that reads right for one topic or many. */
+export function summaryLine(total: number, stale: number): string {
+  if (total === 1) {
+    return stale ? 'Your topic needs a look.' : 'Your topic is up to date.';
+  }
+  if (!stale) {
+    return total === 2 ? 'Both topics are up to date.' : `All ${total} topics are up to date.`;
+  }
+  return stale === total ? (total === 2 ? 'Both topics need a look.' : `All ${total} topics need a look.`) : `${stale} of ${total} topics need${stale === 1 ? 's' : ''} a look.`;
 }
 
 /** The topics, those that need a look first, and what the map says overall. */
@@ -187,12 +220,13 @@ export function UpkeepSettings({ map, onChange }: { map: KnowledgeMap; onChange(
   );
 }
 
-export function KnowledgeList({ map, filter, actions }: { map: KnowledgeMap; filter: string; actions: TopicActions }) {
+export function KnowledgeList({ map, filter, actions, now = 0 }: { map: KnowledgeMap; filter: string; actions: TopicActions; now?: number }) {
   const wanted = filter.trim().toLowerCase();
   const topics = map.topics
     .filter((topic) => !wanted || `${topic.name} ${topic.title} ${topic.description ?? ''} ${topic.owners.join(' ')} ${topic.covers.join(' ')}`.toLowerCase().includes(wanted))
     .sort((a, b) => b.toCheck.length - a.toCheck.length || a.title.localeCompare(b.title));
   const stale = map.topics.filter((topic) => topic.toCheck.length).length;
+  const busy = map.topics.filter((topic) => topic.upkeep.state === 'running');
   if (!map.topics.length) {
     return (
       <div className="empty-card">
@@ -209,19 +243,23 @@ export function KnowledgeList({ map, filter, actions }: { map: KnowledgeMap; fil
       <div className="knowledge-sum">
         {map.checking ? (
           <>
-            <RelayMark /> Checking…
+            <RelayMark /> Checking {map.topics.length === 1 ? 'your topic' : `${map.topics.length} topics`} for anything out of date…
+          </>
+        ) : busy.length ? (
+          <>
+            <RelayMark /> {busy.length === 1 ? `${busy[0].title} is being ${busy[0].upkeep.kind === 'deep' ? 'researched' : 'checked'} by an agent.` : `${busy.length} topics are being worked on by agents.`}
           </>
         ) : (
           <>
             <Icon name={stale ? 'warning' : 'pass-filled'} />
-            {stale ? `${stale} of ${map.topics.length} topic${map.topics.length === 1 ? '' : 's'} need${stale === 1 ? 's' : ''} a look.` : `All ${map.topics.length} topic${map.topics.length === 1 ? ' is' : 's are'} up to date.`}
+            {summaryLine(map.topics.length, stale)}
             {map.checkedAt ? <span className="hint"> Checked {day(map.checkedAt)}.</span> : <span className="hint"> Not checked yet.</span>}
           </>
         )}
       </div>
       <div className="subs">
         {topics.map((topic) => (
-          <TopicCard key={topic.name} topic={topic} actions={actions} />
+          <TopicCard key={topic.name} topic={topic} actions={actions} checking={map.checking} now={now} />
         ))}
         {!topics.length ? <span className="hint">No topic matches "{filter}".</span> : null}
       </div>
@@ -234,6 +272,8 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
   const [map, setMap] = useState<KnowledgeMap | undefined>();
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState<string | undefined>();
+  // (the clock ticks only while something is under way)
+  const now = useNow(!!map?.topics.some((topic) => topic.upkeep.state === 'running'));
   useEffect(() => {
     const load = () => void bridge.host('host.knowledge.get', {}).then((answer) => answer.ok && setMap(answer.value));
     load();
@@ -273,7 +313,7 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
           {note}
         </div>
       ) : null}
-      <KnowledgeList map={map} filter={filter} actions={{ refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.openTopic', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
+      <KnowledgeList map={map} filter={filter} now={now} actions={{ openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }), refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.openTopic', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
     </>
   );
 }
