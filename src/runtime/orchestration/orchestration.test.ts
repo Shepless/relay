@@ -309,9 +309,11 @@ suite('Orchestration', function () {
       'roadmap_status',
       'write_report',
       'ask_user',
+      'propose_note',
+      'propose_knowledge',
       'knowledge_get',
     ]);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'write_report', 'report_done', 'ask', 'status', 'ask_user', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'write_report', 'report_done', 'ask', 'status', 'ask_user', 'propose_note', 'propose_knowledge', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
@@ -397,6 +399,33 @@ suite('Orchestration', function () {
     const gate = runtime.orchestration.getGate(gateId);
     assert.deepEqual([gate?.state, gate?.resolution, gate?.resolvedBy, runtime.orchestration.getTask(gated)?.state, runtime.journal.getSession(lead.id)?.state], ['resolved', 'no', 'user', 'ready', 'idle']);
     assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
+  });
+
+  test('an agent suggests a note or a new topic; nothing is written until the user accepts, and each suggestion is settled once', async () => {
+    world.packs = [{ name: 'ingest', summary: 'How files are read in', text: 'x', hash: 'h' }];
+    const written: unknown[] = [];
+    let fail = false;
+    world.applyProposal = async (proposal) => (fail ? 'The disk is full.' : (written.push([proposal.kind, proposal.topic, proposal.title, proposal.text, proposal.agent]), null));
+    runtime = await world.start();
+    const coder = await open('Coder');
+    const call = (tool: string, args: Record<string, unknown>) => callTool(runtime.tools, coder.id, tool, args);
+    assert.match((await call('propose_note', { pack: 'ingest', note: 'Files over 2 MB are skipped on purpose.', why: 'It looked like a bug twice.' })).text, /Suggested\. The user decides whether to keep it/);
+    assert.match((await call('propose_knowledge', { title: 'Payments', covers: 'How card payments are taken and refunded' })).text, /Suggested/);
+    // A note needs a topic that exists
+    assert.deepEqual(await call('propose_note', { pack: 'nope', note: 'Something worth knowing here.' }), { text: 'Refused: there is no pack named nope. Packs: ingest. To suggest a new one, use propose_knowledge.', isError: true });
+    const waiting = value(await runtime.request('proposals.list', {}) as Outcome<{ id: string; kind: string; agent: string; topic: string | null; title: string | null; why: string | null }[]>);
+    assert.deepEqual(waiting.map((proposal) => [proposal.kind, proposal.agent, proposal.topic, proposal.title, proposal.why]), [['note', 'Coder', 'ingest', null, 'It looked like a bug twice.'], ['topic', 'Coder', null, 'Payments', null]]);
+    assert.deepEqual(written, []);
+    // Accepting writes it; if writing fails it is still waiting and the user is told why
+    fail = true;
+    assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: 'The disk is full.' });
+    fail = false;
+    assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: null });
+    assert.deepEqual(written, [['note', 'ingest', null, 'Files over 2 MB are skipped on purpose.', 'Coder']]);
+    // Rejecting writes nothing; neither can be settled twice
+    assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[1].id, accept: false }) as Outcome<{ problem: string | null }>), { problem: null });
+    assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: 'That suggestion has already been dealt with.' });
+    assert.deepEqual([written.length, value(await runtime.request('proposals.list', {}) as Outcome<unknown[]>).length], [1, 0]);
   });
 
   test('a worker starts its task with the knowledge that fits it, once; its card says what it was given and why', async () => {

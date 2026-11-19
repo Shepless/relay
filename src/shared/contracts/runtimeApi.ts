@@ -15,6 +15,7 @@ import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, rev
  */
 
 export const STORE_TABLES = [
+  'proposals',
   'sessions',
   'turns',
   'items',
@@ -42,6 +43,28 @@ export const changeEventSchema = z.object({
   runId: z.string().optional(),
 });
 export type ChangeEvent = z.infer<typeof changeEventSchema>;
+
+/**
+ * Something an agent suggests be added to the project's knowledge: a note for a topic that exists,
+ * or a new topic. It waits for the user; nothing is written until they accept it.
+ */
+export const proposalSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['note', 'topic']),
+  /** The agent that suggested it. */
+  agent: z.string(),
+  sessionId: z.string().nullable(),
+  /** For a note: the topic it belongs to. */
+  topic: z.string().nullable(),
+  /** For a new topic: its name. */
+  title: z.string().nullable(),
+  /** The note itself, or one line on what the new topic covers. */
+  text: z.string(),
+  /** Why the agent thinks it is worth keeping. */
+  why: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type Proposal = z.infer<typeof proposalSchema>;
 
 /** An agent the user can start a chat with. */
 export const agentInfoSchema = z.object({
@@ -125,6 +148,10 @@ export const runtimeRequests = {
     }),
     result: z.object({ sessionId: z.string() }),
   },
+  /** What agents have suggested be added to the project's knowledge, waiting for the user. */
+  'proposals.list': { params: z.object({}), result: z.array(proposalSchema) },
+  /** Accepts a suggestion (it is written to the knowledge files) or rejects it (nothing is written). */
+  'proposals.resolve': { params: z.object({ id: z.string().min(1), accept: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** Marks a chat the user started as done, or opens it again. Refused while an agent in it is working. It stops and removes nothing. */
   'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */

@@ -23,6 +23,8 @@ export interface ToolContext {
   knowledge(session: Session): KnowledgePack[];
   /** Records that a session was given a pack at a hash; false when it already had it. */
   recordDelivery(sessionId: string, pack: KnowledgePack): boolean;
+  /** Keeps a suggestion for the project's knowledge until the user accepts or rejects it. */
+  propose(caller: string, input: { kind: 'note' | 'topic'; topic?: string; title?: string; text: string; why?: string }): Outcome<Record<string, unknown>>;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
   /** The procedures the runtime runs itself: each returns at once and reports by mail. */
@@ -224,6 +226,27 @@ export const TOOLS: readonly Tool[] = [
     description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop.',
     input: z.object({ question: z.string().min(1), options: z.array(z.string().min(1)).optional().describe('Choices to offer. Leave out for a free-text answer.') }),
     run: (context, caller, args) => context.orchestrator.askUser(caller, args),
+  }),
+  tool({
+    name: 'propose_note',
+    audience: 'any',
+    description: 'Suggest a note for one of this project\'s knowledge packs: something lasting you learned that the next agent should know (a rule, a pitfall, a decision and its reason). The user accepts or rejects it; nothing is written until they do. Returns at once.',
+    input: z.object({ pack: z.string().min(1).describe('The pack the note belongs to, by name.'), note: z.string().min(10).max(1200).describe('The note, in one or two plain sentences that stand on their own.'), why: z.string().max(400).optional().describe('Why it is worth keeping.') }),
+    run: (context, caller, args) => {
+      const session = context.session(caller);
+      const names = session ? context.knowledge(session).map((candidate) => candidate.name) : [];
+      if (!names.includes(args.pack)) {
+        return { ok: false, reason: 'not_found', detail: `there is no pack named ${args.pack}. Packs: ${names.join(', ') || 'none'}. To suggest a new one, use propose_knowledge.` };
+      }
+      return context.propose(caller, { kind: 'note', topic: args.pack, text: args.note, why: args.why });
+    },
+  }),
+  tool({
+    name: 'propose_knowledge',
+    audience: 'any',
+    description: 'Suggest a new knowledge pack for this project, for a subject that keeps coming up and that no pack covers. The user accepts or rejects it; nothing is created until they do. Returns at once.',
+    input: z.object({ title: z.string().min(2).max(80).describe('What to call it.'), covers: z.string().min(10).max(400).describe('One line on what it would cover, so agents know when it applies.'), why: z.string().max(400).optional().describe('Why it is needed.') }),
+    run: (context, caller, args) => context.propose(caller, { kind: 'topic', title: args.title, text: args.covers, why: args.why }),
   }),
   tool({
     name: 'knowledge_get',

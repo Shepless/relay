@@ -1,3 +1,4 @@
+import type { Proposal } from '../../shared/contracts/runtimeApi';
 import type {
   Check,
   CheckState,
@@ -570,6 +571,39 @@ export class OrchestrationStore {
       set: to === 'exited' ? { closed_at: this.core.clock.now() } : {},
       event: (process) => ({ id: process.id, sessionId: process.sessionId ?? undefined }),
     });
+  }
+
+  // Suggestions for the project's knowledge
+
+  createProposal(input: { kind: 'note' | 'topic'; agent: string; sessionId: string | null; topic?: string; title?: string; text: string; why?: string }): Proposal {
+    const id = this.core.ids.next();
+    this.core.run(
+      `INSERT INTO proposals (id, kind, agent, session_id, payload_json, state, created_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?)`,
+      id,
+      input.kind,
+      input.agent,
+      input.sessionId,
+      JSON.stringify({ topic: input.topic ?? null, title: input.title ?? null, text: input.text, why: input.why ?? null }),
+      this.core.clock.now(),
+    );
+    this.core.emit({ table: 'proposals', op: 'insert', id });
+    return this.listProposals().find((proposal) => proposal.id === id) as Proposal;
+  }
+
+  /** The suggestions still waiting for the user, oldest first. */
+  listProposals(): Proposal[] {
+    return this.core
+      .all<{ id: string; kind: 'note' | 'topic'; agent: string; sessionId: string | null; payloadJson: string; createdAt: number }>(`SELECT id, kind, agent, session_id AS sessionId, payload_json AS payloadJson, created_at AS createdAt FROM proposals WHERE state = 'waiting' ORDER BY created_at, rowid`)
+      .map(({ payloadJson, ...row }) => ({ ...row, ...(JSON.parse(payloadJson) as { topic: string | null; title: string | null; text: string; why: string | null }) }));
+  }
+
+  /** Settles a waiting suggestion once; false when it was not waiting. */
+  resolveProposal(id: string, state: 'accepted' | 'rejected'): boolean {
+    const changed = this.core.run(`UPDATE proposals SET state = ?, resolved_at = ? WHERE id = ? AND state = 'waiting'`, state, this.core.clock.now(), id);
+    if (changed.changes > 0) {
+      this.core.emit({ table: 'proposals', op: 'update', id });
+    }
+    return changed.changes > 0;
   }
 
   // Knowledge deliveries

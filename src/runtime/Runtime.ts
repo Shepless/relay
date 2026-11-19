@@ -1,3 +1,4 @@
+import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat } from './store/deleteChat';
@@ -70,6 +71,8 @@ export interface RuntimeDeps {
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
   knowledgeFor?(session: Session): KnowledgePack[];
+  /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
+  applyProposal?(proposal: Proposal): Promise<string | null>;
   /** What the host knows and decides about keeping knowledge up to date. */
   knowledgeUpkeep?: UpkeepHost;
   /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
@@ -341,6 +344,12 @@ export class Runtime {
       orchestrator: this.orchestrator,
       session: (id) => this.journal.getSession(id),
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
+      propose: (caller, input) => {
+        const session = this.journal.getSession(caller);
+        const proposal = this.orchestration.createProposal({ ...input, agent: session?.agentName ?? 'An agent', sessionId: session?.id ?? null });
+        log.info('knowledge.proposed', { sessionId: caller, kind: input.kind });
+        return ok({ proposalId: proposal.id, next: 'Suggested. The user decides whether to keep it; carry on with your task.' });
+      },
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
@@ -517,6 +526,20 @@ export class Runtime {
       'knowledge.upkeep': async (params) => {
         const session = await this.upkeep.startAlone(params.task as UpkeepTask, params.cwd);
         return session ? { sessionId: session.id } : refuse('conflict', 'the agent for this knowledge task could not be started');
+      },
+      'proposals.list': () => orchestration.listProposals(),
+      'proposals.resolve': async (params) => {
+        const proposal = orchestration.listProposals().find((candidate) => candidate.id === params.id);
+        if (!proposal) {
+          return { problem: 'That suggestion has already been dealt with.' };
+        }
+        // Accepted: written to the knowledge files first, and only marked accepted when that worked
+        const problem = !params.accept ? null : deps.applyProposal ? await deps.applyProposal(proposal) : 'Relay does not know where this project keeps its knowledge.';
+        if (problem) {
+          return { problem };
+        }
+        orchestration.resolveProposal(proposal.id, params.accept ? 'accepted' : 'rejected');
+        return { problem: null };
       },
       'session.setDone': (params) => {
         const session = journal.getSession(params.sessionId);

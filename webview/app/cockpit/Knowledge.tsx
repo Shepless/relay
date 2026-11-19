@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
+import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { Icon, RelayMark } from '../ui';
 
@@ -125,6 +126,42 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
 }
 
 /** The topics, those that need a look first, and what the map says overall. */
+/** What agents suggest be added to the project's knowledge. Nothing is written until one is accepted. */
+export function ToApprove({ proposals, onResolve }: { proposals: Proposal[]; onResolve(id: string, accept: boolean): void }) {
+  if (!proposals.length) {
+    return null;
+  }
+  return (
+    <section className="dz dz-action" aria-label="To approve">
+      <div className="dz-head">
+        <h2>
+          To approve <span className="count">{proposals.length}</span>
+        </h2>
+      </div>
+      {proposals.map((proposal) => (
+        <div key={proposal.id} className="proposal">
+          <div className="proposal-head">
+            <Icon name={proposal.kind === 'note' ? 'note' : 'new-folder'} />
+            <span>
+              <b>{proposal.agent}</b> suggests {proposal.kind === 'note' ? <>a note for <b>{proposal.topic}</b></> : <>a new topic, <b>{proposal.title}</b></>}
+            </span>
+          </div>
+          <div className="proposal-text">{proposal.text}</div>
+          {proposal.why ? <div className="hint">Why: {proposal.why}</div> : null}
+          <div className="sub-actions">
+            <button type="button" className="btn sm primary" title={proposal.kind === 'note' ? "Adds it to the topic's notes" : 'Creates the topic, ready to be written'} onClick={() => onResolve(proposal.id, true)}>
+              <Icon name="check" /> Accept
+            </button>
+            <button type="button" className="btn sm" title="Nothing is written" onClick={() => onResolve(proposal.id, false)}>
+              <Icon name="close" /> Reject
+            </button>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 const MODE: Record<KnowledgeMap['mode'], string> = {
   automatic: 'Relay keeps topics up to date by itself.',
   ask: 'Relay asks before an agent updates a topic.',
@@ -193,7 +230,7 @@ export function KnowledgeList({ map, filter, actions }: { map: KnowledgeMap; fil
 }
 
 /** The Knowledge tab: what the project's agents know, what is out of date, and how much it is used. */
-export function KnowledgeTab({ bridge }: { bridge: Bridge }) {
+export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals: Proposal[] }) {
   const [map, setMap] = useState<KnowledgeMap | undefined>();
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState<string | undefined>();
@@ -229,6 +266,7 @@ export function KnowledgeTab({ bridge }: { bridge: Bridge }) {
         </button>
         {map.topics.length > 4 ? <input className="filter" type="search" placeholder="Filter topics" aria-label="Filter topics" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
       </div>
+      <ToApprove proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be done.'))} />
       {map.topics.length ? <UpkeepSettings map={map} onChange={() => void bridge.host('host.knowledge.settings', {})} /> : null}
       {note ? (
         <div className="problem" role="status">

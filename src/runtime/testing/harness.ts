@@ -41,6 +41,8 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
+  /** Writes an accepted suggestion, when a test has somewhere to write it. */
+  applyProposal?: (proposal: { kind: string; topic: string | null; title: string | null; text: string; agent: string }) => Promise<string | null>;
   /** The host's side of knowledge upkeep, when a test has knowledge to keep up. */
   upkeepHost?: UpkeepHost;
   /** What the resolver would find for a task, when a test has knowledge to give. */
@@ -76,6 +78,7 @@ export class TestWorld {
       agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds })),
       knowledgeFor: () => this.packs,
       knowledgeUpkeep: this.upkeepHost,
+      applyProposal: this.applyProposal,
       knowledgeForTask: this.taskKnowledge ? async (input) => this.taskKnowledge?.(input) ?? [] : undefined,
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,

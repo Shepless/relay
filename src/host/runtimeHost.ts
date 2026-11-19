@@ -10,6 +10,7 @@ import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { upkeepHost } from './knowledgeUpkeep';
+import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
@@ -26,6 +27,7 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - A change to build, check and review: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
 - Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
+- Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). The user decides whether to keep it.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
 - When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
 If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
@@ -120,6 +122,27 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       // The knowledge a worker starts a task with: found from the task's words and the files it names
       // (a named pack, a path a pack covers, files that change together), each with its reason
       knowledgeUpkeep: upkeepHost,
+      // A suggestion the user accepted: a note is added to its topic's notes; a new topic gets its folder and front page
+      applyProposal: async (proposal) => {
+        try {
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          if (proposal.kind === 'note') {
+            const area = projectAreas().find((candidate) => candidate.name === proposal.topic);
+            if (!area) {
+              return `The topic "${proposal.topic}" is no longer there.`;
+            }
+            appendNote(area, proposal.text, proposal.agent);
+            return null;
+          }
+          if (!root) {
+            return 'Open a project folder first: a knowledge topic is kept in the project.';
+          }
+          createArea(path.join(root, '.relay', 'knowledge'), proposal.title ?? 'New topic', proposal.text, 'project', root);
+          return null;
+        } catch (error) {
+          return `It could not be written: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      },
       knowledgeForTask: async ({ session, taskText, role }) => {
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         const areas = projectAreas();

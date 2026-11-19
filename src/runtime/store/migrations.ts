@@ -285,4 +285,22 @@ ALTER TABLE sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN done_at INTEGER;
 `,
   },
+  {
+    // What agents suggest be added to the project's knowledge: a note for a topic, or a new topic.
+    // Nothing is written to a knowledge file until the user accepts one.
+    version: 10,
+    sql: `
+CREATE TABLE proposals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  session_id TEXT,
+  payload_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX proposals_state ON proposals(state);
+`,
+  },
 ];

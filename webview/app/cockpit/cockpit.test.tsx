@@ -9,7 +9,7 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
-import { KnowledgeList, TopicCard, UpkeepSettings } from './Knowledge';
+import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings } from './Knowledge';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
@@ -200,6 +200,22 @@ suite('Cockpit and agent cards', () => {
     assert.deepEqual([...renderToStaticMarkup(<KnowledgeList map={map} filter="coder" actions={none} />).matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest']);
     assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [topic('A'), topic('B')] }} filter="" actions={none} />), /All 2 topics are up to date\./);
     assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [] }} filter="" actions={none} />), /No knowledge yet.*what your agents should know about this project without being told each time/);
+  });
+
+  test('what agents suggest for the project\'s knowledge waits for a yes or no', () => {
+    const html = renderToStaticMarkup(
+      <ToApprove
+        proposals={[
+          { id: 'p1', kind: 'note', agent: 'Coder', sessionId: 's', topic: 'ingest', title: null, text: 'Files over 2 MB are skipped on purpose.', why: 'It looked like a bug twice.', createdAt: 0 },
+          { id: 'p2', kind: 'topic', agent: 'Lead', sessionId: null, topic: null, title: 'Payments', text: 'How card payments are taken and refunded', why: null, createdAt: 1 },
+        ]}
+        onResolve={() => undefined}
+      />,
+    );
+    assert.match(html, /<h2>To approve <span class="count">2<\/span><\/h2>/);
+    assert.match(html, /<b>Coder<\/b> suggests a note for <b>ingest<\/b>.*<div class="proposal-text">Files over 2 MB are skipped on purpose\.<\/div><div class="hint">Why: It looked like a bug twice\.<\/div>.*title="Adds it to the topic&#x27;s notes">.*Accept<\/button><button type="button" class="btn sm" title="Nothing is written">.*Reject<\/button>/);
+    assert.match(html, /<b>Lead<\/b> suggests a new topic, <b>Payments<\/b>.*How card payments are taken and refunded.*title="Creates the topic, ready to be written"/);
+    assert.equal(renderToStaticMarkup(<ToApprove proposals={[]} onResolve={() => undefined} />), '');
   });
 
   test('the Dashboard\'s footer shows the limit closest to running out for each AI tool', () => {

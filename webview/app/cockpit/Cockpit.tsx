@@ -30,7 +30,17 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
     const answer = await bridge.request('dashboard.get', {});
     return answer.ok ? answer.value : undefined;
   }, 400);
-  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0 };
+  // What agents have suggested for the project's knowledge, waiting for a yes or no
+  const proposals =
+    useLive(
+      bridge,
+      async () => {
+        const answer = await bridge.request('proposals.list', {});
+        return answer.ok ? answer.value : undefined;
+      },
+      1500,
+    ) ?? [];
+  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length };
   return (
     <div className="cockpit">
       <header className="ck-header">
@@ -56,7 +66,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
-        {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} /> : null}
+        {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}
         {tab === 'history' ? <HistoryTab bridge={bridge} /> : null}
         {tab === 'subs' ? <SubscriptionsTab bridge={bridge} /> : null}
       </div>
