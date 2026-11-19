@@ -2787,8 +2787,67 @@ button.tree-ref:hover {
 .plan-slice.finished .plan-slice-title {
   color: var(--vscode-descriptionForeground);
 }
-.plan-waits {
-  margin: 2px 0 0 24px;
+.plan-next {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.plan-step + .plan-step {
+  margin-top: 10px;
+}
+.plan-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.plan-step-head .hint {
+  font-weight: normal;
+}
+.plan-step-n {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  border: 1px solid var(--vscode-descriptionForeground);
+  color: var(--vscode-descriptionForeground);
+}
+.plan-step-n.open {
+  border-color: var(--vscode-editorWarning-foreground);
+  color: var(--vscode-editorWarning-foreground);
+}
+.plan-step-n.done {
+  border-color: var(--vscode-testing-iconPassed, #3fb950);
+  color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.plan-step-n .codicon {
+  font-size: 11px;
+}
+.plan-step .plan-slice {
+  margin-left: 8px;
+  padding-left: 16px;
+  border-left: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
+  border-top: 0;
+  transition: opacity 0.12s;
+}
+.plan-slice.link-other {
+  opacity: 0.4;
+}
+.plan-slice.link-needed,
+.plan-slice.link-unlocked,
+.plan-slice.link-this {
+  border-left-color: var(--vscode-focusBorder);
+  border-left-width: 2px;
+  padding-left: 15px;
+}
+.plan-link {
+  font-size: 11px;
+  color: var(--vscode-focusBorder);
 }
 .plan-signoff {
   margin: 6px 0 2px 24px;

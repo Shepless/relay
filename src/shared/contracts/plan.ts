@@ -17,6 +17,11 @@ export const planSliceSchema = z.object({
   status: z.enum(SLICE_STATUSES),
   /** Ticked off by hand in the milestone's list. */
   checked: z.boolean(),
+  /** Its step in the milestone: step 1 needs nothing first; slices in one step do not need each other. */
+  step: z.number(),
+  /** The slices it needs first, and the slices that need it, by spec path. */
+  needs: z.array(z.string()),
+  unlocks: z.array(z.string()),
   /** The slices it needs first that are not done yet, by title. */
   blockedOn: z.array(z.string()),
   /** How many acceptance items it has, and how many its last job report shows as met. */
@@ -42,6 +47,8 @@ export const planMilestoneSchema = z.object({
   done: z.number(),
   /** Scoped, with no slices written yet: it can be planned. */
   canPlan: z.boolean(),
+  /** The slice to build next: the first that is ready, has a spec and waits on nothing. Null while one is being built. */
+  next: z.string().nullable(),
   /** The chat in which it is being planned right now. */
   planning: z.string().nullable(),
   slices: z.array(planSliceSchema),

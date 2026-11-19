@@ -4,7 +4,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, milestoneStanding, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, milestoneStanding, sliceSteps, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 
 /**
@@ -102,6 +102,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         milestones: roadmap.milestones.map((milestone) => {
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
+          const steps = sliceSteps(milestone.slices);
+          const finished = (slice: (typeof milestone.slices)[number]) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
+          const building = milestone.slices.some((slice) => slice.status === 'building');
+          const next = building || beingPlanned ? undefined : [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1)).find((slice) => !finished(slice) && !!slice.spec && slice.unblocked);
           return {
             id: milestone.id,
             title: milestone.title,
@@ -114,6 +118,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             done: milestone.shippedOrVerifiedCount,
             canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
             planning: beingPlanned,
+            next: next?.specPath ?? null,
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -123,6 +128,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 specFile: slice.specFile,
                 title: slice.title,
                 hasSpec: !!slice.spec,
+                step: steps.get(slice.specPath)?.step ?? 1,
+                needs: steps.get(slice.specPath)?.needs ?? [],
+                unlocks: steps.get(slice.specPath)?.unlocks ?? [],
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
                 blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),

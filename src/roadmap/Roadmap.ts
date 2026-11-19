@@ -457,6 +457,30 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
   return { root: wsRoot, project, milestones, totalSlices: total, shippedOrVerifiedCount: done, progressPct: pct(done, total), errors };
 }
 
+/**
+ * A milestone's slices put into steps by what each needs first: step 1 needs nothing, and every
+ * other slice is one step after the last slice it needs. Slices in a step do not need each other.
+ * Also, for each slice, which slices it needs and which it unlocks. A circle of needs is cut where
+ * it closes, so every slice still gets a step.
+ */
+export function sliceSteps(slices: readonly Pick<SliceState, 'specFile' | 'specPath' | 'depends'>[]): Map<string, { step: number; needs: string[]; unlocks: string[] }> {
+  const find = (dep: string) => slices.find(s => s.specFile === dep || s.specPath === dep || nodePath.posix.basename(s.specFile) === nodePath.posix.basename(dep));
+  const needs = new Map(slices.map(s => [s.specPath, [...new Set(s.depends.map(d => find(d)?.specPath).filter((p): p is string => !!p && p !== s.specPath))]]));
+  const steps = new Map<string, number>();
+  const visiting = new Set<string>();
+  const stepOf = (path: string): number => {
+    const known = steps.get(path);
+    if (known) { return known; }
+    if (visiting.has(path)) { return 0; }
+    visiting.add(path);
+    const step = 1 + Math.max(0, ...(needs.get(path) ?? []).map(stepOf));
+    visiting.delete(path);
+    steps.set(path, step);
+    return step;
+  };
+  return new Map(slices.map(s => [s.specPath, { step: stepOf(s.specPath), needs: needs.get(s.specPath) ?? [], unlocks: slices.filter(o => needs.get(o.specPath)?.includes(s.specPath)).map(o => o.specPath) }]));
+}
+
 /** The slice a spec path (relative to the root) belongs to, and its milestone. */
 export function findSlice(roadmap: WorkspaceRoadmap, specPath: string): { milestone: MilestoneState; slice: SliceState } | undefined {
   const want = posix(specPath);

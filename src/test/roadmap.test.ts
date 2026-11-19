@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, milestoneStanding, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -137,6 +137,16 @@ suite('Roadmap', () => {
     const rm = loadWorkspaceRoadmap(root);
     assert.deepStrictEqual(rm.milestones.map(m => [m.title, m.totalSlices]), [['Scientific', 0], ['Graph plotting mode', 1], ['Unit conversion', 1], ['Spare ideas', 0]]);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('slices are put into steps by what each needs first; a circle of needs does not hang', () => {
+    const s = (specFile: string, depends: string[] = []) => ({ specFile, specPath: `m/${specFile}`, depends });
+    const steps = sliceSteps([s('01.md'), s('02.md'), s('03.md', ['01.md']), s('04.md', ['m/03.md', '02.md']), s('05.md', ['gone.md'])]);
+    assert.deepStrictEqual([...steps.values()].map(v => v.step), [1, 1, 2, 3, 1]);
+    assert.deepStrictEqual(steps.get('m/04.md')?.needs, ['m/03.md', 'm/02.md']);
+    assert.deepStrictEqual(steps.get('m/01.md')?.unlocks, ['m/03.md']);
+    const circle = sliceSteps([s('a.md', ['b.md']), s('b.md', ['a.md']), s('c.md', ['c.md'])]);
+    assert.ok([...circle.values()].every(v => v.step >= 1 && v.step <= 2));
   });
 
   test('where a milestone stands is said in the same words to the user and to agents: from its slices first, then from what the roadmap says', () => {

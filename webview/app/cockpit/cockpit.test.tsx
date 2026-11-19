@@ -14,7 +14,7 @@ import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings, summaryLine } from
 import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { MilestoneCard, PlanView, SliceRow, type PlanActions } from './Plan';
+import { MilestoneCard, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
@@ -314,13 +314,13 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /Open the job/);
   });
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
-  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, runId: null, sessionId: null, ...more });
-  const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
+  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, runId: null, sessionId: null, ...more });
+  const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
   const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
-    assert.match(row(slice()), /Add the parser<\/button>.*3 checks<\/span><span class="pill tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="btn sm primary"[^>]*>.*Build<\/button>/);
+    assert.match(row(slice()), /Add the parser<\/button>.*3 checks<\/span><span class="pill tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="btn sm"[^>]*>.*Build<\/button>/);
     assert.match(row(slice({ status: 'draft' })), /Not agreed.*Build<\/button>/);
     assert.match(row(slice({ status: 'drifted' })), /Changed since agreed/);
     const building = row(slice({ status: 'building', sessionId: 's1' }));
@@ -329,7 +329,7 @@ suite('Cockpit and agent cards', () => {
     const done = row(slice({ status: 'verified', acceptance: { total: 3, met: 3 }, report: { path: '.relay/reports/r.md', date: '2026-11-19', verdict: 'approved', tries: 2 } }));
     assert.match(done, /3 of 3 checks met.*Built and checked.*title="Job report from 2026-11-19: approved, 2 tries".*Report<\/button>/);
     assert.equal(done.includes('Build</button>'), false);
-    assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /1 check<\/span>.*Waiting on: Set up, Add the lexer/);
+    assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /title="Waiting on: Set up, Add the lexer">.*Needs 2<\/span>.*1 check<\/span>/);
   });
 
   test('a spec that is not agreed is not built without a yes: agree it, have it reviewed, read it, or cancel', () => {
@@ -352,6 +352,28 @@ suite('Cockpit and agent cards', () => {
     assert.match(none, /No plan yet.*Plan a roadmap with Lead/);
     assert.match(renderToStaticMarkup(<PlanView plan={plan({ hasRoadmap: false, milestones: [], planning: 's1' })} actions={planActions} />), /Your plan is being written.*Open its chat/);
     assert.match(renderToStaticMarkup(<PlanView plan={plan({ problems: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] })} actions={planActions} />), /7 things in the plan files could not be read:.*<li>e<\/li><li>and 2 more<\/li>/);
+  });
+
+  test('a milestone with slices that need others is shown as steps, with one button to build what is next', () => {
+    const a = slice({ specPath: 'a.md', title: 'Parser', status: 'verified', unlocks: ['c.md'] });
+    const b = slice({ specPath: 'b.md', title: 'Window', unlocks: ['c.md'] });
+    const c = slice({ specPath: 'c.md', title: 'Graph screen', step: 2, needs: ['a.md', 'b.md'], blockedOn: ['Window'], unlocks: ['d.md'] });
+    const d = slice({ specPath: 'd.md', title: 'Trace', step: 3, needs: ['c.md'], blockedOn: ['Graph screen'] });
+    const stepped = milestone({ slices: [a, b, c, d], total: 4, done: 1, next: 'b.md' });
+    assert.deepEqual(stepsIn(stepped.slices).map((step) => [step.n, step.slices.length, step.done, step.open]), [[1, 2, false, true], [2, 1, false, false], [3, 1, false, false]]);
+    const card = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} />);
+    assert.match(card, /Build next<\/button><span class="hint">Window<\/span>.*Step 1<\/span><span class="hint">Nothing needed first\. Build in any order\.<\/span>.*Step 2<\/span><span class="hint">After step 1<\/span>.*Needs 1<\/span>.*Unlocks 1<\/span>.*Step 3<\/span><span class="hint">After step 2<\/span>/);
+    // Only the next slice's own button is the strong one
+    assert.equal(card.split('class="btn sm primary"').length - 1, 2);
+    // Pointing at a slice lights up what it needs and what it unlocks, and dims the rest
+    const pointed = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="c.md" />);
+    assert.match(pointed, /plan-slice finished link-needed.*needed first.*plan-slice link-needed.*plan-slice link-this.*plan-slice link-unlocked.*unlocked by this/);
+    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="a.md" />).split('link-other').length - 1, 2);
+    // Slices that need nothing of each other are a plain list, with no step headings
+    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone()} actions={planActions} />).includes('Step 1'), false);
+    // Building a slice that still waits on another asks first
+    const asked = renderToStaticMarkup(<SliceRow slice={c} asking="blocked" actions={planActions} />);
+    assert.match(asked, /This needs &quot;Window&quot; first\. Built now, it may not work until that is done\..*Build anyway<\/button>.*Cancel/);
   });
 
   test('a milestone being planned says so; a slice listed before its spec is written cannot be built yet', () => {
