@@ -176,7 +176,8 @@ export function parseMilestoneRoadmap(text: string, filePath: string): Milestone
     rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
     const depends: string[] = [];
     const lanes: string[] = [];
-    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest);
+    // "(depends: a | lanes: b)" as documented; an agent may leave the brackets off
+    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:.*)$/.exec(rest);
     if (tail && /\b(?:depends|lanes)\s*:/.test(tail[1])) {
       rest = rest.slice(0, tail.index).trim();
       for (const part of tail[1].split('|')) {
@@ -434,18 +435,22 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
     const declared = base.status;
     milestones.push({ ...base, ...rolled, roadmapPath, derivedStatus: rolled.totalSlices ? rolled.derivedStatus ?? declared : declared });
   };
-  for (const m of project?.milestones ?? []) {
-    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : undefined);
-  }
   const milestonesDir = nodePath.join(wsRoot, '.relay', 'milestones');
   let extra: string[] = [];
   try { extra = fs.readdirSync(milestonesDir).filter(n => fs.existsSync(nodePath.join(milestonesDir, n, 'roadmap.md'))).sort(); } catch { /* none */ }
+  // A milestone with no link to its list still owns the folder named after it (or whose list names it)
+  const names = (n: string) => [n, parseFrontMatter(readInRelay(wsRoot, nodePath.join(milestonesDir, n, 'roadmap.md')).text ?? '').meta.milestone ?? ''].map(v => v.toLowerCase());
+  const same = (a: string, b: string) => !!a && (a === b.toLowerCase() || a === slugOf(b));
+  for (const m of project?.milestones ?? []) {
+    const folder = m.subRoadmap ? undefined : extra.find(n => names(n).some(v => same(v, m.id) || same(v, m.title)));
+    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : folder ? nodePath.resolve(milestonesDir, folder, 'roadmap.md') : undefined);
+  }
   for (const n of extra) {
     const abs = nodePath.resolve(milestonesDir, n, 'roadmap.md');
     if (seen.has(abs)) { continue; }
     const text = readInRelay(wsRoot, abs).text ?? '';
     const fm = parseFrontMatter(text).meta;
-    add({ id: fm.milestone || n, title: fm.title || n }, abs);
+    add({ id: fm.milestone || n, title: fm.title || /^#\s+(.+?)\s*$/m.exec(text)?.[1] || n }, abs);
   }
   const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
   const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);

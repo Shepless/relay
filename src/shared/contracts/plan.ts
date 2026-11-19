@@ -11,6 +11,8 @@ export const planSliceSchema = z.object({
   specPath: z.string(),
   specFile: z.string(),
   title: z.string(),
+  /** Its spec file is there. A slice can be listed before its spec is written. */
+  hasSpec: z.boolean(),
   /** draft: not agreed yet. agreed: ready to build. drifted: changed since it was agreed. building, verified (built and checked), shipped (done). */
   status: z.enum(SLICE_STATUSES),
   /** Ticked off by hand in the milestone's list. */
@@ -40,6 +42,8 @@ export const planMilestoneSchema = z.object({
   done: z.number(),
   /** Scoped, with no slices written yet: it can be planned. */
   canPlan: z.boolean(),
+  /** The chat in which it is being planned right now. */
+  planning: z.string().nullable(),
   slices: z.array(planSliceSchema),
 });
 export type PlanMilestone = z.infer<typeof planMilestoneSchema>;
@@ -49,6 +53,8 @@ export const planSchema = z.object({
   /** Whether the project has a roadmap at all. */
   hasRoadmap: z.boolean(),
   hasProject: z.boolean(),
+  /** The chat in which the roadmap itself is being written right now. */
+  planning: z.string().nullable(),
   milestones: z.array(planMilestoneSchema),
   total: z.number(),
   done: z.number(),

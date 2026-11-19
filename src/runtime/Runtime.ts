@@ -778,6 +778,14 @@ export class Runtime {
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
   }
 
+  /** Whether a chat, or any agent it handed work to, is still working. */
+  chatBusy(sessionId: string): boolean {
+    const sessions = this.journal.listSessions();
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const under = (id: string | null | undefined, depth = 0): boolean => !!id && depth < 12 && (id === sessionId || under(byId.get(id)?.parentSessionId, depth + 1));
+    return sessions.some((session) => (session.state === 'working' || session.state === 'starting') && under(session.id));
+  }
+
   /** Who each kind of AI tool says is signed in, when it has said. */
   accounts(): Record<string, { label: string | null; email: string | null; plan: string | null }> {
     return Object.fromEntries(this.signedIn);

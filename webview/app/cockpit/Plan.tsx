@@ -51,7 +51,7 @@ export function SignOff({ slice, why, actions }: { slice: PlanSlice; why: 'draft
 }
 
 /** One slice: its name, where it stands, what it waits on, and the one next thing to do. */
-export function SliceRow({ slice, asking, actions }: { slice: PlanSlice; asking?: 'draft' | 'drifted'; actions: PlanActions }) {
+export function SliceRow({ slice, asking, actions, planning = false }: { slice: PlanSlice; asking?: 'draft' | 'drifted'; actions: PlanActions; planning?: boolean }) {
   const words = SLICE_WORDS[slice.status];
   const finished = slice.status === 'verified' || slice.status === 'shipped' || slice.checked;
   const checks = slice.acceptance;
@@ -59,23 +59,32 @@ export function SliceRow({ slice, asking, actions }: { slice: PlanSlice; asking?
     <div className={`plan-slice${finished ? ' finished' : ''}`}>
       <div className="plan-slice-line">
         <input type="checkbox" checked={finished} aria-label={`${slice.title} is done`} title={slice.checked ? 'Ticked as done. Untick to reopen it.' : 'Tick to mark it as done yourself'} disabled={slice.status === 'building' || (finished && !slice.checked)} onChange={(event) => actions.tick(slice.specPath, event.target.checked)} />
-        <button type="button" className="plan-slice-title link" title="Open its spec" onClick={() => actions.open(slice.specPath)}>
-          {slice.title}
-        </button>
-        <span className="spacer" />
+        {slice.hasSpec ? (
+          <button type="button" className="plan-slice-title link" title="Open its spec" onClick={() => actions.open(slice.specPath)}>
+            {slice.title}
+          </button>
+        ) : (
+          <span className="plan-slice-title">{slice.title}</span>
+        )}
         {checks.total ? (
           <span className="hint" title="The spec's acceptance checks, and how many the last build was shown to meet">
             {checks.met === null ? `${checks.total} check${checks.total === 1 ? '' : 's'}` : `${checks.met} of ${checks.total} checks met`}
           </span>
         ) : null}
-        <span className={`pill tone-${words.tone}`} title={words.title}>
-          {slice.status === 'building' ? <RelayMark /> : null} {words.label}
-        </span>
+        {slice.hasSpec ? (
+          <span className={`pill tone-${words.tone}`} title={words.title}>
+            {slice.status === 'building' ? <RelayMark /> : null} {words.label}
+          </span>
+        ) : (
+          <span className="pill tone-idle" title={`It is in the list, but its spec (${slice.specFile}) has not been written yet. It can be built once it has one.`}>
+            {planning ? 'Spec being written' : 'No spec yet'}
+          </span>
+        )}
         {slice.status === 'building' && slice.sessionId ? (
           <button type="button" className="btn sm" onClick={() => actions.openChat(slice.sessionId as string)}>
             <Icon name="comment" /> Open its chat
           </button>
-        ) : !finished ? (
+        ) : !finished && slice.hasSpec ? (
           <button type="button" className="btn sm primary" title={slice.blockedOn.length ? `It is waiting on: ${slice.blockedOn.join(', ')}. You can still build it.` : 'Agents build it, review it and check it against its spec'} onClick={() => actions.build(slice.specPath, false)}>
             <Icon name="play" /> Build
           </button>
@@ -118,15 +127,23 @@ export function MilestoneCard({ milestone, asking, actions, open }: { milestone:
           </>
         ) : null}
         <span className={`pill tone-${milestone.tone}`} title={milestone.hint}>
-          {milestone.status}
+          {milestone.planning ? <RelayMark /> : null} {milestone.status}
         </span>
       </summary>
       <div className="sub-body">
         {milestone.summary.length ? <div className="sub-note spaced">{milestone.summary.join(' ')}</div> : null}
+        {milestone.planning ? (
+          <div className="plan-planning">
+            <RelayMark /> This milestone is still being planned. Slices and their specs appear here as they are written.
+            <button type="button" className="link" onClick={() => actions.openChat(milestone.planning as string)}>
+              Open its chat
+            </button>
+          </div>
+        ) : null}
         {milestone.slices.map((slice) => (
-          <SliceRow key={slice.specPath} slice={slice} asking={asking?.specPath === slice.specPath ? asking.why : undefined} actions={actions} />
+          <SliceRow key={slice.specPath} slice={slice} asking={asking?.specPath === slice.specPath ? asking.why : undefined} actions={actions} planning={!!milestone.planning} />
         ))}
-        {!milestone.slices.length ? (
+        {!milestone.slices.length && !milestone.planning ? (
           <div className="sub-note">
             {milestone.hint} A slice is one piece of work small enough to build and check in one go.
           </div>
@@ -149,6 +166,21 @@ export function MilestoneCard({ milestone, asking, actions, open }: { milestone:
 }
 
 export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { specPath: string; why: 'draft' | 'drifted' }; actions: PlanActions }) {
+  if (!plan.hasRoadmap && plan.planning) {
+    return (
+      <div className="empty-card">
+        <div className="empty-card-head">
+          <RelayMark /> Your plan is being written
+        </div>
+        <span>It appears here as soon as it is written.</span>
+        <div className="sub-actions">
+          <button type="button" className="btn sm" onClick={() => actions.openChat(plan.planning as string)}>
+            <Icon name="comment" /> Open its chat
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!plan.hasRoadmap) {
     return (
       <div className="empty-card">
@@ -191,6 +223,7 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
             {plan.problems.slice(0, 5).map((problem, index) => (
               <li key={index}>{problem}</li>
             ))}
+            {plan.problems.length > 5 ? <li>and {plan.problems.length - 5} more</li> : null}
           </ul>
         </div>
       ) : null}

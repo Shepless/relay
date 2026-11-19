@@ -124,6 +124,21 @@ suite('Roadmap', () => {
     assert.deepStrictEqual(r.errors, []);
   });
 
+  test('a list written without brackets round "depends:" is read as meant; a milestone owns the folder named after it', () => {
+    const r = parseMilestoneRoadmap('- [ ] `04-shell.md` Graph mode switch and Y= editor depends: `01-engine.md`, `02-window.md`\n- [ ] `05-view.md` — GRAPH screen — depends: 04-shell.md | lanes: src/**\n- [ ] `06-zoom.md` Zoom (depends: `05-view.md`)\n', '/x/roadmap.md');
+    assert.deepStrictEqual(r.slices.map(s => [s.title, s.depends]), [['Graph mode switch and Y= editor', ['01-engine.md', '02-window.md']], ['GRAPH screen', ['04-shell.md']], ['Zoom', ['05-view.md']]]);
+    assert.deepStrictEqual(r.slices[1].lanes, ['src/**']);
+    assert.deepStrictEqual(r.errors, []);
+    const root = tmp();
+    write(root, '.relay/roadmap.md', '# Calc\n\n## M1: Scientific\n- status: active\n\n## M2: Graph plotting mode\n- status: scoped\n\n## Unit conversion\n- status: horizon\n');
+    write(root, '.relay/milestones/m2/roadmap.md', '# Graph\n\n- [ ] `01-engine.md` Engine\n');
+    write(root, '.relay/milestones/units/roadmap.md', '---\nmilestone: unit-conversion\n---\n- [ ] `01-a.md` A\n');
+    write(root, '.relay/milestones/spare/roadmap.md', '# Spare ideas\n');
+    const rm = loadWorkspaceRoadmap(root);
+    assert.deepStrictEqual(rm.milestones.map(m => [m.title, m.totalSlices]), [['Scientific', 0], ['Graph plotting mode', 1], ['Unit conversion', 1], ['Spare ideas', 0]]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   test('where a milestone stands is said in the same words to the user and to agents: from its slices first, then from what the roadmap says', () => {
     const slice = (status: string) => ({ status }) as never;
     const word = (status: 'shipped' | 'active' | 'scoped' | 'horizon' | undefined, slices: string[] = [], done = 0) => milestoneStanding({ status, slices: slices.map(slice), totalSlices: slices.length, shippedOrVerifiedCount: done }).label;

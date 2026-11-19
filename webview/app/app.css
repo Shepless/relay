@@ -2764,11 +2764,25 @@ button.tree-ref:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+}
+.plan-slice-line > :not(.plan-slice-title) {
+  flex: none;
+  white-space: nowrap;
 }
 .plan-slice-title {
+  flex: 1;
+  min-width: 0;
   text-align: left;
   color: var(--vscode-foreground);
+  overflow-wrap: anywhere;
+}
+.plan-planning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  color: var(--vscode-descriptionForeground);
 }
 .plan-slice.finished .plan-slice-title {
   color: var(--vscode-descriptionForeground);

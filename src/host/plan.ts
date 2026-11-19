@@ -35,8 +35,21 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   // (a job starting or ending changes which slices are being built)
   context.subscriptions.push({ dispose: runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops') && touched()) });
 
+  // Which chat is planning what ('' is the roadmap itself). Kept until that chat stops working.
+  const PLANNING = 'relay.plan.planning';
+  let planning = context.workspaceState.get<Record<string, string>>(PLANNING) ?? {};
+  const planningNow = (key: string): string | null => {
+    const sessionId = planning[key.toLowerCase()];
+    if (sessionId && !runtime.chatBusy(sessionId)) {
+      planning = Object.fromEntries(Object.entries(planning).filter(([, id]) => id !== sessionId));
+      void context.workspaceState.update(PLANNING, planning);
+      return null;
+    }
+    return sessionId ?? null;
+  };
+
   /** Starts a chat with the agent in charge and gives it its first message. */
-  const ask = async (text: string): Promise<string | null> => {
+  const ask = async (text: string, what?: string): Promise<string | null> => {
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
@@ -47,6 +60,11 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return opened.error.issues[0] || 'The agent could not be started.';
     }
     await runtime.request('session.send', { sessionId: opened.value.id, text });
+    if (what !== undefined) {
+      planning = { ...planning, [what.toLowerCase()]: opened.value.id };
+      void context.workspaceState.update(PLANNING, planning);
+      changed();
+    }
     openChat(opened.value.id);
     return null;
   };
@@ -69,18 +87,21 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, milestones: [], total: 0, done: 0, problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, problems: [] };
       }
       const { active, roadmap } = load(root);
       return {
         title: roadmap.project?.title ?? 'Plan',
         hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
         hasProject: true,
+        planning: planningNow(''),
         total: roadmap.totalSlices,
         done: roadmap.shippedOrVerifiedCount,
-        problems: roadmap.errors,
+        // (a slice listed before its spec is written is shown on its row, not as a fault)
+        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
         milestones: roadmap.milestones.map((milestone) => {
-          const standing = milestoneStanding(milestone);
+          const beingPlanned = planningNow(milestone.id);
+          const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           return {
             id: milestone.id,
             title: milestone.title,
@@ -91,7 +112,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             roadmapPath: milestone.roadmapPath ?? null,
             total: milestone.totalSlices,
             done: milestone.shippedOrVerifiedCount,
-            canPlan: !milestone.totalSlices && milestone.status !== 'shipped',
+            canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
+            planning: beingPlanned,
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -100,6 +122,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 specPath: slice.specPath,
                 specFile: slice.specFile,
                 title: slice.title,
+                hasSpec: !!slice.spec,
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
                 blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
@@ -126,6 +149,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!slice) {
         return { problem: `${specPath} is not a slice of this project's roadmap.`, needsAgreement: null };
       }
+      if (!slice.spec) {
+        return { problem: 'Its spec has not been written yet, so there is nothing to build from.', needsAgreement: null };
+      }
       if (slice.status === 'building') {
         return { problem: 'This slice is already being built.', needsAgreement: null };
       }
@@ -148,9 +174,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return ask(
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
-          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order (each line: "- [ ] \`NN-name.md\` Title", with "depends:" where one needs another first), and one spec per slice beside it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
+          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\`)", leaving the brackets out when it needs nothing first. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
           'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
         ].join('\n\n'),
+        id,
       );
     },
     /** Starts a roadmap from nothing: the agent in charge asks what the project is for, then writes it. */
@@ -161,6 +188,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
           'Do not build anything. When it is written, tell me the milestones so I can plan the first one from the Plan tab.',
         ].join('\n\n'),
+        '',
       ),
     /** Ticks a slice off (or back on) in its milestone's list. Only ever from the user's click. */
     tick(specPath: string, checked: boolean): string | null {
