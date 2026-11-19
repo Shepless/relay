@@ -2835,6 +2835,33 @@ button.tree-ref:hover {
   border-top: 0;
   transition: opacity 0.12s;
 }
+.plan-slice.locked {
+  opacity: 0.55;
+}
+.plan-lock {
+  color: var(--vscode-descriptionForeground);
+}
+.said {
+  padding: var(--s-1) var(--s-4);
+  font-size: var(--t-small);
+  color: var(--vscode-descriptionForeground);
+}
+.map-node.locked {
+  opacity: 0.55;
+}
+.roadmap-node .bar {
+  width: 100%;
+}
+.plan-map-milestone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 6px;
+}
+.plan-map-milestone h2 {
+  margin: 0;
+}
 /* Pointing at a slice only changes colour and opacity: nothing changes size, so nothing moves under the pointer */
 .plan-slice.link-other {
   opacity: 0.4;

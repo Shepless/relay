@@ -119,7 +119,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     return answer.ok ? answer.value : undefined;
   });
   const [files, setFiles] = useState<FileChange[] | undefined>();
-  const [note, setNote] = useState<string | undefined>();
+  const [note, setNote] = useState<{ text: string; ok: boolean } | undefined>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const worktreeId = data?.worktree?.id;
   const worktreeState = data?.worktree?.state;
@@ -134,7 +134,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     return <p className="empty">Loading…</p>;
   }
   const { run } = data;
-  const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, done: string) => setNote(answer.ok ? done : answer.error?.issues[0] || answer.error?.code);
+  const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, done: string) => setNote({ ok: answer.ok, text: answer.ok ? done : answer.error?.issues[0] || answer.error?.code || 'It could not be done.' });
   const openGates = data.gates.filter((gate) => gate.state === 'open');
 
   return (
@@ -157,8 +157,8 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
         </p>
       ) : null}
       {note ? (
-        <div className="problem" role="status">
-          {note}
+        <div className={note.ok ? 'said' : 'problem'} role="status">
+          {note.text}
         </div>
       ) : null}
 

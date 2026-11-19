@@ -370,7 +370,9 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
     };
   }, [bridge, key, version]);
   const done = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, said: string) => {
-    setNote(answer.ok ? said : answer.error?.issues[0] || answer.error?.code);
+    // (when it worked the list itself shows it; only a problem needs saying)
+    void said;
+    setNote(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
     setVersion((n) => n + 1);
   };
   const file = (entry: FileChange, onOpen: () => void, more?: ReactNode) => (

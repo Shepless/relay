@@ -14,8 +14,7 @@ export const SLICE_WORDS: Record<PlanSlice['status'], { label: string; tone: str
 };
 
 export interface PlanActions {
-  /** `anyway` builds a slice that is still waiting on others. */
-  build(specPath: string, agree: boolean, anyway?: boolean): void;
+  build(specPath: string, agree: boolean): void;
   review(specPath: string): void;
   tick(specPath: string, checked: boolean): void;
   open(path: string): void;
@@ -29,33 +28,16 @@ export interface PlanActions {
 }
 
 /** A spec that is not agreed is not built without a yes: agree it, have it reviewed, or stop. */
-export type Asking = 'draft' | 'drifted' | 'blocked';
+export type Asking = 'draft' | 'drifted';
 
 export function SignOff({ slice, why, actions }: { slice: PlanSlice; why: Asking; actions: PlanActions }) {
-  if (why === 'blocked') {
-    return (
-      <div className="plan-signoff" role="group" aria-label="Build before what it needs">
-        <div>
-          <Icon name="warning" /> This needs {slice.blockedOn.length === 1 ? `"${slice.blockedOn[0]}"` : `${slice.blockedOn.length} other slices`} first{slice.blockedOn.length > 1 ? `: ${slice.blockedOn.join(', ')}` : ''}. Built now, it may not work until {slice.blockedOn.length === 1 ? 'that is' : 'they are'} done.
-        </div>
-        <div className="sub-actions">
-          <button type="button" className="btn sm" onClick={() => actions.build(slice.specPath, false, true)}>
-            <Icon name="play" /> Build anyway
-          </button>
-          <button type="button" className="link" onClick={actions.cancel}>
-            Cancel
-          </button>
-        </div>
-      </div>
-    );
-  }
   return (
     <div className="plan-signoff" role="group" aria-label="Agree the spec">
       <div>
         <Icon name="warning" /> {why === 'drifted' ? 'This spec was changed after it was agreed.' : 'This spec has not been agreed yet.'} Agents build exactly what it says, so read it first.
       </div>
       <div className="sub-actions">
-        <button type="button" className="btn sm primary" onClick={() => actions.build(slice.specPath, true, true)}>
+        <button type="button" className="btn sm primary" onClick={() => actions.build(slice.specPath, true)}>
           <Icon name="check" /> Agree and build
         </button>
         <button type="button" className="btn sm" title="Reviewers read the spec and say what is missing or unclear. Nothing is built." onClick={() => actions.review(slice.specPath)}>
@@ -77,11 +59,18 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
   const words = SLICE_WORDS[slice.status];
   const finished = slice.status === 'verified' || slice.status === 'shipped' || slice.checked;
   const checks = slice.acceptance;
-  const waiting = slice.blockedOn.length > 0 && !finished;
+  // Locked: it cannot be built until what it needs is done
+  const waiting = slice.blockedOn.length > 0 && !finished && slice.status !== 'building';
+  const lockedWhy = `Locked until ${slice.blockedOn.length === 1 ? `"${slice.blockedOn[0]}" is` : `${slice.blockedOn.length} slices are`} done${slice.blockedOn.length > 1 ? `: ${slice.blockedOn.join(', ')}` : ''}.`;
   return (
-    <div className={`plan-slice${finished ? ' finished' : ''}${link ? ` link-${link}` : ''}`} onMouseEnter={onFocus ? () => onFocus(slice.specPath) : undefined} onMouseLeave={onFocus ? () => onFocus(undefined) : undefined} onFocus={onFocus ? () => onFocus(slice.specPath) : undefined} onBlur={onFocus ? () => onFocus(undefined) : undefined}>
+    <div className={`plan-slice${finished ? ' finished' : ''}${waiting ? ' locked' : ''}${link ? ` link-${link}` : ''}`} onMouseEnter={onFocus ? () => onFocus(slice.specPath) : undefined} onMouseLeave={onFocus ? () => onFocus(undefined) : undefined} onFocus={onFocus ? () => onFocus(slice.specPath) : undefined} onBlur={onFocus ? () => onFocus(undefined) : undefined}>
       <div className="plan-slice-line">
-        <input type="checkbox" checked={finished} aria-label={`${slice.title} is done`} title={slice.checked ? 'Ticked as done. Untick to reopen it.' : 'Tick to mark it as done yourself'} disabled={slice.status === 'building' || (finished && !slice.checked)} onChange={(event) => actions.tick(slice.specPath, event.target.checked)} />
+        <input type="checkbox" checked={finished} aria-label={`${slice.title} is done`} title={waiting ? lockedWhy : slice.checked ? 'Ticked as done. Untick to reopen it.' : 'Tick to mark it as done yourself'} disabled={waiting || slice.status === 'building' || (finished && !slice.checked)} onChange={(event) => actions.tick(slice.specPath, event.target.checked)} />
+        {waiting ? (
+          <span className="plan-lock" title={lockedWhy}>
+            <Icon name="lock" />
+          </span>
+        ) : null}
         {slice.hasSpec ? (
           <button type="button" className="plan-slice-title link" title="Open its spec" onClick={() => actions.open(slice.specPath)}>
             {slice.title}
@@ -90,8 +79,8 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           <span className="plan-slice-title">{slice.title}</span>
         )}
         {waiting ? (
-          <span className="work-pill" title={`Waiting on: ${slice.blockedOn.join(', ')}`}>
-            <Icon name="clock" /> Needs {slice.blockedOn.length}
+          <span className="work-pill" title={lockedWhy}>
+            Needs {slice.blockedOn.length}
           </span>
         ) : null}
         {slice.unlocks.length && !finished ? (
@@ -117,8 +106,8 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           <button type="button" className="btn sm" onClick={() => actions.openChat(slice.sessionId as string)}>
             <Icon name="comment" /> Open its chat
           </button>
-        ) : !finished && slice.hasSpec ? (
-          <button type="button" className={`btn sm${next ? ' primary' : ''}`} title={waiting ? `It is waiting on: ${slice.blockedOn.join(', ')}. You will be asked before it is built.` : 'Agents build it, review it and check it against its spec'} onClick={() => actions.build(slice.specPath, false)}>
+        ) : !finished && slice.hasSpec && !waiting ? (
+          <button type="button" className={`btn sm${next ? ' primary' : ''}`} title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
             <Icon name="play" /> Build
           </button>
         ) : null}
@@ -308,6 +297,12 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
         ) : (
           <span className="hint">No slices yet.</span>
         )}
+        <span className="spacer" />
+        {actions.map && plan.milestones.length > 1 ? (
+          <button type="button" className="btn sm" title="Opens the whole roadmap as a picture: its milestones in order, each with how far along it is" onClick={() => actions.map?.('', '')}>
+            <Icon name="type-hierarchy" /> Show as map
+          </button>
+        ) : null}
       </div>
       {plan.problems.length ? (
         <div className="problem" role="status">
@@ -354,13 +349,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
   }, [bridge]);
   const said = (answer: { ok: true; value: { problem: string | null } } | { ok: false }, fallback: string) => setNote(answer.ok ? (answer.value.problem ?? undefined) : fallback);
   const actions: PlanActions = {
-    build: (specPath, agree, anyway = false) => {
-      // A slice that waits on others is only built after a yes
-      const waits = plan?.milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.specPath === specPath)?.blockedOn.length;
-      if (waits && !anyway) {
-        setAsking({ specPath, why: 'blocked' });
-        return;
-      }
+    build: (specPath, agree) => {
       void bridge.host('host.plan.build', { specPath, agree }).then((answer) => {
         said(answer, 'It could not be started.');
         setAsking(answer.ok && answer.value.needsAgreement ? { specPath, why: answer.value.needsAgreement } : undefined);

@@ -31,7 +31,7 @@ if (container) {
         <Cockpit bridge={bridge} popped={popped === true} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
-      ) : route === 'map' && milestoneId ? (
+      ) : route === 'map' ? (
         <PlanMap bridge={bridge} milestoneId={milestoneId} />
       ) : route === 'agent' ? (
         <AgentEditor bridge={bridge} agentName={agentName} scope={scope} />

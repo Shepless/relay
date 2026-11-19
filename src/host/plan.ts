@@ -160,6 +160,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!slice.spec) {
         return { problem: 'Its spec has not been written yet, so there is nothing to build from.', needsAgreement: null };
       }
+      if (!slice.unblocked && slice.depends.length) {
+        return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null };
+      }
       if (slice.status === 'building') {
         return { problem: 'This slice is already being built.', needsAgreement: null };
       }

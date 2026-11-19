@@ -162,7 +162,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
     'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
-    'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', { milestoneId: id }, `${title || id} (map)`), {}),
+    'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', id ? { milestoneId: id } : {}, id ? `${title || id} (map)` : 'Roadmap (map)'), {}),
     'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
     'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
