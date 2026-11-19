@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, milestoneStanding, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -114,6 +114,25 @@ suite('Roadmap', () => {
     assert.strictEqual(r.milestones[2].status, undefined);
     assert.strictEqual(r.errors.length, 1);
     assert.match(r.errors[0], /dreaming/);
+  });
+
+  test('a milestone written the way an agent tends to ("- **Status:** Active", "- Purpose: …") is read as meant', () => {
+    const r = parseProjectRoadmap('# Calc\n\n## sci: Full scientific calculator\n\n- Status: active\n- Purpose: turn the calculator into a full scientific calculator.\n\n## graph: Graph plotting mode\n\n- One day.\n- **Status:** Later\n\n## x: Next thing\n- status: next\n', '/x/roadmap.md');
+    assert.deepStrictEqual(r.milestones.map(m => m.status), ['active', 'horizon', 'scoped']);
+    assert.deepStrictEqual(r.milestones[0].summary, ['turn the calculator into a full scientific calculator.']);
+    assert.deepStrictEqual(r.milestones[1].summary, ['One day.']);
+    assert.deepStrictEqual(r.errors, []);
+  });
+
+  test('where a milestone stands is said in the same words to the user and to agents: from its slices first, then from what the roadmap says', () => {
+    const slice = (status: string) => ({ status }) as never;
+    const word = (status: 'shipped' | 'active' | 'scoped' | 'horizon' | undefined, slices: string[] = [], done = 0) => milestoneStanding({ status, slices: slices.map(slice), totalSlices: slices.length, shippedOrVerifiedCount: done }).label;
+    assert.deepStrictEqual([word('active'), word(undefined), word('scoped'), word('horizon'), word('shipped')], ['Needs planning', 'Needs planning', 'Up next', 'Later', 'Done']);
+    assert.deepStrictEqual([word('horizon', ['draft', 'agreed']), word('active', ['building', 'draft']), word('active', ['verified', 'draft'], 1), word('scoped', ['shipped', 'verified'], 2)], ['Ready to build', 'Being built', 'In progress', 'Done']);
+    const root = tmp();
+    write(root, '.relay/roadmap.md', '# Calc\n\n## sci: Scientific\n\n- Status: active\n');
+    assert.match(formatRoadmapStatus(loadWorkspaceRoadmap(root)), /## sci: Scientific \[Needs planning\]\n\n_No slices yet\. It needs planning/);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   test('level 2: checklist lines, depends and lanes, errors without throwing, planned-slices delta', () => {
@@ -249,7 +268,7 @@ suite('Roadmap', () => {
 
     const text = formatRoadmapStatus(rm, [verified]);
     assert.match(text, /# Demo Roadmap/);
-    assert.match(text, /## v2: Live work \[active\]/);
+    assert.match(text, /## v2: Live work \[In progress\]/);
     assert.match(text, /Can start now: `03-cockpit.md`/);
     assert.match(text, /Recent run receipts/);
     assert.ok(!text.includes('Edited after sign-off'), 'spec bodies stay out of the status');

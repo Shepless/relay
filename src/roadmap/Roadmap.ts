@@ -26,7 +26,30 @@ export type MilestoneStatus = 'shipped' | 'active' | 'scoped' | 'horizon';
 export type SliceStatus = 'draft' | 'agreed' | 'drifted' | 'building' | 'verified' | 'shipped';
 export type DerivedMilestoneStatus = MilestoneStatus | 'verified';
 
-const MILESTONE_STATUSES: readonly string[] = ['shipped', 'active', 'scoped', 'horizon'];
+/** What a roadmap may say for a milestone's status, and what it means. */
+const STATUS_WORDS: Record<string, MilestoneStatus> = {
+  shipped: 'shipped', done: 'shipped', complete: 'shipped', completed: 'shipped',
+  active: 'active', now: 'active', current: 'active', 'in progress': 'active', building: 'active',
+  scoped: 'scoped', next: 'scoped', planned: 'scoped', 'up next': 'scoped',
+  horizon: 'horizon', later: 'horizon', someday: 'horizon', future: 'horizon',
+};
+
+/**
+ * Where a milestone stands, in the words the Plan tab and the agents both use. It comes from what
+ * is true of its slices first; what the roadmap says of it only matters while it has no slices.
+ */
+export function milestoneStanding(m: Pick<MilestoneState, 'slices' | 'totalSlices' | 'shippedOrVerifiedCount'> & { status?: MilestoneStatus }): { label: string; tone: 'done' | 'working' | 'waiting' | 'idle'; hint: string } {
+  if (m.totalSlices) {
+    if (m.shippedOrVerifiedCount >= m.totalSlices) { return { label: 'Done', tone: 'done', hint: 'Every slice is built and checked.' }; }
+    if (m.slices.some(s => s.status === 'building')) { return { label: 'Being built', tone: 'working', hint: 'Agents are building a slice of it now.' }; }
+    if (m.shippedOrVerifiedCount > 0) { return { label: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.' }; }
+    return { label: 'Ready to build', tone: 'waiting', hint: 'Its slices are written. Build the first one.' };
+  }
+  if (m.status === 'shipped') { return { label: 'Done', tone: 'done', hint: 'The roadmap says this is finished.' }; }
+  if (m.status === 'horizon') { return { label: 'Later', tone: 'idle', hint: 'Kept for later. It has no slices yet; plan it when you want to start.' }; }
+  if (m.status === 'scoped') { return { label: 'Up next', tone: 'idle', hint: 'Next in line. It has no slices yet; plan it when you want to start.' }; }
+  return { label: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet. Plan it to get slices that can be built.' };
+}
 
 export interface ProjectMilestone {
   id: string;
@@ -112,13 +135,18 @@ export function parseProjectRoadmap(text: string, filePath: string): ProjectRoad
     const bullet = /^\s*[-*]\s+(.*)$/.exec(raw);
     if (!bullet || !current) { return; }
     // `- key: value` metadata comes first; the first other bullet starts the summary
-    const kv = inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
+    // An agent may write "- **Status:** Active" or "- Purpose: ...": read as meant, wherever it sits
+    const plain = bullet[1].replace(/\*\*|__/g, '').trim();
+    const said = /^(status|sub-roadmap|purpose|goal|summary)\s*:\s*(.*)$/i.exec(plain);
+    if (said && /^(purpose|goal|summary)$/i.test(said[1])) { if (said[2].trim()) { current.summary.push(said[2].trim()); } return; }
+    const kv = said ? [said[0], said[1].toLowerCase(), said[2]] : inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
     if (!kv) { inSummary = true; current.summary.push(bullet[1].trim()); return; }
     const key = kv[1];
     const value = kv[2].trim();
     current.meta[key] = value;
     if (key === 'status') {
-      if (MILESTONE_STATUSES.includes(value)) { current.status = value as MilestoneStatus; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
+      const status = STATUS_WORDS[value.toLowerCase().replace(/[.`]/g, '').trim()];
+      if (status) { current.status = status; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
     } else if (key === 'sub-roadmap') {
       current.subRoadmap = posix(value.replace(/^`|`$/g, ''));
     }
@@ -503,10 +531,9 @@ export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonl
   const out: string[] = [`# ${roadmap.project?.title || 'Roadmap'}`, ''];
   out.push(`${roadmap.shippedOrVerifiedCount}/${roadmap.totalSlices} slices verified or shipped (${roadmap.progressPct}%).`, '');
   for (const m of roadmap.milestones) {
-    const status = m.derivedStatus ?? 'unplanned';
-    out.push(`## ${m.id}: ${m.title} [${status}]`);
+    out.push(`## ${m.id}: ${m.title} [${milestoneStanding(m).label}]`);
     if (!m.roadmap) {
-      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet (plan it with Relay: Plan Milestone)._' : '_No milestone roadmap._', '');
+      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet. It can be planned from the Plan tab when the user wants to start it._' : '_No slices yet. It needs planning: the user can do that from the Plan tab._', '');
       continue;
     }
     const delta = m.roadmap.expandedDelta ? ` (planned ${m.roadmap.plannedSlices}, ${m.roadmap.expandedDelta > 0 ? '+' : ''}${m.roadmap.expandedDelta})` : '';

@@ -13,8 +13,6 @@ export const SLICE_WORDS: Record<PlanSlice['status'], { label: string; tone: str
   shipped: { label: 'Done', tone: 'done', title: 'It is built and in the project.' },
 };
 
-const MILESTONE_WORDS: Record<string, string> = { shipped: 'Done', active: 'In progress', building: 'In progress', scoped: 'Planned', horizon: 'Later', next: 'Next' };
-
 export interface PlanActions {
   build(specPath: string, agree: boolean): void;
   review(specPath: string): void;
@@ -100,11 +98,11 @@ export function SliceRow({ slice, asking, actions }: { slice: PlanSlice; asking?
 
 /** A milestone: how far along it is, and its slices when opened. */
 export function MilestoneCard({ milestone, asking, actions, open }: { milestone: PlanMilestone; asking?: { specPath: string; why: 'draft' | 'drifted' }; actions: PlanActions; open?: boolean }) {
-  const building = milestone.slices.some((slice) => slice.status === 'building');
+  const building = milestone.tone === 'working';
   const done = milestone.total > 0 && milestone.done >= milestone.total;
   const share = milestone.total ? Math.round((milestone.done / milestone.total) * 100) : 0;
   return (
-    <details className="sub plan-milestone" open={open ?? (building || (!done && milestone.total > 0))}>
+    <details className="sub plan-milestone" open={open ?? (building || milestone.tone === 'waiting' || (!done && milestone.total > 0))}>
       <summary>
         <Icon name="milestone" />
         <span className="sub-name">{milestone.title}</span>
@@ -119,7 +117,9 @@ export function MilestoneCard({ milestone, asking, actions, open }: { milestone:
             </span>
           </>
         ) : null}
-        <span className={`pill tone-${done ? 'done' : building ? 'working' : 'idle'}`}>{done ? 'Done' : building ? 'Being built' : (MILESTONE_WORDS[milestone.status] ?? milestone.status)}</span>
+        <span className={`pill tone-${milestone.tone}`} title={milestone.hint}>
+          {milestone.status}
+        </span>
       </summary>
       <div className="sub-body">
         {milestone.summary.length ? <div className="sub-note spaced">{milestone.summary.join(' ')}</div> : null}
@@ -128,7 +128,7 @@ export function MilestoneCard({ milestone, asking, actions, open }: { milestone:
         ))}
         {!milestone.slices.length ? (
           <div className="sub-note">
-            This milestone has not been broken into slices yet. A slice is one piece of work small enough to build and check in one go.
+            {milestone.hint} A slice is one piece of work small enough to build and check in one go.
           </div>
         ) : null}
         <div className="sub-actions">

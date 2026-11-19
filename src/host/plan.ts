@@ -4,7 +4,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, milestoneStanding, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 
 /**
@@ -80,16 +80,18 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         done: roadmap.shippedOrVerifiedCount,
         problems: roadmap.errors,
         milestones: roadmap.milestones.map((milestone) => {
-          const status = milestone.derivedStatus ?? milestone.status ?? 'horizon';
+          const standing = milestoneStanding(milestone);
           return {
             id: milestone.id,
             title: milestone.title,
-            status,
+            status: standing.label,
+            tone: standing.tone,
+            hint: standing.hint,
             summary: milestone.summary ?? [],
             roadmapPath: milestone.roadmapPath ?? null,
             total: milestone.totalSlices,
             done: milestone.shippedOrVerifiedCount,
-            canPlan: !milestone.roadmap && status !== 'shipped',
+            canPlan: !milestone.totalSlices && milestone.status !== 'shipped',
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -156,7 +158,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       ask(
         [
           'This project has no roadmap yet. Help me write one.',
-          'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status (active, scoped or horizon) and one line on what it is for. Keep it to what we talked about.',
+          'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
           'Do not build anything. When it is written, tell me the milestones so I can plan the first one from the Plan tab.',
         ].join('\n\n'),
       ),

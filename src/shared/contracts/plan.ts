@@ -30,7 +30,10 @@ export type PlanSlice = z.infer<typeof planSliceSchema>;
 export const planMilestoneSchema = z.object({
   id: z.string(),
   title: z.string(),
+  /** Where it stands, in words (the same words the agents are given), with what that means. */
   status: z.string(),
+  tone: z.enum(['done', 'working', 'waiting', 'idle']),
+  hint: z.string(),
   summary: z.array(z.string()),
   roadmapPath: z.string().nullable(),
   total: z.number(),
