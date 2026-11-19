@@ -470,11 +470,13 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<span class="map-node-title">Keys<\/span>.*<span class="work-pill">next<\/span>.*<span class="map-node-title">Parser<\/span>.*<span class="map-node-title">Window<\/span>.*<span class="map-node tone-edge-idle locked">.*Needs 2.*<span class="map-node-title">Graph screen<\/span>/);
     assert.deepEqual([html.split('graph-line kind-then').length - 1, html.split('graph-line kind-next').length - 1], [2, 2]);
     // It opens on the first milestone that is not finished, with the next thing to build
-    assert.match(html, /<div class="plan-map-picked"><div class="plan-map-milestone"><b>Graph mode<\/b>.*Build next<\/button>/);
+    assert.match(html, /<div class="plan-map-picked"><div class="plan-map-milestone"><b>Graph mode<\/b>.*Build next: Parser<\/button>/);
     // A picked slice can be acted on from there; a locked one cannot be built
     const picked = renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="c.md" />);
     assert.match(picked, /<b>Graph mode<\/b>.*<div class="plan-slice locked">.*Graph screen.*Needs first: Parser, Window\./);
     assert.match(renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="a.md" />), /<div class="plan-slice">.*Parser.*Build<\/button>.*Unlocks: Graph screen\./);
+    // With a slice picked there is one build button, not two that do the same thing
+    assert.equal(renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="a.md" />).includes('Build next'), false);
     assert.match(renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="m3" />), /<b>Units<\/b>.*Plan this milestone<\/button>.*It has not been broken into slices yet\./);
     // Frames sit side by side in roadmap order, and every slice sits inside its own frame
     const placed = layoutGroups(all.milestones.map((entry) => ({ id: entry.id, data: entry, nodes: entry.slices.map((item) => ({ id: item.specPath, data: item })), edges: entry.slices.flatMap((item) => item.needs.map((from) => ({ from, to: item.specPath, kind: 'then' }))) })), { width: 230, height: 74, header: 66, pad: 16, gap: 64, minWidth: 300 });

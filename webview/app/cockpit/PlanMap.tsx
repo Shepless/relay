@@ -99,9 +99,10 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
               {milestone.status}
             </span>
             <span className="spacer" />
-            {next ? (
+            {/* (with a slice picked, its own row has the button) */}
+            {next && !slice ? (
               <button type="button" className="btn sm primary" title={`Builds the next slice that is ready: ${next.title}`} onClick={() => actions.build(next.specPath, false)}>
-                <Icon name="play" /> Build next
+                <Icon name="play" /> Build next: {next.title}
               </button>
             ) : null}
             {milestone.canPlan ? (
