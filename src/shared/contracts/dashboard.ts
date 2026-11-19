@@ -25,6 +25,11 @@ export interface WorkNode {
   result: string | null;
   /** Set for a helper: the attempt it is on. */
   dispatchId: string | null;
+  /** When this piece of work began and, once over, when it ended: for how long it took. */
+  startedAt: number | null;
+  endedAt: number | null;
+  /** For a review: what the reviewer said. */
+  verdict: 'approved' | 'changes_needed' | null;
   /** The agents helping this one, nested as they were started. */
   children: WorkNode[];
 }
@@ -40,6 +45,9 @@ export const workNodeSchema: z.ZodType<WorkNode> = z.lazy(() =>
     reasons: z.array(z.string()),
     result: z.string().nullable(),
     dispatchId: z.string().nullable(),
+    startedAt: z.number().nullable(),
+    endedAt: z.number().nullable(),
+    verdict: z.enum(['approved', 'changes_needed']).nullable(),
     children: z.array(workNodeSchema),
   }),
 );
@@ -58,6 +66,8 @@ export const loopStorySchema = z.object({
   dispatchIds: z.array(z.string()),
   endedReason: z.string().nullable(),
   reportPath: z.string().nullable(),
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
 });
 export type LoopStory = z.infer<typeof loopStorySchema>;
 
@@ -72,6 +82,9 @@ export const workSchema = z.object({
   root: workNodeSchema,
   loops: z.array(loopStorySchema),
   updatedAt: z.number(),
+  /** When the first thing was asked in this chat, and when the work came to rest (null while it is under way). */
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
 });
 export type Work = z.infer<typeof workSchema>;
 

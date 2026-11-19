@@ -369,7 +369,7 @@ export class Orchestrator {
     }
     store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
     // Only the active dispatch may finish its task, and a reported failure is never a completion
-    const result = { summary: input.summary, files: input.files ?? [], dispatchId: dispatch.id };
+    const result = { summary: input.summary, files: input.files ?? [], dispatchId: dispatch.id , ...(input.verdict ? { verdict: input.verdict } : {}) };
     if (task.state === 'dispatched' || task.state === 'blocked') {
       if (task.state === 'blocked') {
         store.setTaskState(task.id, 'dispatched');

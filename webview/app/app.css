@@ -2489,3 +2489,111 @@ button.tree-ref:hover {
 .node-children > .loop > .loop-body > .node {
   margin-top: 2px;
 }
+
+/* A piece of work as steps anyone can follow */
+.work-total {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.work-total .codicon {
+  font-size: 12px;
+}
+.work-now {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: 6px var(--s-2);
+  margin: var(--s-1) 0 var(--s-2);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--tone, var(--muted)) 10%, transparent);
+  font-size: 12px;
+}
+.work-now > .codicon {
+  color: var(--tone);
+  position: relative;
+  top: 1px;
+}
+.work-now > .relay-mark {
+  position: relative;
+  top: 3px;
+}
+.steps-of-work {
+  display: flex;
+  flex-direction: column;
+}
+.step {
+  border-left: 3px solid var(--tone, var(--line));
+  margin-bottom: 3px;
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--tone, var(--muted)) 5%, transparent);
+  min-width: 0;
+}
+.step > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px var(--s-2);
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.step > summary::-webkit-details-marker {
+  display: none;
+}
+.step > summary:hover {
+  background: var(--card-hover);
+}
+.step-no {
+  flex: none;
+  width: 14px;
+  text-align: right;
+  font-size: var(--t-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.step-mark {
+  display: inline-flex;
+  width: 14px;
+  justify-content: center;
+  flex: none;
+  color: var(--tone, var(--muted));
+}
+.step-what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.step-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.step-now {
+  padding: 0 var(--s-2) 4px 44px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-detail {
+  padding: var(--s-1) var(--s-2) var(--s-2) 44px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  font-size: 12px;
+}
+.step:not([open]) > .step-detail {
+  display: none;
+}

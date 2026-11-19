@@ -198,8 +198,8 @@
         },
         "relay.knowledge.checkSources": {
           "type": "boolean",
-          "default": false,
-          "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages, so it is off unless you turn it on."
+          "default": true,
+          "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages."
         }
       }
     }

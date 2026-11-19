@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
-import type { Dashboard, NeedsYou, Work } from '../../../src/shared/contracts/dashboard';
+import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { UsageRow } from '../../../src/shared/contracts/usage';
 import type { Worktree } from '../../../src/shared/contracts/worktrees';
@@ -11,7 +11,7 @@ import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
-import { AgentNode, Icon, STATE, TitleEdit, timing, useNow, type NodeActions } from '../ui';
+import { AgentNode, Icon, RelayMark, STATE, TitleEdit, activeUnder, elapsed, grouped, useNow, type NodeActions } from '../ui';
 
 type Tab = 'dashboard' | 'changes' | 'team' | 'knowledge' | 'history' | 'subs';
 const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -95,29 +95,150 @@ export function NeedsYouRow({ need, onAnswer, onDecide, onContinue, onOpen }: { 
   );
 }
 
-/** One piece of work: the chat in charge, everyone helping under it, and its build, check and review cards. */
+/** How a step stands, as a colour and a few plain words: green went well, amber needed changes or needs you, red is a problem. */
+export function stepStatus(part: { story: LoopStory | undefined; nodes: WorkNode[] }): { tone: 'done' | 'waiting' | 'failed' | 'working' | 'idle'; word: string; icon: string } {
+  const { story } = part;
+  if (story) {
+    if (story.state === 'running') {
+      return { tone: 'working', word: story.tries > 1 ? `Working, try ${story.tries} of ${story.maxTries}` : 'Working', icon: 'loading' };
+    }
+    if (story.state === 'approved') {
+      return story.endedReason === 'not_reviewed'
+        ? { tone: 'done', word: 'Built and tested', icon: 'pass-filled' }
+        : story.tries > 1
+          ? { tone: 'waiting', word: `Approved after ${story.tries} tries`, icon: 'pass-filled' }
+          : { tone: 'done', word: 'Approved first time', icon: 'pass-filled' };
+    }
+    return story.state === 'stopped' ? { tone: 'idle', word: 'Stopped', icon: 'circle-slash' } : { tone: 'failed', word: story.state === 'changes_needed' ? 'Changes still needed' : story.state === 'interrupted' ? 'Cut off' : 'Did not finish', icon: 'error' };
+  }
+  const node = part.nodes[0];
+  switch (node.state) {
+    case 'working':
+    case 'starting':
+      return { tone: 'working', word: 'Working', icon: 'loading' };
+    case 'waiting':
+      return { tone: 'waiting', word: 'Needs you', icon: 'bell-dot' };
+    case 'done':
+      return node.verdict === 'changes_needed' ? { tone: 'waiting', word: 'Asked for changes', icon: 'request-changes' } : { tone: 'done', word: node.verdict === 'approved' ? 'Approved' : 'Done', icon: 'pass-filled' };
+    case 'failed':
+    case 'unknown':
+      return { tone: 'failed', word: 'Problem', icon: 'error' };
+    case 'cut_off':
+      return { tone: 'failed', word: 'Cut off', icon: 'debug-disconnect' };
+    case 'stopped':
+      return { tone: 'idle', word: 'Stopped', icon: 'circle-slash' };
+    default:
+      return { tone: 'idle', word: 'Not started', icon: 'circle-large-outline' };
+  }
+}
+
+/** The steps of a piece of work, in the order they were started: each helper's task is one step, and each build, check and review is one step. */
+export function stepsOf(work: Work): { story: LoopStory | undefined; nodes: WorkNode[] }[] {
+  return grouped(work.root.children, work.loops).flatMap((part) => (part.story ? [part] : part.nodes.map((node) => ({ story: undefined, nodes: [node] }))));
+}
+
+/** One step as a single line: its number, colour, who and what, how it came out, and how long it took. Opened, the detail. */
+function Step({ part, index, lead, now, actions }: { part: { story: LoopStory | undefined; nodes: WorkNode[] }; index: number; lead: string; now: number; actions: NodeActions }) {
+  const status = stepStatus(part);
+  const { story } = part;
+  const node = part.nodes[0] as WorkNode | undefined;
+  const began = story ? story.startedAt : (node?.startedAt ?? null);
+  const ended = story ? story.endedAt : (node?.endedAt ?? null);
+  const live = status.tone === 'working';
+  const doing = live ? (story ? (part.nodes.find((entry) => entry.state === 'working' || entry.state === 'starting') ?? node) : node) : undefined;
+  return (
+    <details className={`step tone-${status.tone}`} open={false}>
+      <summary>
+        <span className="step-no">{index + 1}</span>
+        <span className="step-mark">{live ? <RelayMark /> : <Icon name={status.icon} />}</span>
+        <span className="step-what">
+          <b>{story ? 'Build, check and review' : node?.agent}</b>
+          <span className="step-title">{story ? story.title : (node?.headline ?? '')}</span>
+        </span>
+        <span className={`pill tone-${status.tone}`}>{status.word}</span>
+        {began !== null ? <span className="node-time" title={ended ? 'How long this step took' : 'How long this step has been going'}>{elapsed(began, ended ?? now)}</span> : null}
+      </summary>
+      {doing ? (
+        <div className="step-now">
+          {doing.agent}: {doing.activity}
+        </div>
+      ) : null}
+      <div className="step-detail">
+        {story ? (
+          <>
+            {story.lines.map((line) => (
+              <div key={line.attempt} className="loop-line">
+                <span className="node-round">Try {line.attempt}</span>
+                <span>{line.text}</span>
+              </div>
+            ))}
+            {part.nodes.map((entry) => (
+              <AgentNode key={entry.sessionId} node={entry} from={lead} now={now} actions={actions} />
+            ))}
+          </>
+        ) : node ? (
+          <AgentNode node={node} from={lead} now={now} actions={actions} open />
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * One piece of work, told so anyone can follow it: what was asked, what is happening right now in
+ * one sentence, how long it has taken, then its steps in order, one line each, with a colour.
+ */
 export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: number; actions: NodeActions; onOpenJob(runId: string): void }) {
+  const steps = stepsOf(work);
+  const lead = work.root;
+  const waitingOn = activeUnder(lead);
+  const needsYou = lead.state === 'waiting' || steps.some((part) => stepStatus(part).word === 'Needs you');
+  const sentence = needsYou
+    ? `${lead.state === 'waiting' ? lead.agent : 'An agent'} needs you. ${lead.state === 'waiting' ? lead.activity.replace(/^Waiting for you: /, '') : ''}`
+    : lead.state === 'working' || lead.state === 'starting'
+      ? `${lead.agent} is working: ${lead.activity}`
+      : waitingOn.length
+        ? `${waitingOn.join(' and ')} ${waitingOn.length === 1 ? 'is' : 'are'} working. ${lead.agent} carries on when ${waitingOn.length === 1 ? 'it reports' : 'they report'} back.`
+        : lead.state === 'failed' || lead.state === 'cut_off'
+          ? `${lead.agent} stopped with a problem.`
+          : work.active
+            ? `${lead.agent} is getting ready.`
+            : `Finished. ${lead.agent} is waiting for your next message.`;
+  const tone = needsYou ? 'waiting' : lead.state === 'failed' || lead.state === 'cut_off' ? 'failed' : work.active ? 'working' : 'done';
   return (
     <div className={`work${work.active ? '' : ' finished'}`}>
       <div className="work-head">
-        <Icon name={work.runId ? 'tasklist' : 'comment'} />
+        <Icon name="comment" />
         <button type="button" className="work-title" title="Open the chat" onClick={() => actions.openChat(work.sessionId)}>
           {work.title}
         </button>
         <span className="spacer" />
+        <span className="work-total" title={work.endedAt ? 'How long it took, start to finish' : 'How long it has been going'}>
+          <Icon name="clock" /> {elapsed(work.startedAt, work.endedAt ?? now)}
+        </span>
         {work.runId ? (
           <button type="button" className="icon-btn" title="Open the job: every task, test and review" onClick={() => onOpenJob(work.runId as string)}>
             <Icon name="screen-full" />
           </button>
         ) : null}
       </div>
-      <AgentNode node={work.root} from={undefined} now={now} actions={actions} loops={work.loops} />
+      <div className={`work-now tone-${tone}`}>
+        {tone === 'working' ? <RelayMark /> : <Icon name={tone === 'waiting' ? 'bell-dot' : tone === 'failed' ? 'error' : 'pass-filled'} />}
+        <span>{sentence}</span>
+      </div>
+      {steps.length ? (
+        <div className="steps-of-work">
+          {steps.map((part, index) => (
+            <Step key={part.story?.loopId ?? part.nodes[0].sessionId + (part.nodes[0].dispatchId ?? '')} part={part} index={index} lead={lead.agent} now={now} actions={actions} />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboard }) {
-  const now = useNow(dashboard.now.some((work) => timing(work.root)));
+  const now = useNow(dashboard.now.length > 0);
   const actions: NodeActions = {
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
     stop: (sessionId) => void bridge.request('session.stop', { sessionId }),

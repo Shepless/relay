@@ -3,18 +3,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { TurnView, type ItemActions } from '../chat/Items';
-import { AgentNode, LoopCard, activeUnder, elapsed, grouped } from '../ui';
+import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
-import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
+import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import { KnowledgeList, TopicCard } from './Knowledge';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
-const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, children: [], ...more });
+const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
-const story = (more: Partial<LoopStory> = {}): LoopStory => ({ loopId: 'l1', runId: 'r1', title: 'Add the parser', state: 'running', tries: 2, maxTries: 3, lines: [{ attempt: 1, text: 'Coder built it · tests failed (2) → sent back' }, { attempt: 2, text: 'Coder is fixing' }], dispatchIds: ['d1', 'd2'], endedReason: null, reportPath: null, ...more });
+const story = (more: Partial<LoopStory> = {}): LoopStory => ({ loopId: 'l1', runId: 'r1', title: 'Add the parser', state: 'running', tries: 2, maxTries: 3, lines: [{ attempt: 1, text: 'Coder built it · tests failed (2) → sent back' }, { attempt: 2, text: 'Coder is fixing' }], dispatchIds: ['d1', 'd2'], endedReason: null, reportPath: null, startedAt: 0, endedAt: null, ...more });
 
 suite('Cockpit and agent cards', () => {
   test('an agent row says who gave it the work, what the work is, its state as a word, and what it is doing; helpers nest under it', () => {
@@ -67,26 +67,43 @@ suite('Cockpit and agent cards', () => {
     assert.equal(/round|loop<|receipt|verdict/i.test(running.replace(/class="[^"]*"/g, '')), false);
   });
 
-  test('a piece of work on the Dashboard is one tree: a build, check and review sits where its agents are, with them inside it', () => {
-    const coder = node('Coder', { headline: 'Build the calculator', state: 'working', activity: 'Thinking', since: 0, dispatchId: 'd2' });
-    const designer = node('UIDesigner', { headline: 'Mock-ups', state: 'done', activity: 'Finished its reply', dispatchId: 'd9' });
-    const work: Work = { sessionId: 'lead', title: 'Build the calculator', runId: 'r1', active: true, root: node('Lead', { headline: 'Ask the designer', activity: 'Finished its reply', children: [designer, coder] }), loops: [story(), story({ loopId: 'l0', state: 'approved', title: 'Earlier', dispatchIds: ['gone'] })], updatedAt: 0 };
-    const html = renderToStaticMarkup(<WorkCard work={work} now={0} actions={actions} onOpenJob={() => undefined} />);
-    assert.match(html, /<button type="button" class="work-title" title="Open the chat">Build the calculator<\/button>/);
-    assert.match(html, /title="Open the job: every task, test and review"/);
-    // The agent in charge is not "idle" while its helpers work: it is waiting for them, and says so
-    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ask the designer<\/span><span class="pill tone-working">Waiting for Coder<\/span><\/button><div class="node-activity tone-idle">Lead carries on when Coder reports back\.<\/div>/);
-    // The helper outside the build, check and review, then the build, check and review with its builder inside
-    assert.match(html, /<div class="node-children"><div class="node tone-done" data-session="uidesigner">.*<\/div><details class="loop tone-working" open=""><summary>.*try 2 of 3<\/span><\/summary><div class="loop-body">.*<div class="node tone-working" data-session="coder">.*Lead → Coder.*<\/div><\/div><\/details><\/div>/);
-    // Each agent appears once, and there is no separate card above the tree
-    assert.equal(html.split('Lead → Coder').length - 1, 1);
-    assert.equal(html.indexOf('<details class="loop') > html.indexOf('data-session="lead"'), true);
-    // A finished one whose agents are not here is not drawn
-    assert.equal(html.includes('Earlier'), false);
-    assert.deepEqual(grouped([designer, coder], [story()]).map((part) => [part.story?.loopId ?? null, part.nodes.map((entry) => entry.agent)]), [[null, ['UIDesigner']], ['l1', ['Coder']]]);
-    // One that has only just started, with no helper yet, still shows
-    assert.deepEqual(grouped([designer], [story()]).map((part) => [part.story?.loopId ?? null, part.nodes.length]), [[null, 1], ['l1', 0]]);
-    assert.deepEqual(activeUnder(work.root), ['Coder']);
+  test('a piece of work on the Dashboard reads as steps anyone can follow: what is happening now, a total time, then one line per step with a colour, an outcome and its time', () => {
+    const designer = node('UIDesigner', { headline: 'Mock-up variations', state: 'done', dispatchId: 'd9', startedAt: 0, endedAt: 130_000 });
+    const firstBuild = node('Coder', { headline: 'Build the calculator', state: 'done', dispatchId: 'd1', startedAt: 130_000, endedAt: 400_000 });
+    const review = node('Reviewer', { headline: 'Review the final files', state: 'done', dispatchId: 'd7', verdict: 'changes_needed', startedAt: 500_000, endedAt: 590_000 });
+    const fixer = node('Coder2', { agent: 'Coder', sessionId: 'coder2', headline: 'Fix the findings', state: 'done', dispatchId: 'd20', startedAt: 600_000, endedAt: 700_000 });
+    const checker = node('Reviewer2', { agent: 'Reviewer', sessionId: 'reviewer2', headline: 'Review: Fix the findings', state: 'working', activity: 'Thinking', since: 700_000, dispatchId: 'd21', startedAt: 700_000 });
+    const built = story({ loopId: 'l1', title: 'Build the calculator', state: 'approved', tries: 2, dispatchIds: ['d1'], startedAt: 130_000, endedAt: 490_000 });
+    const fixing = story({ loopId: 'l2', title: 'Fix the findings', state: 'running', tries: 1, maxTries: 2, lines: [{ attempt: 1, text: 'Coder built it' }], dispatchIds: ['d20', 'd21'], startedAt: 600_000, endedAt: null });
+    const work: Work = { sessionId: 'lead', title: 'Ask the designer for a calculator', runId: 'r1', active: true, startedAt: 0, endedAt: null, root: node('Lead', { activity: 'Finished its reply', children: [designer, firstBuild, review, fixer, checker] }), loops: [built, fixing], updatedAt: 0 };
+    assert.deepEqual(stepsOf(work).map((part) => [part.story?.title ?? part.nodes[0].agent, stepStatus(part).tone, stepStatus(part).word]), [
+      ['UIDesigner', 'done', 'Done'],
+      // Approved, but it took a second try: amber, and it says so
+      ['Build the calculator', 'waiting', 'Approved after 2 tries'],
+      ['Reviewer', 'waiting', 'Asked for changes'],
+      ['Fix the findings', 'working', 'Working'],
+    ]);
+    const html = renderToStaticMarkup(<WorkCard work={work} now={724_000} actions={actions} onOpenJob={() => undefined} />);
+    // The chat's own words as the title, the total so far, and one sentence on what is happening now
+    assert.match(html, /class="work-title" title="Open the chat">Ask the designer for a calculator<\/button>.*<span class="work-total" title="How long it has been going">.*12m 04s<\/span>/);
+    assert.match(html, /<div class="work-now tone-working">.*<span>Reviewer is working\. Lead carries on when it reports back\.<\/span><\/div>/);
+    // One line per step: number, who and what, how it came out, how long it took
+    assert.match(html, /<details class="step tone-done"><summary><span class="step-no">1<\/span>.*<b>UIDesigner<\/b><span class="step-title">Mock-up variations<\/span><\/span><span class="pill tone-done">Done<\/span><span class="node-time" title="How long this step took">2m 10s<\/span>/);
+    assert.match(html, /<details class="step tone-waiting"><summary><span class="step-no">2<\/span>.*<b>Build, check and review<\/b><span class="step-title">Build the calculator<\/span><\/span><span class="pill tone-waiting">Approved after 2 tries<\/span><span class="node-time" title="How long this step took">6m 00s<\/span>/);
+    assert.match(html, /<span class="step-no">3<\/span>.*<b>Reviewer<\/b>.*<span class="pill tone-waiting">Asked for changes<\/span><span class="node-time"[^>]*>1m 30s<\/span>/);
+    // The step under way says who is doing what right now, and its clock is running
+    assert.match(html, /<details class="step tone-working"><summary><span class="step-no">4<\/span>.*<span class="pill tone-working">Working<\/span><span class="node-time" title="How long this step has been going">2m 04s<\/span><\/summary><div class="step-now">Reviewer: Thinking<\/div>/);
+    assert.equal(html.split('class="step ').length - 1, 4);
+    // How steps can come out, each as a colour and plain words
+    const one = (state: WorkNode['state'], more: Partial<WorkNode> = {}) => stepStatus({ story: undefined, nodes: [node('X', { state, ...more })] });
+    assert.deepEqual([one('waiting'), one('failed'), one('cut_off'), one('done', { verdict: 'approved' })].map((status) => [status.tone, status.word]), [['waiting', 'Needs you'], ['failed', 'Problem'], ['failed', 'Cut off'], ['done', 'Approved']]);
+    const loop = (more: Partial<LoopStory>) => stepStatus({ story: story(more), nodes: [] });
+    assert.deepEqual([loop({ state: 'approved', tries: 1 }), loop({ state: 'approved', tries: 1, endedReason: 'not_reviewed' }), loop({ state: 'changes_needed' }), loop({ state: 'running', tries: 2, maxTries: 3 })].map((status) => [status.tone, status.word]), [['done', 'Approved first time'], ['done', 'Built and tested'], ['failed', 'Changes still needed'], ['working', 'Working, try 2 of 3']]);
+    // Finished work, and work that needs the user
+    const done = renderToStaticMarkup(<WorkCard work={{ ...work, active: false, endedAt: 800_000, root: node('Lead', { children: [designer] }), loops: [] }} now={999_999} actions={actions} onOpenJob={() => undefined} />);
+    assert.match(done, /How long it took, start to finish">.*13m 20s<\/span>.*<div class="work-now tone-done">.*Finished\. Lead is waiting for your next message\./);
+    const asks = renderToStaticMarkup(<WorkCard work={{ ...work, root: node('Lead', { state: 'waiting', activity: 'Waiting for you: Which port?' }), loops: [] }} now={0} actions={actions} onOpenJob={() => undefined} />);
+    assert.match(asks, /<div class="work-now tone-waiting">.*Lead needs you\. Which port\?/);
   });
 
   test('a subscription is one line until it is opened: its name, open chats, and the limit closest to running out', () => {

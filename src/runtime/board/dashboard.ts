@@ -161,6 +161,9 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       ].filter(Boolean),
       result: typeof summary?.payload.text === 'string' ? summary.payload.text : (reported ?? null),
       dispatchId: attempt?.dispatch.id ?? null,
+      startedAt: attempt ? attempt.dispatch.createdAt : (firstAsked?.createdAt ?? session.createdAt),
+      endedAt: attempt ? attempt.dispatch.endedAt : null,
+      verdict: attempt && attempt.task.result?.dispatchId === attempt.dispatch.id && (attempt.task.result.verdict === 'approved' || attempt.task.result.verdict === 'changes_needed') ? attempt.task.result.verdict : null,
       children,
     };
   };
@@ -179,13 +182,15 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       }
       return {
         sessionId: session.id,
-        // The name the user gave the chat wins; else the job it is on; else what was first asked
-        title: (typeof session.runner?.title === 'string' && session.runner.title.trim()) || (latest?.objective ? firstLine(latest.objective) : (chatTitle(session) ?? root.headline ?? `${session.agentName}'s chat`)),
+        // The chat's own name: what the user called it, else what they first asked. Its jobs are steps under it.
+        title: chatTitle(session) ?? root.headline ?? (latest?.objective ? firstLine(latest.objective) : `${session.agentName}'s chat`),
         runId: latest?.id ?? null,
         active: anyActive(root),
         root,
         loops: mineRuns.flatMap((run) => store.listLoops(run.id).map((loop) => loopStory(loop, store, tasksOfRun.get(run.id) ?? []))),
         updatedAt: Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
+        startedAt: root.startedAt ?? session.createdAt,
+        endedAt: anyActive(root) ? null : Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
       };
     })
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -231,5 +236,7 @@ export function loopStory(loop: Loop, store: OrchestrationStore, tasks: Task[]):
     dispatchIds: dispatches.map((dispatch) => dispatch.id),
     endedReason: loop.endedReason,
     reportPath: loop.receiptPath,
+    startedAt: loop.createdAt,
+    endedAt: loop.endedAt,
   };
 }

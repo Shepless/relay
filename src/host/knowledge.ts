@@ -26,8 +26,8 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     checking ??= (async () => {
       changed();
       const found: HealthIssue[] = [];
-      // Looking up newer releases of a topic's cited sources asks outside services, so it is off unless turned on
-      const sources = vscode.workspace.getConfiguration('relay').get<boolean>('knowledge.checkSources', false);
+      // Looking up newer releases of a topic's cited sources asks outside services (the owner chose on by default)
+      const sources = vscode.workspace.getConfiguration('relay').get<boolean>('knowledge.checkSources', true);
       for (const area of projectAreas()) {
         try {
           found.push(...(await checkArea(area, area.reviewEvery)));

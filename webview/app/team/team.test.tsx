@@ -64,8 +64,8 @@ suite('Team tab and agent editor', () => {
   });
 
   test('live states come from the trees of work; needing you outranks working', () => {
-    const node = (name: string, state: WorkNode['state'], children: WorkNode[] = []): WorkNode => ({ sessionId: name + state, agent: name, headline: null, state, activity: '', since: null, reasons: [], result: null, dispatchId: null, children });
-    const dashboard = { needsYou: [], recent: [], usage: [], now: [{ sessionId: 'a', title: '', runId: null, active: true, loops: [], updatedAt: 0, root: node('Lead', 'idle', [node('Coder', 'working'), node('Coder', 'waiting'), node('Critic', 'done')]) }] } as Dashboard;
+    const node = (name: string, state: WorkNode['state'], children: WorkNode[] = []): WorkNode => ({ sessionId: name + state, agent: name, headline: null, state, activity: '', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children });
+    const dashboard = { needsYou: [], recent: [], usage: [], now: [{ sessionId: 'a', title: '', runId: null, active: true, loops: [], updatedAt: 0, startedAt: 0, endedAt: null, root: node('Lead', 'idle', [node('Coder', 'working'), node('Coder', 'waiting'), node('Critic', 'done')]) }] } as Dashboard;
     assert.deepEqual([...liveStates(dashboard)], [['Coder', 'waiting']]);
   });
 

@@ -70,7 +70,8 @@ suite('Dashboard', () => {
     assert.deepEqual(dashboard.now.map((work) => [work.sessionId, work.title, work.runId, shape(work.root)]), [
       [
         'lead',
-        'Ship the parser',
+        // (the chat's own words name it; its jobs are steps under it)
+        'Please add a parser',
         'run',
         [
           'Lead',
