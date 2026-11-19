@@ -9,6 +9,8 @@ import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { fitKnowledge } from '../team/KnowledgeInjection';
+import { resolveKnowledge } from '../team/KnowledgeResolver';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -105,11 +107,23 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its
       // first turn; read in full with knowledge_get.
       knowledgeFor: (session) => {
-        const own = [...everyoneAreas(), ...areasOf(getAgentConfigs()[session.agentName]?.definition).filter((area) => !area.everyone)];
-        return own.map((area) => {
+        const mine = new Set([...everyoneAreas(), ...areasOf(getAgentConfigs()[session.agentName]?.definition).filter((area) => !area.everyone)].map((area) => area.name));
+        // Every pack can be read by name; only the agent's own and the ones for everyone are listed in its first message
+        return projectAreas().map((area) => {
           const text = area.files.map((file) => `## ${file.rel}\n\n${readText(file.path)}`).join('\n\n');
-          return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+          return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16), concerns: mine.has(area.name) };
         });
+      },
+      // The knowledge a worker starts a task with: found from the task's words and the files it names
+      // (a named pack, a path a pack covers, files that change together), each with its reason
+      knowledgeForTask: async ({ session, taskText, role }) => {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        const areas = projectAreas();
+        if (!areas.length) {
+          return [];
+        }
+        const resolution = await resolveKnowledge({ root, areas, taskText, receipts: [] });
+        return fitKnowledge(resolution, areasOf(getAgentConfigs()[session.agentName]?.definition), role);
       },
       roadmapStatus: (folder) => {
         try {

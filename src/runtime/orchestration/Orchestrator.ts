@@ -1,3 +1,4 @@
+import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
@@ -27,6 +28,8 @@ export interface OrchestratorDeps {
   /** The folder a worker runs in: the coordinator's own, or a new worktree for the run (phase 5). */
   folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: WorktreeChoice }): Promise<{ cwd: string; worktreeId: string | null }>;
   limits?: Partial<OrchestratorLimits>;
+  /** The knowledge that fits a task, found by the host's resolver from the task's words and the files it names. */
+  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
 }
 
 type Reply = Outcome<Record<string, unknown>>;
@@ -727,12 +730,59 @@ export class Orchestrator {
       const value = key === 'runId' ? message.runId : message.payload?.[key];
       return typeof value === 'string' ? [`${key.replace('Id', '')}: ${value}`] : [];
     });
-    const text = [`[${message.type}] ${message.subject}`, ...ids, `message: ${message.id}`, '', message.body].join('\n');
+    const knowledge = message.type === 'dispatch' ? await this.knowledgeFor(recipient, message) : '';
+    if (store.getMessage(message.id)?.deliveredAt) {
+      return;
+    }
+    const text = [`[${message.type}] ${message.subject}`, ...ids, `message: ${message.id}`, '', message.body, ...(knowledge ? ['', knowledge] : [])].join('\n');
     const sent = sessions.send(recipient.id, { source: message.type === 'dispatch' ? 'dispatch' : 'mail', text, from: this.nameOf(message.from) });
     if (sent.ok) {
       store.markMessageDelivered(message.id);
       this.deps.log.info('mail.delivered', { messageId: message.id, to: recipient.id, turnId: sent.value.id });
     }
+  }
+
+  /**
+   * The knowledge a worker is given with a task: what the resolver found, less what this chat already
+   * has, inside its budget. What was given, and why, is recorded: against the chat (so nothing is sent
+   * twice) and on the chat itself (so its card can say "Knowledge: ingest (path rule)").
+   */
+  private async knowledgeFor(recipient: Session, message: Message): Promise<string> {
+    const { store, journal, log } = this.deps;
+    if (!this.deps.knowledgeForTask) {
+      return '';
+    }
+    const task = typeof message.payload?.taskId === 'string' ? store.getTask(message.payload.taskId) : undefined;
+    let offered: TaskKnowledge[] = [];
+    try {
+      // (found from the task's own words and the files it names; never allowed to hold a task up for long)
+      offered = await Promise.race([
+        this.deps.knowledgeForTask({ session: recipient, taskText: `${message.subject}\n\n${message.body}`, role: task?.role ?? 'build', folder: recipient.cwd ?? process.cwd() }),
+        new Promise<TaskKnowledge[]>((resolve) => setTimeout(() => resolve([]), 6000)),
+      ]);
+    } catch {
+      log.warn('knowledge.resolve_failed', { sessionId: recipient.id });
+    }
+    if (!offered.length) {
+      return '';
+    }
+    const delivered = store.listKnowledgeDeliveries(recipient.id);
+    const packed = packKnowledge(offered, new Map(delivered.map((entry) => [entry.packName, entry.packHash])), store.knowledgeCharacters(recipient.id));
+    for (const entry of packed.given.filter((candidate) => candidate.sent !== 'line')) {
+      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: entry.sent === 'contents' ? contentsKey(entry.name) : entry.name, packHash: entry.hash, characters: entry.characters });
+    }
+    // (asked for again and not sent again: counted, so what was saved can be shown)
+    for (const name of packed.alreadyHad) {
+      const hash = offered.find((pack) => pack.name === name)?.hash as string;
+      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: delivered.some((entry) => entry.packName === name && entry.packHash === hash) ? name : contentsKey(name), packHash: hash });
+    }
+    if (packed.given.length) {
+      const before = (journal.getSession(recipient.id)?.runner?.knowledge ?? []) as { name: string }[];
+      const now = packed.given.map((entry) => ({ name: entry.name, reason: entry.reason, sent: entry.sent }));
+      journal.setRunnerInfo(recipient.id, { runner: { ...(journal.getSession(recipient.id)?.runner ?? {}), knowledge: [...before.filter((old) => !now.some((entry) => entry.name === old.name)), ...now] } });
+    }
+    log.info('knowledge.given', { sessionId: recipient.id, packs: packed.given.length, characters: packed.given.reduce((sum, entry) => sum + entry.characters, 0), alreadyHad: packed.alreadyHad.length });
+    return packed.text;
   }
 
   private async deliverPending(sessionId: string): Promise<void> {

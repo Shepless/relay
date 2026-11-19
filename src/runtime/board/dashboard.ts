@@ -155,6 +155,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         [current('model'), current('effort')].filter(Boolean).join(' · '),
         attempt && attempt.dispatch.attempt > 1 ? `attempt ${attempt.dispatch.attempt}` : '',
         session.runner?.readOnly ? 'read only' : '',
+        // What it was given to know, and why
+        ...(Array.isArray(session.runner?.knowledge) && session.runner.knowledge.length ? [`Knowledge: ${(session.runner.knowledge as { name: string; reason: string }[]).map((entry) => `${entry.name} (${entry.reason})`).join(', ')}`] : []),
         typeof (session.runner?.route as { tag?: unknown } | undefined)?.tag === 'string' ? String((session.runner?.route as { tag: string }).tag) : '',
       ].filter(Boolean),
       result: typeof summary?.payload.text === 'string' ? summary.payload.text : (reported ?? null),

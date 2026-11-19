@@ -399,6 +399,47 @@ suite('Orchestration', function () {
     assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
   });
 
+  test('a worker starts its task with the knowledge that fits it, once; its card says what it was given and why', async () => {
+    const asked: string[] = [];
+    world.taskKnowledge = ({ session, taskText, role }) => {
+      asked.push(`${session.agentName}/${role}/${taskText.includes('the spec')}`);
+      return [
+        { name: 'ingest', summary: 'How files are read in', hash: 'h1', reason: 'the task names a file it covers', tier: 'full', text: 'INGEST RULES', contents: 'ingest contents' },
+        { name: 'ui', summary: 'The look', hash: 'h2', reason: 'its words match the task', tier: 'line', text: 'UI TEXT', contents: 'ui contents' },
+      ];
+    };
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done' } } }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the worker to read its task', () => dispatchesOf(runId).length === 1 && !!dispatchesOf(runId)[0].sessionId && said(worker(dispatchesOf(runId)[0].id)).length > 0);
+    const coder = worker(dispatchesOf(runId)[0].id);
+    await runtime.sessions.settled(coder.id);
+    const first = said(coder)[0];
+    assert.match(first, /the spec[\s\S]*\n\n<knowledge>\nRelay picked this project knowledge for your task\. Prefer it to what you remember\.\n\n## ingest \(the task names a file it covers\)\n\nINGEST RULES\n\nMay also be relevant\. Read one with knowledge_get only if you need it:\n- ui: The look \(its words match the task\)\n<\/knowledge>/);
+    assert.equal(first.includes('UI TEXT'), false);
+    assert.deepEqual(asked, ['Coder/build/true']);
+    // Recorded against the chat, and said on its card
+    assert.deepEqual(runtime.orchestration.listKnowledgeDeliveries(coder.id).map((entry) => [entry.packName, entry.packHash]), [['ingest', 'h1']]);
+    const work = await runtime.request('session.work', { sessionId: lead.id });
+    assert.deepEqual(work.ok && work.value.root.children[0].reasons, ['Knowledge: ingest (the task names a file it covers), ui (its words match the task)']);
+    // A second task to the same chat carries none of what it already has
+    const again = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'more', spec: 'the spec again', role: 'build' })) as { taskId: string };
+    await runtime.orchestrator.quiet();
+    await waitFor('the first task to be reported', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.sessions.settled(coder.id);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId: again.taskId, agent: 'Coder', sessionId: coder.id }));
+    const before = said(coder).length;
+    await waitFor('the second task to be read', () => said(coder).length > before);
+    await runtime.sessions.settled(coder.id);
+    const second = said(coder).slice(before).join('');
+    assert.match(second, /the spec again/);
+    assert.equal(second.includes('INGEST RULES'), false);
+    assert.match(second, /- ui: The look/);
+    await runtime.orchestrator.quiet();
+  });
+
   test('an agent gives work only to the agents its file names; work Relay hands out is not held to that', async () => {
     world.agents.Lead.handoffs = ['Coder'];
     world.agents.Coder.handoffs = [];

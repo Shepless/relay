@@ -1,3 +1,4 @@
+import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat } from './store/deleteChat';
 import { titleFrom } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
@@ -68,6 +69,8 @@ export interface RuntimeDeps {
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
   knowledgeFor?(session: Session): KnowledgePack[];
+  /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
+  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
   /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
   /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
@@ -165,7 +168,8 @@ export class Runtime {
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
       // never sent here: an agent reads a pack with knowledge_get when its task touches it.
       preambleFor: (session) => {
-        const packs = deps.knowledgeFor?.(session) ?? [];
+        // (only the packs that concern this agent are listed; any pack can still be read by name)
+        const packs = (deps.knowledgeFor?.(session) ?? []).filter((pack) => pack.concerns !== false);
         const index = packs.length
           ? `<knowledge-index>\nThis project keeps knowledge packs. Read one in full with the knowledge_get tool when your task touches it.\n${packs.map((pack) => `- ${pack.name}: ${pack.summary}`).join('\n')}\n</knowledge-index>`
           : '';
@@ -298,6 +302,7 @@ export class Runtime {
       agents: () => deps.agents?.() ?? [],
       folderFor: (input) => folders.folderFor(input),
       limits: deps.limits,
+      knowledgeForTask: deps.knowledgeForTask,
     });
     const gitRunner = deps.git ?? new NodeGitRunner();
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });

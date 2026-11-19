@@ -12,6 +12,8 @@ export interface KnowledgePack {
   summary: string;
   text: string;
   hash: string;
+  /** False for a pack that is not this agent's own: left out of its first message's list, still readable by name. */
+  concerns?: boolean;
 }
 
 export interface ToolContext {

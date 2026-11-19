@@ -598,6 +598,11 @@ export class OrchestrationStore {
     });
   }
 
+  /** How many characters of pack text a session has been given so far, pushed or fetched. */
+  knowledgeCharacters(sessionId: string): number {
+    return this.core.get<{ total: number | null }>('SELECT SUM(characters) AS total FROM knowledge_deliveries WHERE session_id = ?', sessionId)?.total ?? 0;
+  }
+
   listKnowledgeDeliveries(sessionId: string): KnowledgeDelivery[] {
     return this.core.all<KnowledgeDelivery>(
       `SELECT session_id AS sessionId, pack_name AS packName, pack_hash AS packHash, delivered_at AS deliveredAt
