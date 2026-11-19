@@ -710,6 +710,41 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.listChecks(two.runId).length, 3);
   });
 
+  test('a job\'s work is only added to the branch it was built from: after a switch to an unrelated branch it waits', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead);
+    await ended(job.loopId);
+    await settle(lead);
+    git('checkout', '-q', '--orphan', 'elsewhere');
+    git('commit', '-q', '-m', 'an unrelated line of work');
+    const land = async () => value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; text: string }>);
+    const refused = await land();
+    assert.deepEqual([refused.state, /a different branch checked out than when this job began/.test(refused.text), read('a.txt')], ['blocked', true, 'original\n']);
+    git('checkout', '-q', 'main');
+    const added = await land();
+    assert.deepEqual([added.state, read('a.txt').startsWith('built by ')], ['added', true]);
+  });
+
+  test('the report of a job that works in place lists what that job changed, not what the chat had already changed and not kept', async () => {
+    world.records = true;
+    runtime = await world.start();
+    const plain = fs.realpathSync(fs.mkdtempSync(path.join(world.dir, 'plain-')));
+    fs.writeFileSync(path.join(plain, 'a.txt'), 'original\n');
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: plain }));
+    // The chat changes a file of its own first, and it is not kept
+    value(runtime.sessions.send(lead.id, { source: 'user', text: JSON.stringify({ steps: [{ write: { path: 'earlier.txt', text: 'from before the build\n' } }] }) }));
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual((value(await runtime.request('session.changes', { sessionId: lead.id }) as Outcome<{ files: { path: string }[] }>)).files.map((file) => file.path), ['earlier.txt']);
+    const job = start(lead);
+    await ended(job.loopId);
+    await settle(lead);
+    assert.equal(loopOf(job.loopId)?.state, 'approved');
+    assert.equal(front(receiptOf(job.loopId), 'files'), '[a.txt]');
+  });
+
   test('check commands are found and their counts read; lanes match paths', () => {
     // The Plan tab's "Set the test command" writes one line into the project's rules, and nothing else changes
     assert.equal(withCheckCommand('', 'node --test calculator/'), 'check-command: node --test calculator/\n');

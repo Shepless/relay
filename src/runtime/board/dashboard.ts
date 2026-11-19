@@ -106,11 +106,12 @@ export function lastQuestion(text: string): string | undefined {
   return question.length > 140 ? `${question.slice(0, 139)}…` : question;
 }
 
-export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number } = { recent: 12 }): Dashboard {
+export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number; /** Only these chats (one chat and its helpers): the rest are not read at all. */ only?: ReadonlySet<string> } = { recent: 12 }): Dashboard {
   /** What each chat's agent last said, for "Asked you: ...". */
   const saidLast = new Map<string, string>();
-  const sessions = journal.listSessions();
-  const runs = store.listRuns();
+  const only = limits.only;
+  const sessions = only ? journal.listSessions().filter((session) => only.has(session.id)) : journal.listSessions();
+  const runs = only ? store.listRuns().filter((run) => only.has(run.coordinatorSessionId)) : store.listRuns();
   const byId = new Map(sessions.map((session) => [session.id, session]));
   // Who helps whom: every attempt of every job, under the chat in charge of that job
   const helpers = new Map<string, { dispatch: Dispatch; task: Task }[]>();

@@ -260,6 +260,15 @@ export class Worktrees {
     return ok({ updated: true, clash: [] });
   }
 
+  /**
+   * Whether the project still has checked out the line of work the job began from: the commit it
+   * started at is in what is checked out now. False after the user switched to an unrelated branch.
+   */
+  async fromHere(id: string): Promise<boolean> {
+    const worktree = this.get(id);
+    return !!worktree && (await this.deps.git.run(worktree.repoRoot, ['merge-base', '--is-ancestor', worktree.baseCommit, 'HEAD'])).code === 0;
+  }
+
   async merge(id: string, message: string): Promise<Outcome<{ merged: boolean; files: FileChange[] }>> {
     const { git } = this.deps;
     const worktree = this.get(id);

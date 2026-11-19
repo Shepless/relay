@@ -1,10 +1,11 @@
 import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -137,6 +138,18 @@ suite('Roadmap', () => {
     write(root, '.relay/milestones/spare/roadmap.md', '# Spare ideas\n');
     const rm = loadWorkspaceRoadmap(root);
     assert.deepStrictEqual(rm.milestones.map(m => [m.title, m.totalSlices]), [['Scientific', 0], ['Graph plotting mode', 1], ['Unit conversion', 1], ['Spare ideas', 0]]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a slice\'s work counts as in the project on the branch checked out, whatever that branch is called', () => {
+    const root = tmp();
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'trunk');
+    write(root, 'a.txt', 'a\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    const on = gitIsAncestorOfMain(root);
+    assert.deepStrictEqual([on(git('rev-parse', 'HEAD').trim()), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [true, false, false]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

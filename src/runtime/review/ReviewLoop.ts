@@ -293,6 +293,16 @@ export class ReviewLoop {
 
   private async drive(loopId: string, run: Run, input: ReviewLoopInput, resumed?: LoopProgress): Promise<void> {
     const { store, orchestrator, checks, changes } = this.deps;
+    // Where the folder stood before this build: what the job report lists as changed is measured from
+    // here when the job works in place (a job with its own copy measures from that copy's start)
+    if (!resumed && !(store.getLoop(loopId) as Loop).config.base) {
+      const folder = this.folderOf(run);
+      const base = await changes.snapshot(folder, { runId: run.id, loopId });
+      if (base) {
+        store.setLoopConfigFlag(loopId, 'base', base);
+        await changes.pin(folder, `loops/${loopId}`, base);
+      }
+    }
     const config = () => (store.getLoop(loopId) as Loop).config as { reviewers: RequiredReviewer[]; checkRequired: boolean; lanes: string[]; specPath: string; builder: string };
     const maxRounds = (store.getLoop(loopId) as Loop).maxRounds;
     let builderSession = resumed?.builderSession;

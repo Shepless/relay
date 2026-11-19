@@ -14,7 +14,15 @@ const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps }
 const alive = (pid: number) => new NodeProcessInspector().inspect(pid) !== undefined;
 async function waitFor(what: string, check: () => boolean, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms;
-  while (!check()) {
+  // (a check that throws, such as reading a file the agent has not written yet, is simply not true yet)
+  const holds = () => {
+    try {
+      return check();
+    } catch {
+      return false;
+    }
+  };
+  while (!holds()) {
     if (Date.now() > deadline) {
       assert.fail(`timed out waiting for ${what}`);
     }

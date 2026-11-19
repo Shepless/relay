@@ -1,4 +1,5 @@
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
+import type { TaskEvent } from './orchestration/Orchestrator';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
@@ -216,6 +217,10 @@ export class Runtime {
           launch,
           nativeSubagents: launch.nativeSubagents,
           readOnly: (() => {
+            // (a chat asked only to look is read only in its runner's own terms as well)
+            if (this.journal.getSession(session.id)?.runner?.lookOnly) {
+              return true;
+            }
             const wanted = deps.settingsFor?.(session);
             return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
           })(),
@@ -415,16 +420,7 @@ export class Runtime {
             this.orchestration.setRunState(run.id, 'stopped');
             return started;
           }
-          void started.value.ended.then((event) => {
-            const current = this.orchestration.getRun(run.id);
-            if (current) {
-              this.orchestrator.notifyCoordinator(current, caller, { subject: `${input.agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${input.agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true, taskId: started.value.taskId } });
-              // The question's own job is over, whichever way it went
-              if (current.state === 'active') {
-                this.orchestration.setRunState(run.id, event.kind === 'reported' ? 'completed' : 'stopped');
-              }
-            }
-          });
+          this.answerConsult(run.id, input.agent, started.value.ended);
           log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
           return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
         },
@@ -780,8 +776,15 @@ export class Runtime {
         return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs });
       },
       'session.work': (params) => {
-        // (a helper's own tree is found from its top-level chat down)
-        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER });
+        // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
+        let top = journal.getSession(params.sessionId);
+        for (let depth = 0; top?.parentSessionId && depth < 12; depth++) {
+          top = journal.getSession(top.parentSessionId);
+        }
+        if (!top) {
+          return undefined;
+        }
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)) });
         const works = [...all.now, ...all.yourTurn, ...all.recent];
         const own = works.find((work) => work.sessionId === params.sessionId);
         if (own) {
@@ -914,6 +917,40 @@ export class Runtime {
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
   }
 
+  /**
+   * When a consulted agent answers (or cannot), the one who asked is told, and the question's own
+   * short job is closed. The job is the asker's own, so the answer reaches it even when this was
+   * set up again after a restart.
+   */
+  private answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
+    void ended.then((event) => {
+      const current = this.orchestration.getRun(runId);
+      if (!current || current.state !== 'active') {
+        return;
+      }
+      this.orchestrator.notifyCoordinator(current, current.coordinatorSessionId, { subject: `${agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true } });
+      this.orchestration.setRunState(runId, event.kind === 'reported' ? 'completed' : 'stopped');
+    });
+  }
+
+  /** After a restart: questions that were still being answered are watched again, so their answers still arrive and their jobs close. */
+  private rewatchConsults(): void {
+    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && candidate.objective.startsWith('A question for '))) {
+      const task = this.orchestration.listTasks(run.id).find((candidate) => candidate.title.startsWith('Question from '));
+      const dispatch = task ? this.orchestration.listDispatches(task.id).at(-1) : undefined;
+      if (!task || !dispatch) {
+        this.orchestration.setRunState(run.id, 'stopped');
+        continue;
+      }
+      if (task.state === 'completed') {
+        // (answered while nothing watched: the answer already went to the asker as mail)
+        this.orchestration.setRunState(run.id, 'completed');
+        continue;
+      }
+      this.answerConsult(run.id, dispatch.agentName, task.state === 'failed' ? Promise.resolve({ kind: 'ended', reason: String(task.result?.reason ?? 'failed') }) : this.orchestrator.observe(task.id));
+    }
+  }
+
   /** Jobs are added to a project one at a time: each is combined with what the one before it added. */
   private landing: Promise<unknown> = Promise.resolve();
 
@@ -929,6 +966,10 @@ export class Runtime {
         return { state: 'nothing' as const, files: [], text: '' };
       }
       const title = run.objective.split('\n')[0].slice(0, 120);
+      // (switched since the job began: its work belongs to the branch it was built from, not the one checked out now)
+      if (!(await this.worktrees.fromHere(worktree.id))) {
+        return { state: 'blocked' as const, files: [], text: 'Your project has a different branch checked out than when this job began, so its work is not added there. Switch back to the branch it was built from, then try again.' };
+      }
       const committed = await this.worktrees.commit(worktree.id, title);
       if (!committed.ok) {
         return { state: 'blocked' as const, files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
@@ -1018,6 +1059,7 @@ export class Runtime {
       this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
     }
     // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
+    this.rewatchConsults();
     this.workflows.resume(this.carryOn);
     if (this.carryOn) {
       await this.continueAfterRestart(cut);

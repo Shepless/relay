@@ -546,7 +546,8 @@ export function gitIsAncestorOfMain(root: string): (sha: string) => boolean {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) { return false; }
     let hit = cache.get(sha);
     if (hit === undefined) {
-      hit = ['main', 'master'].some(branch => {
+      // (the branch checked out is where Relay adds a job's work, whatever it is called; main and master as well)
+      hit = ['HEAD', 'main', 'master'].some(branch => {
         try { execFileSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, branch], { timeout: 2000, stdio: 'ignore' }); return true; } catch { return false; }
       });
       cache.set(sha, hit);

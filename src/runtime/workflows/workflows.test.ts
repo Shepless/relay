@@ -217,6 +217,52 @@ suite('Workflows and steering', function () {
     assert.equal(run?.objective, 'A question for Critic');
   });
 
+  test('a question still being answered when the window closes is answered after the restart, to the one who asked', async () => {
+    world.agents.Critic.onDispatch = [{ say: 'looking' }, { wait: 30000 }];
+    world.agents.Critic.onMail = [report('It is read in src/ingest.ts, line 40.')];
+    const first = await world.start();
+    runtime = first;
+    const lead = await open();
+    await callTool(first.tools, lead.id, 'consult', { agent: 'Critic', question: 'Where is the size limit read?' });
+    await waitFor('the answer to be under way', () => {
+      const run = first.orchestration.listRuns().at(-1);
+      const [dispatch] = run ? first.orchestration.listRunDispatches(run.id) : [];
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const runId = first.orchestration.listRuns().at(-1)?.id as string;
+    await first.shutdown();
+    world.continueAfterRestart = true;
+    runtime = await world.start();
+    await waitFor('the answer', () => runtime.orchestration.inbox(lead.id).length === 1);
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+    const [mail] = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual([mail.subject, mail.body, runtime.orchestration.getRun(runId)?.state], ['Critic answered your question', 'It is read in src/ingest.ts, line 40.', 'completed']);
+  });
+
+  test('a task that must only look is never given to a chat that may change files: a new, read-only chat is opened for it', async () => {
+    world.agents.Critic.onDispatch = [report('done')];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'reuse' })) as { runId: string };
+    const run = runtime.orchestration.getRun(runId) as NonNullable<ReturnType<typeof runtime.orchestration.getRun>>;
+    const first = value(runtime.orchestrator.startTask(run, { title: 'work', spec: 'do it', role: 'other', agent: 'Critic' }));
+    const done = await first.ended;
+    assert.equal(done.kind, 'reported');
+    const writer = done.kind === 'reported' ? done.sessionId : '';
+    assert.equal(runtime.journal.getSession(writer)?.runner?.lookOnly, undefined);
+    const second = value(runtime.orchestrator.startTask(run, { title: 'look', spec: 'only look', role: 'other', agent: 'Critic', sessionId: writer, lookOnly: true }));
+    const looked = await second.ended;
+    const reader = looked.kind === 'reported' ? looked.sessionId : '';
+    assert.notEqual(reader, writer);
+    assert.deepEqual([runtime.journal.getSession(reader)?.runner?.lookOnly, runtime.journal.getSession(reader)?.runner?.access], [true, 'read']);
+    // A chat that is itself read only may be given another look-only task, even before its last reply has quite ended
+    const third = value(runtime.orchestrator.startTask(run, { title: 'look again', spec: 'only look', role: 'other', agent: 'Critic', sessionId: reader, lookOnly: true }));
+    const again = await third.ended;
+    assert.equal(again.kind === 'reported' ? again.sessionId : '', reader);
+    await runtime.orchestrator.quiet();
+  });
+
   test('interrupting a working agent stops its reply where it is and gives it the message next; it is not treated as stopped', async () => {
     runtime = await world.start();
     const chat = await open('Coder');

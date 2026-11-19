@@ -98,7 +98,9 @@ export class Receipts {
     const worktree = run.worktreeId ? worktrees?.get(run.worktreeId) : undefined;
     const folder = worktree?.state === 'ready' ? worktree.path : (coordinator?.cwd ?? process.cwd());
     const root = worktree?.repoRoot ?? coordinator?.cwd ?? process.cwd();
-    const base = worktree?.baseTree ?? coordinator?.baseTree ?? undefined;
+    // (its own copy's start; else where the folder stood when this build began; never the chat's own pending changes)
+    const loopBase = typeof loop?.config.base === 'string' ? loop.config.base : undefined;
+    const base = worktree?.state === 'ready' ? (worktree.baseTree ?? loopBase) : (loopBase ?? coordinator?.baseTree ?? undefined);
     const now = await changes.snapshot(folder, { runId: run.id });
     const changed: FileChange[] = base && now ? await changes.diff(folder, base, now) : [];
     // Relay's own reports are never "what the run changed"

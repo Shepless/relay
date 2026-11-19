@@ -103,11 +103,13 @@ export class Orchestrator {
       return created;
     }
     const taskId = created.value.taskId as string;
+    // A task that must only look is never given to a chat that may change files: a new chat is opened for it
+    const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
     if (input.differFromSession || input.route || input.lookOnly) {
       this.rivals.set(taskId, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly });
     }
-    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree, byRelay: true });
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
       this.observers.delete(taskId);
       this.rivals.delete(taskId);
@@ -292,6 +294,10 @@ export class Orchestrator {
     const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
     let session = reuse;
     try {
+      if (session) {
+        // (a chat being reused keeps its own settings: what was meant for opening a new one is dropped)
+        this.rivals.delete(task.id);
+      }
       if (session && !sessions.isLive(session.id)) {
         const resumed = await sessions.resume(session.id);
         session = resumed.ok ? resumed.value : undefined;
@@ -647,7 +653,10 @@ export class Orchestrator {
 
   private async turnEnded({ session, turn }: TurnEnded): Promise<void> {
     const { store } = this.deps;
-    const dispatch = session.dispatchId ? this.currentDispatch(session.id) : undefined;
+    const current = session.dispatchId ? this.currentDispatch(session.id) : undefined;
+    // A reply that began before this task was even given (the agent was finishing its last one) was not
+    // about this task: its end says nothing about it. The task's own message is read in the next reply.
+    const dispatch = current && current.createdAt <= (turn.startedAt ?? turn.createdAt) ? current : undefined;
     if (dispatch && dispatch.state === 'ready') {
       const task = store.getTask(dispatch.taskId) as Task;
       const run = store.getRun(task.runId) as Run;
