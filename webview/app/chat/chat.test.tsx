@@ -1,6 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
+import { columnOf, type Board, type BoardCard, type BoardRun } from '../../../src/shared/contracts/board';
+import { BoardColumns, groupCards } from '../board/BoardView';
+import { RunTasks } from '../board/RunView';
 import { Markdown } from '../Markdown';
 import { TurnView, type ItemActions } from './Items';
 import { buildTranscript, chatStatus } from './model';
@@ -155,6 +158,51 @@ suite('Chat rendering from journal fixtures', () => {
     const waiting = renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, workers: new Map([['d1', { ...workers.get('d1')!, dispatchState: 'ready', sessionState: 'needs_user' }]]) }} />);
     assert.match(waiting, /class="worker worker-ready worker-needs-user"/);
     assert.match(waiting, /<span class="tool-state">Needs you<\/span>/);
+  });
+
+  test('the board puts each session in one column and groups a run\'s workers under its coordinator', () => {
+    assert.deepEqual(
+      [columnOf('working', 0), columnOf('starting', 0), columnOf('idle', 0), columnOf('idle', 1), columnOf('needs_user', 0), columnOf('failed', 0), columnOf('interrupted', 0), columnOf('stopped', 0)],
+      ['working', 'working', 'idle', 'needs_you', 'needs_you', 'needs_you', 'needs_you', 'done'],
+    );
+    const card = (sessionId: string, more: Partial<BoardCard>): BoardCard => ({ sessionId, agent: 'Lead', state: 'working', column: 'working', parentSessionId: null, runId: null, task: null, needs: null, lastResult: null, queued: 0, updatedAt: 1, ...more });
+    const run: BoardRun = { runId: 'r1', objective: 'Ship the parser', state: 'active', coordinatorSessionId: 'lead', worktreeId: null, tasks: 3, tasksDone: 1, tasksFailed: 1, dispatches: 4, workersRunning: 1, turns: 9, openGates: 1 };
+    const board: Board = {
+      runs: [run],
+      cards: [
+        card('worker', { agent: 'Coder', parentSessionId: 'lead', runId: 'r1', task: 'Add the parser', updatedAt: 9 }),
+        card('lead', { runId: 'r1', updatedAt: 2 }),
+        card('solo', { agent: 'Helper', updatedAt: 5 }),
+        card('asking', { agent: 'Critic', state: 'idle', column: 'needs_you', needs: 'Run npm test?' }),
+        card('finished', { agent: 'Docs', state: 'stopped', column: 'done', lastResult: '**Requested → Done**\n- Update README → done\n- Add changelog → done' }),
+      ],
+    };
+    assert.deepEqual(groupCards(board.cards.filter((entry) => entry.column === 'working'), board.runs).map((group) => [group.run?.runId ?? null, group.cards.map((entry) => entry.sessionId)]), [
+      ['r1', ['lead', 'worker']],
+      [null, ['solo']],
+    ]);
+    const html = renderToStaticMarkup(<BoardColumns board={board} onOpen={() => undefined} onRun={() => undefined} />);
+    assert.match(html, /<h2>Needs you <span class="count">1<\/span><\/h2>/);
+    assert.match(html, /<span class="board-run-counts">1\/3 tasks, 1 failed · 4 attempts · 9 turns · 1 decision waiting<\/span>/);
+    assert.match(html, /<button type="button" class="board-card board-card-worker"><span class="board-card-head"><span class="board-agent">Coder<\/span><span class="board-state">Working<\/span><\/span><span class="board-task">Add the parser<\/span><\/button>/);
+    assert.match(html, /<span class="board-needs">Run npm test\?<\/span>/);
+    assert.match(html, /<span class="board-result">Update README → done · Add changelog → done<\/span>/);
+  });
+
+  test('the run view shows each attempt with the state the store holds: a failed attempt reads failed', () => {
+    const data = {
+      run: { id: 'r1' },
+      tasks: [{ id: 't1', title: 'Add the parser', role: 'build', state: 'failed' }],
+      dispatches: [
+        { id: 'd1', taskId: 't1', attempt: 1, agentName: 'Coder', sessionId: 's1', state: 'failed', lastError: 'no_report' },
+        { id: 'd2', taskId: 't1', attempt: 2, agentName: 'Coder', sessionId: null, state: 'stop_unknown', lastError: null },
+      ],
+    } as unknown as Parameters<typeof RunTasks>[0]['data'];
+    const html = renderToStaticMarkup(<RunTasks data={data} onOpen={() => undefined} />);
+    assert.match(html, /<tr class="task-failed"><td>Add the parser<\/td><td>build<\/td><td class="state">failed<\/td>/);
+    assert.match(html, /#1 Coder: failed \(no_report\)/);
+    assert.match(html, /#2 Coder: unknown: could not be seen to stop/);
+    assert.equal(/succeeded|completed/.test(html), false);
   });
 
   test('markdown is drawn as elements: raw HTML stays text, images are never loaded, links do not navigate', () => {

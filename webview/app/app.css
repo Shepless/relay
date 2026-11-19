@@ -600,3 +600,136 @@ button.file-ref:hover {
   gap: var(--s-2);
   align-items: flex-start;
 }
+
+/* Board */
+.board {
+  padding: var(--s-2);
+}
+.board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding-bottom: var(--s-2);
+}
+.board-columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.board-column h2,
+.run h2 {
+  font-size: var(--t-small);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: var(--s-2) 0 var(--s-1);
+}
+.board-needs_you h2 {
+  color: var(--vscode-editorWarning-foreground);
+}
+.count {
+  font-weight: 400;
+}
+.board-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: var(--s-2);
+}
+.board-run,
+.board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  padding: var(--s-1) var(--s-2);
+}
+.board-run {
+  border-style: dashed;
+}
+.board-run:hover,
+.board-card:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.board-run-title,
+.board-agent {
+  font-weight: 600;
+}
+.board-run-counts,
+.board-state,
+.board-task,
+.board-result,
+.board-queued {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.board-card-worker {
+  margin-left: var(--s-3);
+  width: calc(100% - var(--s-3));
+}
+.board-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+.board-needs {
+  font-size: var(--t-small);
+  color: var(--vscode-editorWarning-foreground);
+}
+
+/* Run view and settings */
+.run {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: var(--s-4);
+}
+.run-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+}
+.run h1 {
+  font-size: var(--t-title);
+  margin: 0;
+  flex: 1;
+}
+.run-state {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.run-state-failed {
+  color: var(--vscode-errorForeground);
+}
+.run-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.run-table th,
+.run-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+.run-table th {
+  font-size: var(--t-small);
+  font-weight: 400;
+  color: var(--muted);
+}
+.run-table code {
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+}
+.task-failed .state,
+.check-failed .state,
+.check-errored .state,
+.review-changes_needed .state,
+.review-failed .state {
+  color: var(--vscode-errorForeground);
+}
+.attempt {
+  display: block;
+}

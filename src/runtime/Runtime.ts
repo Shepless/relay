@@ -13,6 +13,7 @@ import { SessionManager } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
+import { buildBoard } from './board/board';
 import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop } from './review/ReviewLoop';
@@ -414,6 +415,19 @@ export class Runtime {
           );
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
+      'board.get': () => buildBoard(journal, orchestration),
+      'gate.resolve': (params) => {
+        const resolved = this.orchestrator.gateResolve('user', params);
+        return resolved.ok ? { gateId: params.gateId, state: 'resolved' } : resolved;
+      },
+      'slice.start': async (params) => {
+        const started = await this.slices.start(params);
+        return started.ok ? { sessionId: started.value.session.id, runId: started.value.runId } : started;
+      },
+      'knowledge.list': (params) => {
+        const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
+        return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
+      },
       'worktrees.list': () => this.worktrees?.list() ?? [],
       'worktree.changes': async (params) => {
         const files = await this.worktrees?.diff(params.worktreeId);
@@ -437,6 +451,8 @@ export class Runtime {
             gates: orchestration.listRunGates(run.id),
             checks: orchestration.listChecks(run.id),
             reviews: orchestration.listReviews(run.id),
+            loops: orchestration.listLoops(run.id),
+            worktree: (run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined) ?? null,
           }
         );
       },

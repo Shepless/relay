@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { registerChatPanels } from './host/chatPanels';
+import { registerDiffNotes } from './host/diffNotes';
 import { startRuntime } from './host/runtimeHost';
 
 import { AgentManager } from './core/AgentManager';
@@ -124,6 +125,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const runtime = startRuntime(context);
   if (runtime) {
     registerChatPanels(context, runtime);
+    registerDiffNotes(context, runtime);
   }
   log('Relay extension activating...');
   // The built-in agents and workflows first: project files that `extends:` one (Security) are

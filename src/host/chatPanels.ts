@@ -32,8 +32,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         gathered = [];
         timer = undefined;
         const message: HostToWebview = { type: 'changes', events };
-        for (const panel of panels.keys()) {
-          void panel.webview.postMessage(message);
+        for (const view of views) {
+          void view.postMessage(message);
         }
       }, 30);
     }),
@@ -71,6 +71,18 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       open(sessionId);
       return {};
     },
+    'host.openRun': async ({ runId }: { runId: string }) => {
+      openPage('run', { runId }, 'Run');
+      return {};
+    },
+    'host.openSettings': async () => {
+      openPage('settings', {}, 'Relay settings');
+      return {};
+    },
+    'host.newChat': async () => {
+      open(undefined);
+      return {};
+    },
     'host.openExternal': async ({ url }: { url: string }) => {
       if (/^(https?|mailto):/i.test(url)) {
         await vscode.env.openExternal(vscode.Uri.parse(url));
@@ -105,32 +117,44 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     return { ok: false, error: { code: 'unknown_request', issues: [] } };
   }
 
-  function attach(panel: vscode.WebviewPanel, sessionId: string | undefined): void {
-    const state = { sessionId };
-    panels.set(panel, state);
-    const media = vscode.Uri.joinPath(context.extensionUri, 'dist', 'app');
-    panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
-    const retitle = () => {
-      const session = state.sessionId ? runtime.journal.getSession(state.sessionId) : undefined;
-      panel.title = session ? session.agentName : 'New chat';
-    };
-    retitle();
-    panel.webview.html = html(panel.webview, media, { route: 'chat', ...(sessionId ? { sessionId } : {}) });
-    panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+  const media = vscode.Uri.joinPath(context.extensionUri, 'dist', 'app');
+  /** Every webview that shows the app, so change events reach all of them. */
+  const views = new Set<vscode.Webview>();
+
+  /** Boots the app in a webview and answers its requests. */
+  function wire(webview: vscode.Webview, boot: AppBoot, onSession?: (sessionId: string) => void): vscode.Disposable {
+    views.add(webview);
+    webview.options = { enableScripts: true, localResourceRoots: [media] };
+    webview.html = html(webview, media, boot);
+    const listening = webview.onDidReceiveMessage(async (raw: unknown) => {
       const message = validate(webviewToHostSchema, raw);
       if (!message.ok) {
         return;
       }
       if (message.value.type === 'request') {
         const response = await answer(message.value.name, message.value.params);
-        void panel.webview.postMessage({ type: 'response', id: message.value.id, response });
+        void webview.postMessage({ type: 'response', id: message.value.id, response });
       } else if (message.value.type === 'session') {
-        state.sessionId = message.value.sessionId;
-        retitle();
+        onSession?.(message.value.sessionId);
       }
     });
-    panel.onDidDispose(() => panels.delete(panel));
+    return { dispose: () => (views.delete(webview), listening.dispose()) };
+  }
+
+  function attach(panel: vscode.WebviewPanel, sessionId: string | undefined): void {
+    const state = { sessionId };
+    panels.set(panel, state);
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
+    const retitle = () => {
+      const session = state.sessionId ? runtime.journal.getSession(state.sessionId) : undefined;
+      panel.title = session ? session.agentName : 'New chat';
+    };
+    retitle();
+    const wired = wire(panel.webview, { route: 'chat', ...(sessionId ? { sessionId } : {}) }, (id) => {
+      state.sessionId = id;
+      retitle();
+    });
+    panel.onDidDispose(() => (panels.delete(panel), wired.dispose()));
   }
 
   function open(sessionId: string | undefined): void {
@@ -143,8 +167,34 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     attach(vscode.window.createWebviewPanel(VIEW_TYPE, 'New chat', vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: false }), sessionId);
   }
 
+  /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
+  const pages = new Map<string, vscode.WebviewPanel>();
+  function openPage(route: 'run' | 'settings', boot: { runId?: string }, title: string): void {
+    const key = `${route}:${boot.runId ?? ''}`;
+    const existing = pages.get(key);
+    if (existing) {
+      return existing.reveal();
+    }
+    const panel = vscode.window.createWebviewPanel(`relay.${route}`, title, vscode.ViewColumn.Active, { enableScripts: true });
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
+    const wired = wire(panel.webview, { route, ...boot });
+    pages.set(key, panel);
+    panel.onDidDispose(() => (pages.delete(key), wired.dispose()));
+  }
+
+  // The board, in the side bar: every session as a card, and the way into everything else
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('relay.board', {
+      resolveWebviewView(view) {
+        const wired = wire(view.webview, { route: 'board' });
+        view.onDidDispose(() => wired.dispose());
+      },
+    }),
+  );
+
   context.subscriptions.push(
     vscode.commands.registerCommand('relay.chat.new', () => open(undefined)),
+    vscode.commands.registerCommand('relay.settings.open', () => openPage('settings', {}, 'Relay settings')),
     vscode.commands.registerCommand('relay.chat.open', async (sessionId?: string) => {
       if (typeof sessionId === 'string') {
         return open(sessionId);

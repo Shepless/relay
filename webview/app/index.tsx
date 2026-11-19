@@ -2,6 +2,9 @@ import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
 import { connect } from './bridge';
+import { BoardView } from './board/BoardView';
+import { RunView } from './board/RunView';
+import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
@@ -19,6 +22,17 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    root.render(<ChatView bridge={bridge} sessionId={checked.value.sessionId} />);
+    const { route, sessionId, runId } = checked.value;
+    root.render(
+      route === 'board' ? (
+        <BoardView bridge={bridge} />
+      ) : route === 'run' && runId ? (
+        <RunView bridge={bridge} runId={runId} />
+      ) : route === 'settings' ? (
+        <SettingsView bridge={bridge} />
+      ) : (
+        <ChatView bridge={bridge} sessionId={sessionId} />
+      ),
+    );
   }
 }

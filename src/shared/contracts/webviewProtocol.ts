@@ -14,6 +14,10 @@ export const hostRequests = {
   'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
   /** Opens another chat (a worker's) in its own tab. */
   'host.openChat': { params: z.object({ sessionId: z.string().min(1) }), result: z.object({}) },
+  /** Opens a run's view (tasks, attempts, checks, verdicts, gates) in a tab. */
+  'host.openRun': { params: z.object({ runId: z.string().min(1) }), result: z.object({}) },
+  'host.openSettings': { params: z.object({}), result: z.object({}) },
+  'host.newChat': { params: z.object({}), result: z.object({}) },
   'host.openExternal': { params: z.object({ url: z.string().min(1) }), result: z.object({}) },
   /** File names in the workspace matching what was typed after `#`. */
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },

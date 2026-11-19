@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { boardSchema } from './board';
 import { fileChangeSchema } from './changes';
 import { questionAnswerSchema } from './items';
 import { worktreeSchema } from './worktrees';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
-import { checkSchema, dispatchSchema, gateSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
+import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
 /**
  * The runtime's one typed API (brief, section 6): requests, and a stream of change events. The host
@@ -120,6 +121,14 @@ export const runtimeRequests = {
   },
   /** Stops a run and every worker in it. */
   'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
+  /** Every session as a card in its column, and every run with its counters. */
+  'board.get': { params: z.object({}), result: boardSchema },
+  /** The user's answer to a decision gate, from the run view. */
+  'gate.resolve': { params: z.object({ gateId: z.string().min(1), resolution: z.string().min(1) }), result: z.object({ gateId: z.string(), state: z.string() }) },
+  /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
+  'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
+  /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
+  'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
   /** What a run changed: its worktree against where it started, untracked files included. */
   'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
@@ -143,6 +152,8 @@ export const runtimeRequests = {
       gates: z.array(gateSchema),
       checks: z.array(checkSchema),
       reviews: z.array(reviewSchema),
+      loops: z.array(loopSchema),
+      worktree: worktreeSchema.nullable(),
     }),
   },
   'inbox.list': {

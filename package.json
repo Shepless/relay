@@ -262,6 +262,11 @@
     "views": {
       "relay-client": [
         {
+          "id": "relay.board",
+          "name": "Board (new engine)",
+          "type": "webview"
+        },
+        {
           "id": "relay-launcher",
           "name": "Relay",
           "type": "webview"
@@ -285,6 +290,24 @@
       {
         "command": "relay.chat.open",
         "title": "Relay: Open Chat (new engine)"
+      },
+      {
+        "command": "relay.settings.open",
+        "title": "Relay: Settings (new engine)"
+      },
+      {
+        "command": "relay.notes.add",
+        "title": "Add Note"
+      },
+      {
+        "command": "relay.notes.discard",
+        "title": "Discard Note",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "relay.notes.send",
+        "title": "Relay: Send Diff Notes to Agent",
+        "icon": "$(send)"
       },
       {
         "command": "relay.skills.choose",
@@ -626,6 +649,25 @@
       }
     ],
     "menus": {
+      "comments/commentThread/context": [
+        {
+          "command": "relay.notes.add",
+          "group": "inline",
+          "when": "commentController == relay.notes"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "relay.notes.send",
+          "group": "navigation",
+          "when": "commentController == relay.notes"
+        },
+        {
+          "command": "relay.notes.discard",
+          "group": "navigation",
+          "when": "commentController == relay.notes && !commentThreadIsEmpty"
+        }
+      ],
       "commandPalette": [
         {
           "command": "relay.changes.openDiff",
@@ -934,7 +976,8 @@
     "test:claude-live": "npm run compile && npm run compile-tests && vscode-test --label claude-live",
     "setup": "node scripts/install.mjs",
     "release": "node scripts/release.mjs",
-    "attach": "node scripts/attach.mjs"
+    "attach": "node scripts/attach.mjs",
+    "inspect": "node scripts/inspect.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
