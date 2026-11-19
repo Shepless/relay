@@ -137,6 +137,39 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(fs.readFileSync(loop?.receiptPath as string, 'utf8'), receipt);
   });
 
+  test('deleting a chat removes it, its helpers and its jobs\' records for good; the files and other chats are untouched', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const other = await open('Lead');
+    value(runtime.sessions.send(other.id, { source: 'user', text: 'say hi' }));
+    const { loopId, runId } = start(lead);
+    // Refused while anyone in it is working
+    await waitFor('the builder to start', () => runtime.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'ready'));
+    const refused = await runtime.request('session.delete', { sessionId: lead.id });
+    assert.equal(refused.ok, false);
+    await ended(loopId);
+    await settle(lead);
+    await runtime.sessions.settled(other.id);
+    const worktreeId = runtime.orchestration.getRun(runId)?.worktreeId as string;
+    const helpers = runtime.journal.listSessions().filter((session) => session.parentSessionId === lead.id).map((session) => session.id);
+    assert.equal(helpers.length, 2);
+
+    const removed = await runtime.request('session.delete', { sessionId: lead.id });
+    assert.deepEqual(removed.ok && removed.value.sessions.sort(), [lead.id, ...helpers].sort());
+    assert.deepEqual(runtime.journal.listSessions().map((session) => session.id), [other.id]);
+    assert.deepEqual([runtime.orchestration.getRun(runId), runtime.orchestration.getLoop(loopId), runtime.orchestration.listRuns().length, runtime.journal.listItems(lead.id).length], [undefined, undefined, 0, 0]);
+    // The job's separate copy of the project is kept, without its job, and the project's files are as they were
+    assert.deepEqual([runtime.worktrees?.get(worktreeId)?.state, runtime.worktrees?.get(worktreeId)?.runId], ['ready', null]);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+    // The other chat is whole, and the Dashboard still builds
+    assert.equal(runtime.journal.listItems(other.id).length > 0, true);
+    const dashboard = await runtime.request('dashboard.get', {});
+    assert.equal(dashboard.ok && [...dashboard.value.now, ...dashboard.value.recent].length, 1);
+    assert.equal((await runtime.request('session.delete', { sessionId: lead.id })).ok, false);
+  });
+
   test('how thoughtful the chat is set to be decides who reviews: nobody when quick, a second opinion when thoughtful', async () => {
     world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  3 passing\n' }]);
     world.permissions = 'auto';

@@ -93,6 +93,29 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('run', { runId }, 'Job');
       return {};
     },
+    'host.deleteChat': async ({ sessionId }: { sessionId: string }) => {
+      const session = runtime.journal.getSession(sessionId);
+      if (!session) {
+        return { deleted: false, problem: 'That chat is no longer here.' };
+      }
+      const helpers = runtime.journal.listSessions().filter((other) => other.parentSessionId === sessionId).length;
+      const name = chatTitle(session) ?? `${session.agentName}'s chat`;
+      const answer = await vscode.window.showWarningMessage(`Delete the chat "${name}"?`, { modal: true, detail: `This deletes its messages${helpers ? `, the ${helpers === 1 ? 'chat of the agent' : `chats of the ${helpers} agents`} that helped in it,` : ''} and the records of its jobs. It cannot be undone. Your files are not touched.` }, 'Delete');
+      if (answer !== 'Delete') {
+        return { deleted: false, problem: null };
+      }
+      const removed = await runtime.request('session.delete', { sessionId });
+      if (!removed.ok) {
+        return { deleted: false, problem: removed.error.issues[0] || 'The chat could not be deleted.' };
+      }
+      // Its tabs have nothing to show any more
+      for (const [panel, state] of [...panels]) {
+        if (state.sessionId && removed.value.sessions.includes(state.sessionId)) {
+          panel.dispose();
+        }
+      }
+      return { deleted: true, problem: null };
+    },
     'host.openSettings': async () => {
       openPage('settings', {}, 'Relay settings');
       return {};

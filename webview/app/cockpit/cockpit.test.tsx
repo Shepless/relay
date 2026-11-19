@@ -114,6 +114,9 @@ suite('Cockpit and agent cards', () => {
     const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
     assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
     assert.equal(helper.includes('title-pencil'), false);
+    // Only a chat the user started can be deleted from the list, and only when the list offers it
+    const offered = (session: Session, isHelper: boolean) => renderToStaticMarkup(<HistoryRow session={session} helper={isHelper} onOpen={() => undefined} onTitle={() => undefined} onDelete={() => undefined} />).includes('Delete this chat');
+    assert.deepEqual([offered(chat({}), false), offered(chat({ parentSessionId: 'lead' }), true), named.includes('Delete this chat')], [true, false, false]);
   });
 
   test('in a chat, a helper is drawn live from the work tree, and helpers of a build, check and review are inside its one card', () => {

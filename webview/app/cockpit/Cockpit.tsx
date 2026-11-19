@@ -298,7 +298,7 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
 const CHAT_STATE: Record<Session['state'], keyof typeof STATE> = { starting: 'starting', idle: 'idle', working: 'working', needs_user: 'waiting', stopped: 'stopped', failed: 'failed', interrupted: 'cut_off' };
 
 /** One line of the History list. A chat the user started leads with its title, which can be changed here; a helper leads with its agent. */
-export function HistoryRow({ session, helper, onOpen, onTitle }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void }) {
+export function HistoryRow({ session, helper, onOpen, onTitle, onDelete }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void; onDelete?(): void }) {
   const state = STATE[CHAT_STATE[session.state]];
   return (
     <div
@@ -318,6 +318,20 @@ export function HistoryRow({ session, helper, onOpen, onTitle }: { session: Sess
       {!helper ? <span className="hint">{session.agentName}</span> : null}
       <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
       <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+      {!helper && onDelete ? (
+        <button
+          type="button"
+          className="icon-btn row-delete"
+          title="Delete this chat"
+          aria-label="Delete this chat"
+          onClick={(event) => {
+            event.stopPropagation();
+            onDelete();
+          }}
+        >
+          <Icon name="trash" />
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -325,6 +339,7 @@ export function HistoryRow({ session, helper, onOpen, onTitle }: { session: Sess
 /** Every chat in this project, newest first. Helpers are listed under the chat that started them. */
 function HistoryTab({ bridge }: { bridge: Bridge }) {
   const [filter, setFilter] = useState('');
+  const [note, setNote] = useState<string | undefined>();
   const sessions = useLive(bridge, async () => {
     const answer = await bridge.request('sessions.list', {});
     return answer.ok ? answer.value : undefined;
@@ -338,12 +353,17 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
     .filter((session) => !session.parentSessionId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((session) => !wanted || (chatTitle(session) ?? '').toLowerCase().includes(wanted) || [session, ...helpersOf(session)].some((other) => other.agentName.toLowerCase().includes(wanted)));
-  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} />;
+  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
   return (
     <>
       <div className="top-actions">
         <input className="filter" type="search" placeholder="Filter by title or agent" aria-label="Filter chats by title or agent" value={filter} onChange={(event) => setFilter(event.target.value)} />
       </div>
+      {note ? (
+        <div className="problem" role="status">
+          {note}
+        </div>
+      ) : null}
       {tops.length ? (
         tops.map((session) => (
           <div key={session.id} className="hist-group">

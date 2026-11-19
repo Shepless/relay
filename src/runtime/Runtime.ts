@@ -1,3 +1,4 @@
+import { chatTree, deleteChat } from './store/deleteChat';
 import { titleFrom } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
@@ -391,6 +392,29 @@ export class Runtime {
       'session.setOption': async (params) => {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;
+      },
+      'session.delete': async (params) => {
+        const ids = journal.getSession(params.sessionId) ? chatTree(this.core, params.sessionId) : [];
+        if (!ids.length) {
+          return undefined;
+        }
+        const tree = ids.map((id) => journal.getSession(id) as Session);
+        const busy = tree.find((session) => session.state === 'working' || session.state === 'starting');
+        if (busy) {
+          return refuse('conflict', `${busy.agentName} is still working in this chat. Stop it first.`);
+        }
+        for (const session of tree) {
+          if (sessions.isLive(session.id)) {
+            await sessions.close(session.id);
+          }
+          // (the snapshot kept for "what did this chat change" goes with it)
+          if (session.cwd && session.baseTree) {
+            await this.changes.unpin(session.cwd, `sessions/${session.id}`).catch(() => undefined);
+          }
+        }
+        const removed = deleteChat(this.core, params.sessionId);
+        log.info('session.deleted', { sessionId: params.sessionId, sessions: removed.sessions, runs: removed.runs });
+        return { sessions: ids };
       },
       'session.setTitle': (params) => {
         const session = journal.getSession(params.sessionId);

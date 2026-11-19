@@ -99,6 +99,8 @@ export const runtimeRequests = {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,
   },
+  /** Deletes a chat for good, with the chats of the agents that helped in it and the records of its jobs. Refused while any of them is working. */
+  'session.delete': { params: sessionOnly, result: z.object({ sessions: z.array(z.string()) }) },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
   'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
   /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */

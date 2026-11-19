@@ -1980,3 +1980,14 @@ button.tree-ref:hover {
 .hist-row {
   cursor: pointer;
 }
+
+.row-delete {
+  opacity: 0;
+}
+.hist-row:hover .row-delete,
+.row-delete:focus-visible {
+  opacity: 1;
+}
+.row-delete:hover {
+  color: var(--failed);
+}
