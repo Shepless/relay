@@ -40,6 +40,19 @@ function parseRulesCheckCommand(cwd: string): string | undefined {
   return undefined;
 }
 
+/**
+ * A project's `.relay/rules.md` with its `check-command:` line set to `command` (or taken out, for
+ * an empty command). Everything else in the file is kept as it is.
+ */
+export function withCheckCommand(rules: string, command: string): string {
+  const kept = rules.split(/\r?\n/).filter((line) => !/^check-command\s*:/i.test(line.trimEnd()));
+  while (kept.length && !kept[kept.length - 1].trim()) {
+    kept.pop();
+  }
+  const wanted = command.trim().replace(/\s+/g, ' ');
+  return [...kept, ...(wanted ? [...(kept.length ? [''] : []), `check-command: ${wanted}`] : [])].join('\n') + '\n';
+}
+
 function detectNodeTestCommand(cwd: string): string | undefined {
   const pkgText = readText(nodePath.join(cwd, 'package.json'));
   if (!pkgText) { return undefined; }

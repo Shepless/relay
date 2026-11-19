@@ -3637,3 +3637,23 @@ details.pending[open] > summary > .codicon {
 .chat[hidden] {
   display: none;
 }
+
+.plan-nocheck {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent);
+  border-radius: 6px;
+}
+.plan-nocheck > .codicon {
+  color: var(--waiting);
+}
+.plan-nocheck > span {
+  flex: 1 1 20ch;
+}
+.plan-check {
+  margin-bottom: 8px;
+}

@@ -325,7 +325,7 @@ suite('Cockpit and agent cards', () => {
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
   const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, runId: null, sessionId: null, ...more });
   const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
-  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
+  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, check: 'npm test', news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
@@ -507,5 +507,12 @@ suite('Cockpit and agent cards', () => {
     const last = renderToStaticMarkup(<PlanNews plan={plan({ news: [{ ...news[0], next: null, reportPath: null }] })} actions={planActions} />);
     assert.deepEqual([last.includes('Build next'), last.includes('Report'), last.includes('was built and checked.</span>')], [false, false, true]);
     assert.equal(renderToStaticMarkup(<PlanNews plan={plan()} actions={planActions} />), '');
+  });
+  test('a project Relay cannot test says so on the Plan tab, with the way to fix it', () => {
+    const can = { ...planActions, setCheck: () => undefined };
+    assert.match(renderToStaticMarkup(<PlanView plan={plan({ check: null })} actions={can} />), /<div class="plan-nocheck" role="status">.*Relay does not know how to run this project&#x27;s tests, so builds are not tested by Relay\.<\/span><button type="button" class="btn sm">Set the test command<\/button>/);
+    const known = renderToStaticMarkup(<PlanView plan={plan({ check: 'node --test calculator/' })} actions={can} />);
+    assert.match(known, /Tests: <code>node --test calculator\/<\/code>.*Change<\/button>/);
+    assert.equal(known.includes('plan-nocheck'), false);
   });
 });

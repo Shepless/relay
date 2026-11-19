@@ -25,6 +25,8 @@ export interface PlanActions {
   planRoadmap(): void;
   /** Opens a milestone as a map in its own tab. Not offered on the map itself. */
   map?(id: string, title: string): void;
+  /** Asks for the command that runs the project's tests. */
+  setCheck?(): void;
   /** Puts away the line about a slice that was built and checked. */
   dismiss?(specPath: string): void;
   /** Closes the question about a spec that is not agreed. */
@@ -271,6 +273,24 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
           </button>
         ) : null}
       </div>
+      {plan.check === null && plan.total > 0 ? (
+        <div className="plan-nocheck" role="status">
+          <Icon name="warning" />
+          <span>Relay does not know how to run this project's tests, so builds are not tested by Relay.</span>
+          {actions.setCheck ? (
+            <button type="button" className="btn sm" onClick={actions.setCheck}>
+              Set the test command
+            </button>
+          ) : null}
+        </div>
+      ) : plan.check !== null && plan.total > 0 && actions.setCheck ? (
+        <div className="plan-check hint">
+          Tests: <code>{plan.check}</code>{' '}
+          <button type="button" className="link" onClick={actions.setCheck}>
+            Change
+          </button>
+        </div>
+      ) : null}
       {plan.problems.length ? (
         <div className="problem" role="status">
           {plan.problems.length === 1 ? 'One thing in the plan files could not be read:' : `${plan.problems.length} things in the plan files could not be read:`}
@@ -373,6 +393,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     planMilestone: (id, title) => void bridge.host('host.plan.milestone', { id, title }).then((answer) => said(answer, 'It could not be started.')),
     planRoadmap: () => void bridge.host('host.plan.roadmap', {}).then((answer) => said(answer, 'It could not be started.')),
     map: (id, title) => void bridge.host('host.plan.map', { id, title }),
+    setCheck: () => void bridge.host('host.plan.setCheck', {}).then((answer) => said(answer, 'It could not be saved.')),
     dismiss: (specPath) => void bridge.host('host.plan.dismiss', { specPath }),
     cancel: () => setAsking(undefined),
   };

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
 import type { Check, Review } from '../../shared/contracts/orchestration';
-import { parseTestCounts, resolveProjectCheck } from '../checks/projectCheck';
+import { parseTestCounts, resolveProjectCheck, withCheckCommand } from '../checks/projectCheck';
 import { callTool } from '../orchestration/tools';
 import { inLane, type ReceiptData } from '../receipts/Receipts';
 import type { Runtime } from '../Runtime';
@@ -577,7 +577,50 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(front(text, 'stale-packs'), '[chat]');
   });
 
+  test('a project Relay has no test command for is never said to be tested: the agent in charge, the builder and the user are each told so', async () => {
+    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n');
+    git('commit', '-q', '-am', 'no check command');
+    runtime = await world.start();
+    const lead = await open();
+    const started = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string; tests: string; next: string };
+    // The agent in charge is told at once, in what the tool gives back
+    assert.match(started.tests, /Relay knows no test command for this project, so it will NOT run tests\. Do not tell the user it will\./);
+    assert.equal(started.next.includes('project check'), false);
+    // The user reads it in the chat
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'no_check').map((item) => String(item.payload.text)), ['Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one in the Plan tab ("Set the test command"), and later builds are tested.']);
+    await ended(started.loopId);
+    await settle(lead);
+    // The builder was told to run what it needs and say what it ran; nobody was told Relay runs the tests
+    const [build] = runtime.orchestration.listRunDispatches(started.runId);
+    const told = runtime.journal.listItems(build.sessionId as string).map((item) => String(item.payload.text ?? '')).join('\n');
+    assert.match(told, /Relay knows no command that runs this project's tests, so it will not run any\. Run the tests that cover your change yourself/);
+    assert.equal(told.includes('Relay runs the project check itself'), false);
+    assert.deepEqual([runtime.orchestration.listChecks(started.runId).length, loopOf(started.loopId)?.state], [0, 'approved']);
+    assert.equal(front(receiptOf(started.loopId), 'check-passed'), 'none');
+  });
+
+  test('the agent in charge can name the test command for a project Relay cannot work it out for; the user is still asked before it runs', async () => {
+    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n');
+    git('commit', '-q', '-am', 'no check command');
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  7 passing\n' }]);
+    runtime = await world.start();
+    const lead = await open();
+    const started = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], check: 'node --test calculator/' })) as { loopId: string; runId: string; tests: string };
+    assert.equal(started.tests, 'Relay will run `node --test calculator/` after each build.');
+    assert.equal(runtime.journal.listItems(lead.id).some((item) => item.payload.noticeKind === 'no_check'), false);
+    await allowCheck(lead, 'once');
+    await ended(started.loopId);
+    await settle(lead);
+    assert.deepEqual(runtime.orchestration.listChecks(started.runId).map((check) => [check.command, check.state, check.passCount]), [['node --test calculator/', 'passed', 7]]);
+    assert.equal(loopOf(started.loopId)?.state, 'approved');
+  });
+
   test('check commands are found and their counts read; lanes match paths', () => {
+    // The Plan tab's "Set the test command" writes one line into the project's rules, and nothing else changes
+    assert.equal(withCheckCommand('', 'node --test calculator/'), 'check-command: node --test calculator/\n');
+    assert.equal(withCheckCommand('# Rules\n\n- Be kind.\ncheck-command: npm test\n', '  node   --test calculator/ '), '# Rules\n\n- Be kind.\n\ncheck-command: node --test calculator/\n');
+    assert.equal(withCheckCommand('# Rules\ncheck-command: npm test\n', ''), '# Rules\n');
+    fs.writeFileSync(path.join(world.dir, 'rules-probe.md'), withCheckCommand('# Rules\n', 'make test'));
     assert.deepEqual(resolveProjectCheck(repo), { command: './run-checks', source: 'rules', label: './run-checks' });
     assert.deepEqual(resolveProjectCheck(repo, 'none'), { command: undefined, source: 'explicit', label: 'none' });
     assert.deepEqual(resolveProjectCheck(world.dir).source, 'none');

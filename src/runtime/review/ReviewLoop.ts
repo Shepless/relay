@@ -1,3 +1,4 @@
+import { resolveProjectCheck } from '../checks/projectCheck';
 import type { Session } from '../../shared/contracts/journal';
 import type { AcceptanceRuling } from '../receipts/Receipts';
 import type { Loop, Run } from '../../shared/contracts/orchestration';
@@ -23,6 +24,8 @@ export interface ReviewLoopInput {
   /** The paths the build may change; changes elsewhere are listed apart in the receipt. */
   lanes?: string[];
   specPath?: string;
+  /** The command that runs the project's tests, for a project Relay cannot work it out for. The user is asked before it is first run. */
+  check?: string;
 }
 
 export interface ReviewLoopDeps {
@@ -73,6 +76,8 @@ interface LoopProgress {
 }
 
 const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
+/** For a project with no test command Relay knows: nobody is told that Relay will run tests it cannot run. */
+const BUILDER_NOTE_NO_CHECK = 'Relay knows no command that runs this project\'s tests, so it will not run any. Run the tests that cover your change yourself, and say in your report exactly what you ran and how many passed and failed.';
 
 /**
  * The review loop (brief, section 10.3): a procedure the runtime runs over tasks. It returns at
@@ -136,11 +141,23 @@ export class ReviewLoop {
     this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
     // Shown in the chat of the agent in charge, as one card for the whole of it
     this.deps.journal.upsertItem({ sessionId: caller, itemId: `loop:${loop.id}`, kind: 'notice', payload: { noticeKind: 'loop', loopId: loop.id, runId: run.id, title: input.title } });
+    // Said at once, and in the chat, when Relay has no way to run this project's tests: never left to be assumed
+    const check = resolveProjectCheck(this.projectOf(run), input.check).command;
+    if (!check) {
+      this.deps.journal.upsertItem({ sessionId: caller, itemId: `no-check:${loop.id}`, kind: 'notice', payload: { noticeKind: 'no_check', text: 'Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one in the Plan tab ("Set the test command"), and later builds are tested.' } });
+    }
     const driving = this.drive(loop.id, run, input)
       .catch(() => this.finish(loop.id, 'failed', 'internal_error'))
       .finally(() => this.running.delete(driving));
     this.running.add(driving);
-    return ok({ loopId: loop.id, runId: run.id, state: 'running', next: 'The loop runs on its own: build, project check, reviews, and fixes. End your turn; you will get one message when it ends.' });
+    return ok({
+      loopId: loop.id,
+      runId: run.id,
+      state: 'running',
+      // (so the agent in charge never tells the user tests will run when they will not)
+      tests: check ? `Relay will run \`${check}\` after each build.` : 'Relay knows no test command for this project, so it will NOT run tests. Do not tell the user it will. If you know the command, say so to the user; it can be set in the Plan tab, or passed as `check` next time.',
+      next: check ? 'The loop runs on its own: build, project check, reviews, and fixes. End your turn; you will get one message when it ends.' : 'The loop runs on its own: build, reviews, and fixes. End your turn; you will get one message when it ends.',
+    });
   }
 
   /**
@@ -249,7 +266,9 @@ export class ReviewLoop {
     let builderSession = resumed?.builderSession;
     const criticSessions = new Map<string, string>(Object.entries(resumed?.criticSessions ?? {}));
     let builderTask = resumed?.builderTaskId;
-    let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', BUILDER_NOTE].filter(Boolean).join('\n\n');
+    // What the builder is told about tests is what is true: Relay runs them, or it has no command to run
+    const note = resolveProjectCheck(this.projectOf(run), input.check).command ? BUILDER_NOTE : BUILDER_NOTE_NO_CHECK;
+    let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
     // Approved before the restart: nothing is built or reviewed again; only what was left is finished
@@ -307,7 +326,7 @@ export class ReviewLoop {
           return this.finish(loopId, 'changes_needed', 'unchanged');
         }
         // 3. The project check, run by Relay on what the builder left
-        const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run) });
+        const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run), command: input.check });
         if (checked.kind === 'refused') {
           this.gate(loopId, run, builderTask as string, 'The project check was not allowed to run, so the work cannot be verified.');
           return this.finish(loopId, 'changes_needed', 'check_refused');
@@ -322,7 +341,7 @@ export class ReviewLoop {
           }
           reviewedStamp = stamp;
           buildTitle = `${input.title}: fix the failing check (round ${round + 1})`;
-          buildSpec = [`The project check failed on what you left (\`${checked.check.command}\`, exit code ${checked.check.exitCode ?? 'none'}). Fix it, then report again.`, 'The end of its output:', '```', checked.tail.slice(-4000), '```', BUILDER_NOTE].join('\n\n');
+          buildSpec = [`The project check failed on what you left (\`${checked.check.command}\`, exit code ${checked.check.exitCode ?? 'none'}). Fix it, then report again.`, 'The end of its output:', '```', checked.tail.slice(-4000), '```', note].join('\n\n');
           phase = 'build';
           continue;
         }
@@ -342,7 +361,7 @@ export class ReviewLoop {
             `Review the work for this task. Do not change any file. ${reviewer.shard ? `Your part: ${reviewer.shard}.` : ''}`,
             `The task was:\n\n${input.spec}`,
             files.length ? `Files changed so far:\n${files.map((file) => `- ${file}`).join('\n')}` : 'No files are changed yet.',
-            passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'This project has no check command.',
+            passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'Relay knows no command that runs this project\'s tests, so it ran none. Check for yourself that the tests covering this change pass, and say what you ran.',
             'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',
           ].join('\n\n'),
           role: 'review',
@@ -439,7 +458,7 @@ export class ReviewLoop {
       reviewedStamp = after;
       asked = undefined;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;
-      buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, BUILDER_NOTE].join('\n\n');
+      buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, note].join('\n\n');
       phase = 'build';
     }
   }

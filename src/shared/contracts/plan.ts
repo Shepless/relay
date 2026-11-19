@@ -67,6 +67,8 @@ export const planSchema = z.object({
   milestones: z.array(planMilestoneSchema),
   total: z.number(),
   done: z.number(),
+  /** The command Relay runs to test a build of this project, or null when it knows none (builds are then not tested by Relay). */
+  check: z.string().nullable(),
   /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
   /** Things in the roadmap files that could not be read as written. */

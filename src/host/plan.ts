@@ -1,4 +1,5 @@
 import { openToRead } from './openFile';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { getAgentConfigs } from '../config/AgentConfig';
@@ -7,6 +8,7 @@ import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, milestoneStanding, sliceSteps, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { hadLastWord } from '../roadmap/Finished';
+import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 
 /**
@@ -172,7 +174,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, news: [], problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, check: null, news: [], problems: [] };
       }
       const { active, roadmap } = load(root);
       return {
@@ -182,6 +184,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         planning: planningNow(''),
         total: roadmap.totalSlices,
         done: roadmap.shippedOrVerifiedCount,
+        check: resolveProjectCheck(root).command ?? null,
         news: finished
           .filter((entry) => !entry.dismissed)
           .sort((a, b) => b.at - a.at)
@@ -272,6 +275,35 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         }
       }
       return { problem: await start(specPath, slice.title), needsAgreement: null };
+    },
+    /**
+     * The command that runs the project's tests, asked of the user and saved as `check-command:` in
+     * the project's `.relay/rules.md`, where Relay looks first. Relay asks again before first running it.
+     */
+    async setCheck(): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const command = await vscode.window.showInputBox({
+        title: 'How are this project\'s tests run?',
+        prompt: 'The command, as you would type it in a terminal from the project folder. Relay runs it after each build, and asks you before the first time.',
+        placeHolder: 'For example: npm test, or node --test calculator/',
+        value: resolveProjectCheck(root).command ?? '',
+        ignoreFocusOut: true,
+      });
+      if (command === undefined) {
+        return null;
+      }
+      const written = withCheckCommand(fs.existsSync(path.join(root, '.relay', 'rules.md')) ? fs.readFileSync(path.join(root, '.relay', 'rules.md'), 'utf8') : '', command);
+      try {
+        fs.mkdirSync(path.join(root, '.relay'), { recursive: true });
+        fs.writeFileSync(path.join(root, '.relay', 'rules.md'), written);
+      } catch {
+        return 'The command could not be saved in .relay/rules.md.';
+      }
+      changed();
+      return null;
     },
     /** Puts away the Dashboard's line about a finished slice. */
     dismiss(specPath: string): void {

@@ -159,6 +159,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.get': async () => plan.get(),
     'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
     'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
+    'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
     'host.plan.agree': async ({ specPath }: { specPath: string }) => ({ problem: plan.agree(specPath) }),
     'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),

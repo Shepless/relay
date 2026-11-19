@@ -151,7 +151,7 @@ export const TOOLS: readonly Tool[] = [
     name: 'review_loop_start',
     audience: 'coordinator',
     description:
-      'Have a change built, checked and reviewed. Relay gives the build to the builder, runs the project check itself, gives the result to the reviewers in parallel, and sends findings back to the builder, round after round. Returns at once; you get one message when it ends, with the verdict and the receipt.',
+      'Have a change built, checked and reviewed. Relay gives the build to the builder, runs the project\'s tests itself when it knows the command for them (your result says whether it does; pass `check` when it does not), gives the result to the reviewers in parallel, and sends findings back to the builder, round after round. Returns at once; you get one message when it ends, with the verdict and the receipt.',
     input: z.object({
       runId: z.string().optional().describe('A run of yours to work in. A new one is made when left out.'),
       title: z.string().min(1),
@@ -161,6 +161,7 @@ export const TOOLS: readonly Tool[] = [
       maxRounds: z.number().int().min(1).max(10).optional(),
       lanes: z.array(z.string().min(1)).optional().describe('The paths the build may change, as globs.'),
       specPath: z.string().optional(),
+      check: z.string().min(1).optional().describe('The command that runs this project\'s tests, from the project folder (for example "node --test calculator/"). Only needed when Relay cannot work it out from the project\'s own files. The user is asked before it is first run.'),
     }),
     run: (context, caller, args) => context.procedures.reviewLoop(caller, args),
   }),
