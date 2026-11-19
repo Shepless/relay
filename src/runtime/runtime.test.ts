@@ -128,7 +128,7 @@ suite('Runtime', () => {
     });
     const session = runtime.journal.createSession({ id: 's1', agentName: 'Lead', runnerKind: 'fake' });
     runtime.journal.setSessionState(session.id, 'idle');
-    runtime.journal.setSessionState(session.id, 'needs_user'); // refused: no event
+    runtime.journal.setSessionState(session.id, 'interrupted'); // refused: no event
     runtime.journal.upsertItem({ sessionId: 's1', itemId: 'i1', kind: 'user_message', payload: { text: 'private words' } });
     runtime.journal.upsertItem({ sessionId: 's1', itemId: 'i1', kind: 'user_message', payload: { text: 'more private words' } });
     assert.deepEqual(events, [

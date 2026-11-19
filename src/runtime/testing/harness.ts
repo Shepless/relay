@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { KnowledgePack } from '../orchestration/tools';
 import { Runtime } from '../Runtime';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
@@ -13,7 +14,9 @@ export class TestWorld {
   readonly storePath = path.join(this.dir, 'relay.db');
   private readonly opened: Runtime[] = [];
 
-  readonly clock = { now: () => this.time };
+  /** When set, every reading of the clock is one later than the last, so the order of events shows in their times. */
+  ticking = false;
+  readonly clock = { now: () => (this.ticking ? ++this.time : this.time) };
   readonly ids = { next: () => `id-${++this.counter}` };
   readonly log: RuntimeLog = {
     info: (event, facts = {}) => void this.logged.push({ level: 'info', event, facts }),
@@ -23,6 +26,10 @@ export class TestWorld {
   /** Extra arguments for the fake runner (see fakeAcpAgent.ts), and what a session is told first. */
   fakeArgs: string[] = [];
   preamble: string | undefined;
+  /** The agents of this world, each with what its fake runner does for a task and for other mail. */
+  agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
+  packs: KnowledgePack[] = [];
+  limits: { maxDepth?: number; maxParallel?: number } = {};
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
@@ -31,7 +38,19 @@ export class TestWorld {
       clock: this.clock,
       ids: this.ids,
       log: this.log,
-      launchFor: () => ({ command: process.execPath, args: [path.join(__dirname, 'fakeAcpAgent.js'), ...this.fakeArgs], shell: 'none' }),
+      launchFor: (session) => {
+        const agent = this.agents[session.agentName] ?? {};
+        const preset = (name: string, steps: Record<string, unknown>[] | undefined) => (steps ? [`--${name}=${Buffer.from(JSON.stringify(steps)).toString('base64')}`] : []);
+        return {
+          command: process.execPath,
+          args: [path.join(__dirname, 'fakeAcpAgent.js'), ...this.fakeArgs, ...preset('on-dispatch', agent.onDispatch), ...preset('on-mail', agent.onMail)],
+          shell: 'none',
+        };
+      },
+      agents: () => Object.keys(this.agents).map((name) => ({ name, runnerKind: 'generic' })),
+      knowledgeFor: () => this.packs,
+      mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
+      limits: this.limits,
       preambleFor: () => this.preamble,
       timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
     });
@@ -45,6 +64,13 @@ export class TestWorld {
 
   events(event: string): LogFacts[] {
     return this.logged.filter((line) => line.event === event).map((line) => line.facts);
+  }
+
+  /** Opens a runtime and starts its tool server, as the host does. */
+  async start(): Promise<Runtime> {
+    const runtime = this.open();
+    await runtime.start();
+    return runtime;
   }
 
   /** Closes every runtime this world opened, and the runners they started. */

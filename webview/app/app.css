@@ -567,3 +567,36 @@ button.file-ref:hover {
 .start button {
   align-self: flex-start;
 }
+
+/* Workers nested under the turn that started them */
+.worker {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.worker summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-2);
+  cursor: pointer;
+}
+.worker-agent {
+  font-weight: 600;
+}
+.worker-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-needs-user {
+  border-color: var(--vscode-editorWarning-foreground);
+}
+.worker-body {
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  align-items: flex-start;
+}

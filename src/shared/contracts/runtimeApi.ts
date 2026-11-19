@@ -95,6 +95,27 @@ export const runtimeRequests = {
   'session.undo': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
   /** A file's text in the base snapshot, for the diff editor's left side. */
   'session.fileAtBase': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ text: z.string().nullable() }) },
+  /** The workers a session has started, newest state included: what the chat nests under the turn that started each. */
+  'session.workers': {
+    params: sessionOnly,
+    result: z.array(
+      z.object({
+        dispatchId: z.string(),
+        taskId: z.string(),
+        runId: z.string(),
+        title: z.string(),
+        agent: z.string(),
+        sessionId: z.string().nullable(),
+        dispatchState: z.string(),
+        taskState: z.string(),
+        sessionState: z.string().nullable(),
+        /** The worker's last Requested → Done summary, or its report. */
+        lastResult: z.string().nullable(),
+      }),
+    ),
+  },
+  /** Stops a run and every worker in it. */
+  'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
   'runs.list': {
     params: z.object({}),
     result: z.array(runSchema),

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -5,9 +6,17 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { rulesForAgents } from '../team/AgentKnowledge';
+import { areasOf, everyoneAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { version } from '../../package.json';
+
+function readText(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
 
 /**
  * Starts the headless runtime for this window: one store under the workspace's own storage folder,
@@ -30,6 +39,17 @@ export function startRuntime(context: vscode.ExtensionContext): Runtime | undefi
       launchFor: (session) => {
         const config = getAgentConfigs()[session.agentName];
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
+      },
+      // The agent tools: one small Node program per session, run by this same binary as plain Node
+      mcpServer: { script: path.join(context.extensionPath, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
+      // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its
+      // first turn; read in full with knowledge_get.
+      knowledgeFor: (session) => {
+        const own = [...everyoneAreas(), ...areasOf(getAgentConfigs()[session.agentName]?.definition).filter((area) => !area.everyone)];
+        return own.map((area) => {
+          const text = area.files.map((file) => `## ${file.rel}\n\n${readText(file.path)}`).join('\n\n');
+          return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+        });
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

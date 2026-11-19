@@ -12,6 +12,8 @@ export const hostRequests = {
   'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional() }), result: z.object({}) },
   /** Opens VS Code's diff editor: the session's base snapshot on the left, the file on the right. */
   'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
+  /** Opens another chat (a worker's) in its own tab. */
+  'host.openChat': { params: z.object({ sessionId: z.string().min(1) }), result: z.object({}) },
   'host.openExternal': { params: z.object({ url: z.string().min(1) }), result: z.object({}) },
   /** File names in the workspace matching what was typed after `#`. */
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },

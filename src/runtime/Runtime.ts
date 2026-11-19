@@ -11,6 +11,9 @@ import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type P
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
+import { ToolServer } from './mcp/ToolServer';
+import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
+import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import type { Session } from '../shared/contracts/journal';
 
@@ -31,6 +34,11 @@ export interface RuntimeDeps {
   preambleFor?(session: Session): string | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
+  /** The knowledge packs that concern a session's agent (brief, section 12). */
+  knowledgeFor?(session: Session): KnowledgePack[];
+  /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
+  mcpServer?: { script: string; command: string; env?: Record<string, string> };
+  limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
   timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number };
 }
@@ -54,6 +62,9 @@ export class Runtime {
   readonly processes: ProcessRegistry;
   readonly sessions: SessionManager;
   readonly changes: Changes;
+  readonly orchestrator: Orchestrator;
+  readonly tools: ToolContext;
+  private readonly toolServer: ToolServer;
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
 
@@ -82,8 +93,21 @@ export class Runtime {
       clock,
       log,
       stopGraceMs: deps.timing?.stopGraceMs,
-      preambleFor: deps.preambleFor,
-      mcpServersFor: deps.mcpServersFor,
+      // The session's own preamble, then a short index of the packs that concern it. Pack text is
+      // never sent here: an agent reads a pack with knowledge_get when its task touches it.
+      preambleFor: (session) => {
+        const packs = deps.knowledgeFor?.(session) ?? [];
+        const index = packs.length
+          ? `<knowledge-index>\nThis project keeps knowledge packs. Read one in full with the knowledge_get tool when your task touches it.\n${packs.map((pack) => `- ${pack.name}: ${pack.summary}`).join('\n')}\n</knowledge-index>`
+          : '';
+        return [deps.preambleFor?.(session) ?? '', index].filter(Boolean).join('\n\n') || undefined;
+      },
+      mcpServersFor: (session) => [
+        ...(deps.mcpServersFor?.(session) ?? []),
+        ...(deps.mcpServer && this.toolServer.listening
+          ? [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: this.toolServer.url, RELAY_TOKEN: this.toolServer.token, RELAY_CALLER: session.id } }]
+          : []),
+      ],
       adapterFor: (session, sink) => {
         const launch = deps.launchFor?.(session);
         if (!launch) {
@@ -102,6 +126,38 @@ export class Runtime {
         });
       },
     });
+
+    this.orchestrator = new Orchestrator({
+      journal: this.journal,
+      store: this.orchestration,
+      sessions: this.sessions,
+      processes: this.processes,
+      log,
+      agents: () => deps.agents?.() ?? [],
+      limits: deps.limits,
+    });
+    const maxDepth = deps.limits?.maxDepth ?? 2;
+    this.tools = {
+      orchestrator: this.orchestrator,
+      session: (id) => this.journal.getSession(id),
+      knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
+      recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash }),
+      mayCoordinate: (session) => {
+        let depth = 0;
+        for (let current: Session | undefined = session; current?.parentSessionId; current = this.journal.getSession(current.parentSessionId)) {
+          depth++;
+        }
+        return depth < maxDepth;
+      },
+    };
+    this.toolServer = new ToolServer(
+      {
+        list: (caller) => describeTools(this.tools, caller),
+        call: (caller, name, args) => callTool(this.tools, caller, name, args),
+        hello: (caller, pid) => void (this.journal.getSession(caller) && this.processes.record(pid, caller)),
+      },
+      log,
+    );
 
     const journal = this.journal;
     const orchestration = this.orchestration;
@@ -199,6 +255,35 @@ export class Runtime {
         const text = session.cwd && session.baseTree ? await changes.fileAt(session.cwd, session.baseTree, params.path) : undefined;
         return { text: text ?? null };
       },
+      'session.workers': (params) => {
+        if (!journal.getSession(params.sessionId)) {
+          return undefined;
+        }
+        return orchestration
+          .listRuns()
+          .filter((run) => run.coordinatorSessionId === params.sessionId)
+          .flatMap((run) =>
+            orchestration.listRunDispatches(run.id).map((dispatch) => {
+              const task = orchestration.getTask(dispatch.taskId);
+              const worker = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
+              const summary = worker ? journal.listItems(worker.id).filter((item) => item.kind === 'summary').at(-1) : undefined;
+              const report = typeof task?.result?.summary === 'string' && task.result.dispatchId === dispatch.id ? task.result.summary : undefined;
+              return {
+                dispatchId: dispatch.id,
+                taskId: dispatch.taskId,
+                runId: run.id,
+                title: task?.title ?? '',
+                agent: dispatch.agentName,
+                sessionId: dispatch.sessionId,
+                dispatchState: dispatch.state,
+                taskState: task?.state ?? 'pending',
+                sessionState: worker?.state ?? null,
+                lastResult: typeof summary?.payload.text === 'string' ? summary.payload.text : (report ?? null),
+              };
+            }),
+          );
+      },
+      'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'runs.list': () => orchestration.listRuns(),
       'run.get': (params) => {
         const run = orchestration.getRun(params.runId);
@@ -254,13 +339,22 @@ export class Runtime {
    * Run once after construction: closes what an earlier host left running and can prove is ours
    * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
    */
-  start(): Promise<ReconcileReport> {
+  async start(): Promise<ReconcileReport> {
+    await this.toolServer.start();
     return this.processes.reconcile();
+  }
+
+  /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */
+  get toolEndpoint(): { url: string; token: string } {
+    return { url: this.toolServer.url, token: this.toolServer.token };
   }
 
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
+    this.toolServer.stop();
+    await this.orchestrator.quiet();
     await this.sessions.closeAll();
+    await this.orchestrator.quiet();
     this.close();
   }
 

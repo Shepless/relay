@@ -140,6 +140,23 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<div class="turn-end turn-end-stopped">Stopped<\/div>/);
   });
 
+  test('a worker is nested under the turn that started it, folded, with its state, last result and a way to open its chat', () => {
+    const [block] = buildTranscript(
+      [turn('t1', 1, 'user', 'ended')],
+      [item('user_message', 't1', { text: 'build it' }), item('notice', 't1', { noticeKind: 'worker', dispatchId: 'd1', workerSessionId: 'w1', agent: 'Coder', title: 'Add the parser' })],
+    );
+    const workers = new Map([['d1', { dispatchId: 'd1', title: 'Add the parser', agent: 'Coder', sessionId: 'w1', dispatchState: 'failed', sessionState: 'idle', lastResult: 'The tests do **not** pass.' }]]);
+    const html = renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, workers, openChat: () => undefined }} />);
+    assert.match(html, /<details class="worker worker-failed"><summary><span class="dot dot-failed" aria-hidden="true"><\/span><span class="worker-agent">Coder<\/span><span class="worker-title">Add the parser<\/span><span class="tool-state">Failed<\/span><\/summary>/);
+    assert.match(html, /<p>The tests do <strong>not<\/strong> pass\.<\/p>/);
+    assert.match(html, /<button type="button" class="link">Open its chat<\/button>/);
+    // A failed worker never reads as done
+    assert.equal(html.includes('Done'), false);
+    const waiting = renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, workers: new Map([['d1', { ...workers.get('d1')!, dispatchState: 'ready', sessionState: 'needs_user' }]]) }} />);
+    assert.match(waiting, /class="worker worker-ready worker-needs-user"/);
+    assert.match(waiting, /<span class="tool-state">Needs you<\/span>/);
+  });
+
   test('markdown is drawn as elements: raw HTML stays text, images are never loaded, links do not navigate', () => {
     const html = renderToStaticMarkup(<Markdown text={'Hi <img src=x onerror=alert(1)> **bold** `a<b`\n\n<script>alert(1)</script>\n\n![logo](https://example.com/x.png) [site](https://example.com)\n\n```ts\nconst a = 1 < 2;\n```'} />);
     assert.equal(html.includes('<script'), false);

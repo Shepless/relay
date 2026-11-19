@@ -109,4 +109,12 @@ export default defineConfig(
       "relay/layer-boundaries": ["error", { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode"] }],
     },
   },
+  {
+    // The agent-facing MCP server is a process of its own: it shares contracts only
+    files: ["src/mcp/**/*.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": ["error", { layer: "mcp", allowedRoots: ["src/mcp", "src/shared"], bannedModules: ["vscode"] }],
+    },
+  },
 );

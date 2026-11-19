@@ -15,8 +15,16 @@
  *   {"stop": "max_tokens"}                 ends the turn with that stop reason
  *   {"echoPrompt": true}                   says back the whole prompt text it received
  *   {"unknown": true}                      sends an update of a kind Relay does not know
+ *   {"relay": {"tool", "args", "save"}}    calls one of Relay's agent tools and says `<tool>: <result>`;
+ *                                          "save" keeps the result's fields as $<save>.<field> for later steps
  *   {"write": {"path", "text"}}            writes a file (relative to the session folder, or absolute)
  *   {"remove": "path"}                     deletes a file
+ *
+ * In any string of a step, $run, $task, $dispatch, $gate and $message stand for the ids named in
+ * the prompt (as Relay's mail and worker preambles name them), and $prompt for the prompt's text.
+ *
+ * A prompt without steps of its own runs the steps given for its kind, when there are any:
+ * --on-dispatch=<base64 json steps> for a task, --on-mail=<base64 json steps> for any other mail.
  *
  * Arguments: --no-resume (cannot resume or load), --load-only (loads by replaying, cannot resume),
  * --options (offers a model option), --fail-start (exits before answering initialize).
@@ -72,15 +80,40 @@ class FakeAgent implements Agent {
       : undefined;
   }
 
-  async newSession() {
-    return { sessionId: `fake-${process.pid}-${++this.count}`, configOptions: this.configOptions() };
+  /** Where each session's Relay tools are served, read from the MCP server it was told to start. */
+  private relayOf = new Map<string, Record<string, string>>();
+
+  private remember(sessionId: string, params: { mcpServers?: unknown }): void {
+    const servers = Array.isArray(params.mcpServers) ? (params.mcpServers as { name?: string; env?: { name: string; value: string }[] }[]) : [];
+    const relay = servers.find((server) => server.name === 'relay');
+    if (relay?.env) {
+      this.relayOf.set(sessionId, Object.fromEntries(relay.env.map((entry) => [entry.name, entry.value])));
+    }
   }
 
-  async resumeSession() {
+  /** Calls a Relay tool the way the MCP server would, without the stdio hop. */
+  private async relay(sessionId: string, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
+    const env = this.relayOf.get(sessionId);
+    if (!env) {
+      return { text: 'no relay tools in this session', isError: true };
+    }
+    const response = await fetch(env.RELAY_URL, { method: 'POST', body: JSON.stringify({ token: env.RELAY_TOKEN, caller: env.RELAY_CALLER, method: 'call', name, args }) });
+    return (await response.json()) as { text: string; isError: boolean };
+  }
+
+  async newSession(params: { mcpServers?: unknown }) {
+    const sessionId = `fake-${process.pid}-${++this.count}`;
+    this.remember(sessionId, params);
+    return { sessionId, configOptions: this.configOptions() };
+  }
+
+  async resumeSession(params: { sessionId: string; mcpServers?: unknown }) {
+    this.remember(params.sessionId, params);
     return { configOptions: this.configOptions() };
   }
 
-  async loadSession(params: { sessionId: string }) {
+  async loadSession(params: { sessionId: string; mcpServers?: unknown }) {
+    this.remember(params.sessionId, params);
     // A load replays the old conversation; a client that already has it must not record it twice
     await this.conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'replayed question' } } });
     await this.conn.sessionUpdate({ sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replayed answer' } } });
@@ -121,11 +154,40 @@ class FakeAgent implements Agent {
 
     const at = text.indexOf('{"steps"');
     let steps: Step[];
-    if (at < 0) {
-      steps = [{ say: `echo: ${text}` }];
-    } else {
+    const preset = (name: string): Step[] | undefined => {
+      const given = process.argv.find((arg) => arg.startsWith(`--${name}=`));
+      return given ? (JSON.parse(Buffer.from(given.slice(name.length + 3), 'base64').toString('utf8')) as Step[]) : undefined;
+    };
+    if (at >= 0) {
       steps = (JSON.parse(text.slice(at)) as { steps: Step[] }).steps;
+    } else if (/(^|\n)\[dispatch\]/.test(text) && preset('on-dispatch')) {
+      steps = preset('on-dispatch') as Step[];
+    } else if (/(^|\n)\[[a-z_]+\] /.test(text) && preset('on-mail')) {
+      steps = preset('on-mail') as Step[];
+    } else {
+      steps = [{ say: `echo: ${text}` }];
     }
+    // Ids named in the prompt, and results saved by earlier steps
+    const vars: Record<string, string> = { prompt: text };
+    for (const name of ['run', 'task', 'dispatch', 'gate', 'message']) {
+      const found = new RegExp(`(?:^|\\n)${name}: (\\S+)`).exec(text);
+      if (found) {
+        vars[name] = found[1];
+      }
+    }
+    const fill = (value: unknown): unknown => {
+      if (typeof value === 'string') {
+        return value.replace(/\$([a-zA-Z]+(?:\.[a-zA-Z]+)?)/g, (whole, name: string) => vars[name] ?? whole);
+      }
+      if (Array.isArray(value)) {
+        return value.map(fill);
+      }
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, fill(inner)]));
+      }
+      return value;
+    };
+    steps = steps.map((step) => fill(step) as Step);
 
     let stopReason: PromptResponse['stopReason'] = 'end_turn';
     for (const step of steps) {
@@ -170,6 +232,15 @@ class FakeAgent implements Agent {
         stopReason = step.stop;
       } else if (step.echoPrompt) {
         await say(text);
+      } else if (step.relay) {
+        const args = fill(step.relay.args ?? {});
+        const result = await this.relay(sessionId, step.relay.tool, args);
+        if (step.relay.save && !result.isError) {
+          for (const [key, inner] of Object.entries(JSON.parse(result.text) as Record<string, unknown>)) {
+            vars[`${step.relay.save}.${key}`] = String(inner);
+          }
+        }
+        await say(`${step.relay.tool}: ${result.text}\n`);
       } else if (step.write) {
         const target = nodePath.resolve(process.cwd(), step.write.path);
         fs.mkdirSync(nodePath.dirname(target), { recursive: true });

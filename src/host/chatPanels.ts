@@ -67,6 +67,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       await vscode.commands.executeCommand('vscode.diff', base, vscode.Uri.file(path.join(session.cwd, inside)), `${path.basename(inside)} (${session.agentName}'s changes)`);
       return {};
     },
+    'host.openChat': async ({ sessionId }: { sessionId: string }) => {
+      open(sessionId);
+      return {};
+    },
     'host.openExternal': async ({ url }: { url: string }) => {
       if (/^(https?|mailto):/i.test(url)) {
         await vscode.env.openExternal(vscode.Uri.parse(url));

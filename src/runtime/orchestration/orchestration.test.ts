@@ -1,0 +1,458 @@
+import * as assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import * as path from 'node:path';
+import * as readline from 'node:readline';
+import type { Session } from '../../shared/contracts/journal';
+import { NodeProcessInspector } from '../processes/ProcessSpawner';
+import type { Runtime } from '../Runtime';
+import type { Outcome } from '../store/StoreCore';
+import { TestWorld } from '../testing/harness';
+import { callTool, describeTools } from './tools';
+
+const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
+const alive = (pid: number) => new NodeProcessInspector().inspect(pid) !== undefined;
+async function waitFor(what: string, check: () => boolean, ms = 8000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+const report = (outcome: 'succeeded' | 'failed', summary = 'did the task') => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome, summary, files: ['a.ts'] } } });
+
+suite('Orchestration', function () {
+  this.timeout(40000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const open = async (agentName: string): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: world.dir }));
+  const said = (session: Session) =>
+    runtime.journal
+      .listItems(session.id)
+      .filter((item) => item.kind === 'assistant_message')
+      .map((item) => String(item.payload.text));
+  /** A run with one ready task, made directly (no runner involved). */
+  const runWithTask = (lead: Session, title = 'build it') => {
+    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'ship' })) as { runId: string };
+    const { taskId } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title, spec: 'the spec', role: 'build' })) as { taskId: string };
+    return { runId, taskId };
+  };
+  const dispatchesOf = (runId: string) => runtime.orchestration.listRunDispatches(runId);
+  const worker = (dispatchId: string) => runtime.journal.getSession(runtime.orchestration.getDispatch(dispatchId)?.sessionId as string) as Session;
+
+  setup(async () => {
+    world = new TestWorld();
+    world.ticking = true;
+  });
+  teardown(() => world.shutdown());
+
+  test('a coordinator starts two workers, ends its turn, is woken by each report, and settles the run', async () => {
+    world.agents.Coder.onDispatch = [{ wait: 100 }, report('succeeded', 'did $task')];
+    // (the second worker takes clearly longer, so the coordinator is woken while it is still working)
+    world.agents.Critic.onDispatch = [{ wait: 1200 }, report('succeeded', 'did $task')];
+    world.agents.Lead.onMail = [{ relay: { tool: 'run_finish', args: { runId: '$run', outcome: 'completed' } } }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    runtime.sessions.send(lead.id, {
+      source: 'user',
+      text: script(
+        { relay: { tool: 'run_create', args: { objective: 'two things' }, save: 'run' } },
+        { relay: { tool: 'task_create', args: { runId: '$run.runId', title: 'first', spec: 'do the first thing', role: 'build' }, save: 'a' } },
+        { relay: { tool: 'task_create', args: { runId: '$run.runId', title: 'second', spec: 'do the second thing', role: 'build' }, save: 'b' } },
+        { relay: { tool: 'worker_start', args: { taskId: '$a.taskId', agent: 'Coder' } } },
+        { relay: { tool: 'worker_start', args: { taskId: '$b.taskId', agent: 'Critic' } } },
+      ),
+    });
+    await waitFor('the run to settle', () => runtime.orchestration.listRuns()[0]?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+
+    const [run] = runtime.orchestration.listRuns();
+    const tasks = runtime.orchestration.listTasks(run.id);
+    const dispatches = dispatchesOf(run.id);
+    assert.deepEqual(tasks.map((task) => [task.title, task.state, task.result?.summary]), [
+      ['first', 'completed', `did ${tasks[0].id}`],
+      ['second', 'completed', `did ${tasks[1].id}`],
+    ]);
+    assert.deepEqual(dispatches.map((dispatch) => [dispatch.attempt, dispatch.agentName, dispatch.state, dispatch.outcome]), [
+      [1, 'Coder', 'succeeded', 'succeeded'],
+      [1, 'Critic', 'succeeded', 'succeeded'],
+    ]);
+
+    // The coordinator's first turn ended while both workers were still working: no call waited for them
+    const turns = runtime.journal.listTurns(lead.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [
+      ['user', 'ended'],
+      ['mail', 'ended'],
+      ['mail', 'ended'],
+    ]);
+    const workerTurns = dispatches.map((dispatch) => runtime.journal.listTurns(dispatch.sessionId as string)[0]);
+    assert.deepEqual(workerTurns.map((turn) => [turn.source, turn.state]), [
+      ['dispatch', 'ended'],
+      ['dispatch', 'ended'],
+    ]);
+    for (const turn of workerTurns) {
+      assert.ok((turns[0].endedAt as number) < (turn.endedAt as number), 'the coordinator\'s turn ended before the worker\'s');
+    }
+    const leadSaid = said(lead);
+    assert.match(leadSaid[0], /worker_start: \{"dispatchId":"[^"]+","taskId":"[^"]+","state":"starting"/);
+    // Woken once per report: the first time the run could not be finished yet, the second time it could
+    assert.match(leadSaid[1], /^run_finish: Refused: the run is not finished: 1 worker is still working, 1 task is not completed\./);
+    assert.match(leadSaid[2], /^run_finish: \{"runId":"[^"]+","state":"completed"\}/);
+
+    const mail = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual(mail.map((message) => [message.type, message.deliveredAt !== null]), [
+      ['worker_done', true],
+      ['worker_done', true],
+    ]);
+    // Each worker is a nested session of the coordinator, shown in its chat under the turn that started it
+    for (const dispatch of dispatches) {
+      const session = worker(dispatch.id);
+      assert.deepEqual([session.parentSessionId, session.dispatchId, session.agentName], [lead.id, dispatch.id, dispatch.agentName]);
+    }
+    assert.deepEqual(
+      // (in whichever order the two runners came up)
+      runtime.journal
+        .listItems(lead.id)
+        .filter((item) => item.payload.noticeKind === 'worker')
+        .map((item) => [item.payload.dispatchId, item.payload.workerSessionId, item.payload.title])
+        .sort((x, y) => String(x[2]).localeCompare(String(y[2]))),
+      dispatches.map((dispatch, index) => [dispatch.id, dispatch.sessionId, index === 0 ? 'first' : 'second']),
+    );
+  });
+
+  test('a worker that ends without reporting raises one escalation; a failed report never becomes a completed task', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'I looked around and stopped.' }];
+    world.agents.Critic.onDispatch = [report('failed', 'the tests do not pass')];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const silent = runWithTask(lead, 'silent');
+    value(runtime.orchestrator.workerStart(lead.id, { taskId: silent.taskId, agent: 'Coder' }));
+    const { taskId: failingTask } = value(runtime.orchestrator.taskCreate(lead.id, { runId: silent.runId, title: 'failing', spec: 's' })) as { taskId: string };
+    value(runtime.orchestrator.workerStart(lead.id, { taskId: failingTask, agent: 'Critic' }));
+    await waitFor('both to end', () => runtime.orchestration.inbox(lead.id).length === 2);
+    await runtime.orchestrator.quiet();
+
+    const [quiet, failed] = dispatchesOf(silent.runId);
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.payload?.dispatchId, message.payload?.reason ?? message.payload?.outcome]).sort(), [
+      ['escalation', quiet.id, 'no_report'],
+      ['worker_done', failed.id, 'failed'],
+    ].sort());
+    // Not reported is not done: the dispatch is still open and its task still dispatched
+    assert.deepEqual([quiet.state, quiet.outcome, runtime.orchestration.getTask(silent.taskId)?.state], ['ready', null, 'dispatched']);
+    assert.deepEqual([failed.state, failed.outcome, runtime.orchestration.getTask(failingTask)?.state], ['failed', 'failed', 'failed']);
+
+    // The same rows answer every view: nothing about the failed task reads as succeeded
+    const view = await runtime.request('run.get', { runId: silent.runId });
+    assert.equal(view.ok, true);
+    if (view.ok) {
+      assert.deepEqual(view.value.tasks.map((task) => task.state), ['dispatched', 'failed']);
+      assert.deepEqual(view.value.dispatches.map((dispatch) => dispatch.state), ['ready', 'failed']);
+    }
+    value(runtime.orchestrator.workerStop(lead.id, { dispatchId: quiet.id }));
+    await runtime.orchestrator.quiet();
+    assert.deepEqual([runtime.orchestration.getDispatch(quiet.id)?.state, runtime.orchestration.getTask(silent.taskId)?.state], ['stopped', 'ready']);
+    const completed = runtime.orchestrator.runFinish(lead.id, { runId: silent.runId, outcome: 'completed' });
+    assert.equal(completed.ok, false);
+    value(runtime.orchestrator.runFinish(lead.id, { runId: silent.runId, outcome: 'failed' }));
+    assert.equal(runtime.orchestration.getRun(silent.runId)?.state, 'failed');
+  });
+
+  test('a worker whose runner dies is recorded as failed, with an escalation', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'going' }, { exit: 7 }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the escalation', () => runtime.orchestration.inbox(lead.id).length === 1);
+    const [dispatch] = dispatchesOf(runId);
+    assert.deepEqual([dispatch.state, dispatch.outcome, dispatch.lastError, runtime.orchestration.getTask(taskId)?.state], ['failed', null, 'runner_exited', 'failed']);
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.payload?.reason]), [['escalation', 'runner_exited']]);
+  });
+
+  test('a user stop of a worker is a stop: no warning is logged, and the dispatch and what it started are cleaned up', async () => {
+    // The worker coordinates a run of its own, so stopping it has a child to clean up
+    world.agents.Coder.onDispatch = [
+      { relay: { tool: 'run_create', args: { objective: 'sub' }, save: 'sub' } },
+      { relay: { tool: 'task_create', args: { runId: '$sub.runId', title: 'review', spec: 'look' }, save: 't' } },
+      { relay: { tool: 'worker_start', args: { taskId: '$t.taskId', agent: 'Critic' } } },
+      { wait: 20000 },
+    ];
+    world.agents.Critic.onDispatch = [{ say: 'reviewing' }, { wait: 20000 }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the sub-worker to be working', () => runtime.orchestration.listRuns().length === 2 && dispatchesOf(runtime.orchestration.listRuns()[1].id)[0]?.state === 'ready');
+    const [dispatch] = dispatchesOf(runId);
+    const subRun = runtime.orchestration.listRuns()[1];
+    const [subDispatch] = dispatchesOf(subRun.id);
+    const critic = worker(subDispatch.id);
+    await waitFor('the sub-worker to speak', () => said(critic).length === 1);
+    const [criticProcess] = runtime.orchestration.listProcesses({ sessionId: critic.id });
+
+    const stopped = value(await runtime.sessions.stop(dispatch.sessionId as string));
+    await runtime.orchestrator.quiet();
+    assert.deepEqual([stopped?.state, stopped?.stopReason], ['stopped', 'user']);
+    assert.deepEqual(world.logged.filter((line) => line.level === 'warn'), []);
+    assert.deepEqual([runtime.orchestration.getDispatch(dispatch.id)?.state, runtime.orchestration.getTask(taskId)?.state], ['stopped', 'ready']);
+    // The child run, its worker and that worker's process went with it
+    assert.equal(runtime.orchestration.getRun(subRun.id)?.state, 'stopped');
+    assert.deepEqual([runtime.orchestration.getDispatch(subDispatch.id)?.state, runtime.journal.getSession(critic.id)?.state], ['stopped', 'stopped']);
+    assert.equal(alive(criticProcess.pid), false);
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.payload?.reason]), [['escalation', 'stopped_by_user']]);
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
+  });
+
+  test('stopping a run leaves every row in a terminal state', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'working' }, { wait: 20000 }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead, 'one');
+    const { taskId: second } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'two', spec: 's' })) as { taskId: string };
+    const { taskId: later } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'after one', spec: 's', dependsOn: [taskId] })) as { taskId: string };
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    value(runtime.orchestrator.workerStart(lead.id, { taskId: second, agent: 'Coder' }));
+    value(runtime.orchestrator.gateCreate(lead.id, { taskId: later, question: 'Ship it?', options: ['yes', 'no'] }));
+    const check = runtime.orchestration.startCheck({ runId, command: 'npm test', treeStamp: 's1' });
+    await waitFor('both workers to be working', () => dispatchesOf(runId).every((dispatch) => dispatch.state === 'ready' && said(worker(dispatch.id)).length === 1));
+    const pids = dispatchesOf(runId).map((dispatch) => runtime.orchestration.listProcesses({ sessionId: dispatch.sessionId as string })[0].pid);
+
+    const stopped = value(await runtime.orchestrator.stopRun(runId));
+    assert.equal(stopped.state, 'stopped');
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => [task.title, task.state, task.result?.reason]), [
+      ['one', 'failed', 'stopped'],
+      ['two', 'failed', 'stopped'],
+      ['after one', 'failed', 'run_stopped'],
+    ]);
+    assert.deepEqual(dispatchesOf(runId).map((dispatch) => [dispatch.state, runtime.journal.getSession(dispatch.sessionId as string)?.state, runtime.journal.listTurns(dispatch.sessionId as string)[0].state]), [
+      ['stopped', 'stopped', 'stopped'],
+      ['stopped', 'stopped', 'stopped'],
+    ]);
+    assert.deepEqual(runtime.orchestration.listRunGates(runId).map((gate) => [gate.state, gate.resolution, gate.resolvedBy]), [['resolved', 'cancelled', 'relay']]);
+    assert.equal(runtime.orchestration.getCheck(check.id)?.state, 'interrupted');
+    assert.deepEqual(pids.map(alive), [false, false]);
+    // Nothing more can be started in it
+    assert.equal(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }).ok, false);
+  });
+
+  test('each tool checks its caller, and the limits hold', async () => {
+    world.limits = { maxDepth: 1, maxParallel: 1 };
+    world.agents.Coder.onDispatch = [{ wait: 20000 }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const other = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    const { taskId: second } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'two', spec: 's' })) as { taskId: string };
+
+    // Only the run's coordinator may add to it or start its workers
+    for (const refused of [
+      runtime.orchestrator.taskCreate(other.id, { runId, title: 'x', spec: 's' }),
+      runtime.orchestrator.workerStart(other.id, { taskId, agent: 'Coder' }),
+      runtime.orchestrator.runFinish(other.id, { runId, outcome: 'failed' }),
+    ]) {
+      assert.deepEqual(refused, { ok: false, reason: 'conflict', detail: 'only the coordinator of a run can do that' });
+    }
+    assert.equal(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Nobody' }).ok, false);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    assert.deepEqual(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }), { ok: false, reason: 'conflict', detail: `task ${taskId} is dispatched; only a ready task can be started` });
+    assert.deepEqual(runtime.orchestrator.workerStart(lead.id, { taskId: second, agent: 'Coder' }), {
+      ok: false,
+      reason: 'conflict',
+      detail: '1 workers are already running in this run (limit 1); wait for one to report',
+    });
+    await waitFor('the worker to be ready', () => dispatchesOf(runId)[0]?.state === 'ready');
+    const [dispatch] = dispatchesOf(runId);
+    const coder = worker(dispatch.id);
+
+    // A session reports only for its own dispatch, and only once
+    assert.deepEqual(runtime.orchestrator.reportDone(other.id, { taskId, dispatchId: dispatch.id, outcome: 'succeeded', summary: 'not mine' }), {
+      ok: false,
+      reason: 'conflict',
+      detail: 'only the worker a dispatch was given to can report for it',
+    });
+    assert.equal(runtime.orchestration.getDispatch(dispatch.id)?.state, 'ready');
+    assert.equal(runtime.orchestrator.workerStop(other.id, { dispatchId: dispatch.id }).ok, false);
+    assert.equal(runtime.orchestrator.workerRead(other.id, { dispatchId: dispatch.id }).ok, false);
+    value(runtime.orchestrator.reportDone(coder.id, { taskId, dispatchId: dispatch.id, outcome: 'succeeded', summary: 'done' }));
+    assert.deepEqual(runtime.orchestrator.reportDone(coder.id, { taskId, dispatchId: dispatch.id, outcome: 'failed', summary: 'again' }), {
+      ok: false,
+      reason: 'conflict',
+      detail: 'this dispatch has already ended (succeeded); a dispatch is reported once',
+    });
+    assert.equal(runtime.orchestration.getTask(taskId)?.state, 'completed');
+
+    // What a session is offered follows its place: a worker reports, and at the depth limit it coordinates nothing
+    const names = (session: Session) => describeTools(runtime.tools, session.id).map((tool) => tool.name);
+    assert.deepEqual(names(lead), ['run_create', 'task_create', 'worker_start', 'worker_stop', 'worker_read', 'run_finish', 'send', 'reply', 'inbox', 'gate_create', 'gate_resolve', 'ask_user', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'report_done', 'ask', 'status', 'ask_user', 'knowledge_get']);
+    assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
+    assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
+      text: 'Refused: the arguments are not valid (title: too_small; spec: invalid_type).',
+      isError: true,
+    });
+    assert.deepEqual(describeTools(runtime.tools, 'no-such-session'), []);
+  });
+
+  test('pack text reaches a session at most once per content; a second dispatch to the same session carries none', async () => {
+    world.packs = [{ name: 'chat', summary: 'How the chat is built; read before touching webview/app', text: 'PACK-TEXT-ALPHA', hash: 'h1' }];
+    world.preamble = 'RULES';
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'knowledge_get', args: { pack: 'chat' } } }, { relay: { tool: 'knowledge_get', args: { pack: 'chat' } } }, report('succeeded')];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead, 'first');
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the first report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    const coder = worker(dispatchesOf(runId)[0].id);
+    await runtime.sessions.settled(coder.id);
+
+    // The same session gets a second task
+    const { taskId: second } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'second', spec: 'more' })) as { taskId: string };
+    value(runtime.orchestrator.workerStart(lead.id, { taskId: second, agent: 'Coder', sessionId: coder.id }));
+    await waitFor('the second report', () => runtime.orchestration.getTask(second)?.state === 'completed');
+    await runtime.sessions.settled(coder.id);
+
+    const [first, firstGets, , again, secondGets] = [said(coder)[0].split('knowledge_get: ')[0], ...said(coder)[0].split('knowledge_get: ').slice(1), ...said(coder)[1].split('knowledge_get: ')];
+    // The first prompt carries the rules and the index line, never the pack's text
+    assert.ok(first.includes('RULES') && first.includes('- chat: How the chat is built; read before touching webview/app'));
+    assert.equal(first.includes('PACK-TEXT-ALPHA'), false);
+    assert.match(firstGets, /^\{"pack":"chat","hash":"h1","text":"PACK-TEXT-ALPHA"\}/);
+    // The second prompt carries neither rules, nor index, nor text; and the pack is not sent again
+    assert.equal(/RULES|knowledge-index|PACK-TEXT-ALPHA/.test(again), false, again);
+    assert.match(secondGets, /^\{"pack":"chat","hash":"h1","unchanged":true/);
+    const texts = said(coder).join('\n').split('PACK-TEXT-ALPHA').length - 1;
+    assert.equal(texts, 1);
+    assert.equal(dispatchesOf(runId).filter((dispatch) => dispatch.sessionId === coder.id).length, 2);
+
+    // New content is a new delivery; asking again on purpose is allowed
+    world.packs = [{ ...world.packs[0], text: 'PACK-TEXT-BETA', hash: 'h2' }];
+    assert.match((await callTool(runtime.tools, coder.id, 'knowledge_get', { pack: 'chat' })).text, /"hash":"h2","text":"PACK-TEXT-BETA"/);
+    assert.match((await callTool(runtime.tools, coder.id, 'knowledge_get', { pack: 'chat', again: true })).text, /"text":"PACK-TEXT-BETA"/);
+    assert.deepEqual(runtime.orchestration.listKnowledgeDeliveries(coder.id).map((delivery) => [delivery.packName, delivery.packHash]), [
+      ['chat', 'h1'],
+      ['chat', 'h2'],
+    ]);
+  });
+
+  test('a worker asks, ends its turn, and is woken by the answer; a coordinator\'s gate goes to the user as a card', async () => {
+    world.agents.Coder.onDispatch = [{ relay: { tool: 'ask', args: { question: 'Tabs or spaces?' } } }];
+    world.agents.Coder.onMail = [{ say: 'got: $prompt' }, report('succeeded', 'used the answer')];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the question', () => runtime.orchestration.inbox(lead.id).some((message) => message.type === 'question'));
+    await runtime.orchestrator.quiet();
+    const [question] = runtime.orchestration.inbox(lead.id);
+    const [dispatch] = dispatchesOf(runId);
+    await runtime.sessions.settled(dispatch.sessionId as string);
+    await runtime.orchestrator.quiet();
+    // Waiting on an answer is not "ended without reporting"
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.type), ['question']);
+    assert.equal(runtime.journal.listTurns(dispatch.sessionId as string)[0].state, 'ended');
+    // The coordinator was woken with the question
+    assert.equal(runtime.journal.listTurns(lead.id).at(-1)?.source, 'mail');
+
+    value(runtime.orchestrator.reply(lead.id, { messageId: question.id, body: 'Spaces.' }));
+    await waitFor('the report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    assert.match(said(worker(dispatch.id)).at(-1) as string, /^got: \[Message from Lead\]\n\[answer\] Re: Question about: build it\n[\s\S]*\n\nSpaces\./);
+
+    // A gate raised by the coordinator is the user's to answer, from a card
+    const { taskId: gated } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title: 'release', spec: 's' })) as { taskId: string };
+    const { gateId } = value(runtime.orchestrator.gateCreate(lead.id, { taskId: gated, question: 'Release now?', options: ['yes', 'no'] })) as { gateId: string };
+    await runtime.sessions.settled(lead.id);
+    const card = runtime.journal.listItems(lead.id).find((item) => item.kind === 'question');
+    assert.deepEqual([card?.payload.title, card?.payload.state, card?.payload.gateId, runtime.journal.getSession(lead.id)?.state, runtime.orchestration.getTask(gated)?.state], ['Release now?', 'open', gateId, 'needs_user', 'blocked']);
+    assert.equal(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'maybe' }).ok, false);
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'no' }));
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+    const gate = runtime.orchestration.getGate(gateId);
+    assert.deepEqual([gate?.state, gate?.resolution, gate?.resolvedBy, runtime.orchestration.getTask(gated)?.state, runtime.journal.getSession(lead.id)?.state], ['resolved', 'no', 'user', 'ready', 'idle']);
+    assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
+  });
+
+  test('mail starts a coordinator that was closed for sitting idle; one the user closed gets its mail on resume', async () => {
+    runtime = await world.start();
+    const retired = await open('Lead');
+    const closed = await open('Lead');
+    const a = runWithTask(retired);
+    const b = runWithTask(closed);
+    const makeWorker = async (parent: Session, taskId: string) => {
+      const session = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir, parentSessionId: parent.id, dispatchId: 'set-below' }));
+      const dispatch = value(runtime.orchestration.createDispatch({ taskId, agentName: 'Coder', sessionId: session.id }));
+      runtime.orchestration.setTaskState(taskId, 'dispatched');
+      runtime.orchestration.setDispatchState(dispatch.id, 'ready');
+      return { session, dispatch };
+    };
+    const workerA = await makeWorker(retired, a.taskId);
+    const workerB = await makeWorker(closed, b.taskId);
+    world.time += 100_000;
+    await runtime.sessions.close(closed.id);
+    world.ticking = false;
+    world.time += 100_000;
+    assert.ok((await runtime.sessions.retireIdle(50_000)).includes(retired.id));
+    world.ticking = true;
+
+    value(runtime.orchestrator.reportDone(workerA.session.id, { taskId: a.taskId, dispatchId: workerA.dispatch.id, outcome: 'succeeded', summary: 'A done' }));
+    value(runtime.orchestrator.reportDone(workerB.session.id, { taskId: b.taskId, dispatchId: workerB.dispatch.id, outcome: 'succeeded', summary: 'B done' }));
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(retired.id);
+    assert.deepEqual([runtime.sessions.isLive(retired.id), runtime.journal.listTurns(retired.id).map((turn) => turn.source)], [true, ['mail']]);
+    assert.deepEqual([runtime.sessions.isLive(closed.id), runtime.journal.listTurns(closed.id).length, runtime.orchestration.inbox(closed.id)[0].deliveredAt], [false, 0, null]);
+
+    value(await runtime.sessions.resume(closed.id));
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(closed.id);
+    assert.deepEqual(runtime.journal.listTurns(closed.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
+    assert.notEqual(runtime.orchestration.inbox(closed.id)[0].deliveredAt, null);
+  });
+
+  test('the MCP server process passes calls to the runtime for its session, and is recorded as that session\'s process', async () => {
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { url, token } = runtime.toolEndpoint;
+    const server = spawn(process.execPath, [path.join(__dirname, '..', '..', 'mcp', 'server.js')], { env: { ...process.env, RELAY_URL: url, RELAY_TOKEN: token, RELAY_CALLER: lead.id }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = readline.createInterface({ input: server.stdout });
+    const answers: any[] = [];
+    lines.on('line', (line) => answers.push(JSON.parse(line)));
+    const ask = async (id: number, method: string, params?: unknown) => {
+      server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      await waitFor(`answer ${id}`, () => answers.some((answer) => answer.id === id));
+      return answers.find((answer) => answer.id === id);
+    };
+    try {
+      const hello = await ask(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+      assert.deepEqual(hello.result, { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'relay', version: '1' } });
+      server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      const listed = await ask(2, 'tools/list');
+      assert.equal(listed.result.tools[0].name, 'run_create');
+      assert.deepEqual(listed.result.tools[0].inputSchema.required, ['objective']);
+      const called = await ask(3, 'tools/call', { name: 'run_create', arguments: { objective: 'from the MCP server' } });
+      assert.equal(called.result.isError, false);
+      const [run] = runtime.orchestration.listRuns();
+      assert.deepEqual([run.objective, run.coordinatorSessionId], ['from the MCP server', lead.id]);
+      assert.deepEqual(JSON.parse(called.result.content[0].text).runId, run.id);
+      const refused = await ask(4, 'tools/call', { name: 'report_done', arguments: {} });
+      assert.deepEqual(refused.result, { content: [{ type: 'text', text: 'Refused: you have no tool named report_done.' }], isError: true });
+      assert.equal((await ask(5, 'resources/list')).error.code, -32601);
+
+      await waitFor('the process record', () => runtime.orchestration.listProcesses({ sessionId: lead.id }).some((process) => process.pid === server.pid));
+      // A caller without the secret gets nothing
+      const stranger = await fetch(url, { method: 'POST', body: JSON.stringify({ token: 'wrong', caller: lead.id, method: 'list' }) });
+      assert.equal(stranger.status, 401);
+      // Closing the session closes its MCP server too
+      await runtime.sessions.close(lead.id);
+      await waitFor('the MCP server to exit', () => !alive(server.pid as number));
+      assert.deepEqual(runtime.orchestration.listProcesses({ sessionId: lead.id }).map((process) => process.state), ['exited', 'exited']);
+    } finally {
+      server.kill('SIGKILL');
+    }
+  });
+});

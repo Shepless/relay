@@ -107,4 +107,18 @@ const appConfig = {
   },
 };
 
-module.exports = [extensionConfig, planFlowConfig, appConfig];
+/**
+ * The agent-facing MCP server (docs/design/relay-rewrite-brief.md, section 9.2): a small Node
+ * program runners start per session, built to `dist/mcp/server.js`.
+ * @type {import('webpack').Configuration}
+ */
+const mcpConfig = {
+  ...extensionConfig,
+  entry: "./src/mcp/server.ts",
+  output: {
+    path: path.resolve(__dirname, "dist", "mcp"),
+    filename: "server.js",
+  },
+};
+
+module.exports = [extensionConfig, planFlowConfig, appConfig, mcpConfig];

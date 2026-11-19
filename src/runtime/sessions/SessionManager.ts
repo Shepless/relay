@@ -58,6 +58,10 @@ const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() 
 export class SessionManager {
   private readonly live = new Map<string, Live>();
   private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
+  private readonly openListeners = new Set<(session: Session) => void>();
+  private readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
+  /** Sessions closed only to free memory: mail may start them again without the user. */
+  private readonly retired = new Set<string>();
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
@@ -65,6 +69,48 @@ export class SessionManager {
   onTurnEnded(listener: (ended: TurnEnded) => void): () => void {
     this.turnListeners.add(listener);
     return () => this.turnListeners.delete(listener);
+  }
+
+  /** Called when a session's runner is up (first start or resume). */
+  onOpened(listener: (session: Session) => void): () => void {
+    this.openListeners.add(listener);
+    return () => this.openListeners.delete(listener);
+  }
+
+  /** Called when the user answers a question that Relay itself asked (not the runner). */
+  onRuntimeAnswer(listener: (sessionId: string, question: Item, answer: QuestionAnswer) => void): () => void {
+    this.answerListeners.add(listener);
+    return () => this.answerListeners.delete(listener);
+  }
+
+  /** True for a session that was closed only because it sat idle. */
+  wasRetired(sessionId: string): boolean {
+    return this.retired.has(sessionId);
+  }
+
+  /**
+   * Asks the user something on a session's behalf, from a tool rather than from the runner. The card
+   * stays open after the asking turn ends; the answer is handed to `onRuntimeAnswer` listeners.
+   */
+  askUser(sessionId: string, question: { title: string; options: { id: string; label: string }[]; questionKind?: 'choice' | 'text'; context?: Record<string, unknown> }): Outcome<Item> {
+    const { journal } = this.deps;
+    if (!journal.getSession(sessionId)) {
+      return refuse('not_found', `sessions ${sessionId} does not exist`);
+    }
+    const asked = journal.upsertItem({
+      sessionId,
+      turnId: this.live.get(sessionId)?.turnId ?? null,
+      kind: 'question',
+      payload: { questionKind: question.questionKind ?? 'choice', title: question.title, options: question.options, state: 'open', origin: 'runtime', ...(question.context ?? {}) },
+    });
+    if (asked.ok) {
+      journal.upsertItem({ sessionId, itemId: asked.value.itemId, kind: 'question', mode: 'merge', payload: { questionId: asked.value.itemId } });
+      const state = journal.getSession(sessionId)?.state;
+      if (state === 'working' || state === 'idle') {
+        journal.setSessionState(sessionId, 'needs_user');
+      }
+    }
+    return asked.ok ? ok(journal.getItem(sessionId, asked.value.itemId) as Item) : asked;
   }
 
   isLive(sessionId: string): boolean {
@@ -131,7 +177,18 @@ export class SessionManager {
         return this.runnerExited(session.id, live);
       });
       log.info('session.opened', { ...facts, resumed: opened.resumed });
-      return journal.setSessionState(session.id, 'idle');
+      this.retired.delete(session.id);
+      const idle = journal.setSessionState(session.id, 'idle');
+      if (idle.ok) {
+        for (const listener of [...this.openListeners]) {
+          try {
+            listener(idle.value);
+          } catch {
+            log.warn('session.listener_failed', facts);
+          }
+        }
+      }
+      return idle;
     } catch (error) {
       log.warn('session.open_failed', facts);
       journal.upsertItem({
@@ -220,13 +277,19 @@ export class SessionManager {
     const { journal } = this.deps;
     const live = this.live.get(sessionId);
     const item = journal.getItem(sessionId, questionId);
-    if (!live || !item || item.kind !== 'question') {
+    const fromRuntime = item?.payload.origin === 'runtime';
+    if ((!live && !fromRuntime) || !item || item.kind !== 'question') {
       return refuse('not_found', `question ${questionId} of session ${sessionId} is not waiting`);
     }
     if (item.payload.state !== 'open') {
       return refuse('illegal_transition', `question ${questionId} was already ${String(item.payload.state)}`);
     }
-    if (!live.adapter.answerQuestion(questionId, answer)) {
+    if (fromRuntime) {
+      const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string }[]) : [];
+      if ('optionId' in answer && !options.some((option) => option.id === answer.optionId)) {
+        return refuse('conflict', `question ${questionId} has no option ${answer.optionId}`);
+      }
+    } else if (!live?.adapter.answerQuestion(questionId, answer)) {
       return refuse('conflict', `the runner did not accept that answer to question ${questionId}`);
     }
     const cancelled = 'cancel' in answer;
@@ -238,6 +301,15 @@ export class SessionManager {
       payload: cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text },
     });
     this.settleNeedsUser(sessionId);
+    if (fromRuntime && updated.ok) {
+      for (const listener of [...this.answerListeners]) {
+        try {
+          listener(sessionId, updated.value, answer);
+        } catch {
+          this.deps.log.warn('question.listener_failed', { sessionId, questionId });
+        }
+      }
+    }
     return updated;
   }
 
@@ -295,6 +367,7 @@ export class SessionManager {
       const session = this.deps.journal.getSession(sessionId);
       if (session?.state === 'idle' && !live.turnId && this.deps.journal.queuedTurns(sessionId).length === 0 && now - live.lastActivity >= maxIdleMs) {
         await this.close(sessionId);
+        this.retired.add(sessionId);
         retired.push(sessionId);
       }
     }
@@ -414,7 +487,7 @@ export class SessionManager {
       if (session.state === 'working' || session.state === 'needs_user') {
         journal.setSessionState(sessionId, live.closing ? 'stopped' : 'failed');
       }
-    } else if (session.state === 'working' || session.state === 'needs_user') {
+    } else if (session.state === 'working' || (session.state === 'needs_user' && this.openQuestions(sessionId).length === 0)) {
       journal.setSessionState(sessionId, 'idle');
     }
     const ended = { session: journal.getSession(sessionId) as Session, turn: journal.getTurn(turn.id) as Turn };
@@ -493,7 +566,8 @@ export class SessionManager {
   }
 
   private cancelOpenQuestions(sessionId: string, turnId?: string): void {
-    for (const question of this.openQuestions(sessionId, turnId)) {
+    // (a question Relay asked through a tool outlives its turn: only the runner's own are withdrawn)
+    for (const question of this.openQuestions(sessionId, turnId).filter((item) => item.payload.origin !== 'runtime')) {
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
     }
   }
@@ -502,7 +576,8 @@ export class SessionManager {
   private settleNeedsUser(sessionId: string): void {
     const session = this.deps.journal.getSession(sessionId);
     if (session?.state === 'needs_user' && this.openQuestions(sessionId).length === 0) {
-      this.deps.journal.setSessionState(sessionId, 'working');
+      // Working again when a turn waits on the answer; otherwise there is nothing running to go back to
+      this.deps.journal.setSessionState(sessionId, this.live.get(sessionId)?.turnId ? 'working' : 'idle');
     }
   }
 

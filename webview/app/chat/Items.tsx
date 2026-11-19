@@ -12,6 +12,19 @@ export interface ItemActions {
   openFile(path: string, line?: number): void;
   openDiff(path: string): void;
   answer(questionId: string, answer: { optionId: string } | { cancel: true }): void;
+  /** The workers this session started, by dispatch id. */
+  workers?: Map<string, WorkerView>;
+  openChat?(sessionId: string): void;
+}
+
+export interface WorkerView {
+  dispatchId: string;
+  title: string;
+  agent: string;
+  sessionId: string | null;
+  dispatchState: string;
+  sessionState: string | null;
+  lastResult: string | null;
 }
 
 const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
@@ -71,7 +84,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
     case 'question':
       return <QuestionCard item={item} actions={actions} />;
     case 'notice':
-      return <Notice item={item} />;
+      return item.payload.noticeKind === 'worker' ? <WorkerCard item={item} actions={actions} /> : <Notice item={item} />;
     case 'user_message':
       // A message that arrived after the turn had begun
       return <Opening item={item} queued={false} />;
@@ -186,6 +199,47 @@ const REASONS: Record<string, string> = {
   refusal: 'the model refused',
   runner_exited: 'its runner\'s process ended',
 };
+
+const WORKER_STATE: Record<string, string> = {
+  starting: 'Starting',
+  ready: 'Working',
+  succeeded: 'Done',
+  failed: 'Failed',
+  stopping: 'Stopping',
+  stopped: 'Stopped',
+  abandoned: 'Abandoned',
+  start_unknown: 'Unknown: was starting when the window closed',
+  stop_unknown: 'Unknown: could not be seen to stop',
+};
+
+/**
+ * A worker, nested under the turn that started it: who, on what, its state, and its last result.
+ * Folded by default; its whole conversation opens in a tab of its own.
+ */
+export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions }) {
+  const worker = actions.workers?.get(String(item.payload.dispatchId));
+  const state = worker?.dispatchState ?? 'starting';
+  const needsUser = worker?.sessionState === 'needs_user';
+  const sessionId = worker?.sessionId ?? (typeof item.payload.workerSessionId === 'string' ? item.payload.workerSessionId : null);
+  return (
+    <details className={`worker worker-${state}${needsUser ? ' worker-needs-user' : ''}`}>
+      <summary>
+        <span className={`dot dot-${state === 'ready' ? 'running' : state === 'succeeded' ? 'completed' : state === 'failed' ? 'failed' : 'pending'}`} aria-hidden="true" />
+        <span className="worker-agent">{worker?.agent ?? String(item.payload.agent ?? '')}</span>
+        <span className="worker-title">{worker?.title ?? String(item.payload.title ?? '')}</span>
+        <span className="tool-state">{needsUser ? 'Needs you' : (WORKER_STATE[state] ?? state)}</span>
+      </summary>
+      <div className="worker-body">
+        {worker?.lastResult ? <Markdown text={worker.lastResult} onLink={actions.openLink} /> : <span className="hint">No result yet.</span>}
+        {sessionId && actions.openChat ? (
+          <button type="button" className="link" onClick={() => actions.openChat?.(sessionId)}>
+            Open its chat
+          </button>
+        ) : null}
+      </div>
+    </details>
+  );
+}
 
 export function Notice({ item }: { item: Item }) {
   const kind = String(item.payload.noticeKind ?? '');

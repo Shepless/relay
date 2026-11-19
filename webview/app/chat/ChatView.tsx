@@ -4,7 +4,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { Composer, type RunnerOptionView } from './Composer';
-import { TurnView, type ItemActions } from './Items';
+import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
 
 interface Data {
@@ -20,6 +20,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   const [data, setData] = useState<Data | undefined>();
   const [missing, setMissing] = useState(false);
   const [pending, setPending] = useState<{ tracked: boolean; files: FileChange[] }>({ tracked: true, files: [] });
+  const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
   const [problem, setProblem] = useState<string | undefined>();
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -45,9 +46,19 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     }
   }, [bridge, sessionId]);
 
+  const loadWorkers = useCallback(async () => {
+    if (sessionId) {
+      const answer = await bridge.request('session.workers', { sessionId });
+      if (answer.ok) {
+        setWorkers(new Map(answer.value.map((worker) => [worker.dispatchId, worker])));
+      }
+    }
+  }, [bridge, sessionId]);
+
   useEffect(() => {
     void load();
     void loadPending();
+    void loadWorkers();
     if (!sessionId) {
       return;
     }
@@ -55,7 +66,15 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     // Many events arrive while an answer streams; one query per frame answers them all
     let frame = 0;
     let turnChanged = false;
+    let workerFrame = 0;
     return bridge.onChanges((events) => {
+      // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
+      if (events.some((event) => event.table === 'dispatches' || event.table === 'tasks' || (event.table === 'sessions' && event.sessionId !== sessionId) || (event.table === 'items' && event.sessionId !== sessionId))) {
+        workerFrame ||= requestAnimationFrame(() => {
+          workerFrame = 0;
+          void loadWorkers();
+        });
+      }
       const mine = events.filter((event) => event.sessionId === sessionId);
       if (!mine.length) {
         return;
@@ -70,7 +89,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         }
       });
     });
-  }, [bridge, sessionId, load, loadPending]);
+  }, [bridge, sessionId, load, loadPending, loadWorkers]);
 
   // Follows the newest content unless the user has scrolled up to read
   useEffect(() => {
@@ -111,6 +130,8 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line }),
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
     answer: (questionId, answer) => void bridge.request('session.answer', { sessionId, questionId, answer }).then(say),
+    workers,
+    openChat: (id) => void bridge.host('host.openChat', { sessionId: id }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
 

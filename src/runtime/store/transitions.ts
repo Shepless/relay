@@ -10,7 +10,8 @@ export type TransitionMap<S extends string> = Readonly<Record<S, readonly S[]>>;
 
 export const SESSION_TRANSITIONS: TransitionMap<SessionState> = {
   starting: ['idle', 'failed', 'stopped', 'interrupted'],
-  idle: ['working', 'stopped', 'failed'],
+  // (needs_user from idle: a question asked through a tool outlives the turn that asked it)
+  idle: ['working', 'needs_user', 'stopped', 'failed'],
   working: ['idle', 'needs_user', 'stopped', 'failed', 'interrupted'],
   needs_user: ['working', 'idle', 'stopped', 'failed', 'interrupted'],
   // A closed, failed or interrupted session can only come back through a resume, which starts it again
@@ -41,7 +42,8 @@ export const TASK_TRANSITIONS: TransitionMap<TaskState> = {
   ready: ['dispatched', 'blocked', 'failed'],
   // Back to ready when an attempt ended without completing the task and another may be made
   dispatched: ['completed', 'failed', 'blocked', 'ready'],
-  blocked: ['pending', 'ready', 'failed'],
+  // (back to dispatched when the gate was raised by the worker that is still on the task)
+  blocked: ['pending', 'ready', 'dispatched', 'failed'],
   // A failed task may be retried on purpose; it is never turned into completed directly
   failed: ['ready'],
   completed: [],
