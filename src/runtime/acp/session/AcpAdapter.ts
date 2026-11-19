@@ -25,6 +25,8 @@ export interface AcpAdapterDeps {
   clientInfo: { name: string; version: string };
   /** Whether the agent may use its runner's own subagents. */
   nativeSubagents?: boolean;
+  /** The agent may not change files: a tool that can switch its own editing off is told to. */
+  readOnly?: boolean;
   /** A notification the runner sent outside the protocol proper (its usage limits, its sign-in state). */
   onNotification?(method: string, params: Record<string, unknown>): void;
   /** How long to keep asking a runner that says the session is still busy with its earlier process. */
@@ -115,7 +117,7 @@ export class AcpAdapter implements RunnerAdapter {
       throw error;
     };
 
-    const meta = deps.dialect.sessionMeta?.({ nativeSubagents: deps.nativeSubagents ?? true });
+    const meta = deps.dialect.sessionMeta?.({ nativeSubagents: deps.nativeSubagents ?? true, readOnly: deps.readOnly === true });
     const base = {
       cwd: request.cwd,
       mcpServers: (request.mcpServers ?? []).map((server) => ({

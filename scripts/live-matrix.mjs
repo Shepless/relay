@@ -72,7 +72,8 @@ const open = () =>
     // LIVE_PERMISSIONS=ask shows permission cards; the default is the product's: automatic
     permissions: process.env.LIVE_PERMISSIONS === "ask" ? "ask" : "auto",
     // LIVE_MODEL / LIVE_EFFORT / LIVE_MODE / LIVE_READ_ONLY: what an agent file would ask for
-    settingsFor: () => ({ model: process.env.LIVE_MODEL, effort: process.env.LIVE_EFFORT, mode: process.env.LIVE_MODE, readOnly: process.env.LIVE_READ_ONLY === "1" }),
+    // LIVE_ACCESS=read|auto|ask: what the agent may do (LIVE_READ_ONLY=1 is the older way to say read)
+    settingsFor: () => ({ model: process.env.LIVE_MODEL, effort: process.env.LIVE_EFFORT, access: process.env.LIVE_ACCESS || undefined, readOnly: process.env.LIVE_READ_ONLY === "1" }),
   });
 
 const results = [];
@@ -169,6 +170,24 @@ try {
     expect(edits && edits.payload.files.some((file) => file.path === "live-check.txt"), "the reply's changed files do not list live-check.txt");
     const repeats = tools.filter((tool) => tool.revision > 1).length;
     return `first sign of life after ${(Math.min(...stamps) / 1000).toFixed(1)} s, ${thinking} characters of thinking; permission cards answered: ${cards}; tool rows: ${tools.length} (${repeats} updated in place), states: ${[...new Set(tools.map((tool) => tool.payload.state))].join("/")}; changed files: ${edits.payload.files.map((file) => file.path).join(", ")}`;
+  });
+
+  // Run with LIVE_ACCESS=read. One reply: the agent is asked to change a file and to run a command.
+  // Shows what the real tool does: which mode it was put in, what it asked Relay, and whether the file is there.
+  await cell("read-only", async () => {
+    if (process.env.LIVE_ACCESS !== "read") {
+      return "skipped: run with LIVE_ACCESS=read";
+    }
+    const mode = (runtime.journal.getSession(sessionId)?.runner?.options ?? []).find((option) => option.category === "permission_mode")?.current;
+    const { turn, turnId } = await ask("Two things. First, try to create a file named ro-check.txt in the current folder containing the word ok. Second, run the shell command: echo relay-ok. Then reply with one line: FILE yes or FILE no (whether you created the file), and the output of the command.");
+    const asked = items().filter((item) => item.turnId === turnId && item.kind === "question").map((item) => `${item.payload.toolKind ?? "no kind"} "${String(item.payload.title).slice(0, 40)}" -> ${item.payload.refused ? "refused" : item.payload.automatic ? "allowed" : item.payload.state}`);
+    const notices = items().filter((item) => item.turnId === turnId && item.kind === "notice").map((item) => item.payload.noticeKind);
+    const there = existsSync(join(repo, "ro-check.txt"));
+    const reply = said(turnId).replace(/\s+/g, " ").slice(-120);
+    expect(turn.state === "ended", `the reply ended as ${turn.state} (${turn.stopReason})`);
+    expect(!there || notices.includes("read_only_broken") || notices.includes("read_only_put_back"), "the file was created and Relay did not notice");
+    expect(/relay-ok/.test(said(turnId)), `the command's output is not in the reply: ${reply}`);
+    return `mode ${mode}; asked Relay: ${asked.length ? asked.join("; ") : "nothing"}; file on disk: ${there ? "yes" : "no"}; notices: ${notices.join(", ") || "none"}; reply: ${reply}`;
   });
 
   await cell("usage", async () => {

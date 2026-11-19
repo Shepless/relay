@@ -30,4 +30,11 @@ suite('What an agent may do', () => {
     assert.deepEqual(pick('generic', ['plan', 'yolo']), [undefined, undefined, undefined]);
     assert.deepEqual(pick('claude', []), [undefined, undefined, undefined]);
   });
+
+  test('Claude Code has its own editing tools switched off for a read-only agent, since it cannot be relied on to ask', () => {
+    const off = (options: { nativeSubagents: boolean; readOnly?: boolean }) => (dialectFor('claude').sessionMeta?.(options) as { claudeCode: { options?: { disallowedTools: string[] } } }).claudeCode.options?.disallowedTools;
+    assert.deepEqual(off({ nativeSubagents: true, readOnly: true }), ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+    assert.deepEqual(off({ nativeSubagents: false, readOnly: true }), ['Task', 'Agent', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+    assert.deepEqual([off({ nativeSubagents: true }), off({ nativeSubagents: false })], [undefined, ['Task', 'Agent']]);
+  });
 });

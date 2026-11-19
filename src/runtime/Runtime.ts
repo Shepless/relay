@@ -184,6 +184,10 @@ export class Runtime {
           sessionId: session.id,
           launch,
           nativeSubagents: launch.nativeSubagents,
+          readOnly: (() => {
+            const wanted = deps.settingsFor?.(session);
+            return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
+          })(),
           dialect: dialectFor(session.runnerKind),
           spawner,
           registry: this.processes,

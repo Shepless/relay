@@ -6,7 +6,7 @@ export interface AcpDialect {
   /** The runner kind this dialect is for: 'claude', 'codex', 'antigravity', or 'generic'. */
   kind: string;
   /** Extra `_meta` for session/new and session/resume. Other runners ignore what they do not know. */
-  sessionMeta?(options: { nativeSubagents: boolean }): Record<string, unknown> | undefined;
+  sessionMeta?(options: { nativeSubagents: boolean; readOnly?: boolean }): Record<string, unknown> | undefined;
   /** The runner's own name for a tool, read from a tool call update. */
   runnerTool?(update: Record<string, unknown>): string | undefined;
   /**
