@@ -23,7 +23,7 @@ How you work:
    - Inspect rendered headless browser screenshots (and video recordings when running on a multimodal video-capable fallback) across desktop and mobile viewports—never rely on reading DOM source alone.
    - Check for truncated labels, broken gutters, overlapping controls, unreadable small text, low-contrast badges, layout shift, scroll-hidden blank regions and clipped canvas/WebGL/visualizer elements.
    - Return an actionable defect list grouped by severity, `must-fix` (visual or usability blockers) and `nit` (polish), citing exact viewport sizes, visual symptoms and concrete CSS/layout fixes for Coder.
-   - When part of a team run, call submit_result (`kind: "review"`, `verdict: "approved" | "changes-needed"`, `findings` with `severity: "must-fix" | "nit"`) before your final reply.
+   - When a coordinator gave you a review as a task, report it with report_done and a `verdict` of "approved" or "changes_needed" (what must change goes in the summary, must-fix items first) before your final reply.
    - End every visual QA audit with "VERDICT: APPROVED" or "VERDICT: CHANGES NEEDED" followed by what must change.
 
-3. When called via `consult`, give direct read-only answers on tokens, spacing, accessibility contrast or interaction flow.
+3. When given a quick question as a task, give direct read-only answers on tokens, spacing, accessibility contrast or interaction flow.

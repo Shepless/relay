@@ -35,20 +35,15 @@ const extensionConfig = {
 };
 
 /**
- * The Plan tab's flow diagram (React + React Flow), a browser bundle loaded by the board editor
- * and the Cockpit as `resources/roadmap/flow.bundle.js`. No eval-based source maps and no
- * style-loader: the webview's CSP runs only nonce'd script files, and React Flow's stylesheet
- * is a file of its own (`resources/roadmap/xyflow.css`).
+ * The one webview application for every Relay surface (docs/design/relay-rewrite-brief.md,
+ * section 11.1), built to `dist/app/app.js`. No eval-based source maps and no injected styles, so
+ * a strict content security policy can run it.
  * @type {import('webpack').Configuration}
  */
-const planFlowConfig = {
+const appConfig = {
   target: "web",
   mode: extensionConfig.mode,
-  entry: "./webview/plan/index.tsx",
-  output: {
-    path: path.resolve(__dirname, "resources", "roadmap"),
-    filename: "flow.bundle.js",
-  },
+  entry: "./webview/app/index.tsx",
   resolve: {
     extensions: [".tsx", ".ts", ".js"],
   },
@@ -57,15 +52,7 @@ const planFlowConfig = {
       {
         test: /\.tsx?$/,
         exclude: /node_modules/,
-        use: [
-          {
-            loader: "ts-loader",
-            options: {
-              configFile: path.resolve(__dirname, "webview", "tsconfig.json"),
-              transpileOnly: false,
-            },
-          },
-        ],
+        use: [{ loader: "ts-loader", options: { configFile: path.resolve(__dirname, "webview", "tsconfig.json"), transpileOnly: false } }],
       },
     ],
   },
@@ -73,20 +60,7 @@ const planFlowConfig = {
   optimization: { nodeEnv: "production" },
   devtool: false,
   performance: { hints: false },
-  infrastructureLogging: {
-    level: "log",
-  },
-};
-
-/**
- * The one webview application for every Relay surface (docs/design/relay-rewrite-brief.md,
- * section 11.1), built to `dist/app/app.js`. Same constraints as the Plan bundle: no eval, no
- * injected styles, so a strict content security policy can run it.
- * @type {import('webpack').Configuration}
- */
-const appConfig = {
-  ...planFlowConfig,
-  entry: "./webview/app/index.tsx",
+  infrastructureLogging: { level: "log" },
   plugins: [
     {
       // The app's one stylesheet is a plain file beside the bundle (no injected styles under the CSP)
@@ -121,4 +95,4 @@ const mcpConfig = {
   },
 };
 
-module.exports = [extensionConfig, planFlowConfig, appConfig, mcpConfig];
+module.exports = [extensionConfig, appConfig, mcpConfig];

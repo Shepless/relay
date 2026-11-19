@@ -31,5 +31,4 @@ exec "$CODE" \
   --user-data-dir "$REAL/vscode-dev/user" \
   --extensions-dir "$REAL/vscode-dev/extensions" \
   --extensionDevelopmentPath="$ROOT" \
-  --enable-proposed-api=shepless.relay \
   "${1:-$HOME/Development/relay-sandbox}"

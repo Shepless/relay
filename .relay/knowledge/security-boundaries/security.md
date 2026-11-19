@@ -79,3 +79,14 @@ An agent with `read-only: true` (for example Reviewer, Security) must never chan
 - The files above, read 2026-11-18 at `c3906e6` (v0.5.0).
 - `git log` for `src/remotes/` and `src/core/AgentClientImpl.ts` (last changed 2026-11-17, `1a2cc44` and `afe6ea2`), read 2026-11-18.
 - House rules: `.relay/rules.md` (changed 2026-11-18 in `142c11d`: a `check-command:` line and the chat-surface rule now points to its Knowledge Pack; nothing about these boundaries changed).
+
+## Since the rewrite (2026-11-19)
+
+- **No telemetry code** is left, and no proposed API is used.
+- **The store** (`relay.db` in the extension's workspace storage) holds conversation content. Logs, receipts and reports hold ids, counts, hashes, states and paths only; `validate()` reports schema problems by path and kind, never by value. The ACP transport logs method names and ids, never message bodies, and drains a runner's stderr without logging it.
+- **The agent tools** are served on `127.0.0.1` only, on a port chosen at start, behind a secret made fresh for each start and compared in constant time. Each tool checks its caller: a session reports only for its own dispatch, and only a run's coordinator starts or stops its workers.
+- **Commands** from a project (worktree setup, the project check) run only with the user's consent: a question card, or a standing answer kept per project and listed in Settings. Nothing a run can reach while unattended opens a dialog.
+- **Processes** are recorded with pid, start time and a hash of the command before use. An orphan from an earlier window is killed only when all three match; anything else is reported and left alone.
+- **Paths.** Keep and Undo act only on paths inside the session's folder; a spec for sign-off is read only from inside the project; a report is created, never replaced.
+- **Webviews** run under `default-src 'none'` with one nonce'd script and no injected HTML: markdown is drawn as elements, and raw HTML in an answer is shown as text.
+- Relay offers runners no file or terminal service of its own; a runner uses its own tools. A read-only agent is therefore held to its runner's own permission mode, not enforced by Relay as before. Treat that as an open point.

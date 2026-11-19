@@ -3,9 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { appendNote, createArea, knowledgeBrief, knowledgeDirs, libraryIndex, listAreas, pinnedIn, readArea, refreshContents, setEveryone } from '../team/Knowledge';
-import { noteAreas, propose } from '../team/Proposals';
-import type { ReviewInbox } from '../team/ReviewInbox';
-import type { ModelDirectory } from '../team/ModelDirectory';
 
 function tmp(): { home: string; ws: string; project: string; shared: string } {
   const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-knowledge-'));
@@ -116,30 +113,5 @@ suite('Knowledge for every agent', () => {
     assert.match(fs.readFileSync(nodePath.join(area.dir, 'README.md'), 'utf8'), /# Project overview/);
     setEveryone(area.dir, false);
     assert.strictEqual(readArea(area.dir, 'project', ws).everyone, undefined);
-  });
-});
-
-suite('Notes into everyone areas', () => {
-  const inbox = () => {
-    const added: Array<{ payload: unknown }> = [];
-    return { added, inbox: { add: (item: { payload: unknown }) => { added.push(item); return item; } } as unknown as ReviewInbox };
-  };
-
-  test('a general agent (no own areas) notes into an everyone area, by name and by default', () => {
-    const areas = noteAreas([], ['relay-overview']);
-    const { added, inbox: box } = inbox();
-    assert.strictEqual(propose(box, {} as ModelDirectory, 'note', 'Lead', areas, { note: 'A fact', area: 'relay-overview' }, 'chat').ok, true);
-    assert.strictEqual(propose(box, {} as ModelDirectory, 'note', 'Lead', areas, { note: 'Another fact' }, 'chat').ok, true);
-    assert.deepStrictEqual(added.map(a => (a.payload as { area: string }).area), ['relay-overview', 'relay-overview']);
-    const refused = propose(box, {} as ModelDirectory, 'note', 'Lead', areas, { note: 'x', area: 'chat-surface' }, 'chat');
-    assert.strictEqual(refused.ok, false, 'an area it does not own and that is not for everyone');
-    assert.strictEqual(propose(box, {} as ModelDirectory, 'note', 'Lead', noteAreas([], []), { note: 'x' }, 'chat').ok, false);
-  });
-
-  test('a specialist keeps its own area as the default, everyone areas after it, no duplicates', () => {
-    assert.deepStrictEqual(noteAreas(['chat-surface', 'relay-overview'], ['Relay-Overview', 'other']), ['chat-surface', 'relay-overview', 'other']);
-    const { added, inbox: box } = inbox();
-    propose(box, {} as ModelDirectory, 'note', 'Chat-Surface', noteAreas(['chat-surface'], ['relay-overview']), { note: 'A fact' }, 'chat');
-    assert.strictEqual((added[0].payload as { area: string }).area, 'chat-surface');
   });
 });

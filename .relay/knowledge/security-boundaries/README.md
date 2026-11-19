@@ -15,6 +15,6 @@ Read-only enforcement, remote SSH command safety, local MCP bearer auth, worktre
 ## Contents
 
 - `notes.md`: Notes (~19 tokens)
-- `security.md`: Security boundaries (~2.8k tokens)
+- `security.md`: Security boundaries (~3.2k tokens)
 
-About 2.8k tokens in all.
+About 3.2k tokens in all.

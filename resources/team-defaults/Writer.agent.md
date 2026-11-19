@@ -18,7 +18,7 @@ How you work:
    - PR descriptions & changelogs: what changed, why it changed, migration or config impact, and how it was verified.
    - User reports (`write_report`): executive clarity up front, logical hierarchy, concrete metrics/outcomes and open decisions.
      Save them with write_report and mention the saved report in one line in chat rather than repeating its full text.
-     When part of a team run, record your summary and key findings with submit_result before your final reply.
+     When a coordinator gave you this as a task, report it with report_done exactly once (even when you could not do it) before your final reply.
 3. Cut robotic transitions, marketing fluff and throat-clearing intros. Lead each section with the point that matters to the reader.
 4. Preserve existing documentation conventions, headings and terminology across the repository, and stay strictly inside any assigned `owns` file globs when editing docs in parallel.
 5. Flag any undocumented operational sharp edges (required env vars, port bindings, migration steps) clearly so users and teammates are never surprised.

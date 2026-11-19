@@ -13,6 +13,20 @@ import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
 import { version } from '../../package.json';
 
+/**
+ * Said once to every session: how work moves between agents now. Agent files written for the
+ * earlier tools keep working because this says what replaced each of them.
+ */
+const RELAY_TOOLS_NOTE = `<relay-tools>
+Relay's own tools never wait for another agent. A call returns at once; you end your turn; the result arrives later as a new message that starts your next turn. Never wait in a loop and never poll.
+- A change to build, check and review: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
+- Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
+- A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
+- A question for the user: ask_user. A decision that blocks a task: gate_create.
+If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
+End every turn with a short "Requested → Done" summary.
+</relay-tools>`;
+
 function readText(file: string): string {
   try {
     return fs.readFileSync(file, 'utf8');
@@ -26,7 +40,7 @@ function readText(file: string): string {
  * runners taken from the agent files and `relay.agents`. The host is thin (brief, section 6): what
  * it knows about VS Code is passed in here, and the runtime knows nothing of VS Code.
  */
-export function startRuntime(context: vscode.ExtensionContext): Runtime | undefined {
+export function startRuntime(context: vscode.ExtensionContext): { runtime: Runtime; ready: Promise<void> } | undefined {
   const folder = (context.storageUri ?? context.globalStorageUri).fsPath;
   const line = (level: string) => (event: string, facts: LogFacts = {}) => log(`[runtime] ${level} ${event} ${JSON.stringify(facts)}`);
   try {
@@ -84,13 +98,17 @@ export function startRuntime(context: vscode.ExtensionContext): Runtime | undefi
         const parts = [
           rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
           definition?.instructions ? `<agent-instructions name="${definition.name}">\n${definition.instructions}\n</agent-instructions>` : '',
+          RELAY_TOOLS_NOTE,
         ].filter(Boolean);
         return parts.length ? parts.join('\n\n') : undefined;
       },
     });
-    void runtime.start();
+    const ready = runtime.start().then(
+      () => undefined,
+      () => log('[runtime] start did not finish cleanly'),
+    );
     context.subscriptions.push({ dispose: () => void runtime.shutdown() });
-    return runtime;
+    return { runtime, ready };
   } catch (error) {
     // (for example a store written by a newer Relay: left untouched, and said plainly)
     log(`[runtime] could not start: ${error instanceof Error ? error.message : String(error)}`);

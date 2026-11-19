@@ -1,24 +1,20 @@
 ---
 title: Test harness
-description: .vscode-test.mjs suites, src/test helpers, the fake agents in test-fixtures, the UI screenshot runner, and which suites cost money
+description: The runtime tests in plain Node, the small extension-host suite, the scripted fake runner and the test world, and how to write a test
 include: []
 min-effort: medium
 ---
 
 # Test harness
 
-.vscode-test.mjs suites, src/test helpers, the fake agents in test-fixtures, the UI screenshot runner, and which suites cost money
+The runtime tests in plain Node, the small extension-host suite, the scripted fake runner and the test world, and how to write a test
 
 <!-- Contents below are kept up to date by Relay -->
 
 ## Contents
 
-- `conventions.md`: Test harness conventions (~836 tokens)
-- `fakes.md`: The fakes in `test-fixtures/` (~796 tokens)
 - `notes.md`: Notes (~19 tokens)
-- `sources.md`: Sources (~170 tokens)
-- `suites.md`: Test suites (~1.2k tokens)
-- `ui-screenshots.md`: The UI screenshot runner (~461 tokens)
-- `writing-tests.md`: Writing a test (~849 tokens)
+- `sources.md`: Sources (~90 tokens)
+- `suites.md`: Test suites and how to write a test (~660 tokens)
 
-About 4.3k tokens in all.
+About 769 tokens in all.

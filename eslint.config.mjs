@@ -4,9 +4,6 @@ import relay from "./scripts/eslint/layerBoundaries.mjs";
 
 export default defineConfig(
   {
-    ignores: ["src/proposed/**"],
-  },
-  {
     files: ["**/*.ts", "**/*.tsx"],
     extends: typescriptEslint.configs.recommended,
     rules: {
@@ -29,8 +26,8 @@ export default defineConfig(
     },
   },
   {
-    // The run journal and run receipts stay on this machine: no network modules there
-    files: ["src/trace/**/*.ts", "src/roadmap/Receipts.ts", "src/roadmap/Verification.ts"],
+    // Run receipts stay on this machine: no network modules there
+    files: ["src/roadmap/Receipts.ts", "src/roadmap/Verification.ts"],
     rules: {
       "no-restricted-imports": [
         "error",

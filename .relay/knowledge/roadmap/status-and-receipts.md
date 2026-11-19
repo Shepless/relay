@@ -52,3 +52,7 @@ The body without front matter, line endings normalised, trimmed, with every tick
 ## Redrawing
 
 `RoadmapWatch` watches `.relay/**/*.md` and emits at most once per 300 ms (`src/roadmap/RoadmapBoard.ts:89`, `:98`); chats starting or ending call `refresh()` (`src/extension.ts:709`). Pages are sent state only while visible and again when shown (`src/roadmap/RoadmapBoard.ts:123`, `:162`). The board always reads from disk, so it shows what is saved, not an unsaved editor buffer.
+
+## Since the rewrite (2026-11-19)
+
+Receipts are now written by `src/runtime/receipts/Receipts.ts` when a review loop ends, from the store's rows, into the project's `.relay/reports/` (the checkout the run came from, not its worktree). The front matter keys are unchanged, so `listRunReceipts` and the status derivation read them as before. New in the body: a Reviewers table (reviewer, part, verdict, round, whether it was given on the final tree, why they were asked), a Checks table with tree stamps, and files changed outside the task's lanes listed apart. The header verdict and the Reviewers table come from one function (`src/runtime/review/verdict.ts`). A receipt's file list is its run's own worktree diff; `.relay/reports/` itself is left out. Acceptance results are not written by the new receipts yet. Slice runs are started by `src/runtime/slices/SliceRuns.ts` (**Relay: Start a Roadmap Slice**); `src/roadmap/SliceRun.ts` and `RoadmapCommands.ts` are gone.
