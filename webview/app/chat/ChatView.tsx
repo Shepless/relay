@@ -26,6 +26,10 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
   const [work, setWork] = useState<Work | undefined>();
   const [problem, setProblem] = useState<string | undefined>();
+  const [icons, setIcons] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
+  }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -139,6 +143,8 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   }
 
   const { session } = data;
+  // Who this chat is waiting on, when it is not working itself
+  const waitingOn = [...new Set([...helping.nodes.values()].filter((node) => node.state === 'working' || node.state === 'starting').map((node) => node.agent))];
   const actions: ItemActions = {
     cwd: session.cwd,
     openLink: (href) => {
@@ -158,6 +164,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     workers,
     openChat: (id) => void bridge.host('host.openChat', { sessionId: id }),
     agent: session.agentName,
+    iconOf: (name) => icons.get(name),
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
     openJob: (runId) => void bridge.host('host.openRun', { runId }),
@@ -167,9 +174,13 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   return (
     <div className="chat">
       <header className="chat-head">
+        <span className="agent-face" aria-hidden="true">
+          <Icon name={icons.get(session.agentName) ?? 'person'} />
+        </span>
         {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
         <span className="chat-agent">{session.agentName}</span>
-        <span className={`chat-state chat-state-${session.state}`}>{STATE_LABEL[session.state] ?? session.state}</span>
+        <span className="spacer" />
+        <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>
       </header>
       <div
         className="transcript"
@@ -180,6 +191,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         }}
       >
         {blocks.length ? blocks.map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
+        <NowLine agent={session.agentName} busy={status.busy} waitingOn={waitingOn} asking={status.openQuestions > 0} />
       </div>
       {!pending.tracked ? <div className="pending-note">This folder is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
       {pending.files.length ? (
@@ -234,6 +246,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
 }
 
 const CAREFUL = 'relay:careful';
+const HEAD_TONE: Record<string, string> = { starting: 'working', working: 'working', needs_user: 'waiting', failed: 'failed', interrupted: 'failed' };
 
 const STATE_LABEL: Record<string, string> = {
   starting: 'Starting',
@@ -244,6 +257,31 @@ const STATE_LABEL: Record<string, string> = {
   failed: 'Problem',
   interrupted: 'Cut off',
 };
+
+/**
+ * The last line of a chat: what is happening right now. An agent at work, an agent waiting for the
+ * agents it gave work to, or nothing when the chat is simply waiting for the user's next message.
+ */
+export function NowLine({ agent, busy, waitingOn, asking }: { agent: string; busy: boolean; waitingOn: string[]; asking: boolean }) {
+  if (asking) {
+    return null;
+  }
+  if (busy) {
+    return (
+      <div className="now-line" role="status">
+        <RelayMark /> {agent} is working…
+      </div>
+    );
+  }
+  if (waitingOn.length) {
+    return (
+      <div className="now-line waiting" role="status">
+        <RelayMark /> {agent} is waiting for {waitingOn.length === 1 ? waitingOn[0] : `${waitingOn.slice(0, -1).join(', ')} and ${waitingOn.at(-1)}`}. {waitingOn.length === 1 ? 'Its report' : 'Their reports'} will arrive here, and {agent} carries on then. You do not need to do anything.
+      </div>
+    );
+  }
+  return null;
+}
 
 /** How long ago, in a few plain words. */
 const ago = (then: number, now: number) => {

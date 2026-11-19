@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
 
+/** The choices kept in reach beside the message box, with the icon that says what each is. */
+const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
+
 export interface RunnerOptionView {
   id: string;
   category: string;
@@ -197,15 +200,44 @@ export function Composer(props: {
       />
       <div className="composer-bar">
         <div className="composer-options">
-          {props.options.map((option) => (
-            <select key={option.id} aria-label={option.label} title={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
-              {option.values.map((choice) => (
-                <option key={choice.id} value={choice.id}>
-                  {choice.label}
-                </option>
-              ))}
-            </select>
-          ))}
+          {/* What matters for the next message is in reach; the tool's other switches are one click away, with their names */}
+          {props.options
+            .filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful')
+            .map((option) => (
+              <label key={option.id} className="opt" title={option.label}>
+                <span className={`codicon codicon-${option.id === 'relay:careful' ? 'shield' : MAIN_OPTIONS[option.category]}`} aria-hidden="true" />
+                <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
+                  {option.values.map((choice) => (
+                    <option key={choice.id} value={choice.id}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          {props.options.some((option) => !MAIN_OPTIONS[option.category] && option.id !== 'relay:careful') ? (
+            <details className="opt-more">
+              <summary title="More settings of this AI tool">
+                <span className="codicon codicon-settings" aria-hidden="true" /> More
+              </summary>
+              <div className="opt-more-panel">
+                {props.options
+                  .filter((option) => !MAIN_OPTIONS[option.category] && option.id !== 'relay:careful')
+                  .map((option) => (
+                    <label key={option.id} className="opt-row">
+                      <span>{option.category === 'permission_mode' ? 'Mode' : option.label}</span>
+                      <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
+                        {option.values.map((choice) => (
+                          <option key={choice.id} value={choice.id}>
+                            {choice.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+              </div>
+            </details>
+          ) : null}
         </div>
         {status.busy ? (
           <button type="button" className="secondary" onClick={props.onStop} title="Stop the running turn (Esc)">

@@ -4,8 +4,8 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import { RunTasks } from '../board/RunView';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
-import { StartForm } from './ChatView';
-import { TurnView, type ItemActions } from './Items';
+import { NowLine, StartForm } from './ChatView';
+import { Steps, TurnView, flowOf, parseMail, stepTitle, type ItemActions } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -87,11 +87,62 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
   });
 
-  test('a turn started by mail is drawn, labelled with its sender', () => {
-    const [block] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', { text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), item('assistant_message', 't1', { text: 'Thanks.' })]);
+  test('work passing between agents is a card that says who and what: a report back, a question, a task', () => {
+    const draw = (payload: Record<string, unknown>, more: Partial<ItemActions> = {}) => {
+      const [block] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', payload), item('assistant_message', 't1', { text: 'Thanks.' })]);
+      return renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, agent: 'Lead', iconOf: (name) => ({ Coder: 'code', Lead: 'compass' })[name], ...more }} />);
+    };
+    // A report back: folded, green, with the subject in the line and the whole report one click away
+    const back = draw({ text: '[worker_done] Coder finished: Add the parser\n\nIt is **done**.\n- a.ts', source: 'mail', from: 'Coder' });
+    assert.match(back, /<details class="handover back"><summary><span class="agent-face" aria-hidden="true"><span class="codicon codicon-code" aria-hidden="true"><\/span><\/span><span class="handover-who"><b>Coder<\/b> reported back<\/span><span class="handover-subject">Coder finished: Add the parser<\/span><span class="codicon codicon-reply"/);
+    assert.match(back, /<div class="handover-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
+    assert.equal(back.includes('[worker_done]'), false);
+    // Then the agent that received it speaks, under its own name
+    assert.match(back, /<\/details><div class="byline"><span class="agent-face" aria-hidden="true"><span class="codicon codicon-compass" aria-hidden="true"><\/span><\/span><span class="node-agent">Lead<\/span><\/div><div class="message">/);
+    assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<details class="handover">.*<b>Coder<\/b> has a question/);
+    assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<details class="handover alert">.*codicon-bell.*<b>Relay<\/b> needs your attention/);
+    // In the helper's own chat, the task it was given is open to read
+    assert.match(draw({ text: 'Add the parser\n\nWrite a.ts', source: 'dispatch', from: 'Lead' }, { agent: 'Coder' }), /<details class="handover" open=""><summary>.*<b>Lead<\/b> gave it this task<\/span><span class="handover-subject">Add the parser<\/span>/);
+    // A plain message with no kind still reads
+    assert.match(draw({ text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), /<b>Coder<\/b> sent a message<\/span><span class="handover-subject">Task 4 is done\.<\/span>/);
+    assert.deepEqual(parseMail('[answer] Re: x\n\nSpaces.\nAlways.'), { kind: 'answer', subject: 'Re: x', body: 'Spaces.\nAlways.' });
+  });
+
+  test('steps that follow each other are one quiet line, in plain words; opened, each is a row', () => {
+    const steps = [
+      item('tool_call', 't1', { callId: 'a', title: 'ToolSearch', state: 'completed' }),
+      item('tool_call', 't1', { callId: 'b', title: 'mcp__relay__run_create', state: 'completed' }),
+      item('tool_call', 't1', { callId: 'c', title: 'mcp__relay__task_create', state: 'completed', rawInput: { title: 'Mock up the UI' } }),
+      item('tool_call', 't1', { callId: 'd', title: 'mcp__relay__worker_start', state: 'completed', rawInput: { agent: 'UIDesigner' } }),
+    ];
+    assert.deepEqual(steps.map(stepTitle), ['Looked up its tools', 'Started a job', 'Wrote up a task: Mock up the UI', 'Handed the task to UIDesigner']);
+    assert.deepEqual([stepTitle(item('tool_call', 't1', { title: 'Edit src/a.ts' })), stepTitle(item('tool_call', 't1', { title: 'relay.report_done' })), stepTitle(item('tool_call', 't1', { title: 'mcp__relay__brand_new' }))], ['Edit src/a.ts', 'Reported back', 'mcp__relay__brand_new']);
+    const said = item('assistant_message', 't1', { text: 'On it.' });
+    const later = item('tool_call', 't1', { callId: 'e', title: 'Read a.ts', state: 'running' });
+    assert.deepEqual(flowOf([...steps, said, later]).map((part) => (part.kind === 'steps' ? part.items.length : part.item.kind)), [4, 'assistant_message', 1]);
+    const done = renderToStaticMarkup(<Steps items={steps} actions={actions} />);
+    assert.match(done, /^<details class="steps"><summary><span class="codicon codicon-check" aria-hidden="true"><\/span><span class="steps-now">4 steps<\/span><span class="steps-last">Handed the task to UIDesigner<\/span><\/summary>/);
+    assert.equal(count(done, 'class="tool '), 4);
+    assert.equal(done.includes('mcp__'), false);
+    // While it works, the line says what it is doing now
+    const working = renderToStaticMarkup(<Steps items={[...steps, later]} actions={actions} />);
+    assert.match(working, /^<details class="steps running"><summary><span class="relay-mark" aria-hidden="true">.*<span class="steps-now">Read a\.ts<\/span><\/summary>/);
+    assert.match(renderToStaticMarkup(<Steps items={[item('tool_call', 't1', { title: 'Run npm test', state: 'failed' })]} actions={actions} />), /<details class="steps has-failed">.*codicon-warning.*<span class="steps-now">Run npm test<\/span><span class="steps-failed">1 did not work<\/span>/);
+  });
+
+  test('the foot of a chat says what is happening now: working, waiting on helpers, or nothing', () => {
+    const line = (props: Parameters<typeof NowLine>[0]) => renderToStaticMarkup(<NowLine {...props} />);
+    assert.match(line({ agent: 'Lead', busy: true, waitingOn: ['Coder'], asking: false }), /Lead is working…/);
+    assert.match(line({ agent: 'Lead', busy: false, waitingOn: ['UIDesigner'], asking: false }), /Lead is waiting for UIDesigner\. Its report will arrive here, and Lead carries on then\. You do not need to do anything\./);
+    assert.match(line({ agent: 'Lead', busy: false, waitingOn: ['Coder', 'Critic', 'Tester'], asking: false }), /waiting for Coder, Critic and Tester\. Their reports/);
+    assert.deepEqual([line({ agent: 'Lead', busy: false, waitingOn: [], asking: false }), line({ agent: 'Lead', busy: true, waitingOn: [], asking: true })], ['', '']);
+  });
+
+  test('a notice Relay has no wording for is shown as it was written, never by its internal name', () => {
+    const [block] = buildTranscript([], [item('notice', null, { noticeKind: 'no_git', text: 'This folder is not in git, so this job works in place.' })]);
     const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
-    assert.match(html, /<div class="opening opening-mail"><div class="label">Message from Coder<\/div><div class="opening-text">Task 4 is done\.<\/div><\/div>/);
-    assert.match(html, /<div class="message"><div class="md"><p>Thanks\.<\/p><\/div><\/div>/);
+    assert.match(html, /<div class="notice notice-no_git">This folder is not in git, so this job works in place\.<\/div>/);
+    assert.equal(html.includes('no_git:'), false);
   });
 
   test('one tool call item is one row, with its latest state', () => {

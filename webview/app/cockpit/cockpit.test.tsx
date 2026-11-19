@@ -171,7 +171,7 @@ suite('Cockpit and agent cards', () => {
     // The builder appears once, inside the card; the helper outside it has its own card
     assert.equal(html.split('Lead → Coder').length - 1, 1);
     assert.match(html, /<details class="loop tone-working" open="">.*Lead → Coder.*<\/details>/);
-    assert.match(html, /<div class="chat-node">.*Lead → Scout.*<span class="pill tone-done">Done<\/span>/);
+    assert.match(html, /<div class="chat-node handoff"><div class="handoff-label">.*Handed to Scout<\/div>.*Lead → Scout.*<span class="pill tone-done">Done<\/span>/);
     assert.match(html, /Open the job/);
   });
 });

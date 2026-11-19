@@ -4,7 +4,7 @@ import { relativeInside } from '../../../src/shared/contracts/changes';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
-import { AgentNode, LoopCard, timing, useNow } from '../ui';
+import { AgentNode, Icon, LoopCard, RelayMark, timing, useNow } from '../ui';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -21,6 +21,8 @@ export interface ItemActions {
   openChat?(sessionId: string): void;
   /** This chat's agent, and the live picture of everyone helping it: by attempt, and each build, check and review. */
   agent?: string;
+  /** An agent's icon, by its name. */
+  iconOf?(agent: string): string | undefined;
   nodes?: Map<string, WorkNode>;
   loops?: Map<string, LoopStory>;
   /** Attempts drawn inside a build, check and review card, so not drawn again on their own. */
@@ -41,14 +43,101 @@ export interface WorkerView {
 
 const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
 
+/** What Relay's own tools do, in plain words: a chat shows what happened, not a tool's name. */
+const RELAY_STEPS: Record<string, string> = {
+  run_create: 'Started a job',
+  task_create: 'Wrote up a task',
+  worker_start: 'Handed the task over',
+  worker_stop: 'Stopped a helper',
+  worker_read: "Read a helper's work",
+  run_finish: 'Closed the job',
+  send: 'Sent a message to an agent',
+  reply: 'Answered an agent',
+  inbox: 'Read its messages',
+  gate_create: 'Asked you for a decision',
+  gate_resolve: 'Recorded a decision',
+  review_loop_start: 'Started a build, check and review',
+  spec_signoff_start: 'Asked for a spec to be signed off',
+  check_start: 'Started the tests',
+  roadmap_status: 'Read the plan',
+  write_report: 'Saved a report',
+  report_done: 'Reported back',
+  ask: 'Asked its coordinator a question',
+  status: 'Gave a progress update',
+  ask_user: 'Asked you a question',
+  knowledge_get: 'Read a knowledge topic',
+};
+
+/** A step's title as the chat shows it: Relay's own tools by what they do, anything else as the tool named it. */
+export function stepTitle(item: Item): string {
+  const raw = (typeof item.payload.title === 'string' && item.payload.title ? item.payload.title : String(item.payload.runnerTool ?? item.payload.toolKind ?? 'Tool')).split('\n')[0];
+  const relay = /(?:^|_)relay(?:__|[.:/])(\w+)/.exec(raw)?.[1];
+  if (relay && RELAY_STEPS[relay]) {
+    const input = item.payload.rawInput as { agent?: unknown; title?: unknown } | undefined;
+    return relay === 'worker_start' && typeof input?.agent === 'string' ? `Handed the task to ${input.agent}` : relay === 'task_create' && typeof input?.title === 'string' ? `Wrote up a task: ${input.title}` : RELAY_STEPS[relay];
+  }
+  return raw === 'ToolSearch' ? 'Looked up its tools' : raw;
+}
+
+/** The parts of a turn in order, with steps that follow each other gathered into one group. */
+export function flowOf(entries: Item[]): ({ kind: 'steps'; items: Item[] } | { kind: 'item'; item: Item })[] {
+  const flow: ReturnType<typeof flowOf> = [];
+  for (const item of entries) {
+    const last = flow.at(-1);
+    if (item.kind === 'tool_call') {
+      if (last?.kind === 'steps') {
+        last.items.push(item);
+      } else {
+        flow.push({ kind: 'steps', items: [item] });
+      }
+    } else {
+      flow.push({ kind: 'item', item });
+    }
+  }
+  return flow;
+}
+
+/**
+ * Steps an agent took one after another, as one quiet line: what it is doing now while it works,
+ * how many steps it took once it is done. Opened, each step is a row with its result.
+ */
+export function Steps({ items, actions }: { items: Item[]; actions: ItemActions }) {
+  const state = (item: Item) => String(item.payload.state ?? 'pending');
+  const running = items.filter((item) => state(item) === 'running' || state(item) === 'pending').at(-1);
+  const failed = items.filter((item) => state(item) === 'failed').length;
+  const last = items.at(-1) as Item;
+  return (
+    <details className={`steps${running ? ' running' : ''}${failed ? ' has-failed' : ''}`}>
+      <summary>
+        {running ? <RelayMark /> : <Icon name={failed ? 'warning' : 'check'} />}
+        <span className="steps-now">{running ? stepTitle(running) : items.length === 1 ? stepTitle(last) : `${items.length} steps`}</span>
+        {!running && items.length > 1 ? <span className="steps-last">{stepTitle(last)}</span> : null}
+        {failed ? <span className="steps-failed">{failed} did not work</span> : null}
+      </summary>
+      <div className="steps-list">
+        {items.map((item) => (
+          <ToolRow key={item.itemId} item={item} actions={actions} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
 export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemActions }) {
   const ended = turnEndLabel(block.turn);
+  const spoke = block.entries.some((item) => item.kind === 'assistant_message' || item.kind === 'tool_call' || item.kind === 'reasoning') || !!block.summary;
   return (
     <section className={`turn turn-${block.turn?.state ?? 'none'}`} data-turn={block.turn?.id}>
-      {block.opening ? <Opening item={block.opening} queued={block.turn?.state === 'queued'} /> : null}
-      {block.entries.map((item) => (
-        <Entry key={item.itemId} item={item} actions={actions} />
-      ))}
+      {block.opening ? <Opening item={block.opening} queued={block.turn?.state === 'queued'} actions={actions} /> : null}
+      {spoke && actions.agent ? (
+        <div className="byline">
+          <span className="agent-face" aria-hidden="true">
+            <Icon name={actions.iconOf?.(actions.agent) ?? 'person'} />
+          </span>
+          <span className="node-agent">{actions.agent}</span>
+        </div>
+      ) : null}
+      {flowOf(block.entries).map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
       {block.summary ? (
         <div className="summary">
           <Markdown text={text(block.summary)} onLink={actions.openLink} />
@@ -60,13 +149,57 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
   );
 }
 
-function Opening({ item, queued }: { item: Item; queued: boolean }) {
+/** How a message from another agent is introduced, by what kind of message it is. */
+const MAIL_LEAD: Record<string, string> = {
+  worker_done: 'reported back',
+  answer: 'answered',
+  question: 'has a question',
+  status: 'sent a progress update',
+  escalation: 'needs your attention',
+  decision_gate: 'needs a decision',
+  dispatch: 'gave it this task',
+};
+
+/** A message as agents send it to each other: "[kind] subject", a blank line, then the body. */
+export function parseMail(raw: string): { kind: string | undefined; subject: string; body: string } {
+  const match = /^\[(\w+)\] ?([^\n]*)\n*([\s\S]*)$/.exec(raw);
+  return match ? { kind: match[1], subject: match[2].trim(), body: match[3].trim() } : { kind: undefined, subject: raw.split('\n')[0], body: raw.split('\n').slice(1).join('\n').trim() };
+}
+
+/**
+ * What opened a turn. The user's own message is a bubble on the right. A message from another agent
+ * is a card that says who it is from and what it is (a report back, a question, a task), with its
+ * full text one click away: the agent's reply underneath says what it made of it.
+ */
+function Opening({ item, queued, actions }: { item: Item; queued: boolean; actions: ItemActions }) {
   const from = typeof item.payload.from === 'string' ? item.payload.from : undefined;
   const source = typeof item.payload.source === 'string' ? item.payload.source : 'user';
   const images = Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : [];
+  if (source === 'mail' || source === 'dispatch') {
+    const mail = parseMail(text(item));
+    const kind = source === 'dispatch' ? 'dispatch' : (mail.kind ?? '');
+    const back = kind === 'worker_done' || kind === 'answer';
+    return (
+      <details className={`handover${back ? ' back' : ''}${kind === 'escalation' ? ' alert' : ''}`} open={source === 'dispatch'}>
+        <summary>
+          <span className="agent-face" aria-hidden="true">
+            <Icon name={from && from !== 'Relay' ? (actions.iconOf?.(from) ?? 'person') : 'bell'} />
+          </span>
+          <span className="handover-who">
+            <b>{from ?? 'Another agent'}</b> {MAIL_LEAD[kind] ?? 'sent a message'}
+          </span>
+          <span className="handover-subject">{mail.subject}</span>
+          <Icon name={back ? 'reply' : 'arrow-right'} />
+        </summary>
+        <div className="handover-body">
+          <Markdown text={mail.body || mail.subject} onLink={actions.openLink} />
+        </div>
+      </details>
+    );
+  }
   return (
     <div className={`opening opening-${source}`}>
-      {source !== 'user' ? <div className="label">{from ? `Message from ${from}` : source === 'mail' ? 'Message from another agent' : source === 'dispatch' ? 'Task it was given' : 'Relay'}</div> : null}
+      {source !== 'user' ? <div className="label">Relay</div> : null}
       {queued ? <div className="label">Waiting to send</div> : null}
       <div className="opening-text">{text(item)}</div>
       {images.map((image, index) => (
@@ -128,7 +261,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
       return <Notice item={item} />;
     case 'user_message':
       // A message that arrived after the turn had begun
-      return <Opening item={item} queued={false} />;
+      return <Opening item={item} queued={false} actions={actions} />;
     default:
       return null;
   }
@@ -139,7 +272,7 @@ const TOOL_STATE_LABEL: Record<string, string> = { pending: 'Waiting', running: 
 export function ToolRow({ item, actions }: { item: Item; actions: ItemActions }) {
   const [open, setOpen] = useState(false);
   const state = typeof item.payload.state === 'string' ? item.payload.state : 'pending';
-  const title = typeof item.payload.title === 'string' && item.payload.title ? item.payload.title : String(item.payload.runnerTool ?? item.payload.toolKind ?? 'Tool');
+  const title = stepTitle(item);
   const locations = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown; line?: unknown }[]).filter((location) => typeof location.path === 'string') : [];
   const detail = toolDetail(item);
   return (
@@ -319,7 +452,10 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
 function HelperCard({ node, actions }: { node: WorkNode; actions: ItemActions }) {
   const now = useNow(timing(node));
   return (
-    <div className="chat-node">
+    <div className="chat-node handoff">
+      <div className="handoff-label">
+        <Icon name="arrow-right" /> Handed to {node.agent}
+      </div>
       <AgentNode node={node} from={actions.agent} now={now} actions={{ openChat: (id) => actions.openChat?.(id), stop: actions.stop, openLink: actions.openLink }} />
     </div>
   );
@@ -375,11 +511,13 @@ export function Notice({ item }: { item: Item }) {
   }
   const reason = typeof item.payload.reason === 'string' ? REASONS[item.payload.reason] : undefined;
   const detail = text(item);
+  const known = NOTICES[kind];
   return (
     <div className={`notice notice-${kind}`}>
-      {NOTICES[kind] ?? kind}
-      {reason ? `: ${reason}` : ''}
-      {detail && !reason ? `: ${detail}` : ''}
+      {/* A notice Relay has no wording of its own for is shown as it was written, never as its internal name */}
+      {known ?? (detail || kind)}
+      {known && reason ? `: ${reason}` : ''}
+      {known && detail && !reason ? `: ${detail}` : ''}
     </div>
   );
 }

@@ -2138,3 +2138,291 @@ button.tree-ref:hover {
 .instructions.changed {
   border-color: var(--handing) !important;
 }
+
+/* ── The chat, as a flow ───────────────────────────────────────────────────── */
+.chat-head {
+  gap: var(--s-2);
+}
+.chat-head .agent-face {
+  width: 24px;
+  height: 24px;
+}
+.chat-agent {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.turn {
+  gap: var(--s-2);
+  padding-bottom: var(--s-4);
+}
+/* Who is speaking: the agent's face and name over what it did */
+.byline {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: var(--s-1);
+}
+.byline .agent-face {
+  width: 22px;
+  height: 22px;
+}
+.byline .agent-face .codicon {
+  font-size: 13px;
+}
+/* Everything an agent says and does sits on a rail under its name */
+.byline ~ .steps,
+.byline ~ .message,
+.byline ~ .summary,
+.byline ~ .reasoning,
+.byline ~ .edits,
+.byline ~ .question,
+.byline ~ .notice,
+.byline ~ .chat-node,
+.byline ~ .loop,
+.byline ~ .turn-end {
+  margin-left: 30px;
+}
+/* The user's own message */
+.opening-user,
+.opening:not(.opening-system) {
+  border-radius: 12px 12px 2px 12px;
+  background: color-mix(in srgb, var(--working) 12%, var(--vscode-input-background));
+  border-color: color-mix(in srgb, var(--working) 35%, transparent);
+}
+/* Steps: one quiet line, opened for the detail */
+.steps > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 2px 0;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  list-style: none;
+  min-width: 0;
+}
+.steps > summary::-webkit-details-marker {
+  display: none;
+}
+.steps > summary:hover {
+  color: var(--vscode-foreground);
+}
+.steps > summary > .codicon {
+  font-size: 13px;
+  color: var(--done);
+}
+.steps.has-failed > summary > .codicon {
+  color: var(--waiting);
+}
+.steps.running > summary {
+  color: var(--vscode-foreground);
+}
+.steps-now {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.steps-last {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.75;
+}
+.steps-last::before {
+  content: '· last: ';
+}
+.steps-failed {
+  color: var(--waiting);
+  white-space: nowrap;
+}
+.steps-list {
+  margin: var(--s-1) 0 var(--s-1) 6px;
+  padding-left: var(--s-3);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.steps-list .tool {
+  border: none;
+  border-radius: 4px;
+}
+.steps-list .tool-head {
+  padding: 1px var(--s-1);
+  font-size: 12px;
+}
+.steps-list .tool-head:hover:not(:disabled) {
+  background: var(--card-hover);
+}
+.steps-list .dot {
+  width: 6px;
+  height: 6px;
+}
+/* Work passing between agents, in the colours of the Relay mark: out is violet, back is green */
+.handover {
+  border: 1px solid color-mix(in srgb, var(--handing) 45%, transparent);
+  border-left: 3px solid var(--handing);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--handing) 6%, transparent);
+  min-width: 0;
+}
+.handover.back {
+  border-color: color-mix(in srgb, var(--done) 45%, transparent);
+  border-left-color: var(--done);
+  background: color-mix(in srgb, var(--done) 6%, transparent);
+}
+.handover.alert {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+  border-left-color: var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 6%, transparent);
+}
+.handover > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 6px var(--s-2);
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.handover > summary::-webkit-details-marker {
+  display: none;
+}
+.handover .agent-face {
+  width: 22px;
+  height: 22px;
+  color: var(--handing);
+  background: color-mix(in srgb, var(--handing) 16%, transparent);
+}
+.handover.back .agent-face {
+  color: var(--done);
+  background: color-mix(in srgb, var(--done) 16%, transparent);
+}
+.handover .agent-face .codicon {
+  font-size: 13px;
+}
+.handover-who {
+  white-space: nowrap;
+}
+.handover-subject {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.handover > summary > .codicon {
+  color: var(--muted);
+}
+.handover-body {
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.chat-node.handoff {
+  border-color: color-mix(in srgb, var(--handing) 45%, transparent);
+  border-left: 3px solid var(--handing);
+}
+.handoff-label {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--handing);
+  margin-bottom: 2px;
+}
+.handoff-label .codicon {
+  font-size: 12px;
+}
+.summary {
+  border-left-color: var(--working);
+  background: color-mix(in srgb, var(--working) 4%, transparent);
+}
+.notice {
+  border-left: none;
+  padding-left: 0;
+}
+/* What is happening right now, at the foot of the chat */
+.now-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-1) 0 var(--s-3);
+  font-size: 12px;
+  color: var(--muted);
+}
+.now-line .relay-mark {
+  position: relative;
+  top: 3px;
+}
+/* The message box's choices */
+.composer-options {
+  align-items: center;
+}
+.opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  border: 1px solid var(--vscode-dropdown-border, var(--line));
+  border-radius: var(--radius);
+  background: var(--vscode-dropdown-background);
+}
+.opt .codicon {
+  font-size: 12px;
+  color: var(--muted);
+}
+.opt select {
+  border: none;
+  background: transparent;
+  max-width: 150px;
+}
+.opt-more {
+  position: relative;
+  font-size: 12px;
+}
+.opt-more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+.opt-more > summary::-webkit-details-marker {
+  display: none;
+}
+.opt-more > summary:hover {
+  color: var(--vscode-foreground);
+  background: var(--card-hover);
+}
+.opt-more-panel {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 10;
+  min-width: 240px;
+  padding: var(--s-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
