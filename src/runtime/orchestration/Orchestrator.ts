@@ -129,6 +129,37 @@ export class Orchestrator {
    * runner any more. It is `abandoned`, its task failed with the reason, and its coordinator is
    * written to; the mail is delivered when the coordinator's session is resumed.
    */
+  /**
+   * After a restart, carrying on: a go at a task that was being started when the window closed (its
+   * agent never got the task) is started afresh, with the same agent, and its chat if it had one.
+   * The task stays the same, so whatever waits on it (a build, check and review) hears its report.
+   */
+  restartUnconfirmed(): number {
+    const { store, journal, sessions } = this.deps;
+    let restarted = 0;
+    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
+      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'start_unknown')) {
+        if (dispatch.sessionId && sessions.isLive(dispatch.sessionId)) {
+          continue;
+        }
+        const task = store.getTask(dispatch.taskId) as Task;
+        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
+        const again = store.createDispatch({ taskId: task.id, agentName: dispatch.agentName, sessionId: dispatch.sessionId });
+        if (!again.ok) {
+          continue;
+        }
+        const session = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
+        // (in the job's own copy when it has one, or for a build; else where it was going to work)
+        this.later(this.launch(run, task, again.value, run.worktreeId || task.role === 'build' ? 'run' : 'current', session, true));
+        restarted++;
+      }
+    }
+    if (restarted) {
+      this.deps.log.info('orchestration.restarted_unconfirmed', { restarted });
+    }
+    return restarted;
+  }
+
   recover(cutLoops: string[] = []): number {
     const { store } = this.deps;
     let abandoned = 0;
@@ -289,7 +320,7 @@ export class Orchestrator {
     });
   }
 
-  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined): Promise<void> {
+  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
     const { store, journal, sessions } = this.deps;
     const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
     let session = reuse;
@@ -327,6 +358,10 @@ export class Orchestrator {
       return;
     }
     if (!session) {
+      // (Relay is closing: the start was cut off, it did not fail. It is left "starting", and started again at the next start.)
+      if (sessions.closing) {
+        return;
+      }
       store.setDispatchState(dispatch.id, 'failed', { lastError: 'runner_start_failed' });
       store.setTaskState(task.id, 'failed', { result: { reason: 'runner_start_failed' } });
       if (this.notify(task.id, { kind: 'ended', reason: 'runner_start_failed' })) {
@@ -349,7 +384,7 @@ export class Orchestrator {
       to: session.id,
       type: 'dispatch',
       subject: task.title,
-      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse }),
+      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse && !firstTime }),
       payload: { taskId: task.id, dispatchId: dispatch.id },
     });
     await this.deliver(message);

@@ -591,6 +591,11 @@ export class SessionManager {
   /** Closes every live session. Called when the host shuts down. */
   private frozen = false;
 
+  /** Relay is going away: nothing that fails from here on is a real failure, and none is written down. */
+  get closing(): boolean {
+    return this.frozen;
+  }
+
   /**
    * The host is going away (the window closes or reloads). Every runner is ended, and nothing is
    * written about it: a reply under way stays "running", a chat at work stays "working". That is

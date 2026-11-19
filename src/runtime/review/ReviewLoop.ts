@@ -66,6 +66,8 @@ export interface ReviewLoopDeps {
 interface LoopProgress {
   /** accept: the reviewers approved; what is left is checking the acceptance items and writing the report. */
   phase: 'build' | 'check' | 'review' | 'accept';
+  /** Reviews in a row that gave no countable verdict (not counting those cut off by a restart). */
+  unanswered?: number;
   /** Why it was approved, when that needs saying (not reviewed, on quick). */
   approvedReason?: string | null;
   round: number;
@@ -155,6 +157,8 @@ export class ReviewLoop {
       maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? orchestrator.triesFor(caller))),
       config: { builder: input.builder, reviewers, careful, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false, silent: input.silent === true },
     });
+    // (saved before anything else happens: a window closed even in the next moment leaves a build that can be picked up)
+    store.setLoopConfigFlag(loop.id, 'progress', { phase: 'build', round: 1, input, criticSessions: {} } satisfies LoopProgress);
     this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
     // Shown in the chat of the agent in charge, as one card for the whole of it
     this.deps.journal.upsertItem({ sessionId: caller, itemId: `loop:${loop.id}`, kind: 'notice', payload: { noticeKind: 'loop', loopId: loop.id, runId: run.id, title: input.title } });
@@ -319,6 +323,7 @@ export class ReviewLoop {
     }
     let phase: LoopProgress['phase'] = resumed?.phase ?? 'build';
     let round = resumed?.round ?? 1;
+    let unanswered = resumed?.unanswered ?? 0;
     // Tasks that were under way when the host went: waited on again (or read, if they came to rest meanwhile)
     const again = (taskId: string): Promise<TaskEvent> => {
       const rested = this.settled(taskId);
@@ -332,7 +337,7 @@ export class ReviewLoop {
     const own = (taskId: string) => store.setLoopConfigFlag(loopId, 'tasks', [...(((store.getLoop(loopId) as Loop).config.tasks as string[] | undefined) ?? []), taskId]);
     /** Saved at every step, so a restart can pick the loop up where it was. Ids, counts and the task as given: nothing an agent said. */
     const save = (more: Partial<LoopProgress> = {}) =>
-      store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), reviewTasks: asked, ...more } satisfies LoopProgress);
+      store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), reviewTasks: asked, unanswered, ...more } satisfies LoopProgress);
 
     for (; ; round++) {
       if (this.closing) {
@@ -510,17 +515,28 @@ export class ReviewLoop {
         save();
         return this.finish(loopId, 'approved', null);
       }
+      asked = undefined;
+      // Nobody asked for a change (a review cut off by a restart, the files moved under the review, or a
+      // verdict that could not be counted): there is nothing for the builder to do, so the same work is
+      // reviewed again as it now stands, on the same try. A review cut off by a restart is simply asked
+      // again; real failures to give a verdict are counted, and after as many as there are tries, the user decides.
+      if (!verdicts.some(({ event }) => event.kind === 'reported' && event.verdict === 'changes_needed')) {
+        if (verdicts.some(({ event }) => !(event.kind === 'ended' && (event.reason === 'interrupted' || event.reason === 'abandoned')))) {
+          unanswered += 1;
+        }
+        if (unanswered >= maxRounds) {
+          this.gate(loopId, run, builderTask as string, `The reviewers gave no verdict that could be counted, ${unanswered} times.`);
+          return this.finish(loopId, 'changes_needed', 'no_verdict');
+        }
+        // (from the tests: if the files moved under the review, the tests that passed were on other files)
+        phase = 'check';
+        round -= 1;
+        save({ round: round + 1, unanswered });
+        continue;
+      }
       if (round >= maxRounds) {
         this.gate(loopId, run, builderTask as string, `The reviewers still ask for changes after ${maxRounds} rounds.`);
         return this.finish(loopId, 'changes_needed', 'rounds');
-      }
-      asked = undefined;
-      // Nobody asked for a change (the files moved under the review, or a verdict could not be counted):
-      // there is nothing for the builder to do, so the same work is reviewed again as it now stands
-      if (!verdicts.some(({ event }) => event.kind === 'reported' && event.verdict === 'changes_needed')) {
-        phase = 'review';
-        save();
-        continue;
       }
       reviewedStamp = after;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;

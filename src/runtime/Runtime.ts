@@ -1063,6 +1063,7 @@ export class Runtime {
     this.workflows.resume(this.carryOn);
     if (this.carryOn) {
       await this.continueAfterRestart(cut);
+      this.orchestrator.restartUnconfirmed();
     }
     // Work that could not be continued has no runner any more
     this.orchestrator.recover(cut);
@@ -1092,13 +1093,20 @@ export class Runtime {
         if (task && cutLoopRuns.has(task.runId)) {
           return;
         }
+        // Its agent never got its task (it was cut off while starting), or the chat never got anything at all:
+        // there is nothing to carry on. A task it never got is given to it afresh (see restartUnconfirmed).
+        if (dispatch?.state === 'start_unknown' || this.journal.listTurns(sessionId).length === 0) {
+          return;
+        }
+        // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing
+        // of its own to carry on: telling it to would have it redo work someone else now has
+        if (session.parentSessionId && !dispatch) {
+          return;
+        }
         const resumed = await this.sessions.resume(sessionId);
         if (!resumed.ok) {
           this.core.log.warn('runtime.continue_failed', { sessionId });
           return;
-        }
-        if (dispatch?.state === 'start_unknown') {
-          this.orchestration.setDispatchState(dispatch.id, 'ready', { sessionId });
         }
         this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
         this.sessions.send(sessionId, {
