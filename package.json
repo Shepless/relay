@@ -89,10 +89,6 @@
           "supportsTerminalAttachments": true
         },
         "commands": [
-      {
-        "command": "relay.dev.sqliteProof",
-        "title": "Relay (dev): Prove node:sqlite in the Extension Host"
-      },
           {
             "name": "feature",
             "description": "Workflow: plan, build, review, test, then the PR",
@@ -281,6 +277,10 @@
       ]
     },
     "commands": [
+      {
+        "command": "relay.dev.sqliteProof",
+        "title": "Relay (dev): Prove node:sqlite in the Extension Host"
+      },
       {
         "command": "relay.skills.choose",
         "title": "Relay: Choose Skills for Next Prompt",
