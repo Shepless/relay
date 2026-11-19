@@ -76,6 +76,11 @@ interface LoopProgress {
 }
 
 const BUILDER_NOTE = 'Relay runs the project check itself after you report, on exactly what you leave in the folder. Do not run the full project check yourself; run only what you need while working.';
+/** How an acceptance item's standing is written, so Relay can read it: by the reviewers in their review, or when asked afterwards. */
+const ACCEPTANCE_FORM =
+  'For each item, say whether it is met, and name up to five files that show it (paths from the project\'s top folder). Put this in the summary of your report, one line per item, in exactly this form:\n\nACCEPTANCE 1: MET (evidence: src/a.ts, test/a.test.ts)\nACCEPTANCE 2: NOT MET\nACCEPTANCE 3: UNKNOWN\n\nAn item counts as met only with evidence that exists. If you cannot show it, say UNKNOWN.';
+const HAS_ACCEPTANCE = /^\s*ACCEPTANCE\s+\d+\s*:/im;
+
 /** For a project with no test command Relay knows: nobody is told that Relay will run tests it cannot run. */
 const BUILDER_NOTE_NO_CHECK = 'Relay knows no command that runs this project\'s tests, so it will not run any. Run the tests that cover your change yourself, and say in your report exactly what you ran and how many passed and failed.';
 
@@ -353,6 +358,7 @@ export class ReviewLoop {
       const passed = store.listChecks(run.id).filter((check) => check.state === 'passed' && check.treeStamp === stamp).at(-1);
       let required: RequiredReviewer[];
       let reviews: { reviewer: RequiredReviewer; key: string; ended: Promise<TaskEvent> }[];
+      const accepting = this.acceptanceOf(run, config().specPath);
       const start = (reviewer: RequiredReviewer) => {
         const key = `${reviewer.agent}\0${reviewer.shard}`;
         const started = orchestrator.startTask(run, {
@@ -363,7 +369,11 @@ export class ReviewLoop {
             files.length ? `Files changed so far:\n${files.map((file) => `- ${file}`).join('\n')}` : 'No files are changed yet.',
             passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'Relay knows no command that runs this project\'s tests, so it ran none. Check for yourself that the tests covering this change pass, and say what you ran.',
             'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',
-          ].join('\n\n'),
+            // The acceptance items are judged in the review itself, so nobody goes over the same ground twice
+            accepting ? [`This is a slice of the roadmap, with acceptance items. Go through each one against the files as they are. ${ACCEPTANCE_FORM}`, 'An item that is not met means your verdict is "changes_needed".', `Acceptance items:\n${accepting.items.map((item) => `${item.n}. ${item.text}`).join('\n')}`].join('\n\n') : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
           role: 'review',
           agent: reviewer.agent,
           sessionId: criticSessions.get(key),
@@ -512,62 +522,92 @@ export class ReviewLoop {
     });
   }
 
+  /** A slice's acceptance items, when the run is for a spec that has any. */
+  private acceptanceOf(run: Run, specPath: string | undefined): { spec: string; items: { n: number; text: string }[]; specPath: string } | undefined {
+    const path = run.specPath ?? specPath;
+    const found = path ? this.deps.acceptance?.items({ root: this.projectOf(run), specPath: path }) : undefined;
+    return found?.items.length && path ? { ...found, specPath: path } : undefined;
+  }
+
+  /** What an agent said in one go at a task: its report, and what it wrote in its chat from then on. */
+  private saidIn(taskId: string, event: TaskEvent): string {
+    if (event.kind !== 'reported') {
+      return '';
+    }
+    const from = this.deps.store.listDispatches(taskId).at(-1)?.createdAt ?? 0;
+    return [event.summary, ...this.deps.journal.listItems(event.sessionId).filter((item) => (item.kind === 'assistant_message' || item.kind === 'summary') && item.createdAt >= from).map((item) => String(item.payload.text ?? ''))].join('\n');
+  }
+
   /**
-   * Checks a slice's acceptance items after its build is approved. A verifier that did not build
-   * the work says, item by item, whether it is met and where the evidence is; the rules decide.
-   * Nothing is taken on the verifier's word: an item is met only when its evidence exists and the
-   * tests passed. Without a spec, or a spec without items, there is nothing to check.
+   * Rules on a slice's acceptance items once its build is approved. The reviewers were asked to go
+   * through the items in their review, so their own report is read first: no second pass over the
+   * same ground. Only when no reviewer listed the items is one of them asked for the list, in the
+   * chat it reviewed in, where it has the work in front of it. Nothing is taken on an agent's word:
+   * an item is met only when its evidence exists and the tests passed. Without a spec, or a spec
+   * without items, there is nothing to rule on.
    */
   private async checkAcceptance(run: Run, loop: Loop): Promise<AcceptanceRuling | undefined> {
     const { store, orchestrator } = this.deps;
     const config = loop.config as { specPath?: string; reviewers?: RequiredReviewer[]; progress?: LoopProgress };
-    const specPath = run.specPath ?? config.specPath;
     const host = this.deps.acceptance;
+    const found = this.acceptanceOf(run, config.specPath);
+    if (!host || !found) {
+      return undefined;
+    }
+    const { specPath } = found;
     const root = this.projectOf(run);
-    const found = host && specPath ? host.items({ root, specPath }) : undefined;
-    const verifier = config.reviewers?.[0]?.agent;
-    if (!host || !specPath || !found?.items.length || !verifier) {
-      return undefined;
-    }
     const folder = this.folderOf(run);
-    const title = `Check the acceptance items: ${loop.title}`;
-    // Picked up after a restart: a check already asked for is waited on (or read), never asked for twice
-    const earlier = store.listTasks(run.id).filter((task) => task.title === title && task.role === 'other').at(-1);
-    const rested = earlier && this.settled(earlier.id);
-    const waiting = earlier && (!rested || rested.kind === 'reported') ? { ok: true as const, value: { taskId: earlier.id, ended: rested ? Promise.resolve(rested) : orchestrator.observe(earlier.id) } } : undefined;
-    const started = waiting ?? orchestrator.startTask(run, {
-      title,
-      spec: [
-        `The work for the slice in ${specPath} has been built, tested and reviewed. Check each of its acceptance items against the files as they are now. Do not change any file.`,
-        `Acceptance items:\n${found.items.map((item) => `${item.n}. ${item.text}`).join('\n')}`,
-        'For each item, say whether it is met, and name up to five files that show it (paths from the project\'s top folder). Use exactly this form, one line per item, in the summary of your report:',
-        'ACCEPTANCE 1: MET (evidence: src/a.ts, test/a.test.ts)\nACCEPTANCE 2: NOT MET\nACCEPTANCE 3: UNKNOWN',
-        'An item counts as met only with evidence that exists. If you cannot show it, say UNKNOWN. Report with report_done.',
-      ].join('\n\n'),
-      role: 'other',
-      agent: verifier,
-      differFromSession: config.progress?.builderSession,
+    // 1. What the reviewers of the last round said, each in its own review
+    const reviewed = (config.progress?.reviewTasks ?? []).flatMap((review) => {
+      const event = review.taskId ? this.settled(review.taskId) : undefined;
+      return review.taskId && event?.kind === 'reported' ? [{ reviewer: review.reviewer, sessionId: event.sessionId, said: this.saidIn(review.taskId, event) }] : [];
     });
-    if (!started.ok) {
-      return undefined;
+    let from = reviewed.find((review) => HAS_ACCEPTANCE.test(review.said));
+    let said = from?.said ?? '';
+    // 2. Nobody listed them: one reviewer is asked, in the chat it reviewed in (it did not build the work)
+    if (!from) {
+      const asked = reviewed[0];
+      const verifier = asked?.reviewer.agent ?? config.reviewers?.[0]?.agent;
+      if (!verifier) {
+        return undefined;
+      }
+      const title = `Check the acceptance items: ${loop.title}`;
+      // Picked up after a restart: a check already asked for is waited on (or read), never asked for twice
+      const earlier = store.listTasks(run.id).filter((task) => task.title === title && task.role === 'other').at(-1);
+      const rested = earlier && this.settled(earlier.id);
+      const waiting = earlier && (!rested || rested.kind === 'reported') ? { ok: true as const, value: { taskId: earlier.id, ended: rested ? Promise.resolve(rested) : orchestrator.observe(earlier.id) } } : undefined;
+      const started =
+        waiting ??
+        orchestrator.startTask(run, {
+          title,
+          spec: [`The work for the slice in ${specPath} has been built, tested and reviewed. Check each of its acceptance items against the files as they are now. Do not change any file.`, `Acceptance items:\n${found.items.map((item) => `${item.n}. ${item.text}`).join('\n')}`, ACCEPTANCE_FORM, 'Report with report_done.'].join('\n\n'),
+          role: 'other',
+          agent: verifier,
+          sessionId: asked?.sessionId,
+          differFromSession: config.progress?.builderSession,
+        });
+      if (!started.ok) {
+        return undefined;
+      }
+      // (part of this build, check and review: drawn inside its step, not as a step of its own)
+      if (!waiting) {
+        store.setLoopConfigFlag(loop.id, 'tasks', [...(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []), started.value.taskId]);
+      }
+      const event = await started.value.ended;
+      if (event.kind === 'reported') {
+        await this.deps.settled?.(event.sessionId);
+      }
+      said = this.saidIn(started.value.taskId, event);
+      from = { reviewer: asked?.reviewer ?? { agent: verifier, shard: '', reason: '' }, sessionId: event.kind === 'reported' ? event.sessionId : '', said };
     }
-    // (part of this build, check and review: drawn inside its step, not as a step of its own)
-    if (!waiting) {
-      store.setLoopConfigFlag(loop.id, 'tasks', [...(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []), started.value.taskId]);
-    }
-    const event = await started.value.ended;
-    if (event.kind === 'reported') {
-      await this.deps.settled?.(event.sessionId);
-    }
-    const said = event.kind === 'reported' ? [event.summary, ...this.deps.journal.listItems(event.sessionId).filter((item) => item.kind === 'assistant_message' || item.kind === 'summary').map((item) => String(item.payload.text ?? ''))].join('\n') : '';
     const checks = store.listChecks(run.id);
     const stamp = (await this.deps.changes.snapshot(folder, { runId: run.id })) ?? '';
     const lastCheck = checks.filter((check) => check.treeStamp === stamp && (check.state === 'passed' || check.state === 'failed' || check.state === 'errored')).at(-1);
     // (a project with no tests is not held to a passing run of them)
     const checkPassed = lastCheck ? lastCheck.state === 'passed' : checks.length ? undefined : true;
     const ruling = host.rule({ root, folder, specPath, reply: said, checkPassed });
-    this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0 });
-    return ruling && { ...ruling, verifier };
+    this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0, askedAgain: !reviewed.some((review) => HAS_ACCEPTANCE.test(review.said)) });
+    return ruling && { ...ruling, verifier: from.reviewer.agent };
   }
 
   /** The checkout the run's worktree came from (the project), else the coordinator's folder. */

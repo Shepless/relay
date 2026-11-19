@@ -322,8 +322,8 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.warnings('session.read_only_broken').length, 1);
   });
 
-  test('an approved slice has its acceptance items checked by a verifier, is committed on its branch, and only then gets its report', async () => {
-    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }]);
+  test('an approved slice has its acceptance items ruled on from the review itself, is committed on its branch, and only then gets its report', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }, { code: 0, tail: '  4 passing\n' }]);
     world.permissions = 'auto';
     const asked: unknown[] = [];
     world.acceptance = {
@@ -340,11 +340,11 @@ suite('Review loop, checks and receipts', function () {
     const { loopId, runId } = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
     await ended(loopId);
     await settle(lead);
-    // The verifier was a separate task, given the items by number, after the review
+    // The reviewer was given the items by number with its review, and listed them there: nobody was asked a second time
     const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
-    assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review', 'Check the acceptance items']);
-    const verifier = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
-    assert.match(String(runtime.journal.listItems(verifier.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /Acceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
+    assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review']);
+    const reviewer = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
+    assert.match(String(runtime.journal.listItems(reviewer.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /An item that is not met means your verdict is "changes_needed"\.\n\nAcceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
     // Ruled against the job's folder, with the tests having passed on these files
     assert.deepEqual(asked, [[true, true]]);
     // The report carries the ruling, and names a commit that holds the work
@@ -361,6 +361,30 @@ suite('Review loop, checks and receipts', function () {
     await ended(plain.loopId);
     assert.equal(front(receiptOf(plain.loopId), 'acceptance-total'), undefined);
     assert.equal(asked.length, 1);
+  });
+
+  test('a reviewer that approved without listing the acceptance items is asked for them once, in the chat it reviewed in', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }]);
+    world.permissions = 'auto';
+    // (the stand-in reviewer cannot tell one task from another, so it says back whatever it is asked: its
+    // review is asked without the items here, so it lists none; asked for them afterwards, it does)
+    let calls = 0;
+    world.acceptance = {
+      items: () => (++calls === 1 ? undefined : { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }] }),
+      rule: ({ reply }) => ({ spec: '120c#abcd1234', verifier: '', results: [{ n: 1, hash: '9c#00000001', status: /ACCEPTANCE 1: MET/.test(reply) ? ('met' as const) : ('unknown' as const), evidence: ['a.txt'] }] }),
+    };
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved', summary: '$prompt' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
+    await ended(loopId);
+    await settle(lead);
+    const dispatches = runtime.orchestration.listRunDispatches(runId);
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.title.split(':')[0]), ['Add the parser', 'Review', 'Check the acceptance items']);
+    // The same reviewer, in the same chat: it already has the work in front of it
+    assert.deepEqual([dispatches[1].agentName, dispatches[2].agentName, dispatches[1].sessionId === dispatches[2].sessionId], ['Critic', 'Critic', true]);
+    assert.deepEqual(['acceptance-met', 'acceptance-total'].map((key) => front(receiptOf(loopId), key)), ['1', '1']);
+    assert.equal(runtime.orchestration.listReviews(runId).length, 1);
   });
 
   test('after a build is approved, the knowledge it made out of date is updated in the same job, by an agent held to the knowledge folder', async () => {
