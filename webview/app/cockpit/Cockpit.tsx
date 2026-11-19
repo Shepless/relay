@@ -444,7 +444,7 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
 const CHAT_STATE: Record<Session['state'], keyof typeof STATE> = { starting: 'starting', idle: 'idle', working: 'working', needs_user: 'waiting', stopped: 'stopped', failed: 'failed', interrupted: 'cut_off' };
 
 /** One line of the History list. A chat the user started leads with its title, which can be changed here; a helper leads with its agent. */
-export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReopen }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void; onDelete?(): void; onReopen?(): void }) {
+export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReopen, helpers = 0, expanded = false, onToggle }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void; onDelete?(): void; onReopen?(): void; helpers?: number; expanded?: boolean; onToggle?(): void }) {
   const state = STATE[CHAT_STATE[session.state]];
   return (
     <div
@@ -458,6 +458,22 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
         }
       }}
     >
+      {!helper && helpers > 0 && onToggle ? (
+        <button
+          type="button"
+          className="icon-btn hist-toggle"
+          aria-expanded={expanded}
+          title={expanded ? 'Hide the agents that helped' : `Show the ${helpers} agent chat${helpers === 1 ? '' : 's'} that helped`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
+        </button>
+      ) : !helper ? (
+        <span className="hist-toggle" />
+      ) : null}
       <Icon name={helper ? 'arrow-small-right' : 'comment'} />
       {helper ? <span className="node-agent">{session.agentName}</span> : <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={onTitle} />}
       {!helper && onDelete ? (
@@ -475,7 +491,12 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
         </button>
       ) : null}
       <span className="spacer" />
-      {!helper ? <span className="hint">{session.agentName}</span> : null}
+      {!helper ? (
+        <span className="hint">
+          {session.agentName}
+          {helpers > 0 ? ` + ${helpers} helper${helpers === 1 ? '' : 's'}` : ''}
+        </span>
+      ) : null}
       {!helper && session.doneAt ? (
         <>
           <span className="pill tone-done">Done</span>
@@ -505,6 +526,8 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
 function HistoryTab({ bridge }: { bridge: Bridge }) {
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState<string | undefined>();
+  // Each chat is one line; the agents that helped in it are shown when it is opened
+  const [shown, setShown] = useState<Set<string>>(new Set());
   const sessions = useLive(bridge, async () => {
     const answer = await bridge.request('sessions.list', {});
     return answer.ok ? answer.value : undefined;
@@ -518,7 +541,15 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
     .filter((session) => !session.parentSessionId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((session) => !wanted || (chatTitle(session) ?? '').toLowerCase().includes(wanted) || [session, ...helpersOf(session)].some((other) => other.agentName.toLowerCase().includes(wanted)));
-  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onReopen={() => void bridge.request('session.setDone', { sessionId: session.id, done: false })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
+  const toggle = (id: string) =>
+    setShown((old) => {
+      const next = new Set(old);
+      if (!next.delete(id)) {
+        next.add(id);
+      }
+      return next;
+    });
+  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} helpers={helper ? 0 : helpersOf(session).length} expanded={shown.has(session.id)} onToggle={() => toggle(session.id)} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onReopen={() => void bridge.request('session.setDone', { sessionId: session.id, done: false })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
   return (
     <>
       <div className="top-actions">
@@ -533,7 +564,7 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
         tops.map((session) => (
           <div key={session.id} className="hist-group">
             {row(session, false)}
-            {helpersOf(session).map((other) => row(other, true))}
+            {shown.has(session.id) ? helpersOf(session).map((other) => row(other, true)) : null}
           </div>
         ))
       ) : (

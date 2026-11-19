@@ -209,6 +209,12 @@ suite('Cockpit and agent cards', () => {
     const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
     assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
     assert.equal(helper.includes('title-pencil'), false);
+    // A chat with helpers is one line with a way to open it: closed to begin with, and it says how many helped
+    const withHelpers = (expanded: boolean) => renderToStaticMarkup(<HistoryRow session={chat({})} helper={false} helpers={3} expanded={expanded} onToggle={() => undefined} onOpen={() => undefined} onTitle={() => undefined} />);
+    assert.match(withHelpers(false), /<button type="button" class="icon-btn hist-toggle" aria-expanded="false" title="Show the 3 agent chats that helped"><span class="codicon codicon-chevron-right"/);
+    assert.match(withHelpers(false), /<span class="hint">Lead \+ 3 helpers<\/span>/);
+    assert.match(withHelpers(true), /aria-expanded="true" title="Hide the agents that helped"><span class="codicon codicon-chevron-down"/);
+    assert.equal(draw(chat({})).includes('<button type="button" class="icon-btn hist-toggle"'), false);
     // An open chat says so; one marked done says so and can be reopened
     assert.match(draw(chat({ state: 'idle' })), /<span class="pill tone-idle">Open<\/span>/);
     const finished = renderToStaticMarkup(<HistoryRow session={chat({ state: 'stopped', doneAt: 5 })} helper={false} onOpen={() => undefined} onTitle={() => undefined} onReopen={() => undefined} />);

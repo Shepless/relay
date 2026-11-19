@@ -2608,3 +2608,16 @@ button.tree-ref:hover {
 .work > .dz-row {
   margin-bottom: 6px;
 }
+
+/* History: one line per chat, its helpers shown when opened */
+.hist-toggle {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.hist-toggle .codicon {
+  font-size: 12px;
+}
+.hist-row.helper {
+  padding-left: 46px;
+}
