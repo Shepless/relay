@@ -39,7 +39,7 @@ suite('Host wiring', function () {
     assert.ok(api.runtime.schemaVersion >= 6);
     assert.match(api.runtime.toolEndpoint.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     const commands = await vscode.commands.getCommands(true);
-    for (const command of ['relay.chat.new', 'relay.chat.open', 'relay.settings.open', 'relay.slice.start', 'relay.notes.send', 'relay.board.focus', 'relay.cockpit.open', 'relay.cockpit.popOut', 'relay.cockpit.focus']) {
+    for (const command of ['relay.chat.new', 'relay.chat.open', 'relay.settings.open', 'relay.slice.start', 'relay.notes.send', 'relay.launcher.focus', 'relay.cockpit.open', 'relay.cockpit.popOut', 'relay.cockpit.focus']) {
       assert.ok(commands.includes(command), `${command} is registered`);
     }
     // Nothing of the old chat is left: no proposed API is asked for

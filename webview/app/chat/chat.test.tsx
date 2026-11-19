@@ -1,11 +1,10 @@
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
-import { columnOf, type Board, type BoardCard, type BoardRun } from '../../../src/shared/contracts/board';
-import { BoardColumns, groupCards } from '../board/BoardView';
 import { RunTasks } from '../board/RunView';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
+import { StartForm } from './ChatView';
 import { TurnView, type ItemActions } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
@@ -178,35 +177,6 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(waiting, /<span class="tool-state">Needs you<\/span>/);
   });
 
-  test('the board puts each session in one column and groups a run\'s workers under its coordinator', () => {
-    assert.deepEqual(
-      [columnOf('working', 0), columnOf('starting', 0), columnOf('idle', 0), columnOf('idle', 1), columnOf('needs_user', 0), columnOf('failed', 0), columnOf('interrupted', 0), columnOf('stopped', 0)],
-      ['working', 'working', 'idle', 'needs_you', 'needs_you', 'needs_you', 'needs_you', 'done'],
-    );
-    const card = (sessionId: string, more: Partial<BoardCard>): BoardCard => ({ sessionId, agent: 'Lead', state: 'working', column: 'working', parentSessionId: null, runId: null, task: null, needs: null, lastResult: null, queued: 0, updatedAt: 1, ...more });
-    const run: BoardRun = { runId: 'r1', objective: 'Ship the parser', state: 'active', coordinatorSessionId: 'lead', worktreeId: null, tasks: 3, tasksDone: 1, tasksFailed: 1, dispatches: 4, workersRunning: 1, turns: 9, openGates: 1 };
-    const board: Board = {
-      runs: [run],
-      cards: [
-        card('worker', { agent: 'Coder', parentSessionId: 'lead', runId: 'r1', task: 'Add the parser', updatedAt: 9 }),
-        card('lead', { runId: 'r1', updatedAt: 2 }),
-        card('solo', { agent: 'Helper', updatedAt: 5 }),
-        card('asking', { agent: 'Critic', state: 'idle', column: 'needs_you', needs: 'Run npm test?' }),
-        card('finished', { agent: 'Docs', state: 'stopped', column: 'done', lastResult: '**Requested → Done**\n- Update README → done\n- Add changelog → done' }),
-      ],
-    };
-    assert.deepEqual(groupCards(board.cards.filter((entry) => entry.column === 'working'), board.runs).map((group) => [group.run?.runId ?? null, group.cards.map((entry) => entry.sessionId)]), [
-      ['r1', ['lead', 'worker']],
-      [null, ['solo']],
-    ]);
-    const html = renderToStaticMarkup(<BoardColumns board={board} onOpen={() => undefined} onRun={() => undefined} />);
-    assert.match(html, /<h2>Needs you <span class="count">1<\/span><\/h2>/);
-    assert.match(html, /<span class="board-run-counts">1\/3 tasks, 1 failed · 9 replies · 1 decision waiting<\/span>/);
-    assert.match(html, /<button type="button" class="board-card board-card-worker"><span class="board-card-head"><span class="board-agent">Coder<\/span><span class="board-state">Working<\/span><\/span><span class="board-task">Add the parser<\/span><\/button>/);
-    assert.match(html, /<span class="board-needs">Run npm test\?<\/span>/);
-    assert.match(html, /<span class="board-result">Update README → done · Add changelog → done<\/span>/);
-  });
-
   test('the run view shows each attempt with the state the store holds: a failed attempt reads failed', () => {
     const data = {
       run: { id: 'r1' },
@@ -221,6 +191,40 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /Coder: failed \(no_report\)/);
     assert.match(html, /Coder \(attempt 2\): lost track: could not be seen to stop/);
     assert.equal(/succeeded|completed/.test(html), false);
+  });
+
+  test('a new chat is one screen: say what you want, see who starts, and go; recent chats are one click away', () => {
+    const draw = (more: Partial<Parameters<typeof StartForm>[0]> = {}) =>
+      renderToStaticMarkup(
+        <StartForm
+          agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }]}
+          folders={[{ name: 'app', path: '/work/app' }]}
+          recent={[{ ...session('idle'), id: 'old', updatedAt: 0 }]}
+          agent="Lead"
+          folder="/work/app"
+          text=""
+          starting={false}
+          problem={undefined}
+          now={3 * 60 * 60_000}
+          onAgent={() => undefined}
+          onFolder={() => undefined}
+          onText={() => undefined}
+          onStart={() => undefined}
+          onOpen={() => undefined}
+          {...more}
+        />,
+      );
+    const html = draw();
+    assert.match(html, /<h1>What do you want to do\?<\/h1>/);
+    assert.match(html, /placeholder="Describe the work\. Lead plans it and brings in the right agents\."/);
+    assert.match(html, /<span class="hint">Starts with Lead<\/span>.*<button type="button" class="btn primary">Start without a message<\/button>/);
+    assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
+    assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
+    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="node-agent">Lead<\/span><span class="hint">Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);
+    // One folder: nothing to choose. With a message, the button just says Start
+    assert.equal(html.includes('<select'), false);
+    assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="btn primary">Start<\/button>/);
+    assert.match(draw({ folders: [], folder: '' }), /Open a folder first.*<button type="button" class="btn primary" disabled="">/);
   });
 
   test('a tab that is hidden and shown again goes back to the chat it had', () => {

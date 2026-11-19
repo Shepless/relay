@@ -239,12 +239,25 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     vscode.commands.registerCommand('relay.cockpit.popOut', () => openPage('cockpit', { popped: true }, 'Relay Cockpit')),
   );
 
-  // The launcher, in the activity bar: every chat as a card, and the way into everything else
+  // The Relay icon in the activity bar. VS Code ties those icons to the left side bar, so the icon
+  // has this placeholder view: when it is shown, the Cockpit on the right is shown (or hidden, when
+  // it is already showing: the icon switches it on and off) and the left side bar closes again.
+  const startedAt = Date.now();
+  const launch = async () => {
+    // (VS Code may put this view back at start-up: then the Cockpit is only ever opened, never shut)
+    if (cockpit?.visible && Date.now() - startedAt > 5000) {
+      await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+    } else {
+      await vscode.commands.executeCommand('relay.cockpit.focus');
+    }
+    await vscode.commands.executeCommand('workbench.action.closeSidebar');
+  };
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider('relay.board', {
+    vscode.window.registerWebviewViewProvider('relay.launcher', {
       resolveWebviewView(view) {
-        const wired = wire(view.webview, { route: 'board' });
-        view.onDidDispose(() => wired.dispose());
+        view.webview.html = '<!doctype html><html><body style="font-family: var(--vscode-font-family); color: var(--vscode-descriptionForeground); padding: 8px 12px">Relay opens on the right.</body></html>';
+        void launch();
+        view.onDidChangeVisibility(() => view.visible && void launch());
       },
     }),
   );

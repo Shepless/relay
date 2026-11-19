@@ -543,29 +543,103 @@ button.file-ref:hover {
   color: var(--vscode-editorSuggestWidget-selectedForeground, inherit);
 }
 
-/* New chat */
+/* New chat: say what you want, pick who starts */
 .start {
-  max-width: 420px;
+  max-width: 640px;
   margin: 0 auto;
-  padding: var(--s-5) var(--s-4);
+  padding: 8vh var(--s-5) var(--s-5);
   display: flex;
   flex-direction: column;
+  gap: var(--s-4);
+}
+.start-hero {
+  display: flex;
+  align-items: center;
   gap: var(--s-3);
 }
-.start h1 {
-  font-size: var(--t-title);
+.start-hero h1 {
+  font-size: 22px;
+  font-weight: 600;
   margin: 0;
 }
-.start label {
+.start-hero .relay-mark {
+  width: 26px;
+  height: 26px;
+}
+.start-hero .relay-mark svg,
+.start-hero .relay-mark path {
+  animation: none;
+  opacity: 1;
+}
+.start h2 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.start-box {
+  border: 1px solid var(--vscode-input-border, var(--line-strong));
+  border-radius: 10px;
+  background: var(--vscode-input-background);
+  overflow: hidden;
+}
+.start-box:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+.start-box textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: var(--s-3) var(--s-3) var(--s-2);
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.start-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2);
+}
+.start-agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--s-2);
+}
+.start-agent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  text-align: left;
+  min-width: 0;
+}
+.start-agent:hover {
+  background: var(--card-hover);
+}
+.start-agent.selected {
+  border-color: var(--vscode-focusBorder);
+  background: color-mix(in srgb, var(--working) 10%, transparent);
+}
+.start-agent-text {
   display: flex;
   flex-direction: column;
-  gap: var(--s-1);
+  min-width: 0;
 }
-.start select {
-  max-width: none;
-}
-.start button {
-  align-self: flex-start;
+.start-agent-desc {
+  font-size: 12px;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* Workers nested under the turn that started them */
@@ -1433,17 +1507,55 @@ button.work-title:hover {
   border-radius: 4px;
 }
 
-/* Team: the roster, and who gives work to whom */
-.roster {
+/* Team: one tree of who gives work to whom */
+.team-tree {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.tree-node {
+  min-width: 0;
+}
+.tree-children {
+  margin: 6px 0 0 15px;
+  padding-left: 16px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+/* Each branch draws its own piece of the rail and an elbow into its card, so the rail stops at the last one */
+.tree-branch {
+  position: relative;
+  min-width: 0;
+}
+.tree-branch::before {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: -6px;
+  bottom: 0;
+  border-left: 1.5px solid var(--line-strong);
+}
+.tree-branch:last-child::before {
+  bottom: auto;
+  height: 26px;
+}
+.tree-branch::after {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: 20px;
+  width: 13px;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom-left-radius: 6px;
 }
 .agent-card {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+  align-items: flex-start;
+  gap: var(--s-2);
+  width: 100%;
   padding: 7px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -1453,9 +1565,35 @@ button.work-title:hover {
 }
 .agent-card:hover {
   background: var(--card-hover);
+  border-color: var(--line-strong);
+}
+.agent-card.is-lead {
+  border-color: color-mix(in srgb, var(--working) 55%, transparent);
+  background: color-mix(in srgb, var(--working) 6%, var(--card));
 }
 .agent-card.has-checks {
-  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
+}
+.agent-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--working);
+  background: color-mix(in srgb, var(--working) 14%, transparent);
+}
+.agent-face .codicon {
+  font-size: 15px;
+}
+.agent-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
 }
 .agent-card-head {
   display: flex;
@@ -1463,41 +1601,64 @@ button.work-title:hover {
   gap: 6px;
   min-width: 0;
 }
-.agent-card-meta,
 .agent-card-desc {
   font-size: 12px;
-  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-card-desc {
-  color: inherit;
-  opacity: 0.9;
-}
-.agent-source {
-  align-self: flex-start;
-  font-size: 10px;
-  line-height: 16px;
-  padding: 0 6px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
+.agent-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--t-small);
   color: var(--muted);
   white-space: nowrap;
+  overflow: hidden;
 }
-.agent-source.source-builtin_changed,
-.agent-source.source-project_change {
+.agent-source {
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--handing) 45%, transparent);
   color: var(--handing);
-  border-color: color-mix(in srgb, var(--handing) 45%, transparent);
-}
-.agent-source.source-project,
-.agent-source.source-yours {
-  color: var(--working);
-  border-color: color-mix(in srgb, var(--working) 45%, transparent);
+  white-space: nowrap;
 }
 .read-only {
   display: inline-flex;
   color: var(--muted);
+}
+.read-only .codicon {
+  font-size: 12px;
+}
+.tree-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+}
+button.tree-ref:hover {
+  background: var(--card-hover);
+  color: var(--vscode-foreground);
+}
+.tree-ref.missing {
+  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
+}
+.tree-ref.missing .codicon {
+  color: var(--waiting);
+}
+.tree-loose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--s-2);
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--line);
 }
 .team-check {
   display: flex;
@@ -1515,85 +1676,6 @@ button.work-title:hover {
 }
 .team-problem {
   margin-bottom: 6px;
-}
-.flow {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.fl-node {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
-}
-.fl-node > .fl-card {
-  align-self: flex-start;
-}
-.fl-targets {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0 0 12px;
-  padding-left: 14px;
-}
-.fl-targets::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: -6px;
-  height: 21px;
-  border-left: 1.5px solid var(--line-strong);
-}
-.fl-targets::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 14px;
-  width: 9px;
-  border-top: 1.5px solid var(--line-strong);
-}
-.fl-loose {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-.fl-card {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 0 1 150px;
-  min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--card);
-  text-align: left;
-  overflow: hidden;
-}
-.fl-card:hover:not(:disabled) {
-  background: var(--card-hover);
-}
-.fl-card-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.fl-card-name {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.fl-card-meta {
-  font-size: var(--t-small);
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* The agent editor */

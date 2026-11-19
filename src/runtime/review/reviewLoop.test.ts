@@ -137,7 +137,7 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(fs.readFileSync(loop?.receiptPath as string, 'utf8'), receipt);
   });
 
-  test('how careful the chat is set to be decides who reviews: nobody when quick, a second opinion when careful', async () => {
+  test('how thoughtful the chat is set to be decides who reviews: nobody when quick, a second opinion when thoughtful', async () => {
     world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  3 passing\n' }]);
     world.permissions = 'auto';
     const second: [string, boolean][] = [];
@@ -164,7 +164,7 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
     assert.deepEqual(runtime.orchestration.listReviews(careful.runId).map((review) => [review.reviewerAgent, review.shard, review.verdict, review.reason]).sort(), [
       ['Critic', '', 'approved', 'named by the coordinator'],
-      ['Critic', 'second opinion', 'approved', 'this chat is set to careful: a second opinion from another model family'],
+      ['Critic', 'second opinion', 'approved', 'this chat is set to thoughtful: a second opinion from another model family'],
     ]);
     assert.equal(loopOf(careful.loopId)?.state, 'approved');
     // Two reviewer chats, and only the second was started as a second opinion

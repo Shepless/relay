@@ -2,7 +2,6 @@ import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
 import { connect } from './bridge';
-import { BoardView } from './board/BoardView';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
@@ -30,8 +29,6 @@ if (container) {
         <Cockpit bridge={bridge} popped={popped === true} />
       ) : route === 'agent' ? (
         <AgentEditor bridge={bridge} agentName={agentName} scope={scope} />
-      ) : route === 'board' ? (
-        <BoardView bridge={bridge} />
       ) : route === 'run' && runId ? (
         <RunView bridge={bridge} runId={runId} />
       ) : route === 'settings' ? (

@@ -59,7 +59,7 @@ const BUILDER_NOTE = 'Relay runs the project check itself after you report, on e
  * once; the build, the project check and the reviews happen as tasks of the caller's run, and the
  * caller is written to once, when the loop ends. No call waits for it.
  */
-/** The part a second reviewer is given when a chat is set to careful. */
+/** The part a second reviewer is given when a chat is set to thoughtful. */
 const SECOND_OPINION = 'second opinion';
 
 export class ReviewLoop {
@@ -96,15 +96,15 @@ export class ReviewLoop {
       }
       run = store.getRun(created.value.runId as string) as Run;
     }
-    // How careful this chat is set to be decides who reviews: nobody (quick), who was named
-    // (balanced), or who was named and a second opinion from another model family (careful)
+    // How thoughtful this chat is set to be decides who reviews: nobody (quick), who was named
+    // (balanced), or who was named and a second opinion from another model family (thoughtful)
     const careful = String(this.deps.journal.getSession(caller)?.runner?.careful ?? 'balanced');
     if (!input.reviewers.length && careful !== 'fast') {
       return refuse('conflict', 'a review loop needs at least one reviewer (only a chat set to "quick" builds and tests without one)');
     }
     const named: RequiredReviewer[] = input.reviewers.map((reviewer) => ({ agent: reviewer.agent, shard: reviewer.shard ?? '', reason: 'named by the coordinator' }));
     const reviewers: RequiredReviewer[] =
-      careful === 'fast' ? [] : careful === 'thorough' && new Set(named.map((reviewer) => reviewer.agent)).size === 1 && !named.some((reviewer) => reviewer.shard === SECOND_OPINION) ? [...named, { agent: named[0].agent, shard: SECOND_OPINION, reason: 'this chat is set to careful: a second opinion from another model family' }] : named;
+      careful === 'fast' ? [] : careful === 'thorough' && new Set(named.map((reviewer) => reviewer.agent)).size === 1 && !named.some((reviewer) => reviewer.shard === SECOND_OPINION) ? [...named, { agent: named[0].agent, shard: SECOND_OPINION, reason: 'this chat is set to thoughtful: a second opinion from another model family' }] : named;
     const loop = store.createLoop({
       runId: run.id,
       callerSessionId: caller,

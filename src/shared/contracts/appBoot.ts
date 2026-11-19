@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The surfaces the one webview application can show (brief, section 11.1). */
-export const appRouteSchema = z.enum(['chat', 'board', 'cockpit', 'run', 'settings', 'agent']);
+export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent']);
 export type AppRoute = z.infer<typeof appRouteSchema>;
 
 /**

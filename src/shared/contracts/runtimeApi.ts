@@ -99,7 +99,7 @@ export const runtimeRequests = {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,
   },
-  /** How careful work started from this chat is: quick (built and tested), balanced (and reviewed), careful (and a second opinion). */
+  /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */
   'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
   'session.close': { params: sessionOnly, result: sessionSchema },
   'session.resume': { params: sessionOnly, result: sessionSchema },

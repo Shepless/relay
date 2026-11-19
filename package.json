@@ -52,8 +52,8 @@
     "views": {
       "relay-client": [
         {
-          "id": "relay.board",
-          "name": "Chats",
+          "id": "relay.launcher",
+          "name": "Relay",
           "type": "webview"
         }
       ],
@@ -111,23 +111,6 @@
       }
     ],
     "menus": {
-      "view/title": [
-        {
-          "command": "relay.cockpit.open",
-          "when": "view == relay.board",
-          "group": "navigation@0"
-        },
-        {
-          "command": "relay.chat.new",
-          "when": "view == relay.board",
-          "group": "navigation@1"
-        },
-        {
-          "command": "relay.settings.open",
-          "when": "view == relay.board",
-          "group": "navigation@2"
-        }
-      ],
       "commandPalette": [
         {
           "command": "relay.notes.add",
