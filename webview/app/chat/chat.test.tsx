@@ -5,7 +5,7 @@ import { RunTasks } from '../board/RunView';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { NowLine, StartForm } from './ChatView';
-import { Steps, TurnView, flowOf, parseMail, stepTitle, type ItemActions } from './Items';
+import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -128,6 +128,23 @@ suite('Chat rendering from journal fixtures', () => {
     const working = renderToStaticMarkup(<Steps items={[...steps, later]} actions={actions} />);
     assert.match(working, /^<details class="steps running"><summary><span class="relay-mark" aria-hidden="true">.*<span class="steps-now">Read a\.ts<\/span><\/summary>/);
     assert.match(renderToStaticMarkup(<Steps items={[item('tool_call', 't1', { title: 'Run npm test', state: 'failed' })]} actions={actions} />), /<details class="steps has-failed">.*codicon-warning.*<span class="steps-now">Run npm test<\/span><span class="steps-failed">1 did not work<\/span>/);
+  });
+
+  test('a page an agent made can be looked at from the chat: where it reports back, in the summary, and among the changed files', () => {
+    assert.deepEqual(pagesIn('Wrote `design/calculator/mockup.html` and design/calculator/spec.md. See also ./a.htm, /abs/path/b.html and https://example.com/index.html. Again: design/calculator/mockup.html.'), ['design/calculator/mockup.html', './a.htm', '/abs/path/b.html']);
+    assert.deepEqual(pagesIn('No pages here: html, x.htmlx, notes.md'), []);
+    const seen: string[] = [];
+    const can = { ...actions, agent: 'Lead', preview: (page: string) => void seen.push(page) };
+    assert.match(renderToStaticMarkup(<Previews pages={['design/calculator/mockup.html']} actions={can} />), /<div class="previews"><button type="button" class="btn sm preview" title="Show design\/calculator\/mockup\.html as a page">.*Preview calculator\/mockup\.html<\/button><\/div>/);
+    assert.equal(renderToStaticMarkup(<Previews pages={['a.html']} actions={actions} />), '');
+    // Where a helper reports back: the button is on show without opening the report
+    const [back] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', { text: '[worker_done] UIDesigner finished\n\nSee `design/calculator/mockup.html`.', source: 'mail', from: 'UIDesigner' })]);
+    assert.match(renderToStaticMarkup(<TurnView block={back} actions={can} />), /<\/details><div class="previews"><button type="button" class="btn sm preview"/);
+    // In the reply's summary, and under the files a reply changed
+    const [told] = buildTranscript([turn('t2', 2, 'user', 'ended')], [item('user_message', 't2', { text: 'go' }), item('summary', 't2', { text: 'Mock-up at design/calculator/mockup.html' }), item('edits', 't2', { files: [{ path: 'design/calculator/mockup.html', status: 'added', added: 40, removed: 0 }, { path: 'old.html', status: 'deleted', added: 0, removed: 3 }, { path: 'a.ts', status: 'modified', added: 1, removed: 1 }] })]);
+    const html = renderToStaticMarkup(<TurnView block={told} actions={can} />);
+    assert.equal(count(html, 'class="btn sm preview"'), 2);
+    assert.equal(html.includes('Preview old.html'), false);
   });
 
   test('the foot of a chat says what is happening now: working, waiting on helpers, or nothing', () => {

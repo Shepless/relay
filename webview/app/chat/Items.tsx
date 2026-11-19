@@ -28,6 +28,8 @@ export interface ItemActions {
   /** Attempts drawn inside a build, check and review card, so not drawn again on their own. */
   inLoop?: Set<string>;
   stop?(sessionId: string): void;
+  /** Shows an HTML file an agent made as a page. */
+  preview?(path: string): void;
   openJob?(runId: string): void;
 }
 
@@ -42,6 +44,27 @@ export interface WorkerView {
 }
 
 const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
+
+/** The HTML files a piece of text names, each once: what an agent made that can be looked at, not only read. */
+export function pagesIn(text: string): string[] {
+  return [...new Set([...text.matchAll(/(?<![\w/:.@-])(?:~?\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.html?(?![\w.-])/g)].map((match) => match[0]))];
+}
+
+/** A button per page an agent made: one click shows it as a page, beside the chat. */
+export function Previews({ pages, actions }: { pages: string[]; actions: ItemActions }) {
+  if (!pages.length || !actions.preview) {
+    return null;
+  }
+  return (
+    <div className="previews">
+      {pages.map((page) => (
+        <button type="button" key={page} className="btn sm preview" title={`Show ${page} as a page`} onClick={() => actions.preview?.(page)}>
+          <Icon name="eye" /> Preview {page.split('/').slice(-2).join('/')}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** What Relay's own tools do, in plain words: a chat shows what happened, not a tool's name. */
 const RELAY_STEPS: Record<string, string> = {
@@ -141,6 +164,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
       {block.summary ? (
         <div className="summary">
           <Markdown text={text(block.summary)} onLink={actions.openLink} />
+          <Previews pages={pagesIn(text(block.summary))} actions={actions} />
         </div>
       ) : null}
       {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
@@ -179,7 +203,7 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
     const mail = parseMail(text(item));
     const kind = source === 'dispatch' ? 'dispatch' : (mail.kind ?? '');
     const back = kind === 'worker_done' || kind === 'answer';
-    return (
+    const card = (
       <details className={`handover${back ? ' back' : ''}${kind === 'escalation' ? ' alert' : ''}`} open={source === 'dispatch'}>
         <summary>
           <span className="agent-face" aria-hidden="true">
@@ -195,6 +219,12 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
           <Markdown text={mail.body || mail.subject} onLink={actions.openLink} />
         </div>
       </details>
+    );
+    return (
+      <>
+        {card}
+        <Previews pages={pagesIn(text(item))} actions={actions} />
+      </>
     );
   }
   return (
@@ -543,6 +573,7 @@ export function Edits({ files, actions }: { files: FileChange[]; actions: ItemAc
           <span className="edit-counts">{changeCounts(file)}</span>
         </button>
       ))}
+      <Previews pages={files.filter((file) => file.status !== 'deleted' && /\.html?$/i.test(file.path)).map((file) => file.path)} actions={actions} />
     </div>
   );
 }

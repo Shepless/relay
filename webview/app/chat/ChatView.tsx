@@ -168,6 +168,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
     openJob: (runId) => void bridge.host('host.openRun', { runId }),
+    preview: (path) => void bridge.host('host.preview', { sessionId, path }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here

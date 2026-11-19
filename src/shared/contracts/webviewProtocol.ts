@@ -12,6 +12,8 @@ import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './tea
 export const hostRequests = {
   /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
   'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional() }), result: z.object({}) },
+  /** Shows an HTML file an agent made (a mock-up) as a page, in a tab. Looked for in the chat's folder and in its jobs' own copies of the project. */
+  'host.preview': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
   /** Opens VS Code's diff editor: the session's base snapshot on the left, the file on the right. */
   'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
   /** Opens another chat (a worker's) in its own tab. */

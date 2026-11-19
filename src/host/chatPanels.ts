@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
@@ -78,6 +79,23 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
       const position = line ? new vscode.Position(Math.max(0, line - 1), 0) : undefined;
       await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true, selection: position && new vscode.Range(position, position) });
+      return {};
+    },
+    'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
+      const session = runtime.journal.getSession(sessionId);
+      // The chat's own folder first, then the separate copies its jobs (or the job it helps in) work in
+      const top = session?.parentSessionId ?? sessionId;
+      const copies = runtime.orchestration
+        .listRuns()
+        .filter((run) => run.coordinatorSessionId === sessionId || run.coordinatorSessionId === top)
+        .map((run) => (run.worktreeId ? runtime.worktrees?.get(run.worktreeId)?.path : undefined));
+      const folders = [session?.cwd, ...copies.reverse(), vscode.workspace.workspaceFolders?.[0]?.uri.fsPath].filter((folder): folder is string => !!folder);
+      const file = path.isAbsolute(target) ? (fs.existsSync(target) ? target : undefined) : folders.map((folder) => path.join(folder, target)).find((candidate) => fs.existsSync(candidate));
+      if (!file) {
+        void vscode.window.showWarningMessage(`${target} is not there to preview. It may not have been written yet, or it was written somewhere else.`);
+        return undefined;
+      }
+      showPreview(file);
       return {};
     },
     'host.openDiff': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
@@ -241,6 +259,47 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
     }
     attach(vscode.window.createWebviewPanel(VIEW_TYPE, 'New chat', vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: false }), sessionId);
+  }
+
+  /**
+   * An agent's HTML file shown as a page, one tab per file, redrawn when the file changes. The page
+   * is only looked at: scripts are off, and it can load nothing but what sits beside it.
+   */
+  const previews = new Map<string, vscode.WebviewPanel>();
+  function showPreview(file: string): void {
+    const open = previews.get(file);
+    if (open) {
+      return open.reveal();
+    }
+    const dir = vscode.Uri.file(path.dirname(file));
+    const panel = vscode.window.createWebviewPanel('relay.preview', `Preview: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: false, localResourceRoots: [dir] });
+    panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
+    const draw = () => {
+      let page: string;
+      try {
+        page = fs.readFileSync(file, 'utf8');
+      } catch {
+        page = '<p style="font-family: sans-serif; padding: 16px">This file is no longer there.</p>';
+      }
+      const source = panel.webview.cspSource;
+      const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data:"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
+      // (a mock-up has its own colours: it is shown on a plain page, not on the editor's theme)
+      panel.webview.html = /<head[^>]*>/i.test(page) ? page.replace(/<head[^>]*>/i, (found) => `${found}${head}`) : `<!doctype html><html><head>${head}</head><body>${page}</body></html>`;
+    };
+    draw();
+    let timer: NodeJS.Timeout | undefined;
+    let watcher: fs.FSWatcher | undefined;
+    try {
+      watcher = fs.watch(path.dirname(file), (_event, name) => {
+        if (!name || name === path.basename(file)) {
+          timer ??= setTimeout(() => ((timer = undefined), draw()), 150);
+        }
+      });
+    } catch {
+      // (not watched: the page shows the file as it was when opened)
+    }
+    previews.set(file, panel);
+    panel.onDidDispose(() => (previews.delete(file), watcher?.close()));
   }
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */

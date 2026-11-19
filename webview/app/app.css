@@ -2426,3 +2426,25 @@ button.tree-ref:hover {
   justify-content: space-between;
   gap: var(--s-3);
 }
+
+/* Pages an agent made, one click from the chat */
+.previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--s-2);
+}
+.turn > .previews {
+  margin-top: 0;
+}
+.btn.preview {
+  color: var(--vscode-foreground);
+  border-color: color-mix(in srgb, var(--handing) 50%, transparent);
+  background: color-mix(in srgb, var(--handing) 12%, transparent);
+}
+.btn.preview:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--handing) 22%, transparent);
+}
+.btn.preview .codicon {
+  color: var(--handing);
+}
