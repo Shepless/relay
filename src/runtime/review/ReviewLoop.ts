@@ -1,3 +1,4 @@
+import * as nodePath from 'node:path';
 import { resolveProjectCheck } from '../checks/projectCheck';
 import type { Session } from '../../shared/contracts/journal';
 import type { AcceptanceRuling } from '../receipts/Receipts';
@@ -314,7 +315,11 @@ export class ReviewLoop {
     let builderTask = resumed?.builderTaskId;
     // What the builder is told about tests is what is true: Relay runs them, or it has no command to run
     const note = resolveProjectCheck(this.projectOf(run), input.check).command ? BUILDER_NOTE : BUILDER_NOTE_NO_CHECK;
-    let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
+    // A slice's spec is read from the project itself: a job's own copy is made from the last commit, which
+    // may not have the spec as it is now (planned or agreed since, and not committed)
+    const specPath = input.specPath ?? run.specPath ?? undefined;
+    const specNote = specPath ? `The slice's spec, as it is now, is at ${nodePath.join(this.projectOf(run), specPath)}. Read it there, not in your own copy of the project, which may have an older version or none.` : '';
+    let buildSpec = [input.spec, specNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
     // Approved before the restart: nothing is built or reviewed again; only what was left is finished
@@ -414,6 +419,7 @@ export class ReviewLoop {
           spec: [
             `Review the work for this task. Do not change any file. ${reviewer.shard ? `Your part: ${reviewer.shard}.` : ''}`,
             `The task was:\n\n${input.spec}`,
+            specNote,
             files.length ? `Files changed so far:\n${files.map((file) => `- ${file}`).join('\n')}` : 'No files are changed yet.',
             passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'Relay knows no command that runs this project\'s tests, so it ran none. Check for yourself that the tests covering this change pass, and say what you ran.',
             'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',

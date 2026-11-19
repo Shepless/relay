@@ -346,6 +346,12 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review']);
     const reviewer = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
     assert.match(String(runtime.journal.listItems(reviewer.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /An item that is not met means your verdict is "changes_needed"\.\n\nAcceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
+    // Builder and reviewer are pointed at the spec in the project itself, not at their own copy made from the last commit
+    const builder = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId)[0].sessionId as string) as Session;
+    const where = `The slice's spec, as it is now, is at ${path.join(repo, '.relay/milestones/v1/parser.md')}. Read it there`;
+    for (const session of [builder, reviewer]) {
+      assert.ok(runtime.journal.listItems(session.id).some((item) => String(item.payload.text ?? '').includes(where)), `${session.agentName} was told where the spec is`);
+    }
     // Ruled against the job's folder, with the tests having passed on these files
     assert.deepEqual(asked, [[true, true]]);
     // The report carries the ruling, and names a commit that holds the work
