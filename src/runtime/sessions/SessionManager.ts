@@ -21,10 +21,23 @@ export interface SessionManagerDeps {
    */
   preambleFor?(session: Session): string | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
+  /**
+   * What the session's agent file asks for: the model, effort and mode to run on, and whether the
+   * agent may only look. Applied when the runner is up, from the options the runner reports.
+   */
+  settingsFor?(session: Session): AgentSettings | undefined;
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
   /** How long a stopped turn may take to return before its runner is closed. */
   stopGraceMs?: number;
+}
+
+export interface AgentSettings {
+  model?: string;
+  effort?: string;
+  mode?: string;
+  /** The agent can look, but must not change anything. */
+  readOnly?: boolean;
 }
 
 export interface TurnEnded {
@@ -39,6 +52,8 @@ interface Live {
   stopRequested: boolean;
   /** Set by a stop: queued turns wait until the user sends something or asks to continue. */
   held: boolean;
+  /** The agent can look, but must not change anything. */
+  readOnly: boolean;
   /** The preamble has not reached this runner session yet. */
   preambleDue: boolean;
   pumping: Promise<void> | undefined;
@@ -169,9 +184,11 @@ export class SessionManager {
         pumping: undefined,
         closing: false,
         gone: false,
+        readOnly: false,
         lastActivity: this.deps.clock.now(),
       };
       this.live.set(session.id, live);
+      await this.applySettings(session, live, opened.options);
       void adapter.exited.then(() => {
         live.gone = true;
         return this.runnerExited(session.id, live);
@@ -200,6 +217,49 @@ export class SessionManager {
       const failed = journal.setSessionState(session.id, 'failed');
       return failed.ok ? refuse('conflict', `the runner for session ${session.id} could not be started`) : failed;
     }
+  }
+
+  /**
+   * Puts the session on what its agent file asks for, using the options the runner reports. A value
+   * the runner does not offer is said in the transcript, with what is offered, and the session runs
+   * on the runner's own choice. A read-only agent is started in the runner's planning mode when it
+   * has one; what really holds it to "look, do not change" is the check after each of its replies.
+   */
+  private async applySettings(session: Session, live: Live, reported: RunnerOption[]): Promise<void> {
+    const wanted = this.deps.settingsFor?.(session);
+    if (!wanted) {
+      return;
+    }
+    live.readOnly = wanted.readOnly === true;
+    let options = reported;
+    const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
+      if (!value) {
+        return;
+      }
+      const option = options.find((candidate) => candidate.category === category);
+      const lower = value.toLowerCase();
+      const match = option?.values.find((candidate) => candidate.id === value) ?? option?.values.find((candidate) => candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
+      if (!option || !match) {
+        this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'setting_unavailable', setting: name, wanted: value, offered: option?.values.map((candidate) => candidate.id) ?? [] } });
+        this.deps.log.info('session.setting_unavailable', { sessionId: session.id, setting: name });
+        return;
+      }
+      if (option.current !== match.id) {
+        try {
+          options = await live.adapter.setOption(option.id, match.id);
+        } catch {
+          this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'setting_refused', setting: name, wanted: value } });
+        }
+      }
+    };
+    // The model first: what a runner offers for effort can depend on it
+    await apply('model', wanted.model, 'model');
+    await apply('effort', wanted.effort, 'effort');
+    const planning = options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^plan$/i.test(candidate.id));
+    await apply('permission_mode', live.readOnly && planning ? planning.id : wanted.mode, 'mode');
+    this.recordOptions(session.id, options);
+    const info = this.deps.journal.getSession(session.id)?.runner ?? {};
+    this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly } });
   }
 
   /**
@@ -431,7 +491,12 @@ export class SessionManager {
           journal.setTurnTree(next.id, 'after', after);
           const files = await this.deps.changes.diff(folder, before, after);
           if (files.length) {
-            journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files } });
+            // A change made by an agent that may only look is said plainly, with the files, so it can be undone
+            journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files, ...(live.readOnly ? { readOnlyBroken: true } : {}) } });
+            if (live.readOnly) {
+              journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
+              log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length });
+            }
           }
         }
       }
@@ -549,6 +614,15 @@ export class SessionManager {
         journal.upsertItem({ sessionId, turnId: this.live.get(sessionId)?.turnId ?? null, ...input });
       },
       question: (payload: QuestionPayload) => {
+        const asking = this.live.get(sessionId);
+        if (asking?.readOnly) {
+          // An agent that may only look is refused at once: nothing waits on the user
+          const reject = payload.options.find((option) => option.kind?.startsWith('reject'));
+          journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: reject?.id ?? 'refused', refused: 'read_only' } });
+          asking.adapter.answerQuestion(payload.questionId, reject ? { optionId: reject.id } : { cancel: true });
+          this.deps.log.info('question.refused', { sessionId, questionId: payload.questionId, reason: 'read_only' });
+          return;
+        }
         journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });
         if (journal.getSession(sessionId)?.state === 'working') {
           journal.setSessionState(sessionId, 'needs_user');

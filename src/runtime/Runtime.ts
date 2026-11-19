@@ -9,7 +9,7 @@ import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
-import { SessionManager } from './sessions/SessionManager';
+import { SessionManager, type AgentSettings } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -44,6 +44,8 @@ export interface RuntimeDeps {
   /** The agents a chat can be started with. */
   agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;
+  /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
+  settingsFor?(session: Session): AgentSettings | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -124,6 +126,7 @@ export class Runtime {
       clock,
       log,
       stopGraceMs: deps.timing?.stopGraceMs,
+      settingsFor: deps.settingsFor,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
       // never sent here: an agent reads a pack with knowledge_get when its task touches it.
       preambleFor: (session) => {

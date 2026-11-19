@@ -30,6 +30,8 @@ export class TestWorld {
   /** The agents of this world, each with what its fake runner does for a task and for other mail. */
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
+  /** What each agent's file asks for (model, effort, mode, read-only). */
+  settings: Record<string, { model?: string; effort?: string; mode?: string; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** Reviewers a path rule requires for a set of changed files. */
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
@@ -63,6 +65,7 @@ export class TestWorld {
       requiredReviewersFor: (files) => this.requiredReviewers(files),
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
+      settingsFor: (session) => this.settings[session.agentName],
       timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
     });
     this.opened.push(runtime);

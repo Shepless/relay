@@ -255,6 +255,23 @@ export function Notice({ item }: { item: Item }) {
       </ul>
     );
   }
+  if (kind === 'setting_unavailable' || kind === 'setting_refused') {
+    const offered = Array.isArray(item.payload.offered) ? (item.payload.offered as string[]) : [];
+    return (
+      <div className="notice">
+        This agent asks for {String(item.payload.setting)} "{String(item.payload.wanted)}", which its AI tool does not offer here, so it is running on the tool's own choice.
+        {offered.length ? ` Offered: ${offered.join(', ')}.` : ''}
+      </div>
+    );
+  }
+  if (kind === 'read_only_broken') {
+    const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
+    return (
+      <div className="notice notice-turn_failed" role="alert">
+        This agent can look but must not change anything, and it changed {files.length} file{files.length === 1 ? '' : 's'}: {files.join(', ')}. Undo the change below if you did not want it.
+      </div>
+    );
+  }
   const reason = typeof item.payload.reason === 'string' ? REASONS[item.payload.reason] : undefined;
   const detail = text(item);
   return (

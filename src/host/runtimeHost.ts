@@ -91,6 +91,11 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         }
         return required;
       },
+      // The agent file decides what a chat runs on, and whether its agent may only look
+      settingsFor: (session) => {
+        const definition = getAgentConfigs()[session.agentName]?.definition;
+        return definition && { model: definition.model, effort: definition.effort, mode: definition.mode, readOnly: definition.readOnly };
+      },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;

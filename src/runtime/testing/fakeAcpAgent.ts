@@ -46,6 +46,8 @@ type Step = Record<string, any>;
 class FakeAgent implements Agent {
   private cancels = new Map<string, () => void>();
   private model = 'fake-smart';
+  private effort = 'medium';
+  private mode = 'default';
   private count = 0;
 
   constructor(private readonly conn: AgentSideConnection) {}
@@ -63,21 +65,22 @@ class FakeAgent implements Agent {
   }
 
   private configOptions() {
-    return flag('--options')
-      ? [
-          {
-            id: 'model',
-            name: 'Model',
-            category: 'model' as const,
-            type: 'select' as const,
-            currentValue: this.model,
-            options: [
-              { value: 'fake-smart', name: 'Smart' },
-              { value: 'fake-fast', name: 'Fast' },
-            ],
-          },
-        ]
-      : undefined;
+    const select = (id: string, name: string, category: 'model' | 'thought_level' | 'mode', currentValue: string, values: [string, string][]) => ({
+      id,
+      name,
+      category,
+      type: 'select' as const,
+      currentValue,
+      options: values.map(([value, label]) => ({ value, name: label })),
+    });
+    if (!flag('--options')) {
+      return undefined;
+    }
+    const options = [select('model', 'Model', 'model', this.model, [['fake-smart', 'Smart'], ['fake-fast', 'Fast']])];
+    // (--all-options: also effort and mode, as the real runners report them)
+    return flag('--all-options')
+      ? [...options, select('effort', 'Effort', 'thought_level', this.effort, [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]), select('mode', 'Mode', 'mode', this.mode, [['default', 'Default'], ['auto', 'Auto'], ['plan', 'Plan']])]
+      : options;
   }
 
   /** Where each session's Relay tools are served, read from the MCP server it was told to start. */
@@ -125,8 +128,14 @@ class FakeAgent implements Agent {
   }
 
   async setSessionConfigOption(params: { configId: string; value: unknown }) {
-    if (params.configId === 'model' && typeof params.value === 'string') {
-      this.model = params.value;
+    if (typeof params.value === 'string') {
+      if (params.configId === 'model') {
+        this.model = params.value;
+      } else if (params.configId === 'effort') {
+        this.effort = params.value;
+      } else if (params.configId === 'mode') {
+        this.mode = params.value;
+      }
     }
     return { configOptions: this.configOptions() ?? [] };
   }

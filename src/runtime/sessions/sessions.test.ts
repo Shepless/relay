@@ -1,4 +1,7 @@
 import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import { NodeProcessInspector } from '../processes/ProcessSpawner';
 import type { Runtime } from '../Runtime';
@@ -317,6 +320,70 @@ suite('Sessions on the fake runner', function () {
       ],
     );
     assert.equal(runtime.journal.getItem(session.id, `${turn.id}:summary`)?.turnId, turn.id);
+  });
+
+  test('a chat runs on the model, effort and mode its agent file asks for; what the runner does not offer is said, with what it does', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Coder: { model: 'Fast', effort: 'high', mode: 'auto' }, Critic: { model: 'fake-genius', effort: 'max' } };
+    const coder = await open('Coder');
+    const current = (session: Session) => Object.fromEntries(((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).map((option) => [option.category, option.current]));
+    // (the agent file may name a model by its id or by the name the runner shows)
+    assert.deepEqual(current(coder), { model: 'fake-fast', effort: 'high', permission_mode: 'auto' });
+    assert.deepEqual(items(coder), []);
+
+    const critic = await open('Critic');
+    assert.equal(critic.state, 'idle');
+    assert.deepEqual(current(critic), { model: 'fake-smart', effort: 'medium', permission_mode: 'default' });
+    assert.deepEqual(
+      items(critic).map((item) => [item.payload.noticeKind, item.payload.setting, item.payload.wanted, item.payload.offered]),
+      [
+        ['setting_unavailable', 'model', 'fake-genius', ['fake-smart', 'fake-fast']],
+        ['setting_unavailable', 'effort', 'max', ['low', 'medium', 'high']],
+      ],
+    );
+  });
+
+  test('an agent that may only look: planning mode, permission requests refused at once, and any change it makes is flagged', async () => {
+    const repo = path.join(world.dir, 'ws');
+    fs.mkdirSync(repo);
+    for (const args of [['init', '-q'], ['config', 'user.email', 't@localhost'], ['config', 'user.name', 'T']]) {
+      execFileSync('git', args, { cwd: repo });
+    }
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Reviewer: { readOnly: true, mode: 'auto' } };
+    const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: repo }));
+    // Its own "mode: auto" does not win over read-only
+    assert.equal(((runtime.journal.getSession(reviewer.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'plan');
+    assert.equal(runtime.journal.getSession(reviewer.id)?.runner?.readOnly, true);
+
+    // Asking permission gets a refusal without the user being involved
+    send(reviewer, script({ permission: { id: 'w', title: 'Edit a.txt' } }, { say: ' then looked only' }));
+    await runtime.sessions.settled(reviewer.id);
+    const card = items(reviewer).find((item) => item.kind === 'question');
+    assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.refused], ['answered', 'reject', 'read_only']);
+    assert.equal(items(reviewer).at(-1)?.payload.text, 'permission: reject then looked only');
+    assert.equal(world.events('question.asked').length, 0);
+    assert.equal(items(reviewer).some((item) => item.payload.noticeKind === 'read_only_broken'), false);
+
+    // A runner that writes anyway (as real ones can) is caught by the files themselves
+    const turn = send(reviewer, script({ write: { path: 'a.txt', text: 'changed by a reviewer\n' } }, { say: 'reviewed' }));
+    await runtime.sessions.settled(reviewer.id);
+    const flagged = items(reviewer).filter((item) => item.turnId === turn.id && (item.kind === 'notice' || item.kind === 'edits'));
+    assert.deepEqual(
+      flagged.map((item) => [item.kind, item.payload.noticeKind ?? null, item.payload.readOnlyBroken ?? null, item.payload.files]),
+      [
+        ['edits', null, true, [{ path: 'a.txt', status: 'modified', added: 1, removed: 1 }]],
+        ['notice', 'read_only_broken', null, ['a.txt']],
+      ],
+    );
+    assert.deepEqual(world.warnings('session.read_only_broken'), [{ sessionId: reviewer.id, turnId: turn.id, files: 1 }]);
+    // ... and the change can be undone like any other
+    const undone = await runtime.request('session.undo', { sessionId: reviewer.id, path: 'a.txt' });
+    assert.equal(undone.ok, true);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
   });
 
   test('log lines of concurrent turns carry their own turn ids', async () => {
