@@ -2457,3 +2457,27 @@ button.tree-ref:hover {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Knowledge */
+.knowledge-sum {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--s-2);
+  font-size: 12px;
+}
+.knowledge-sum > .codicon-pass-filled {
+  color: var(--done);
+}
+.knowledge-sum > .codicon-warning {
+  color: var(--waiting);
+}
+.topic.needs {
+  border-color: color-mix(in srgb, var(--waiting) 50%, transparent);
+}
+.topic > summary > .codicon {
+  color: var(--handing);
+}
+.tags.spaced {
+  margin-top: 6px;
+}

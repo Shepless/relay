@@ -8,6 +8,8 @@ import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
+import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
+import { KnowledgeList, TopicCard } from './Knowledge';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, children: [], ...more });
@@ -124,6 +126,30 @@ suite('Cockpit and agent cards', () => {
     assert.match(floating, /<div class="version-line warn">.*Always the newest version.*stops working until it is fixed.*Stay on 0\.108\.1, the tested version<\/button>/);
     assert.equal(floating.includes('Update available'), false);
     assert.match(draw({ kind: 'own', current: null }), /Claude Code looks after its own updates\. There is nothing to do here\./);
+  });
+
+  test('the Knowledge tab is the map of what agents know: what needs a look comes first, and each topic says what it covers, whose it is and how much it is used', () => {
+    const topic = (name: string, more: Partial<KnowledgeTopic> = {}): KnowledgeTopic => ({ name, title: name, description: null, scope: 'project', everyone: false, dir: `/k/${name}`, files: 2, tokens: 1500, covers: [], owners: [], verified: null, toCheck: [], given: 0, saved: 0, tokensGiven: 0, lastGivenAt: null, ...more });
+    const none = { open: () => undefined, everyone: () => undefined };
+    const ingest = topic('Ingest', { description: 'How files are read in', covers: ['src/ingest'], owners: ['Coder'], verified: '2026-10-01', toCheck: [{ kind: 'missing-ref', text: 'overview.md points to src/old.ts, which no longer exists.', file: 'overview.md' }], given: 3, saved: 2, tokensGiven: 12400 });
+    const card = renderToStaticMarkup(<TopicCard topic={ingest} actions={none} />);
+    assert.match(card, /^<details class="sub topic needs"><summary>.*<span class="sub-name" title="How files are read in">Ingest<\/span>.*<span class="pill tone-waiting">1 to check<\/span><\/summary>/);
+    assert.match(card, /overview\.md points to src\/old\.ts, which no longer exists\./);
+    assert.match(card, /2 files, about 1\.5k tokens in full\. Last confirmed correct on 2026-10-01\./);
+    assert.match(card, /<span class="tag" title="A task that names a file under this path starts with this topic">src\/ingest<\/span>/);
+    assert.match(card, /<span class="tag">Coder<\/span>/);
+    assert.match(card, /Given to agents 3 times \(about 12k tokens\), and left out 2 times because the agent already had it\./);
+    const basics = renderToStaticMarkup(<TopicCard topic={topic('Basics', { everyone: true, scope: 'shared' })} actions={none} />);
+    assert.match(basics, /<span class="work-pill" title="Its essentials are given to every agent">everyone<\/span><span class="work-pill" title="Shared by all your projects">shared<\/span>.*<span class="pill tone-done">Up to date<\/span>/);
+    assert.match(basics, /It names no part of the project, so it is only given when a task or an agent names it\./);
+    assert.match(basics, /Every agent gets its essentials\..*Not given to any agent yet\..*Not for everyone<\/button>/);
+    const map: KnowledgeMap = { topics: [topic('Zed'), ingest, topic('Basics')], checkedAt: 0, checking: false, hasProject: true };
+    const list = renderToStaticMarkup(<KnowledgeList map={map} filter="" actions={none} />);
+    assert.match(list, /1 of 3 topics needs a look\..*Not checked yet\./);
+    assert.deepEqual([...list.matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest', 'Basics', 'Zed']);
+    assert.deepEqual([...renderToStaticMarkup(<KnowledgeList map={map} filter="coder" actions={none} />).matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest']);
+    assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [topic('A'), topic('B')] }} filter="" actions={none} />), /All 2 topics are up to date\./);
+    assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [] }} filter="" actions={none} />), /No knowledge yet.*what your agents should know about this project without being told each time/);
   });
 
   test('the Dashboard\'s footer shows the limit closest to running out for each AI tool', () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { changeEventSchema } from './runtimeApi';
+import { knowledgeMapSchema } from './knowledge';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -31,6 +32,16 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** The project's knowledge topics, with their health and how much use each gets. */
+  'host.knowledge.get': { params: z.object({}), result: knowledgeMapSchema },
+  /** Checks every topic's health again now. No model is used. */
+  'host.knowledge.check': { params: z.object({}), result: z.object({}) },
+  /** Makes a new topic in this project, after asking its name. */
+  'host.knowledge.create': { params: z.object({}), result: z.object({}) },
+  /** Gives a topic's essentials to every agent, or stops doing so. */
+  'host.knowledge.everyone': { params: z.object({ name: z.string().min(1), on: z.boolean() }), result: z.object({}) },
+  /** Opens a topic's front page in the editor. */
+  'host.knowledge.open': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
   /** The AI tools that are set up, with their usage, models and who runs on them. */
   'host.subs.get': { params: z.object({}), result: z.array(subscriptionSchema) },
   /** Asks every AI tool again what models it offers. Costs none of their allowance. */

@@ -8,15 +8,17 @@ import { useLive } from '../board/BoardView';
 import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
+import { KnowledgeTab } from './Knowledge';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
 import { AgentNode, Icon, LoopCard, STATE, TitleEdit, timing, useNow, type NodeActions } from '../ui';
 
-type Tab = 'dashboard' | 'changes' | 'team' | 'history' | 'subs';
+type Tab = 'dashboard' | 'changes' | 'team' | 'knowledge' | 'history' | 'subs';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'pulse' },
   { id: 'changes', label: 'Changes', icon: 'diff' },
   { id: 'team', label: 'Team', icon: 'organization' },
+  { id: 'knowledge', label: 'Knowledge', icon: 'book' },
   { id: 'history', label: 'History', icon: 'history' },
   { id: 'subs', label: 'Subscriptions', icon: 'credit-card' },
 ];
@@ -54,6 +56,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
+        {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} /> : null}
         {tab === 'history' ? <HistoryTab bridge={bridge} /> : null}
         {tab === 'subs' ? <SubscriptionsTab bridge={bridge} /> : null}
       </div>

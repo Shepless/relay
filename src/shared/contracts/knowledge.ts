@@ -1,0 +1,45 @@
+import { z } from 'zod';
+
+/**
+ * The Knowledge tab's picture (design, section 9): the project's knowledge topics, how healthy
+ * each is, who owns it, and how much use it gets. "The map of the project: what is covered, what is
+ * out of date, what is missing."
+ */
+export const knowledgeTopicSchema = z.object({
+  name: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  /** In this project, or shared by every project. */
+  scope: z.enum(['project', 'shared']),
+  /** Its essentials are given to every agent. */
+  everyone: z.boolean(),
+  /** Its folder. */
+  dir: z.string(),
+  files: z.number(),
+  /** About how many tokens it is in full. */
+  tokens: z.number(),
+  /** The paths of the project it covers. */
+  covers: z.array(z.string()),
+  /** The agents that have it as their own. */
+  owners: z.array(z.string()),
+  /** The earliest "verified" date among its files, when they carry one. */
+  verified: z.string().nullable(),
+  /** What the last health check found, in plain words. */
+  toCheck: z.array(z.object({ kind: z.string(), text: z.string(), file: z.string().nullable() })),
+  /** How often agents were given it or read it, how often it was not re-sent because they had it, and about how many tokens that came to. */
+  given: z.number(),
+  saved: z.number(),
+  tokensGiven: z.number(),
+  lastGivenAt: z.number().nullable(),
+});
+export type KnowledgeTopic = z.infer<typeof knowledgeTopicSchema>;
+
+export const knowledgeMapSchema = z.object({
+  topics: z.array(knowledgeTopicSchema),
+  /** When health was last checked; 0 when never. */
+  checkedAt: z.number(),
+  checking: z.boolean(),
+  /** Whether a project folder is open to keep topics in. */
+  hasProject: z.boolean(),
+});
+export type KnowledgeMap = z.infer<typeof knowledgeMapSchema>;

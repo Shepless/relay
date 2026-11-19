@@ -195,6 +195,11 @@
           "minimum": 1,
           "maximum": 100,
           "description": "Start an agent on the next of its fallbacks when a usage limit that applies to its own model is at this percentage. 100 means only once it is used up."
+        },
+        "relay.knowledge.checkSources": {
+          "type": "boolean",
+          "default": false,
+          "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages, so it is off unless you turn it on."
         }
       }
     }

@@ -598,6 +598,11 @@ export class OrchestrationStore {
     });
   }
 
+  /** How much use each pack has had across every chat: times given, times not re-sent, characters, and when last. */
+  knowledgeUse(): { packName: string; given: number; saved: number; characters: number; last: number | null }[] {
+    return this.core.all('SELECT pack_name AS packName, COUNT(*) AS given, SUM(skipped) AS saved, SUM(characters) AS characters, MAX(delivered_at) AS last FROM knowledge_deliveries GROUP BY pack_name');
+  }
+
   /** How many characters of pack text a session has been given so far, pushed or fetched. */
   knowledgeCharacters(sessionId: string): number {
     return this.core.get<{ total: number | null }>('SELECT SUM(characters) AS total FROM knowledge_deliveries WHERE session_id = ?', sessionId)?.total ?? 0;

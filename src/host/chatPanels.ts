@@ -10,6 +10,7 @@ import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
+import { knowledgeHost } from './knowledge';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
 
@@ -70,6 +71,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   };
   const subs = subscriptionsHost(runtime, tellTeam);
   const team = teamHost(context, runtime, subs.catalogs, tellTeam);
+  const knowledge = knowledgeHost(context, runtime, tellTeam);
   // What each AI tool offers is read the moment Relay is up, then every 15 minutes
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
@@ -151,6 +153,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
+    'host.knowledge.get': async () => knowledge.get(),
+    'host.knowledge.check': async () => (void knowledge.check(), {}),
+    'host.knowledge.create': async () => (await knowledge.create(), {}),
+    'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
+    'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
     'host.subs.get': async () => subs.get(),
     'host.subs.add': async () => (await subs.add(), {}),
     'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
