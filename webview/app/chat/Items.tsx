@@ -498,6 +498,14 @@ export function Notice({ item }: { item: Item }) {
       </div>
     );
   }
+  if (kind === 'read_only_put_back') {
+    const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
+    return (
+      <div className="notice notice-turn_failed" role="status">
+        This agent is read only, and it changed {files.length} file{files.length === 1 ? '' : 's'}: {files.join(', ')}. Relay put {files.length === 1 ? 'it' : 'them'} back as {files.length === 1 ? 'it was' : 'they were'}.
+      </div>
+    );
+  }
   if (kind === 'read_only_broken') {
     const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
     return (

@@ -39,6 +39,51 @@ suite('Changes from git', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a folder that is not in git gets the same snapshots, from a record Relay keeps outside the folder', async () => {
+    const plain = path.join(world.dir, 'plain');
+    const home = path.join(world.dir, 'records');
+    const file = (name: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(plain, name)), { recursive: true });
+      fs.writeFileSync(path.join(plain, name), text);
+    };
+    file('a.txt', 'one\n');
+    file('node_modules/dep/index.js', 'x\n');
+    // Without a place for its record, a folder outside git has no snapshots
+    assert.equal(await changes.snapshot(plain), undefined);
+    assert.equal(await changes.untracked(plain), 'no_record');
+
+    const recorded = new Changes(new NodeGitRunner(), silentLog, home);
+    const before = await recorded.snapshot(plain);
+    assert.match(String(before), /^[0-9a-f]{40}$/);
+    assert.equal(await recorded.untracked(plain), undefined);
+    file('a.txt', 'one\ntwo\n');
+    file('new/b.txt', 'b\n');
+    file('node_modules/dep/other.js', 'y\n');
+    const after = (await recorded.snapshot(plain)) as string;
+    // What is fetched or generated is left out, as it would be by a .gitignore
+    assert.deepEqual(await recorded.diff(plain, before as string, after), [
+      { path: 'a.txt', status: 'modified', added: 1, removed: 0 },
+      { path: 'new/b.txt', status: 'added', added: 1, removed: 0 },
+    ]);
+    assert.equal(await recorded.fileAt(plain, before as string, 'a.txt'), 'one\n');
+    // Undo works the same, and a pinned snapshot survives
+    assert.equal(await recorded.restoreFile(plain, before as string, 'a.txt'), true);
+    assert.equal(fs.readFileSync(path.join(plain, 'a.txt'), 'utf8'), 'one\n');
+    await recorded.pin(plain, 'sessions/s1', before as string);
+    // Nothing of Relay's is added to the folder itself
+    assert.deepEqual(fs.readdirSync(plain).sort(), ['a.txt', 'new', 'node_modules']);
+    assert.equal(fs.readdirSync(home).length, 1);
+    // A second look uses the same record
+    assert.equal(await new Changes(new NodeGitRunner(), silentLog, home).snapshot(plain), await recorded.snapshot(plain));
+    // A folder with more files than Relay will copy is left alone, and says why
+    const small = new Changes(new NodeGitRunner(), silentLog, path.join(world.dir, 'records2'), 1);
+    assert.equal(await small.snapshot(plain), undefined);
+    assert.equal(await small.untracked(plain), 'too_large');
+    // A folder that is in git is untouched by all this: its own repository is used
+    assert.match(String(await recorded.snapshot(repo)), /^[0-9a-f]{40}$/);
+    assert.equal(fs.readdirSync(home).length, 1);
+  });
+
   test('two snapshots give the changed files with counts, untracked included; the user\'s index and files are untouched', async () => {
     write('dirty-before.txt', 'was already here\n'); // not committed, and not this "run's" doing
     git('add', 'dirty-before.txt');

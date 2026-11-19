@@ -9,6 +9,8 @@ const meta = (update: Record<string, unknown>) => (update._meta as ClaudeMeta | 
 /** claude-agent-acp. It reads `_meta.claudeCode` on session/new and writes `_meta.claudeCode` on updates. */
 export const claudeDialect: AcpDialect = {
   kind: 'claude',
+  // "default" asks before it acts, which lets Relay refuse a read-only agent's edits
+  modes: { read: ['default'], auto: ['auto'], ask: ['default'] },
   sessionMeta({ nativeSubagents }) {
     return {
       claudeCode: {

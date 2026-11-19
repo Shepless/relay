@@ -40,7 +40,9 @@ export class TestWorld {
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
   routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }) => SessionRoute | undefined;
-  settings: Record<string, { model?: string; effort?: string; mode?: string; readOnly?: boolean }> = {};
+  /** Keep Relay's own record of folders that are not in git, as the product does. */
+  records = false;
+  settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** Reviewers a path rule requires for a set of changed files. */
   requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
@@ -69,6 +71,7 @@ export class TestWorld {
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,
       worktreesHome: path.join(this.dir, 'worktrees'),
+      recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
       commandShell: 'none',
       requiredReviewersFor: (files) => this.requiredReviewers(files),

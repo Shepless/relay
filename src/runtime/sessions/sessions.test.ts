@@ -353,9 +353,9 @@ suite('Sessions on the fake runner', function () {
     assert.equal(runtime.journal.getItem(session.id, `${turn.id}:summary`)?.turnId, turn.id);
   });
 
-  test('a chat runs on the model, effort and mode its agent file asks for; what the runner does not offer is said, with what it does', async () => {
+  test('a chat runs on the model and effort its agent file asks for, in the mode that fits what it may do; what the runner does not offer is said, with what it does', async () => {
     world.fakeArgs = ['--options', '--all-options'];
-    world.settings = { Coder: { model: 'Fast', effort: 'high', mode: 'auto' }, Critic: { model: 'fake-genius', effort: 'max' } };
+    world.settings = { Coder: { model: 'Fast', effort: 'high', access: 'auto' }, Critic: { model: 'fake-genius', effort: 'max' } };
     const coder = await open('Coder');
     const current = (session: Session) => Object.fromEntries(((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).map((option) => [option.category, option.current]));
     // (the agent file may name a model by its id or by the name the runner shows)
@@ -410,6 +410,26 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual([current(other).model, current(other).effort], ['fake-smart', 'medium']);
   });
 
+  test('in a folder that is not in git, a read-only agent\'s change is still seen and can be undone', async () => {
+    await world.shutdown();
+    world = new TestWorld();
+    world.records = true;
+    world.settings = { Reviewer: { access: 'read' } };
+    runtime = world.open();
+    const plain = path.join(world.dir, 'plain');
+    fs.mkdirSync(plain);
+    fs.writeFileSync(path.join(plain, 'a.txt'), 'original\n');
+    const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: plain }));
+    const turn = send(reviewer, script({ write: { path: 'a.txt', text: 'changed\n' } }, { say: 'reviewed' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.deepEqual(items(reviewer).filter((item) => item.turnId === turn.id && item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.files]), [['read_only_broken', ['a.txt']]]);
+    const pending = await runtime.request('session.changes', { sessionId: reviewer.id });
+    assert.deepEqual(pending.ok && [pending.value.tracked, pending.value.files.map((file) => file.path)], [true, ['a.txt']]);
+    assert.equal((await runtime.request('session.undo', { sessionId: reviewer.id, path: 'a.txt' })).ok, true);
+    assert.equal(fs.readFileSync(path.join(plain, 'a.txt'), 'utf8'), 'original\n');
+    assert.equal(fs.existsSync(path.join(plain, '.git')), false);
+  });
+
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
     const coder = await open('Coder');
     const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);
@@ -462,20 +482,29 @@ suite('Sessions on the fake runner', function () {
     world = new TestWorld();
     world.permissions = 'auto';
     world.fakeArgs = ['--options', '--all-options'];
-    world.settings = { Planner: { mode: 'plan' } };
+    world.settings = { Careful: { access: 'ask' } };
     runtime = world.open();
     const coder = await open('Coder');
     const modeOf = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current;
     assert.equal(modeOf(coder), 'auto');
-    // An agent file that names a mode keeps it
-    assert.equal(modeOf(await open('Planner')), 'plan');
+    // An agent set to ask is put in the mode that asks, and its requests reach the user
+    const careful = await open('Careful');
+    assert.equal(modeOf(careful), 'default');
+    send(careful, script({ permission: { id: 'c', title: 'Edit a.ts', kind: 'edit' } }, { say: ' done' }));
+    await waitFor('the card', () => items(careful).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    assert.equal(runtime.journal.getSession(careful.id)?.state, 'needs_user');
+    value(runtime.sessions.answer(careful.id, items(careful).find((item) => item.kind === 'question')?.itemId as string, { optionId: 'allow' }));
+    await runtime.sessions.settled(careful.id);
+    const asked = world.events('question.asked').length;
+    assert.equal(asked, 1);
 
     send(coder, script({ permission: { id: 'e', title: 'Edit a.ts' } }, { say: ' carried on' }));
     await runtime.sessions.settled(coder.id);
     const card = items(coder).find((item) => item.kind === 'question');
     assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.automatic], ['answered', 'allow', true]);
     assert.equal(items(coder).at(-1)?.payload.text, 'permission: allow carried on');
-    assert.equal(world.events('question.asked').length, 0);
+    // (nothing more was asked than the one card of the agent that is set to ask)
+    assert.equal(world.events('question.asked').length, 1);
     assert.deepEqual(world.events('question.allowed'), [{ sessionId: coder.id, questionId: card?.itemId as string, reason: 'automatic' }]);
     // A project's own commands are not asked about either
     assert.equal(runtime.consents.allowed('check:anything'), true);
@@ -491,9 +520,9 @@ suite('Sessions on the fake runner', function () {
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
     world.fakeArgs = ['--options', '--all-options'];
-    world.settings = { Reviewer: { readOnly: true, mode: 'auto' } };
+    world.settings = { Reviewer: { readOnly: true } };
     const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: repo }));
-    // Its own "mode: auto" does not win over read-only; and it is not put in the planning mode, where
+    // It is put in the mode that asks before acting, never in the planning mode, where
     // an agent writes a plan and waits for approval instead of doing what it was asked
     assert.equal(((runtime.journal.getSession(reviewer.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'default');
     assert.equal(runtime.journal.getSession(reviewer.id)?.runner?.readOnly, true);

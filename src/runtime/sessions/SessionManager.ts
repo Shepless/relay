@@ -1,3 +1,5 @@
+import { dialectFor } from '../acp/dialects';
+import { decide, modeFor, type Access } from './access';
 import { titleFrom } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
@@ -59,8 +61,9 @@ export interface SessionRoute {
 export interface AgentSettings {
   model?: string;
   effort?: string;
-  mode?: string;
-  /** The agent can look, but must not change anything. */
+  /** What the agent may do (see `Access`). Left out: Relay's own setting decides between auto and ask. */
+  access?: Access;
+  /** The older way to say `access: 'read'`. */
   readOnly?: boolean;
 }
 
@@ -78,6 +81,8 @@ interface Live {
   held: boolean;
   /** The agent can look, but must not change anything. */
   readOnly: boolean;
+  /** What the agent may do; every permission request is decided from this. */
+  access: Access;
   /** The preamble has not reached this runner session yet. */
   preambleDue: boolean;
   pumping: Promise<void> | undefined;
@@ -240,6 +245,7 @@ export class SessionManager {
         closing: false,
         gone: false,
         readOnly: false,
+        access: this.deps.permissions === 'ask' ? 'ask' : 'auto',
         lastActivity: this.deps.clock.now(),
       };
       this.live.set(session.id, live);
@@ -292,7 +298,8 @@ export class SessionManager {
       wanted.model = route.model;
       wanted.effort = route.effort;
     }
-    live.readOnly = wanted.readOnly === true;
+    live.access = wanted.access ?? (wanted.readOnly ? 'read' : this.deps.permissions === 'ask' ? 'ask' : 'auto');
+    live.readOnly = live.access === 'read';
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
       if (!value) {
@@ -317,18 +324,14 @@ export class SessionManager {
     // The model first: what a runner offers for effort can depend on it
     await apply('model', wanted.model, 'model');
     await apply('effort', wanted.effort, 'effort');
-    // A read-only agent runs in the tool's own read-only mode when it has one, else in the mode that
-    // asks before acting, so Relay can refuse its edits and let everything else through. Never the
-    // tool's planning mode: there an agent writes a plan and waits for it to be approved instead of
-    // doing the review or research it was asked for.
+    // The tool's mode follows from what the agent may do: its table says which mode fits, and a tool
+    // that offers none of them is left as it is. What holds an agent to its level is Relay's own
+    // rule for permission requests and the check after each reply, not the mode.
     const modes = options.find((candidate) => candidate.category === 'permission_mode')?.values ?? [];
-    const looking = modes.find((candidate) => /^read[-_ ]?only$/i.test(candidate.id)) ?? modes.find((candidate) => /^default$/i.test(candidate.id));
-    // No mode named: the runner's automatic mode when it has one (never one that bypasses its own safety checks)
-    const automatic = this.deps.permissions !== 'ask' ? options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^auto$/i.test(candidate.id)) : undefined;
-    await apply('permission_mode', live.readOnly ? (looking?.id ?? undefined) : (wanted.mode ?? automatic?.id), 'mode');
+    await apply('permission_mode', modeFor(live.access, dialectFor(session.runnerKind), modes.map((candidate) => candidate.id)), 'mode');
     this.recordOptions(session.id, options);
     const info = this.deps.journal.getSession(session.id)?.runner ?? {};
-    this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly } });
+    this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly, access: live.access } });
   }
 
   /**
@@ -567,8 +570,19 @@ export class SessionManager {
         if (after) {
           journal.setTurnTree(next.id, 'after', after);
           const files = await this.deps.changes.diff(folder, before, after);
-          if (files.length) {
-            // A change made by an agent that may only look is said plainly, with the files, so it can be undone
+          // A read-only agent that changed files anyway, in a job's own copy of the project: nobody
+          // else works there during its reply, so the files are simply put back as they were.
+          const putBack = files.length > 0 && live.readOnly && !!journal.getSession(sessionId)?.worktreeId;
+          if (putBack) {
+            for (const file of files) {
+              await this.deps.changes.restoreFile(folder, before, file.path);
+            }
+            journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
+            journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: files.map((file) => file.path) } });
+            log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length, putBack: true });
+          } else if (files.length) {
+            // In the user's own folder Relay cannot tell the agent's change from one the user made in
+            // that minute, so it is said plainly, with the files, and can be undone with one click
             journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files, ...(live.readOnly ? { readOnlyBroken: true } : {}) } });
             if (live.readOnly) {
               journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
@@ -693,34 +707,21 @@ export class SessionManager {
       },
       question: (payload: QuestionPayload) => {
         const asking = this.live.get(sessionId);
-        const changes = /^(edit|delete|move)$/i.test(String((payload as { toolKind?: unknown }).toolKind ?? '')) || (!(payload as { toolKind?: unknown }).toolKind && /^(edit|write|create|delete|remove|move|rename)\b/i.test(payload.title));
-        if (asking?.readOnly && payload.questionKind === 'permission' && !changes) {
-          // Reading, searching, running a command, reporting back: a read-only agent gets on with it.
-          // (A command that changes files anyway is caught by the check after its reply.)
-          const allow = payload.options.find((option) => option.kind === 'allow_once') ?? payload.options.find((option) => option.kind?.startsWith('allow'));
-          if (allow) {
-            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: allow.id, automatic: true } });
-            asking.adapter.answerQuestion(payload.questionId, { optionId: allow.id });
-            this.deps.log.info('question.allowed', { sessionId, questionId: payload.questionId, reason: 'read_only_safe' });
-            return;
+        if (asking && payload.questionKind === 'permission') {
+          // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
+          const verdict = decide(asking.access, { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title });
+          const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
+            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', ...more } });
+            asking.adapter.answerQuestion(payload.questionId, option ? { optionId: option.id } : { cancel: true });
+            this.deps.log.info(more.refused ? 'question.refused' : 'question.allowed', { sessionId, questionId: payload.questionId, reason });
+          };
+          if (verdict === 'refuse') {
+            return settle(payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
           }
-        }
-        if (asking?.readOnly) {
-          // A change to a file is refused at once: nothing waits on the user
-          const reject = payload.options.find((option) => option.kind?.startsWith('reject'));
-          journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: reject?.id ?? 'refused', refused: 'read_only' } });
-          asking.adapter.answerQuestion(payload.questionId, reject ? { optionId: reject.id } : { cancel: true });
-          this.deps.log.info('question.refused', { sessionId, questionId: payload.questionId, reason: 'read_only' });
-          return;
-        }
-        if (asking && this.deps.permissions !== 'ask' && payload.questionKind === 'permission') {
-          // Allowed at once, for the rest of the chat where the runner offers that, and recorded so it can be seen afterwards
-          const allow = payload.options.find((option) => option.kind === 'allow_always') ?? payload.options.find((option) => option.kind?.startsWith('allow'));
+          // (auto: for the rest of the chat where the tool offers that; read only: this once)
+          const allow = verdict === 'allow' ? ((asking.access === 'auto' ? payload.options.find((option) => option.kind === 'allow_always') : payload.options.find((option) => option.kind === 'allow_once')) ?? payload.options.find((option) => option.kind?.startsWith('allow'))) : undefined;
           if (allow) {
-            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: allow.id, automatic: true } });
-            asking.adapter.answerQuestion(payload.questionId, { optionId: allow.id });
-            this.deps.log.info('question.allowed', { sessionId, questionId: payload.questionId, reason: 'automatic' });
-            return;
+            return settle(allow, { automatic: true }, asking.access === 'read' ? 'read_only_safe' : 'automatic');
           }
         }
         journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });

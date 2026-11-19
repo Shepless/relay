@@ -4,6 +4,8 @@ import { claudeDialect } from './claude';
 /** codex-acp. No session `_meta`; its sign-in state arrives as `_auth/status_update` notifications. */
 export const codexDialect: AcpDialect = {
   kind: 'codex',
+  // Codex has a read-only mode of its own, in which it also asks before changing anything
+  modes: { read: ['read-only'], auto: ['agent'], ask: ['read-only'] },
   // Codex keeps conversations in a background service of its own, shared with its app and CLI. After
   // Relay's Codex process is closed, that service still counts the conversation as being written to
   // for a short while, and refuses a resume with reason `thread_active_writer`.
@@ -15,7 +17,7 @@ export const codexDialect: AcpDialect = {
 };
 
 /** Antigravity (`agy acp`). No session `_meta`; it ignores the folder filter when listing sessions. */
-export const antigravityDialect: AcpDialect = { kind: 'antigravity' };
+export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['default'], auto: ['auto'], ask: ['default'] } };
 
 /** Any other runner that speaks the protocol. */
 export const genericDialect: AcpDialect = { kind: 'generic' };

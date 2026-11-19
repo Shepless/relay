@@ -69,6 +69,12 @@ export interface AgentDefinition {
    * and starts it in its runner's most cautious mode, whatever the runner.
    */
   readOnly: boolean;
+  /**
+   * What the agent may do: `access: read-only` (looks, runs commands, reports; may not change
+   * files), `auto` (changes files without asking) or `asks` (each change is a card for the user).
+   * Left out: Relay's own setting decides. `read-only: true` is the older way to say read-only.
+   */
+  access?: 'read' | 'auto' | 'ask';
   instructions: string;
   file: string;
   /** `shared`: from `~/.relay/agents`; `project`: from a project's `.relay/agents`. */
@@ -127,6 +133,17 @@ export function readRaw(text: string, file: string): RawAgentFile | string {
 
 const fileName = (file: string) => nodePath.basename(file).replace(/\.agent\.md$/i, '');
 
+/** How a level is written in an agent file, and what each word means to Relay. */
+export const ACCESS_WORDS: Record<string, 'read' | 'auto' | 'ask'> = { 'read-only': 'read', readonly: 'read', read: 'read', auto: 'auto', asks: 'ask', ask: 'ask' };
+
+/** An agent's level from its file: `access:` when it has one, else `read-only:`, else what it builds on. */
+function accessOf(access: string | undefined, readOnly: boolean | undefined, base: AgentDefinition | undefined): { access?: 'read' | 'auto' | 'ask'; readOnly: boolean } {
+  const own = access !== undefined ? ACCESS_WORDS[access.toLowerCase()] : readOnly === true ? 'read' : undefined;
+  // (`read-only: false` over a read-only base lets the agent work again, at Relay's usual level)
+  const level = own ?? (readOnly === false ? undefined : base?.access);
+  return { access: level, readOnly: level === 'read' };
+}
+
 /** A definition from a file's fields; `base` fills what the file leaves out (`extends:`). */
 function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentDefinition): AgentDefinition | string {
   const { meta, file } = raw;
@@ -144,7 +161,7 @@ function build(raw: RawAgentFile, scope: AgentDefinition['scope'], base?: AgentD
     icon: str('icon', base?.icon)?.replace(/^\$\((.*)\)$/, '$1'),
     isDefault: bool('default', /^(true|yes)$/i, base?.isDefault ?? false),
     nativeSubagents: has('native-subagents') ? !/^(false|no|off)$/i.test(unquote(meta['native-subagents'])) : base?.nativeSubagents ?? true,
-    readOnly: bool('read-only', /^(true|yes|on)$/i, base?.readOnly ?? false),
+    ...accessOf(has('access') ? unquote(meta.access) : undefined, has('read-only') ? /^(true|yes|on)$/i.test(unquote(meta['read-only'])) : undefined, base),
     maxRounds: has('max-rounds') ? Math.max(1, Number.parseInt(unquote(meta['max-rounds']), 10) || 3) : base?.maxRounds ?? 3,
     agent,
     model: str('model', base?.model),
@@ -241,7 +258,7 @@ function has(raw: RawAgentFile, key: string): boolean {
 }
 
 /** Front matter keys in the order agent files are written. */
-export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'mode', 'fallbacks', 'handoffs', 'knowledge',
+export const AGENT_FILE_KEYS = ['name', 'extends', 'description', 'icon', 'agent', 'model', 'effort', 'access', 'mode', 'fallbacks', 'handoffs', 'knowledge',
   'max-rounds', 'read-only', 'default', 'native-subagents'];
 
 /**

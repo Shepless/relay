@@ -290,6 +290,29 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.endedReason, commands.calls.length], ['changes_needed', 'check_refused', 0]);
   });
 
+  test('a read-only reviewer that changes files in the job\'s copy has them put back, and its verdict is not counted', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.settings = { Critic: { access: 'read' } };
+    // First review: it edits a file and approves. Second review: it only looks, and approves.
+    let reviews = 0;
+    world.agents.Critic.onDispatch = [{ write: { path: 'a.txt', text: 'the reviewer was here\n' } }, report({ verdict: 'approved' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { maxRounds: 1 });
+    await ended(loopId);
+    await settle(lead);
+    reviews = runtime.orchestration.listReviews(runId).length;
+    const critic = runtime.journal.listSessions().find((session) => session.agentName === 'Critic') as Session;
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    // The file is as the builder left it, not as the reviewer changed it
+    assert.match(fs.readFileSync(path.join(worktree?.path as string, 'a.txt'), 'utf8'), /^built by /);
+    assert.deepEqual(runtime.journal.listItems(critic.id).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.files]), [['read_only_put_back', ['a.txt']]]);
+    // Its "approved" does not stand, so the work is not approved on its say-so
+    assert.deepEqual([reviews, runtime.orchestration.listReviews(runId)[0].verdict, loopOf(loopId)?.state], [1, 'failed', 'changes_needed']);
+    assert.equal(world.warnings('session.read_only_broken').length, 1);
+  });
+
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };

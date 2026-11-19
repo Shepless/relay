@@ -23,6 +23,8 @@ export interface TeamPlaces {
 }
 
 const SUFFIX = '.agent.md';
+/** How each level is written in an agent file. */
+const ACCESS_FILE = { read: 'read-only', auto: 'auto', ask: 'asks' } as const;
 const MANY_TOPICS = 6;
 const sharedDir = (places: TeamPlaces) => nodePath.join(places.relay, 'agents');
 const projectDir = (places: TeamPlaces) => (places.project ? nodePath.join(places.project, '.relay', 'agents') : undefined);
@@ -50,6 +52,7 @@ export function buildTeam(places: TeamPlaces): Team {
       places.runners.includes(definition.agent) ? '' : `Runs on "${definition.agent}", which is not set up. Set up: ${places.runners.join(', ') || 'nothing'}.`,
       ...definition.handoffs.filter((name) => !names.has(name)).map((name) => `May give work to "${name}", but there is no agent of that name.`),
       ...definition.fallbacks.filter((entry) => entry.includes('/') && !places.runners.some((runner) => entry.startsWith(`${runner}/`))).map((entry) => `Falls back to "${entry}", which names an AI tool that is not set up.`),
+      definition.mode ? `Its file sets mode "${definition.mode}", which is no longer used: Relay picks the AI tool's mode from what the agent may do.` : '',
       definition.knowledge.length > MANY_TOPICS ? `Owns ${definition.knowledge.length} knowledge topics. More than ${MANY_TOPICS} makes every start slower.` : '',
       ...(places.notOffered?.(definition.name) ?? []),
     ].filter(Boolean);
@@ -66,6 +69,7 @@ export function buildTeam(places: TeamPlaces): Team {
       knowledge: definition.knowledge,
       maxRounds: definition.maxRounds,
       readOnly: definition.readOnly,
+      access: definition.access ?? null,
       isDefault: definition.isDefault,
       nativeSubagents: definition.nativeSubagents,
       source,
@@ -121,12 +125,11 @@ const asText = (definition: AgentDefinition | undefined): Record<string, string>
           agent: definition.agent,
           model: definition.model ?? '',
           effort: definition.effort ?? '',
-          mode: definition.mode ?? '',
+          access: definition.access ? ACCESS_FILE[definition.access] : '',
           fallbacks: definition.fallbacks.join(', '),
           handoffs: definition.handoffs.join(', '),
           knowledge: definition.knowledge.join(', '),
           'max-rounds': String(definition.maxRounds),
-          'read-only': String(definition.readOnly),
           default: String(definition.isDefault),
           'native-subagents': String(definition.nativeSubagents),
         }).filter(([, value]) => value !== ''),
@@ -134,8 +137,11 @@ const asText = (definition: AgentDefinition | undefined): Record<string, string>
     : {};
 
 const LISTS = new Set(['fallbacks', 'handoffs', 'knowledge']);
-const ownText = (raw: RawAgentFile | undefined): Record<string, string> =>
-  Object.fromEntries((EDIT_KEYS as readonly string[]).filter((key) => raw && key in raw.meta && unquote(raw.meta[key]) !== '').map((key) => [key, LISTS.has(key) ? parseList(raw?.meta[key]).join(', ') : unquote(raw?.meta[key] ?? '')]));
+const ownText = (raw: RawAgentFile | undefined): Record<string, string> => ({
+  // (a file that still says `read-only: true` is shown as the level it means)
+  ...(raw && !unquote(raw.meta.access ?? '') && /^(true|yes|on)$/i.test(unquote(raw.meta['read-only'] ?? '')) ? { access: 'read-only' } : {}),
+  ...Object.fromEntries((EDIT_KEYS as readonly string[]).filter((key) => raw && key in raw.meta && unquote(raw.meta[key]) !== '').map((key) => [key, LISTS.has(key) ? parseList(raw?.meta[key]).join(', ') : unquote(raw?.meta[key] ?? '')])),
+});
 
 /** The file a scope's edit of an agent is kept in, whether or not it exists yet. */
 function fileFor(places: TeamPlaces, name: string, scope: EditScope): { raw: (RawAgentFile & { name: string }) | undefined; path: string } | string {
@@ -219,6 +225,17 @@ export function saveAgent(places: TeamPlaces, save: AgentSave): { file: string }
   }
   if (save.scope === 'project_change') {
     meta.extends = name;
+  }
+  if (values.access && !['read-only', 'auto', 'asks'].includes(values.access)) {
+    return 'What it may do is one of: read-only, auto, asks.';
+  }
+  // One setting says what the agent may do: the two older ones it replaces leave the file when it is set
+  if (values.access) {
+    meta['read-only'] = '';
+    meta.mode = '';
+  } else if (found.raw && unquote(found.raw.meta['read-only'] ?? '') && asText(load(places).definitions.get(name)).access === 'read-only' && save.scope !== 'project_change') {
+    // (the editor showed "read only" from the older key and the user chose Relay's usual instead)
+    meta['read-only'] = '';
   }
   // (the file's name is the agent's name unless the file says otherwise already)
   if (!found.raw?.meta.name && nodePath.basename(found.path).slice(0, -SUFFIX.length) !== name) {

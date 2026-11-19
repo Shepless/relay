@@ -80,6 +80,8 @@ export interface RuntimeDeps {
   stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
   worktreesHome?: string;
+  /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
+  recordsHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
   commands?: CommandRunner;
   /** 'none' runs project commands with plain `sh` instead of the user's login shell (tests). */
@@ -142,7 +144,7 @@ export class Runtime {
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
       pollMs: deps.timing?.pollMs ?? 50,
     });
-    this.changes = new Changes(deps.git ?? new NodeGitRunner(), log);
+    this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.sessions = new SessionManager({
       changes: this.changes,
       journal: this.journal,
@@ -261,6 +263,7 @@ export class Runtime {
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
     this.reviewLoop = new ReviewLoop({
+      settled: (sessionId) => this.sessions.settled(sessionId),
       store: this.orchestration,
       journal: this.journal,
       orchestrator: this.orchestrator,

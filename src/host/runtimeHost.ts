@@ -76,6 +76,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
       worktreesHome: path.join(relayDir(), 'worktrees'),
+      recordsHome: path.join(relayDir(), 'records'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(context.extensionPath, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its
@@ -118,7 +119,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       // The agent file decides what a chat runs on, and whether its agent may only look
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;
-        return definition && { model: definition.model, effort: definition.effort, mode: definition.mode, readOnly: definition.readOnly };
+        return definition && { model: definition.model, effort: definition.effort, access: definition.access };
       },
       // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
       // out (then its fallbacks, in order), or it reviews work built on the same model family

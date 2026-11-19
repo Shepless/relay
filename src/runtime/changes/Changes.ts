@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,6 +7,11 @@ import { relativeInside } from '../../shared/contracts/changes';
 import type { GitRunner } from '../git/Git';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
+/** Left out of Relay's own record of a folder that is not in git: what is generated or fetched, not written. */
+const NOT_RECORDED = ['node_modules/', '.git/', 'dist/', 'build/', 'out/', 'target/', '.venv/', 'venv/', '__pycache__/', '.next/', '.cache/', '.DS_Store', '*.log'];
+/** A folder outside git with more files than this (after the list above) is not recorded. */
+const MAX_RECORDED_FILES = 20_000;
+
 /**
  * What a run changed, read from git (brief, section 10.1). A snapshot is a git tree of the folder
  * as it is on disk, tracked and untracked files alike, built in a scratch index so the user's own
@@ -13,12 +19,94 @@ import type { LogFacts, RuntimeLog } from '../store/StoreCore';
  * and no attribution: a diff is between two states of one folder.
  */
 export class Changes {
-  constructor(
-    private readonly git: GitRunner,
-    private readonly log: RuntimeLog,
-  ) {}
+  private readonly git: GitRunner;
+  /** Folders outside git that Relay keeps its own record of, and those it found too large to. */
+  private readonly records = new Map<string, Record<string, string> | 'too_large'>();
+  private readonly inside = new Map<string, { at: number; yes: boolean }>();
 
-  /** The folder's state as a tree id; undefined when it is not inside a git work tree or git fails. */
+  /**
+   * `recordsHome`: where Relay keeps its own record of folders that are not in git, so that "what
+   * changed", undo and the read-only check work the same in every folder. Without it, a folder
+   * outside git has no snapshots.
+   */
+  constructor(
+    private readonly real: GitRunner,
+    private readonly log: RuntimeLog,
+    private readonly recordsHome?: string,
+    private readonly maxRecordedFiles = MAX_RECORDED_FILES,
+  ) {
+    // Every git command below goes through here, so a folder outside git is handled in one place
+    this.git = { run: async (cwd, args, options = {}) => this.real.run(cwd, args, { ...options, env: { ...((await this.recordOf(cwd)) ?? {}), ...(options.env ?? {}) } }) };
+  }
+
+  /** Why a folder has no snapshots, for saying so plainly: it is in neither git nor Relay's own record. */
+  async untracked(folder: string): Promise<'too_large' | 'no_record' | undefined> {
+    if (await this.inGit(folder)) {
+      return undefined;
+    }
+    const record = await this.recordOf(folder);
+    return record ? undefined : this.records.get(folder) === 'too_large' ? 'too_large' : 'no_record';
+  }
+
+  private async inGit(folder: string): Promise<boolean> {
+    // (asked before every git command, so the answer is kept for a moment)
+    const known = this.inside.get(folder);
+    if (known && Date.now() - known.at < 5000) {
+      return known.yes;
+    }
+    const inside = await this.real.run(folder, ['rev-parse', '--is-inside-work-tree']);
+    const yes = inside.code === 0 && inside.stdout.trim() === 'true';
+    this.inside.set(folder, { at: Date.now(), yes });
+    return yes;
+  }
+
+  /**
+   * For a folder that is not in git: the environment that points git at Relay's own record of it,
+   * kept outside the folder (nothing is added to the folder itself). Made on first use. A folder
+   * with more files than Relay will copy is left without one.
+   */
+  private async recordOf(folder: string): Promise<Record<string, string> | undefined> {
+    if (!this.recordsHome || (await this.inGit(folder))) {
+      return undefined;
+    }
+    const known = this.records.get(folder);
+    if (known) {
+      return known === 'too_large' ? undefined : known;
+    }
+    let real = folder;
+    try {
+      real = await fs.promises.realpath(folder);
+    } catch {
+      return undefined;
+    }
+    const dir = path.join(this.recordsHome, createHash('sha256').update(real).digest('hex').slice(0, 20));
+    const env = { GIT_DIR: dir, GIT_WORK_TREE: real };
+    try {
+      if (!fs.existsSync(path.join(dir, 'HEAD'))) {
+        await fs.promises.mkdir(dir, { recursive: true });
+        const made = await this.real.run(real, ['init', '-q', '--bare', dir]);
+        if (made.code !== 0) {
+          return undefined;
+        }
+        await fs.promises.mkdir(path.join(dir, 'info'), { recursive: true });
+        await fs.promises.writeFile(path.join(dir, 'info', 'exclude'), `${NOT_RECORDED.join('\n')}\n`);
+      }
+      // Counted before anything is copied: a chat opened on a home folder must not copy it all
+      const listed = await this.real.run(real, ['ls-files', '--others', '--cached', '--exclude-standard', '-z'], { env, timeoutMs: 30_000 });
+      const count = listed.code === 0 ? listed.stdout.split('\0').length - 1 : Number.POSITIVE_INFINITY;
+      if (count > this.maxRecordedFiles) {
+        this.records.set(folder, 'too_large');
+        this.log.warn('changes.folder_too_large', { files: Number.isFinite(count) ? count : -1 });
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    this.records.set(folder, env);
+    return env;
+  }
+
+  /** The folder's state as a tree id; undefined when the folder has no snapshots (see `untracked`) or git fails. */
   async snapshot(folder: string, facts: LogFacts = {}): Promise<string | undefined> {
     return this.withIndex(folder, undefined, async (env) => {
       const add = await this.git.run(folder, ['add', '-A', '--', '.'], { env });
@@ -135,8 +223,8 @@ export class Changes {
 
   /** Runs `work` with a scratch index, started from `tree` (or from HEAD, or empty in a repository without commits). */
   private async withIndex<T>(folder: string, tree: string | undefined, work: (env: Record<string, string>) => Promise<T | undefined>): Promise<T | undefined> {
-    const inside = await this.git.run(folder, ['rev-parse', '--is-inside-work-tree']);
-    if (inside.code !== 0 || inside.stdout.trim() !== 'true') {
+    // (in git, or in Relay's own record of a folder that is not)
+    if (!(await this.inGit(folder)) && !(await this.recordOf(folder))) {
       return undefined;
     }
     const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'relay-index-'));

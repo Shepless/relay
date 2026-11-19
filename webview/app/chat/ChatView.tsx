@@ -170,6 +170,8 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     openJob: (runId) => void bridge.host('host.openRun', { runId }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
+  // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
+  const shownOptions = options.filter((option) => option.category !== 'permission_mode');
 
   return (
     <div className="chat">
@@ -179,6 +181,15 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         </span>
         {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
         <span className="chat-agent">{session.agentName}</span>
+        {session.runner?.access === 'read' ? (
+          <span className="work-pill" title="This agent looks, runs commands and reports back. It cannot change files.">
+            Read only
+          </span>
+        ) : session.runner?.access === 'ask' ? (
+          <span className="work-pill" title="Each change this agent wants to make is a card for you to allow.">
+            Asks first
+          </span>
+        ) : null}
         <span className="spacer" />
         <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>
       </header>
@@ -193,7 +204,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         {blocks.length ? blocks.map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
         <NowLine agent={session.agentName} busy={status.busy} waitingOn={waitingOn} asking={status.openQuestions > 0} />
       </div>
-      {!pending.tracked ? <div className="pending-note">This folder is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
+      {!pending.tracked ? <div className="pending-note">This folder has too many files for Relay to keep track of, and it is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
       {pending.files.length ? (
         <div className="pending">
           <div className="pending-head">
@@ -229,7 +240,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         bridge={bridge}
         cwd={session.cwd}
         status={status}
-        options={session.parentSessionId ? options : [...options, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
+        options={session.parentSessionId ? shownOptions : [...shownOptions, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
         onSend={(text, images) => {

@@ -52,15 +52,20 @@ export const SETTING_LABEL: Record<string, string> = {
   agent: 'AI tool',
   model: 'Model',
   effort: 'How hard it thinks',
-  mode: 'Mode',
+  access: 'What it may do',
   fallbacks: 'If its usage runs out',
   'native-subagents': "May use its AI tool's own helpers",
   handoffs: 'May give work to',
   'max-rounds': 'Tries for a build, check and review',
-  'read-only': 'Read only',
   knowledge: 'Knowledge topics',
 };
-const YES_NO = new Set(['default', 'native-subagents', 'read-only']);
+const YES_NO = new Set(['default', 'native-subagents']);
+/** What an agent may do: Relay's own three levels, the same for every AI tool. */
+export const ACCESS_CHOICES = [
+  { id: 'read-only', label: 'Read only: looks, runs commands and reports back; cannot change files' },
+  { id: 'auto', label: 'Auto: changes files without asking' },
+  { id: 'asks', label: 'Asks: each change is a card for you to allow' },
+];
 const shown = (key: string, value: string | undefined) => (YES_NO.has(key) && value ? (/^(true|yes|on)$/i.test(value) ? 'yes' : 'no') : (value ?? ''));
 
 /** What a project's file changes, as a list: each setting it sets, from what to what. */
@@ -283,9 +288,6 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="How hard it thinks" change={changeOf('effort')}>
           <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} inherited={under('effort')} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
-        <Field label="Mode" change={changeOf('mode')} hint="The tool's own way of working, such as auto or plan.">
-          <Choice label="Mode" value={values.mode} options={named(catalog.modes)} inherited={under('mode')} empty="Automatic, when the tool offers it" onChange={(value) => onValue('mode', value)} />
-        </Field>
         <div className={`field${changeOf('fallbacks') ? ' changed' : ''}`}>
           <span className="field-label">If its usage runs out, use instead</span>
           {changeOf('fallbacks') ? <ChangedLine change={changeOf('fallbacks') as Change} /> : null}
@@ -311,8 +313,8 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="Tries for a build, check and review" change={changeOf('max-rounds')} hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
           <Choice label="Tries" value={values['max-rounds']} options={named(['1', '2', '3', '4', '5', '6', '8', '10'])} inherited={under('max-rounds')} empty="3 (the usual)" free={false} onChange={(value) => onValue('max-rounds', value)} />
         </Field>
-        <Field label="Read only" change={changeOf('read-only')} hint="For reviewers and researchers: it may read anything and change nothing. Relay checks after every reply that nothing was changed.">
-          <YesNo value={values['read-only']} fallback={false} inherited={layered ? inherited['read-only'] : undefined} onChange={(value) => onValue('read-only', value)} />
+        <Field label="What it may do" change={changeOf('access')} hint="Read only suits reviewers and researchers. Relay enforces this itself, the same way on every AI tool, and checks after every reply that a read-only agent changed nothing.">
+          <Choice label="What it may do" value={values.access} options={ACCESS_CHOICES} inherited={layered ? (ACCESS_CHOICES.find((choice) => choice.id === inherited.access)?.label.split(':')[0] ?? "Relay's usual") : undefined} empty="Relay's usual (Auto, unless you set Relay to ask)" free={false} onChange={(value) => onValue('access', value)} />
         </Field>
       </section>
 

@@ -33,6 +33,8 @@ export interface ReviewLoopDeps {
   receipts: Receipts;
   worktrees: Worktrees | undefined;
   log: RuntimeLog;
+  /** Resolves when a chat's running reply has ended and been checked. */
+  settled?(sessionId: string): Promise<void>;
   /**
    * Reviewers a change must have because of what it touches: explicit lane and path rules only
    * (brief, section 12). Each comes with the rule that named it.
@@ -350,11 +352,17 @@ export class ReviewLoop {
         return this.finish(loopId, 'approved', 'not_reviewed');
       }
       const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, ended }) => ({ reviewer, key, event: await ended })));
+      // A reviewer reports before its reply ends; what it did to the files is only known once the reply
+      // has ended and been checked, so that is waited for before anything is judged
+      await Promise.all(verdicts.map(({ event }) => (event.kind === 'reported' ? this.deps.settled?.(event.sessionId) : undefined)));
       // Stamped with the tree as it is when the verdicts are in: a reviewer who edited files has not reviewed this tree
       const after = (await changes.snapshot(folder, { runId: run.id, loopId })) ?? '';
       const findings: string[] = [];
       for (const { reviewer, key, event } of verdicts) {
-        const reported = event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict;
+        // A read-only reviewer that changed files has not kept to its job: whatever it said is not counted,
+        // whether Relay put the files back or could only flag them
+        const broke = event.kind === 'reported' && this.deps.journal.listItems(event.sessionId).some((item) => item.kind === 'notice' && (item.payload.noticeKind === 'read_only_put_back' || item.payload.noticeKind === 'read_only_broken') && item.turnId === this.deps.journal.listTurns(event.sessionId).at(-1)?.id);
+        const reported = !broke && event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict;
         if (event.kind === 'reported') {
           criticSessions.set(key, event.sessionId);
         }
@@ -369,7 +377,9 @@ export class ReviewLoop {
           treeStamp: reported ? (stamp ?? after) : '',
           reason: reviewer.reason,
         });
-        if (event.kind === 'reported' && event.verdict !== 'approved') {
+        if (broke) {
+          findings.push(`${reviewer.agent} is read only and changed files during its review, so its verdict was not counted.`);
+        } else if (event.kind === 'reported' && event.verdict !== 'approved') {
           findings.push(`From ${reviewer.agent}${reviewer.shard ? ` (${reviewer.shard})` : ''}:\n${event.summary}`);
         } else if (event.kind !== 'reported') {
           findings.push(`${reviewer.agent} did not give a verdict (${event.reason}).`);

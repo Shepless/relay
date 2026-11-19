@@ -91,6 +91,8 @@ suite('Orchestration', function () {
       ['mail', 'ended'],
       ['mail', 'ended'],
     ]);
+    // (a helper reports before its reply ends: its reply is waited for before it is looked at)
+    await Promise.all(dispatches.map((dispatch) => runtime.sessions.settled(dispatch.sessionId as string)));
     const workerTurns = dispatches.map((dispatch) => runtime.journal.listTurns(dispatch.sessionId as string)[0]);
     assert.deepEqual(workerTurns.map((turn) => [turn.source, turn.state]), [
       ['dispatch', 'ended'],

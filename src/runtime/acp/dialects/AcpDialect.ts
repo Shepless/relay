@@ -16,6 +16,11 @@ export interface AcpDialect {
   resumeIsBusy?(error: unknown): boolean;
   /** How long to keep asking while the runner says the session is busy. Default 30 s. */
   resumeBusyWaitMs?: number;
+  /**
+   * Which of the tool's own modes fits each of Relay's levels (read, auto, ask), best first. A level
+   * left out uses the usual names. Proven per tool by the live check.
+   */
+  modes?: Partial<Record<'read' | 'auto' | 'ask', string[]>>;
   /** For a subagent's own updates: the tool call that started it. */
   parentCallId?(update: Record<string, unknown>): string | undefined;
 }

@@ -25,6 +25,8 @@ export const teamAgentSchema = z.object({
   knowledge: z.array(z.string()),
   maxRounds: z.number(),
   readOnly: z.boolean(),
+  /** What it may do: read (read only), auto, ask; null when Relay's own setting decides. */
+  access: z.enum(['read', 'auto', 'ask']).nullable(),
   isDefault: z.boolean(),
   nativeSubagents: z.boolean(),
   source: z.enum(AGENT_SOURCES),
@@ -55,7 +57,7 @@ export const EDIT_SCOPES = ['shared', 'project_change', 'project'] as const;
 export type EditScope = (typeof EDIT_SCOPES)[number];
 
 /** The keys of an agent file the editor edits, as text. Lists are comma separated. */
-export const EDIT_KEYS = ['description', 'icon', 'agent', 'model', 'effort', 'mode', 'fallbacks', 'handoffs', 'knowledge', 'max-rounds', 'read-only', 'default', 'native-subagents'] as const;
+export const EDIT_KEYS = ['description', 'icon', 'agent', 'model', 'effort', 'access', 'fallbacks', 'handoffs', 'knowledge', 'max-rounds', 'default', 'native-subagents'] as const;
 
 export const agentEditSchema = z.object({
   name: z.string(),

@@ -75,6 +75,27 @@ suite('Team model: the roster, and edits written back to agent files', () => {
     assert.match(String(saveAgent(places, { name: 'Nobody', scope: 'project_change', values: {}, instructions: '' })), /no shared agent called Nobody/);
   });
 
+  test('what an agent may do is one setting: the older read-only and mode keys are read, and leave the file when it is set', () => {
+    write(shared('Old'), '---\nagent: Claude Code\nread-only: true\nmode: plan\n---\nOld.\n');
+    write(shared('New'), '---\nagent: Claude Code\naccess: asks\n---\nNew.\n');
+    const team = buildTeam(places);
+    const level = (name: string) => [team.agents.find((agent) => agent.name === name)?.access, team.agents.find((agent) => agent.name === name)?.readOnly];
+    assert.deepStrictEqual([level('Old'), level('New'), level('Coder')], [['read', true], ['ask', false], [null, false]]);
+    assert.deepStrictEqual(team.agents.find((agent) => agent.name === 'Old')?.checks, ['Its file sets mode "plan", which is no longer used: Relay picks the AI tool\'s mode from what the agent may do.']);
+    // The editor shows the level the older key means, and saving writes the one setting
+    const edit = ok(readAgentForEdit(places, 'Old', 'shared'));
+    assert.strictEqual(edit.own.access, 'read-only');
+    ok(saveAgent(places, { name: 'Old', scope: 'shared', values: { ...edit.own, access: 'auto' }, instructions: 'Old.' }));
+    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\nagent: Claude Code\naccess: auto\n---\nOld.\n');
+    // Back to Relay's usual: no level in the file at all
+    ok(saveAgent(places, { name: 'Old', scope: 'shared', values: { agent: 'Claude Code', access: '' }, instructions: 'Old.' }));
+    assert.strictEqual(fs.readFileSync(shared('Old'), 'utf8'), '---\nagent: Claude Code\n---\nOld.\n');
+    assert.match(String(saveAgent(places, { name: 'Old', scope: 'shared', values: { agent: 'Claude Code', access: 'sometimes' }, instructions: '' })), /one of: read-only, auto, asks/);
+    // A project can make a shared read-only agent work again, or the other way round
+    write(project('Old'), '---\nextends: Old\naccess: read-only\n---\n');
+    assert.strictEqual(buildTeam(places).agents.find((agent) => agent.name === 'Old')?.access, 'read');
+  });
+
   test('a new agent is refused when its name is taken or unsafe, or it names no AI tool; a built-in cannot be deleted', () => {
     const fresh = { scope: 'project' as const, values: { agent: 'Antigravity', description: 'Tests things' }, instructions: 'You test.', isNew: true };
     assert.match(String(saveAgent(places, { ...fresh, name: 'Lead' })), /already an agent called Lead/);
