@@ -1,3 +1,4 @@
+import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
@@ -449,7 +450,25 @@ export class Runtime {
         return { session, tracked: false, files: [] };
       }
       const now = await changes.snapshot(session.cwd, { sessionId: id });
-      return { session, tracked: true, files: now ? await changes.diff(session.cwd, session.baseTree, now) : [], now };
+      const differing = now ? await changes.diff(session.cwd, session.baseTree, now) : [];
+      // Which of those files an agent in this chat (or helping in it, in this same folder) changed, and when
+      const touched: { path: string; at: number }[] = [];
+      for (const member of differing.length ? chatTree(this.core, id) : []) {
+        if (journal.getSession(member)?.cwd !== session.cwd) {
+          continue;
+        }
+        for (const item of journal.listItems(member)) {
+          if (item.kind === 'edits' && Array.isArray(item.payload.files)) {
+            touched.push(...(item.payload.files as { path: string }[]).map((file) => ({ path: file.path, at: item.createdAt })));
+          }
+        }
+        // (a reply still under way: what has changed since it began counts as its own, as of now)
+        const running = journal.listTurns(member).find((turn) => turn.state === 'running');
+        if (running?.treeBefore && now) {
+          touched.push(...(await changes.diff(session.cwd, running.treeBefore, now)).map((file) => ({ path: file.path, at: Number.MAX_SAFE_INTEGER })));
+        }
+      }
+      return { session, tracked: true, files: ownChanges(differing, touched, (session.runner?.kept as Kept | undefined) ?? {}), now };
     };
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
@@ -598,8 +617,13 @@ export class Runtime {
           return refuse('conflict', 'that file is not inside the session\'s folder');
         }
         journal.setBaseTree(session.id, base);
+        // When it was kept is remembered, so a later change by someone else is not taken for this chat's
+        const kept = (session.runner?.kept as Kept | undefined) ?? {};
+        const at = this.core.clock.now();
+        const inside = params.path === undefined ? undefined : (relativeInside(session.cwd, params.path) ?? params.path);
+        journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), kept: inside === undefined ? { all: at } : { ...kept, files: { ...(kept.files ?? {}), [inside]: at } } } });
         await changes.pin(session.cwd, `sessions/${session.id}`, base);
-        return { files: await changes.diff(session.cwd, base, found.now) };
+        return { files: (await pending(session.id))?.files ?? [] };
       },
       'session.undo': async (params) => {
         const found = await pending(params.sessionId);

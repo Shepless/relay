@@ -1,3 +1,4 @@
+import { ownChanges } from './pending';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -210,6 +211,8 @@ suite('Changes from git', function () {
   });
 
   test('through the API: a chat is opened, pending files are listed, one is undone, one kept, and the draft is saved', async () => {
+    // (the order of keeping and changing is told from their times)
+    world.ticking = true;
     const runtime = world.open();
     const value = async <T>(response: Promise<{ ok: true; value: T } | { ok: false; error: unknown }>): Promise<T> => {
       const answered = await response;
@@ -236,6 +239,30 @@ suite('Changes from git', function () {
     }
     assert.deepEqual(paths((await value(runtime.request('session.keep', { sessionId: session.id }))).files), []);
     assert.deepEqual((await value(runtime.request('session.changes', { sessionId: session.id }))).files, []);
+
+    // A second chat in the same folder: what the first chat changed and kept is not this one's to keep again,
+    // and nor is a file Relay or the user wrote there. Only what its own agent changed is.
+    const other = await value(runtime.request('session.open', { agentName: 'Coder', cwd: repo }));
+    fs.writeFileSync(path.join(repo, 'report.md'), 'written by Relay, not by an agent\n');
+    assert.deepEqual((await value(runtime.request('session.changes', { sessionId: other.id }))).files, []);
+    assert.deepEqual((await value(runtime.request('session.changes', { sessionId: session.id }))).files, []);
+    await value(runtime.request('session.send', { sessionId: other.id, text: script({ write: { path: 'theirs.txt', text: 't\n' } }) }));
+    await runtime.sessions.settled(other.id);
+    assert.deepEqual(paths((await value(runtime.request('session.changes', { sessionId: other.id }))).files), ['theirs.txt']);
+    // ...and the first chat, whose changes were all kept, is not handed the second chat's work
+    assert.deepEqual((await value(runtime.request('session.changes', { sessionId: session.id }))).files, []);
+    // The first chat's agent changes a file it had kept: that one is its to keep again; the other chat's is still not
+    await value(runtime.request('session.send', { sessionId: session.id, text: script({ write: { path: 'a.txt', text: 'edited again\n' } }) }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(paths((await value(runtime.request('session.changes', { sessionId: session.id }))).files), ['a.txt']);
+    assert.deepEqual(paths((await value(runtime.request('session.changes', { sessionId: other.id }))).files), ['theirs.txt']);
+    assert.deepEqual(paths((await value(runtime.request('session.keep', { sessionId: other.id }))).files), []);
+    assert.deepEqual(paths((await value(runtime.request('session.changes', { sessionId: session.id }))).files), ['a.txt']);
+    // The rule itself: differing files, who changed what and when, and when things were last kept
+    const file = (name: string) => ({ path: name, status: 'modified' as const, added: 1, removed: 0 });
+    assert.deepEqual(ownChanges([file('a'), file('b'), file('c')], [{ path: 'a', at: 5 }, { path: 'b', at: 5 }], {}).map((entry) => entry.path), ['a', 'b']);
+    assert.deepEqual(ownChanges([file('a'), file('b')], [{ path: 'a', at: 5 }, { path: 'b', at: 9 }], { all: 7 }).map((entry) => entry.path), ['b']);
+    assert.deepEqual(ownChanges([file('a'), file('b')], [{ path: 'a', at: 5 }, { path: 'b', at: 5 }], { files: { a: 6 } }).map((entry) => entry.path), ['b']);
 
     await value(runtime.request('session.setDraft', { sessionId: session.id, text: 'half a thought' }));
     assert.equal((await value(runtime.request('session.transcript', { sessionId: session.id }))).draft, 'half a thought');
