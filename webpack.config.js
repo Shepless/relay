@@ -78,4 +78,19 @@ const planFlowConfig = {
   },
 };
 
-module.exports = [extensionConfig, planFlowConfig];
+/**
+ * The one webview application for every Relay surface (docs/design/relay-rewrite-brief.md,
+ * section 11.1), built to `dist/app/app.js`. Same constraints as the Plan bundle: no eval, no
+ * injected styles, so a strict content security policy can run it.
+ * @type {import('webpack').Configuration}
+ */
+const appConfig = {
+  ...planFlowConfig,
+  entry: "./webview/app/index.tsx",
+  output: {
+    path: path.resolve(__dirname, "dist", "app"),
+    filename: "app.js",
+  },
+};
+
+module.exports = [extensionConfig, planFlowConfig, appConfig];

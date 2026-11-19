@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { registerSqliteProof } from './host/sqliteProof';
 
 import { AgentManager } from './core/AgentManager';
 import { ConnectionManager } from './core/ConnectionManager';
@@ -118,6 +119,7 @@ export interface RelayExtensionApi {
 }
 
 export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
+  registerSqliteProof(context);
   log('Relay extension activating...');
   // The built-in agents and workflows first: project files that `extends:` one (Security) are
   // skipped as "no agent of that name" when anything reads the agent files before they exist

@@ -1,12 +1,13 @@
 import { defineConfig } from "eslint/config";
 import typescriptEslint from "typescript-eslint";
+import relay from "./scripts/eslint/layerBoundaries.mjs";
 
 export default defineConfig(
   {
     ignores: ["src/proposed/**"],
   },
   {
-    files: ["**/*.ts"],
+    files: ["**/*.ts", "**/*.tsx"],
     extends: typescriptEslint.configs.recommended,
     rules: {
       "@typescript-eslint/no-explicit-any": "off",
@@ -58,6 +59,45 @@ export default defineConfig(
         "http", "https", "net", "tls", "http2", "dgram",
         "node:http", "node:https", "node:net", "node:tls", "node:http2", "node:dgram",
         "vscode", "fs", "node:fs", "fs/promises", "node:fs/promises", "child_process", "node:child_process",
+      ],
+    },
+  },
+  {
+    // The rewrite's layers (docs/design/relay-rewrite-brief.md, section 6): dependencies point downward only
+    files: ["src/shared/**/*.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": [
+        "error",
+        { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode"], banNodeBuiltins: true },
+      ],
+    },
+  },
+  {
+    files: ["src/runtime/**/*.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": [
+        "error",
+        { layer: "runtime", allowedRoots: ["src/runtime", "src/shared"], bannedModules: ["vscode"] },
+      ],
+    },
+  },
+  {
+    // Tests of the shared contracts run in plain Node and may use its modules
+    files: ["src/shared/**/*.test.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": ["error", { layer: "shared", allowedRoots: ["src/shared"], bannedModules: ["vscode"] }],
+    },
+  },
+  {
+    files: ["webview/app/**/*.ts", "webview/app/**/*.tsx"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": [
+        "error",
+        { layer: "app", allowedRoots: ["webview/app", "src/shared"], bannedModules: ["vscode"], banNodeBuiltins: true },
       ],
     },
   },
