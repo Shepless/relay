@@ -31,6 +31,8 @@ export const hostRequests = {
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
   /** The AI tools that are set up, with their usage, models and who runs on them. */
   'host.subs.get': { params: z.object({}), result: z.array(subscriptionSchema) },
+  /** Asks every AI tool again what models it offers. Costs none of their allowance. */
+  'host.subs.readModels': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
   /** Adds an AI tool: asks which (from the public list of tools, or a command of the user's own) in VS Code's own pickers. */
   'host.subs.add': { params: z.object({}), result: z.object({}) },
   /** Removes an AI tool, after asking. */

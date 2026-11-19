@@ -393,6 +393,21 @@ export class Runtime {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;
       },
+      'runners.probe': async (params) => {
+        const opened = await sessions.open({ agentName: params.name, runnerKind: params.runnerKind, cwd: params.cwd, internal: true });
+        const id = opened.ok ? opened.value.id : journal.listInternalSessions().filter((session) => session.agentName === params.name).at(-1)?.id;
+        if (opened.ok) {
+          await sessions.close(opened.value.id);
+        }
+        // One reading per tool is kept: the newest that worked. A reading that failed leaves the last good one in place.
+        for (const earlier of journal.listInternalSessions().filter((session) => session.agentName === params.name && !sessions.isLive(session.id))) {
+          if (opened.ok ? earlier.id !== id : earlier.state === 'failed') {
+            deleteChat(this.core, earlier.id);
+          }
+        }
+        log.info('runner.probed', { runner: params.runnerKind, read: opened.ok });
+        return { read: opened.ok };
+      },
       'session.delete': async (params) => {
         const ids = journal.getSession(params.sessionId) ? chatTree(this.core, params.sessionId) : [];
         if (!ids.length) {
@@ -617,6 +632,14 @@ export class Runtime {
    * Run once after construction: closes what an earlier host left running and can prove is ours
    * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
    */
+  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`). */
+  offered(): { name: string; options: unknown[] }[] {
+    return this.journal
+      .listInternalSessions()
+      .filter((session) => Array.isArray(session.runner?.options))
+      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[] }));
+  }
+
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Chats from before chats had titles are named after what was first asked in them, once

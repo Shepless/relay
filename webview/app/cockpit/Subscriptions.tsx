@@ -27,6 +27,7 @@ export function LimitBar({ row }: { row: UsageRow }) {
 
 export interface SubscriptionActions {
   refresh(kind: string): void;
+  readModels(name: string): void;
   signIn(name: string): void;
   edit(): void;
   remove(name: string): void;
@@ -70,7 +71,12 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           {sub.limits.length ? sub.limits.map((row) => <LimitBar key={row.label} row={row} />) : <div className="sub-note">{sub.usageSupported ? (reading ? 'Reading…' : 'Not read yet.') : `${sub.name} does not tell Relay how much is used.`}</div>}
         </div>
         <div className="sub-section">
-          <div className="sub-label">Models</div>
+          <div className="sub-label">
+            Models
+            <button type="button" className="icon-btn" title="Ask it again what models it offers. This costs nothing." aria-label={`Read the models of ${sub.name} again`} disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)}>
+              <Icon name="refresh" />
+            </button>
+          </div>
           {sub.models.length ? (
             <div className="tags">
               {sub.models.map((model) => (
@@ -80,7 +86,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
               ))}
             </div>
           ) : (
-            <div className="sub-note">Listed after its first chat.</div>
+            <div className="sub-note">{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked what models it offers. It may need signing in: press Sign in below, then the refresh button here.' : 'Not read yet. Relay asks shortly after the window opens.'}</div>
           )}
         </div>
         <div className="sub-section">
@@ -149,6 +155,7 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
   };
   const actions: SubscriptionActions = {
     refresh,
+    readModels: (name) => void bridge.host('host.subs.readModels', { name }),
     signIn: (name) => void bridge.host('host.subs.signIn', { name }),
     edit: () => void bridge.host('host.subs.edit', {}),
     remove: (name) => void bridge.host('host.subs.remove', { name }),

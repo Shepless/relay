@@ -31,6 +31,19 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     );
   });
 
+  test('what a tool answered when Relay asked it directly wins over a chat on a tool of the same kind', () => {
+    const asked = { ...facts, asked: { Mine: [{ category: 'model', values: [{ id: 'm1', label: 'Mine One' }] }], Antigravity: [] }, asking: new Set(['Antigravity']), failed: new Set(['Antigravity', 'Claude Code']) };
+    assert.deepStrictEqual(buildSubscriptions(asked).map((sub) => [sub.name, sub.models.map((model) => model.id), sub.modelsState]), [
+      // (a chat on it already told us, so a failed ask does not hide that)
+      ['Claude Code', ['fable', 'opus'], 'read'],
+      ['Antigravity', [], 'reading'],
+      ['Mine', ['m1'], 'read'],
+    ]);
+    assert.strictEqual(buildSubscriptions({ ...asked, asking: new Set() })[1].modelsState, 'failed');
+    assert.strictEqual(buildSubscriptions(facts)[1].modelsState, 'unknown');
+    assert.deepStrictEqual(runnerCatalogs(asked).Mine.models, [{ id: 'm1', label: 'Mine One' }]);
+  });
+
   test('a tool from the public list is started with its package runner, on its newest version; one that is only a download has no command', () => {
     assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: '@agentclientprotocol/codex-acp@2.8.0' } } }), { command: 'npx', args: ['@agentclientprotocol/codex-acp@latest'], env: {} });
     assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: 'some-agent', args: ['--acp'], env: { A: '1' } } } }), { command: 'npx', args: ['some-agent@latest', '--acp'], env: { A: '1' } });

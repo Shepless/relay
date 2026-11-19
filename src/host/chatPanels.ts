@@ -62,12 +62,17 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     }),
   );
 
-  const subs = subscriptionsHost(runtime);
-  const team = teamHost(context, runtime, subs.catalogs, () => {
+  const tellTeam = () => {
     for (const view of views) {
       void view.postMessage({ type: 'team' } satisfies HostToWebview);
     }
-  });
+  };
+  const subs = subscriptionsHost(runtime, tellTeam);
+  const team = teamHost(context, runtime, subs.catalogs, tellTeam);
+  // What each AI tool offers is read shortly after the window opens, then every 15 minutes
+  const firstRead = setTimeout(() => void subs.readModels(), 20_000);
+  const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
+  context.subscriptions.push({ dispose: () => (clearTimeout(firstRead), clearInterval(reading)) });
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
@@ -130,6 +135,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.subs.get': async () => subs.get(),
     'host.subs.add': async () => (await subs.add(), {}),
+    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
     'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
     'host.subs.edit': async () => (await subs.edit(), {}),
     'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),

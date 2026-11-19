@@ -88,7 +88,7 @@ suite('Team tab and agent editor', () => {
     const fresh = renderToStaticMarkup(<AgentForm edit={undefined} team={team} isNew name="" values={{}} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(fresh, /<option value="" selected="">Choose…<\/option><option value="Claude Code">Claude Code<\/option>/);
     assert.equal(fresh.includes('Same as the shared agent'), false);
-    assert.match(fresh, /This tool lists its models after its first chat\./);
+    assert.match(fresh, /Relay has not been able to ask this tool for its models yet\./);
   });
 
   test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {

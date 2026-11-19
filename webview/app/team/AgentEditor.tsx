@@ -178,7 +178,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
             ))}
           </select>
         </Field>
-        <Field label="Model" hint={catalog.models.length ? undefined : 'This tool lists its models after its first chat.'}>
+        <Field label="Model" hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
           <Choice label="Model" value={values.model} options={catalog.models} inherited={under('model')} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
         </Field>
         <Field label="How hard it thinks">

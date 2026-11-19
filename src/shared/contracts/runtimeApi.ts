@@ -162,6 +162,12 @@ export const runtimeRequests = {
   'worktree.remove': { params: z.object({ worktreeId: z.string().min(1), discard: z.boolean().optional() }), result: worktreeSchema },
   /** The answers the user gave once to stand for later, for the settings screen. */
   /** Every runner's usage limits, as last heard. */
+  /**
+   * Asks an AI tool what it offers (models, effort levels, modes) by starting it and closing it
+   * again, in a chat of Relay's own that no list shows. No message is sent, so it uses none of the
+   * tool's allowance. `name` is the tool as the host starts it.
+   */
+  'runners.probe': { params: z.object({ name: z.string().min(1), runnerKind: z.string().min(1), cwd: z.string().min(1) }), result: z.object({ read: z.boolean() }) },
   'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
   /** Reads the limits again now, for one runner or for all. Costs no model call. */
   'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },

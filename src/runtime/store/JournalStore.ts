@@ -82,6 +82,11 @@ export class JournalStore {
     return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 0 ORDER BY created_at, rowid`).map(toSession);
   }
 
+  /** Relay's own chats (reading usage, reading what a tool offers), which no list shows. */
+  listInternalSessions(): Session[] {
+    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 1 ORDER BY created_at, rowid`).map(toSession);
+  }
+
   /** True for a chat of Relay's own, which gets no preamble, no agent settings and no tools. */
   isInternal(id: string): boolean {
     return this.core.get<{ internal: number }>('SELECT internal FROM sessions WHERE id = ?', id)?.internal === 1;

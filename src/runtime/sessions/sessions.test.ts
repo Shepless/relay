@@ -374,6 +374,24 @@ suite('Sessions on the fake runner', function () {
     );
   });
 
+  test('Relay asks an AI tool what it offers without a chat anyone sees: one reading per tool is kept, and a failed one leaves the last good one', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    const probe = async () => value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir }) as Outcome<{ read: boolean }>);
+    assert.deepEqual(await probe(), { read: true });
+    assert.deepEqual(await probe(), { read: true });
+    const offered = runtime.offered();
+    assert.deepEqual(offered.map((entry) => [entry.name, (entry.options as { category: string; values: { id: string }[] }[]).find((option) => option.category === 'model')?.values.map((choice) => choice.id)]), [['Coder', ['fake-smart', 'fake-fast']]]);
+    // Nothing a user can see: no chat in any list, nothing left running, no message sent
+    assert.deepEqual(runtime.journal.listSessions(), []);
+    const [kept] = runtime.journal.listInternalSessions();
+    assert.deepEqual([kept.state, runtime.sessions.isLive(kept.id), runtime.journal.listTurns(kept.id).length], ['stopped', false, 0]);
+    // A tool that cannot be started now keeps what it said before, and the failed try leaves nothing behind
+    world.fakeArgs = ['--fail-start'];
+    assert.deepEqual(await probe(), { read: false });
+    assert.deepEqual(runtime.offered().map((entry) => entry.name), ['Coder']);
+    assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [kept.id]);
+  });
+
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
     const coder = await open('Coder');
     const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);

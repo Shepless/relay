@@ -13,13 +13,23 @@ export interface SubscriptionFacts {
   agents: { name: string; agent: string; model?: string; fallbacks: string[] }[];
   /** Every chat Relay knows, oldest first: which tool it is on, whether it is open, and what the tool offered. */
   sessions: { runnerKind: string; open: boolean; options: { category: string; values: { id: string; label: string }[] }[] }[];
+  /** What each tool said it offers when Relay asked it directly, by the tool's name. */
+  asked?: Record<string, { category: string; values: { id: string; label: string }[] }[]>;
+  /** Tools being asked right now, and tools that could not be asked. */
+  asking?: Set<string>;
+  failed?: Set<string>;
   usage: UsageRow[];
 }
 
 const USAGE_KINDS = new Set(['claude', 'codex', 'antigravity']);
 
 /** What a tool offered the last time a chat started on it. */
-function offered(facts: SubscriptionFacts, kind: string, category: string): { id: string; label: string }[] {
+function offered(facts: SubscriptionFacts, kind: string, category: string, name?: string): { id: string; label: string }[] {
+  // What the tool itself answered is exact; a chat on a tool of the same kind is the next best thing
+  const direct = name ? facts.asked?.[name]?.find((option) => option.category === category)?.values : undefined;
+  if (direct?.length) {
+    return direct;
+  }
   const last = facts.sessions.filter((session) => session.runnerKind === kind && session.options.some((option) => option.category === category)).at(-1);
   return last?.options.find((option) => option.category === category)?.values ?? [];
 }
@@ -50,7 +60,8 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       open: facts.sessions.filter((session) => session.runnerKind === kind && session.open).length,
       limits: facts.usage.filter((row) => row.runnerKind === kind),
       usageSupported: USAGE_KINDS.has(kind),
-      models: offered(facts, kind, 'model'),
+      models: offered(facts, kind, 'model', name),
+      modelsState: facts.asking?.has(name) ? 'reading' : offered(facts, kind, 'model', name).length ? 'read' : facts.failed?.has(name) ? 'failed' : 'unknown',
       agents: facts.agents.filter((agent) => agent.agent === name || agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
     };
   });
@@ -66,15 +77,15 @@ export function runnerCatalogs(facts: SubscriptionFacts): Record<string, RunnerC
   return Object.fromEntries(
     Object.keys(facts.runners).map((name) => {
       const kind = facts.kindOf(name);
-      const models = offered(facts, kind, 'model');
+      const models = offered(facts, kind, 'model', name);
       const known = new Set(models.flatMap((model) => [model.id.toLowerCase(), model.label.toLowerCase()]));
-      const efforts = offered(facts, kind, 'effort').map((value) => value.id);
+      const efforts = offered(facts, kind, 'effort', name).map((value) => value.id);
       return [
         name,
         {
           models: [...models, ...named(facts, name).filter((model) => !known.has(model.toLowerCase())).map((model) => ({ id: model, label: model }))],
           efforts: efforts.length ? efforts : EFFORTS,
-          modes: offered(facts, kind, 'permission_mode').map((value) => value.id),
+          modes: offered(facts, kind, 'permission_mode', name).map((value) => value.id),
         },
       ];
     }),

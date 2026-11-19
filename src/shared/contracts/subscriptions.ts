@@ -16,8 +16,10 @@ export const subscriptionSchema = z.object({
   limits: z.array(usageRowSchema),
   /** Whether Relay can read this tool's usage at all. */
   usageSupported: z.boolean(),
-  /** The models it offered the last time a chat started on it. Empty until one has. */
+  /** The models it offers, as it last told Relay. */
   models: z.array(z.object({ id: z.string(), label: z.string() })),
+  /** Where reading its models stands: read, being read now, could not be read (often: not signed in), or not tried yet. */
+  modelsState: z.enum(['read', 'reading', 'failed', 'unknown']),
   /** The agents that run on it, or fall back to it. */
   agents: z.array(z.string()),
 });

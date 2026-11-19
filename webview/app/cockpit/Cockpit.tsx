@@ -22,7 +22,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 ];
 
 /** The Relay Cockpit: one view in the right-hand side bar with a tab strip. Every tab is a query on the store. */
-export function Cockpit({ bridge, popped }: { bridge: Bridge; popped: boolean }) {
+export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const [tab, setTab] = useState<Tab>('dashboard');
   const dashboard = useLive(bridge, async () => {
     const answer = await bridge.request('dashboard.get', {});
@@ -45,11 +45,6 @@ export function Cockpit({ bridge, popped }: { bridge: Bridge; popped: boolean })
           <button type="button" className="icon-btn" title="New chat" onClick={() => void bridge.host('host.newChat', {})}>
             <Icon name="add" />
           </button>
-          {!popped ? (
-            <button type="button" className="icon-btn" title="Open the Cockpit in a tab" onClick={() => void bridge.host('host.popOut', {})}>
-              <Icon name="link-external" />
-            </button>
-          ) : null}
           <button type="button" className="icon-btn" title="Settings" onClick={() => void bridge.host('host.openSettings', {})}>
             <Icon name="gear" />
           </button>

@@ -1,3 +1,4 @@
+import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { fetchRegistry } from '../config/RegistryClient';
@@ -10,7 +11,10 @@ type RunnerConfig = { command: string; args?: string[]; env?: Record<string, str
 const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
 
 /** The Subscriptions tab's side of the host: the AI tools in `relay.agents`, and adding and removing them. */
-export function subscriptionsHost(runtime: Runtime) {
+export function subscriptionsHost(runtime: Runtime, changed: () => void) {
+  const asking = new Set<string>();
+  const failed = new Set<string>();
+  let round: Promise<void> | undefined;
   const runners = () => ({ ...vscode.workspace.getConfiguration('relay').get<Record<string, RunnerConfig>>('agents', {}) });
   const facts = (): SubscriptionFacts => {
     const set = runners();
@@ -24,11 +28,41 @@ export function subscriptionsHost(runtime: Runtime) {
         options: (Array.isArray(session.runner?.options) ? session.runner.options : []) as SubscriptionFacts['sessions'][number]['options'],
       })),
       usage: runtime.usage.list(),
+      asked: Object.fromEntries(runtime.offered().map((entry) => [entry.name, entry.options as SubscriptionFacts['sessions'][number]['options']])),
+      asking,
+      failed,
     };
   };
   const save = (set: Record<string, RunnerConfig>) => vscode.workspace.getConfiguration('relay').update('agents', set, vscode.ConfigurationTarget.Global);
 
+  /**
+   * Asks each AI tool what it offers, one after another: the tool is started and closed again, no
+   * message is sent. Run when the window opens, every 15 minutes, when a tool is added, and on request.
+   */
+  const readModels = (only?: string): Promise<void> => {
+    round ??= (async () => {
+      const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+      const set = runners();
+      for (const name of Object.keys(set).filter((candidate) => !only || candidate === only)) {
+        asking.add(name);
+        changed();
+        const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(set[name].command, set[name].args ?? []), cwd });
+        asking.delete(name);
+        if (answer.ok && answer.value.read) {
+          failed.delete(name);
+        } else {
+          failed.add(name);
+        }
+        changed();
+      }
+    })().finally(() => {
+      round = undefined;
+    });
+    return round;
+  };
+
   return {
+    readModels,
     get: () => buildSubscriptions(facts()),
     catalogs: () => runnerCatalogs(facts()),
     async add(): Promise<void> {
@@ -74,6 +108,7 @@ export function subscriptionsHost(runtime: Runtime) {
       try {
         await save({ ...set, [name.trim()]: start });
         void vscode.window.showInformationMessage(`Added the subscription "${name.trim()}". Use Sign in on its card if it needs it.`);
+        void readModels(name.trim());
       } catch (error) {
         void vscode.window.showErrorMessage(`The subscription could not be added: ${error instanceof Error ? error.message : String(error)}`);
       }
