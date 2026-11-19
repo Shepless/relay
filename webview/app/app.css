@@ -1432,3 +1432,280 @@ button.work-title:hover {
   border: 1px solid var(--vscode-input-border, var(--line));
   border-radius: 4px;
 }
+
+/* Team: the roster, and who gives work to whom */
+.roster {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  text-align: left;
+  min-width: 0;
+}
+.agent-card:hover {
+  background: var(--card-hover);
+}
+.agent-card.has-checks {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+.agent-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.agent-card-meta,
+.agent-card-desc {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-card-desc {
+  color: inherit;
+  opacity: 0.9;
+}
+.agent-source {
+  align-self: flex-start;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.agent-source.source-builtin_changed,
+.agent-source.source-project_change {
+  color: var(--handing);
+  border-color: color-mix(in srgb, var(--handing) 45%, transparent);
+}
+.agent-source.source-project,
+.agent-source.source-yours {
+  color: var(--working);
+  border-color: color-mix(in srgb, var(--working) 45%, transparent);
+}
+.read-only {
+  display: inline-flex;
+  color: var(--muted);
+}
+.team-check {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: normal;
+}
+.team-check .codicon {
+  font-size: 12px;
+  color: var(--waiting);
+  position: relative;
+  top: 2px;
+}
+.team-problem {
+  margin-bottom: 6px;
+}
+.flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fl-node {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+.fl-node > .fl-card {
+  align-self: flex-start;
+}
+.fl-targets {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0 12px;
+  padding-left: 14px;
+}
+.fl-targets::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: -6px;
+  height: 21px;
+  border-left: 1.5px solid var(--line-strong);
+}
+.fl-targets::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14px;
+  width: 9px;
+  border-top: 1.5px solid var(--line-strong);
+}
+.fl-loose {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.fl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 0 1 150px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  text-align: left;
+  overflow: hidden;
+}
+.fl-card:hover:not(:disabled) {
+  background: var(--card-hover);
+}
+.fl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.fl-card-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fl-card-meta {
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The agent editor */
+.agent-editor {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--s-4) var(--s-5) var(--s-5);
+}
+.agent-editor h2 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.scope-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--s-3);
+}
+.form-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--s-3);
+  margin: var(--s-3) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.field-label {
+  font-weight: 600;
+  font-size: 12px;
+}
+.field .hint {
+  font-size: var(--t-small);
+}
+.field input[type='text'],
+.agent-editor textarea {
+  font: inherit;
+  padding: 4px 8px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 4px;
+  min-width: 0;
+}
+.field input:disabled {
+  opacity: 0.7;
+}
+.field select {
+  max-width: 320px;
+}
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.field-row input {
+  flex: 1;
+}
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+.instructions {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--code-font) !important;
+  font-size: var(--code-size) !important;
+  line-height: 1.5;
+}
+.base-instructions pre {
+  white-space: pre-wrap;
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+  color: var(--muted);
+}
+.editor-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) 0;
+  background: var(--vscode-editor-background);
+  border-top: 1px solid var(--line);
+}
+.saved {
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid color-mix(in srgb, var(--done) 50%, transparent);
+  border-radius: var(--radius);
+  color: var(--done);
+  margin-bottom: var(--s-2);
+}

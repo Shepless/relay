@@ -7,12 +7,14 @@ import type { Worktree } from '../../../src/shared/contracts/worktrees';
 import { useLive } from '../board/BoardView';
 import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
+import { TeamTab } from '../team/TeamTab';
 import { AgentNode, Icon, LoopCard, STATE, timing, useNow, type NodeActions } from '../ui';
 
-type Tab = 'dashboard' | 'changes' | 'history' | 'usage';
+type Tab = 'dashboard' | 'changes' | 'team' | 'history' | 'usage';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'pulse' },
   { id: 'changes', label: 'Changes', icon: 'diff' },
+  { id: 'team', label: 'Team', icon: 'organization' },
   { id: 'history', label: 'History', icon: 'history' },
   { id: 'usage', label: 'Usage', icon: 'dashboard' },
 ];
@@ -54,6 +56,7 @@ export function Cockpit({ bridge, popped }: { bridge: Bridge; popped: boolean })
       <div className="ck-body" role="tabpanel">
         {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} onUsage={() => setTab('usage')} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} dashboard={dashboard} /> : null}
+        {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'history' ? <HistoryTab bridge={bridge} /> : null}
         {tab === 'usage' ? <UsageTab bridge={bridge} /> : null}
       </div>

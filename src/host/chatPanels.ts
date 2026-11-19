@@ -3,10 +3,12 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { AppBoot } from '../shared/contracts/appBoot';
+import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
 import { validate } from '../shared/validate';
+import { teamHost } from './team';
 
 const VIEW_TYPE = 'relay.chat';
 const BASE_SCHEME = 'relay-base';
@@ -50,6 +52,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     }),
   );
 
+  const team = teamHost(context, runtime, () => {
+    for (const view of views) {
+      void view.postMessage({ type: 'team' } satisfies HostToWebview);
+    }
+  });
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
@@ -85,6 +92,22 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.popOut': async () => {
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
+      return {};
+    },
+    'host.team.get': async () => team.get(),
+    'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
+    'host.team.save': async (save: AgentSave) => team.save(save),
+    'host.team.remove': async ({ name, scope }: { name: string; scope: EditScope }) => team.remove(name, scope),
+    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
+    'host.openAgent': async ({ name, scope }: { name?: string; scope?: EditScope }) => {
+      openPage('agent', { agentName: name, scope }, name ? `${name} (agent)` : 'New agent');
+      return {};
+    },
+    'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
+      const file = team.fileOf(name, scope);
+      if (file) {
+        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+      }
       return {};
     },
     'host.openExternal': async ({ url }: { url: string }) => {
@@ -174,8 +197,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings' | 'cockpit', boot: { runId?: string; popped?: boolean }, title: string): void {
-    const key = `${route}:${boot.runId ?? ''}`;
+  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope }, title: string): void {
+    const key = `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}`;
     const existing = pages.get(key);
     if (existing) {
       return existing.reveal();

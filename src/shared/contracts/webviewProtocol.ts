@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { changeEventSchema } from './runtimeApi';
+import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
 /**
  * What crosses between a webview and the host (brief, section 6). The webview asks; the host
@@ -25,6 +26,19 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** The team: every agent, what it runs on, who it may give work to, where it comes from. */
+  'host.team.get': { params: z.object({}), result: teamSchema },
+  /** One agent's file in a scope, for the editor. `problem` says why it cannot be edited there. */
+  'host.team.read': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({ problem: z.string().nullable(), edit: agentEditSchema.optional() }) },
+  'host.team.save': { params: agentSaveSchema, result: z.object({ problem: z.string().nullable() }) },
+  /** Removes this project's changes to an agent, or an agent that is not built in. */
+  'host.team.remove': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts a built-in agent back to the file Relay ships. */
+  'host.team.reset': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the agent editor in a tab: an existing agent in a scope, or a new one. */
+  'host.openAgent': { params: z.object({ name: z.string().optional(), scope: z.enum(EDIT_SCOPES).optional() }), result: z.object({}) },
+  /** Opens an agent's file itself in the editor. */
+  'host.team.openFile': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({}) },
 } as const;
 export type HostRequestName = keyof typeof hostRequests;
 
@@ -39,5 +53,7 @@ export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('response'), id: z.number().int(), response: z.looseObject({ ok: z.boolean() }) }),
   z.object({ type: z.literal('changes'), events: z.array(changeEventSchema) }),
+  /** The agent files changed: whoever shows the team reads it again. */
+  z.object({ type: z.literal('team') }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

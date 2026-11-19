@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The surfaces the one webview application can show (brief, section 11.1). */
-export const appRouteSchema = z.enum(['chat', 'board', 'cockpit', 'run', 'settings']);
+export const appRouteSchema = z.enum(['chat', 'board', 'cockpit', 'run', 'settings', 'agent']);
 export type AppRoute = z.infer<typeof appRouteSchema>;
 
 /**
@@ -14,5 +14,8 @@ export const appBootSchema = z.looseObject({
   runId: z.string().min(1).optional(),
   /** The Cockpit, opened in an editor tab instead of the side bar. */
   popped: z.boolean().optional(),
+  /** The agent editor: which agent and which of its files; no name means a new agent. */
+  agentName: z.string().optional(),
+  scope: z.enum(['shared', 'project_change', 'project']).optional(),
 });
 export type AppBoot = z.infer<typeof appBootSchema>;

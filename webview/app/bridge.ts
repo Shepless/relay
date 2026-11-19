@@ -14,6 +14,8 @@ export interface Bridge {
   request<K extends RuntimeRequestName>(name: K, params: RuntimeParams<K>): Promise<RuntimeResponse<K>>;
   host<K extends HostRequestName>(name: K, params: HostParams<K>): Promise<{ ok: true; value: HostResult<K> } | Failure>;
   onChanges(listener: (events: ChangeEvent[]) => void): () => void;
+  /** Called when the agent files changed. */
+  onTeam(listener: () => void): () => void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
@@ -24,6 +26,7 @@ export function connect(): Bridge {
   const vscode = acquireVsCodeApi();
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
+  const teamListeners = new Set<() => void>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -36,6 +39,10 @@ export function connect(): Bridge {
     if (message.value.type === 'response') {
       waiting.get(message.value.id)?.(message.value.response);
       waiting.delete(message.value.id);
+    } else if (message.value.type === 'team') {
+      for (const listener of [...teamListeners]) {
+        listener();
+      }
     } else {
       for (const listener of [...listeners]) {
         listener(message.value.events);
@@ -58,6 +65,10 @@ export function connect(): Bridge {
     onChanges(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    onTeam(listener) {
+      teamListeners.add(listener);
+      return () => teamListeners.delete(listener);
     },
     showing(sessionId) {
       vscode.setState({ sessionId });
