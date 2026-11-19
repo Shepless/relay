@@ -16,6 +16,8 @@ export const SLICE_WORDS: Record<PlanSlice['status'], { label: string; tone: str
 export interface PlanActions {
   build(specPath: string, agree: boolean): void;
   review(specPath: string): void;
+  /** Agrees a spec as it stands, without building it. */
+  agree(specPath: string): void;
   tick(specPath: string, checked: boolean): void;
   open(path: string): void;
   openChat(sessionId: string): void;
@@ -42,6 +44,9 @@ export function SignOff({ slice, why, actions }: { slice: PlanSlice; why: Asking
         </button>
         <button type="button" className="btn sm" title="Reviewers read the spec and say what is missing or unclear. Nothing is built." onClick={() => actions.review(slice.specPath)}>
           <Icon name="eye" /> Have it reviewed first
+        </button>
+        <button type="button" className="btn sm" title="Marks the spec as agreed. Nothing is built." onClick={() => actions.agree(slice.specPath)}>
+          Agree only
         </button>
         <button type="button" className="btn sm" onClick={() => actions.open(slice.specPath)}>
           <Icon name="go-to-file" /> Read the spec
@@ -96,7 +101,13 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           <button type="button" className="btn sm" onClick={() => actions.openChat(slice.sessionId as string)}>
             <Icon name="comment" /> Open its chat
           </button>
-        ) : !finished && slice.hasSpec && !waiting ? (
+                ) : null}
+        {!finished && slice.hasSpec && !waiting && (slice.status === 'draft' || slice.status === 'drifted') ? (
+          <button type="button" className="btn sm" title={slice.status === 'drifted' ? 'The spec was changed after it was agreed. Read it, then agree it as it stands now.' : 'Read the spec, then agree it. Agents build exactly what an agreed spec says.'} onClick={() => actions.agree(slice.specPath)}>
+            <Icon name="check" /> Agree
+          </button>
+        ) : null}
+        {slice.status === 'building' && slice.sessionId ? null : !finished && slice.hasSpec && !waiting ? (
           <button type="button" className={`btn sm${next ? ' primary' : ''}`} title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
             <Icon name="play" /> Build
           </button>
@@ -307,6 +318,11 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     review: (specPath) =>
       void bridge.host('host.plan.review', { specPath }).then((answer) => {
         said(answer, 'The review could not be started.');
+        setAsking(undefined);
+      }),
+    agree: (specPath) =>
+      void bridge.host('host.plan.agree', { specPath }).then((answer) => {
+        said(answer, 'It could not be marked as agreed.');
         setAsking(undefined);
       }),
     tick: (specPath, checked) => void bridge.host('host.plan.tick', { specPath, checked }).then((answer) => said(answer, 'It could not be ticked.')),

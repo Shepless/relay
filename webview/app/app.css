@@ -2857,9 +2857,6 @@ button.tree-ref:hover {
   margin: 0;
 }
 /* Pointing at a slice only changes colour and opacity: nothing changes size, so nothing moves under the pointer */
-.plan-slice.link-other {
-  opacity: 0.4;
-}
 .plan-slice.link-this {
   box-shadow: inset 2px 0 0 var(--vscode-foreground);
 }

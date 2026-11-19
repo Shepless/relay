@@ -181,6 +181,17 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       return { problem: await start(specPath, slice.title), needsAgreement: null };
     },
+    /** The user agrees a spec as it stands, without building it. */
+    agree(specPath: string): string | null {
+      const root = rootOf();
+      const slice = root ? findSlice(load(root).roadmap, specPath)?.slice : undefined;
+      if (!root || !slice?.spec) {
+        return slice ? 'Its spec has not been written yet.' : `${specPath} is not a slice of this project's roadmap.`;
+      }
+      const problem = agreeSpec(root, specPath);
+      changed();
+      return problem ?? null;
+    },
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
     review: (specPath: string) =>
       ask(
@@ -226,7 +237,14 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const root = rootOf();
       const file = root ? path.resolve(root, relative) : undefined;
       if (root && file && file.startsWith(path.join(root, '.relay') + path.sep)) {
-        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+        // A spec or a report is opened to be read: as the page it makes, not as its source. (The
+        // preview has its own button to show the source.) A milestone's list is opened to be edited.
+        const read = /\.md$/i.test(file) && path.basename(file).toLowerCase() !== 'roadmap.md';
+        try {
+          await (read ? vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.file(file)) : vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true }));
+        } catch {
+          await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+        }
       }
     },
   };
