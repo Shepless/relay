@@ -114,7 +114,7 @@ git("config", "user.email", "live@localhost");
 git("config", "user.name", "Live parallel");
 if (!existsSync(join(repo, ".relay", "rules.md")) || !/check-command:/.test(readFileSync(join(repo, ".relay", "rules.md"), "utf8"))) {
   mkdirSync(join(repo, ".relay"), { recursive: true });
-  writeFileSync(join(repo, ".relay", "rules.md"), "check-command: node --test calculator/\n");
+  writeFileSync(join(repo, ".relay", "rules.md"), 'check-command: node --test "calculator/*.test.js"\n');
 }
 const SLICES = [
   { file: "01-convert.md", title: "Temperature conversion", lanes: ["calculator/convert.js", "calculator/convert.test.js"], body: "Add `calculator/convert.js`, a CommonJS module (`module.exports`) with `celsiusToFahrenheit(c)` and `fahrenheitToCelsius(f)`. Add `calculator/convert.test.js` with tests using `node:test` and `node:assert/strict`.", checks: ["`celsiusToFahrenheit(100)` is 212.", "`fahrenheitToCelsius(32)` is 0.", "`node --test calculator/` passes."] },
@@ -130,8 +130,11 @@ for (const slice of SLICES) {
 }
 git("add", join(".relay", "milestones", "PT", "roadmap.md"), join(".relay", "milestones", "PT", "01-convert.md"), join(".relay", "milestones", "PT", "02-stats.md"), ".relay/rules.md");
 git("commit", "-q", "-m", "test milestone for the live parallel run");
-const testsPass = () => spawnSync(process.execPath, ["--test", "calculator/"], { cwd: repo, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8" });
-expect(testsPass().status === 0, "the project's own tests do not pass before anything is built");
+const testsPass = () => spawnSync(process.execPath, ["--test", "calculator/*.test.js"], { cwd: repo, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8" });
+{
+  const first = testsPass();
+  expect(first.status === 0, `the project's own tests do not pass before anything is built (status ${first.status}${first.error ? `, ${first.error.message}` : ""}):\n${(first.stdout ?? "").slice(-1200)}\n${(first.stderr ?? "").slice(0, 600)}`);
+}
 
 /** Each build's go at its first task: when it began and ended, to tell whether builds really ran at the same time. */
 const spans = (runIds) => runIds.map((runId) => runtime.orchestration.listRunDispatches(runId)[0]).map((dispatch) => [dispatch.createdAt, dispatch.endedAt ?? Date.now()]);
