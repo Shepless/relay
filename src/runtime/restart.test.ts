@@ -174,6 +174,43 @@ suite('Carrying on after a restart', function () {
     assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.subject]), [['worker_done', 'Review loop approved: Add the parser']]);
   });
 
+  test('a restart after the reviewers approved does not set them to review the same thing again: what was left is finished', async () => {
+    world.agents.Coder.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the loop to be approved', () => first.orchestration.getLoop(loopId)?.state === 'approved');
+    await first.reviewLoop.quiet();
+    await first.orchestrator.quiet();
+    await first.sessions.settled(lead.id);
+    assert.equal((first.orchestration.getLoop(loopId)?.config.progress as { phase: string }).phase, 'accept');
+    const before = first.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id);
+    await first.shutdown();
+
+    for (const phase of ['accept', 'review']) {
+      // The rows as a host that died after the verdict but before the report would have left them: once
+      // with the progress as it is saved now, once as an older Relay saved it (still at "review")
+      const raw = new StoreCore({ path: world.storePath });
+      raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL, config_json = json_set(config_json, '$.progress.phase', ?) WHERE id = ?`, phase, loopId);
+      raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+      raw.run(`DELETE FROM messages`);
+      raw.close();
+      world.continueAfterRestart = true;
+      const runtime: Runtime = await world.start();
+      await waitFor(`the loop to finish (${phase})`, () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+      await runtime.reviewLoop.quiet();
+      await runtime.orchestrator.quiet();
+      await runtime.sessions.settled(lead.id);
+      assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved', phase);
+      // Nobody was started again, and the one verdict is still the only one
+      assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id), before, phase);
+      assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.round, review.verdict]), [['Critic', 1, 'approved']], phase);
+      assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser'], phase);
+      await runtime.shutdown();
+    }
+  });
+
   test('with carrying on turned off, a restart leaves the work cut off and waits for the user', async () => {
     const { lead, worker, taskId, dispatchId } = await cutOff(false);
     const runtime: Runtime = await world.start();

@@ -59,7 +59,10 @@ export interface ReviewLoopDeps {
 
 /** Where a loop is, saved at every step so that a restart can pick it up. */
 interface LoopProgress {
-  phase: 'build' | 'check' | 'review';
+  /** accept: the reviewers approved; what is left is checking the acceptance items and writing the report. */
+  phase: 'build' | 'check' | 'review' | 'accept';
+  /** Why it was approved, when that needs saying (not reviewed, on quick). */
+  approvedReason?: string | null;
   round: number;
   input: ReviewLoopInput;
   builderSession?: string;
@@ -233,7 +236,8 @@ export class ReviewLoop {
       return { kind: 'ended', reason: 'lost' };
     }
     if (task.state === 'completed' && dispatch.sessionId) {
-      return { kind: 'reported', outcome: 'succeeded', summary: String(task.result?.summary ?? ''), files: [], dispatchId: dispatch.id, sessionId: dispatch.sessionId };
+      const verdict = task.result?.verdict === 'approved' || task.result?.verdict === 'changes_needed' ? task.result.verdict : undefined;
+      return { kind: 'reported', outcome: 'succeeded', summary: String(task.result?.summary ?? ''), files: [], verdict, dispatchId: dispatch.id, sessionId: dispatch.sessionId };
     }
     return task.state === 'failed' ? { kind: 'ended', reason: String(task.result?.reason ?? 'failed') } : undefined;
   }
@@ -248,6 +252,10 @@ export class ReviewLoop {
     let buildSpec = [input.spec, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', BUILDER_NOTE].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
+    // Approved before the restart: nothing is built or reviewed again; only what was left is finished
+    if (resumed?.phase === 'accept') {
+      return this.finish(loopId, 'approved', resumed.approvedReason ?? null);
+    }
     let phase: LoopProgress['phase'] = resumed?.phase ?? 'build';
     let round = resumed?.round ?? 1;
     // Tasks that were under way when the host went: waited on again (or read, if they came to rest meanwhile)
@@ -257,11 +265,13 @@ export class ReviewLoop {
     };
     let waitingBuild = resumed?.phase === 'build' && resumed.builderTaskId ? again(resumed.builderTaskId) : undefined;
     let waitingReviews = resumed?.phase === 'review' ? resumed.reviewTasks : undefined;
+    /** The reviews asked for in this round: kept in what is saved, so they are never asked for twice. */
+    let asked: LoopProgress['reviewTasks'] = resumed?.reviewTasks;
     /** The tasks that belong to this loop, so every view can draw them inside it. */
     const own = (taskId: string) => store.setLoopConfigFlag(loopId, 'tasks', [...(((store.getLoop(loopId) as Loop).config.tasks as string[] | undefined) ?? []), taskId]);
     /** Saved at every step, so a restart can pick the loop up where it was. Ids, counts and the task as given: nothing an agent said. */
     const save = (more: Partial<LoopProgress> = {}) =>
-      store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), ...more } satisfies LoopProgress);
+      store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), reviewTasks: asked, ...more } satisfies LoopProgress);
 
     for (; ; round++) {
       store.setLoopRound(loopId, round);
@@ -347,11 +357,14 @@ export class ReviewLoop {
         return { reviewer, key, taskId: started.ok ? started.value.taskId : undefined, ended: started.ok ? started.value.ended : Promise.resolve<TaskEvent>({ kind: 'ended', reason: 'not_started' }) };
       };
       if (waitingReviews) {
-        // Picked up after a restart: a review still under way is waited on again; one that came to rest unseen is asked again
+        // Picked up after a restart: a review still under way is waited on again; one that finished
+        // meanwhile is read from what it reported. Only a review that failed or was lost is asked again:
+        // a reviewer that already gave its verdict is never set to review the same thing twice.
         required = waitingReviews.map((review) => review.reviewer);
         reviews = waitingReviews.map((review) => {
           const key = `${review.reviewer.agent}\0${review.reviewer.shard}`;
-          return review.taskId && !this.settled(review.taskId) ? { reviewer: review.reviewer, key, ended: orchestrator.observe(review.taskId) } : start(review.reviewer);
+          const rested = review.taskId ? this.settled(review.taskId) : undefined;
+          return review.taskId && (!rested || rested.kind === 'reported') ? { reviewer: review.reviewer, key, ended: rested ? Promise.resolve(rested) : orchestrator.observe(review.taskId) } : start(review.reviewer);
         });
         waitingReviews = undefined;
       } else {
@@ -364,10 +377,13 @@ export class ReviewLoop {
         store.setLoopConfigFlag(loopId, 'reviewers', required);
         const started = required.map(start);
         reviews = started;
-        save({ reviewTasks: started.map((review) => ({ reviewer: review.reviewer, taskId: review.taskId })) });
+        asked = started.map((review) => ({ reviewer: review.reviewer, taskId: review.taskId }));
+        save();
       }
       if (!required.length) {
         // Quick: built, and tested when the project has tests. Nobody was asked to review, and the report says so
+        phase = 'accept';
+        save({ approvedReason: 'not_reviewed' });
         return this.finish(loopId, 'approved', 'not_reviewed');
       }
       const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, ended }) => ({ reviewer, key, event: await ended })));
@@ -384,6 +400,11 @@ export class ReviewLoop {
         const reported = !broke && event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict;
         if (event.kind === 'reported') {
           criticSessions.set(key, event.sessionId);
+        }
+        // (a verdict recorded before a restart is not recorded a second time)
+        const recorded = event.kind === 'reported' && store.listReviews(run.id).some((review) => review.dispatchId === event.dispatchId);
+        if (recorded) {
+          continue;
         }
         store.recordReview({
           runId: run.id,
@@ -406,6 +427,9 @@ export class ReviewLoop {
       }
       const result = loopVerdict({ reviews: store.listReviews(run.id), checks: store.listChecks(run.id), required, stamp: after, checkRequired: config().checkRequired });
       if (result.verdict === 'approved') {
+        // Saved before the last steps, so a restart during them does not go back to the review
+        phase = 'accept';
+        save();
         return this.finish(loopId, 'approved', null);
       }
       if (round >= maxRounds) {
@@ -413,6 +437,7 @@ export class ReviewLoop {
         return this.finish(loopId, 'changes_needed', 'rounds');
       }
       reviewedStamp = after;
+      asked = undefined;
       buildTitle = `${input.title}: address the review (round ${round + 1})`;
       buildSpec = [findings.length ? 'The reviewers ask for changes. Make them, then report again.' : 'The work changed after it was reviewed, so it must be reviewed again. Report when it is ready.', ...findings, BUILDER_NOTE].join('\n\n');
       phase = 'build';
@@ -486,8 +511,13 @@ export class ReviewLoop {
       return undefined;
     }
     const folder = this.folderOf(run);
-    const started = orchestrator.startTask(run, {
-      title: `Check the acceptance items: ${loop.title}`,
+    const title = `Check the acceptance items: ${loop.title}`;
+    // Picked up after a restart: a check already asked for is waited on (or read), never asked for twice
+    const earlier = store.listTasks(run.id).filter((task) => task.title === title && task.role === 'other').at(-1);
+    const rested = earlier && this.settled(earlier.id);
+    const waiting = earlier && (!rested || rested.kind === 'reported') ? { ok: true as const, value: { taskId: earlier.id, ended: rested ? Promise.resolve(rested) : orchestrator.observe(earlier.id) } } : undefined;
+    const started = waiting ?? orchestrator.startTask(run, {
+      title,
       spec: [
         `The work for the slice in ${specPath} has been built, tested and reviewed. Check each of its acceptance items against the files as they are now. Do not change any file.`,
         `Acceptance items:\n${found.items.map((item) => `${item.n}. ${item.text}`).join('\n')}`,
@@ -503,7 +533,9 @@ export class ReviewLoop {
       return undefined;
     }
     // (part of this build, check and review: drawn inside its step, not as a step of its own)
-    store.setLoopConfigFlag(loop.id, 'tasks', [...(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []), started.value.taskId]);
+    if (!waiting) {
+      store.setLoopConfigFlag(loop.id, 'tasks', [...(((store.getLoop(loop.id) as Loop).config.tasks as string[] | undefined) ?? []), started.value.taskId]);
+    }
     const event = await started.value.ended;
     if (event.kind === 'reported') {
       await this.deps.settled?.(event.sessionId);
