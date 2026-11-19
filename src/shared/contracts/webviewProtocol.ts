@@ -43,6 +43,8 @@ export const hostRequests = {
   /** Has a slice's spec reviewed before anything is built. */
   'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Ticks a slice off as done in its milestone's list, or back on. */
+  /** Puts away the Dashboard's line about a slice that was built and checked. */
+  'host.plan.dismiss': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
   /** Marks a slice's spec as agreed, as it stands now. Nothing is built. */
   'host.plan.agree': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.tick': { params: z.object({ specPath: z.string().min(1), checked: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },

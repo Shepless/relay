@@ -9,7 +9,7 @@ import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
-import { PlanTab } from './Plan';
+import { PlanNews, PlanTab, usePlan } from './Plan';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
 import { AgentNode, Icon, RelayMark, STATE, TitleEdit, activeUnder, elapsed, grouped, useNow, type NodeActions } from '../ui';
@@ -43,6 +43,8 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
       1500,
     ) ?? [];
   const pending = usePending(bridge, dashboard);
+  // (one copy of the plan for the Plan tab and the Dashboard's news of it)
+  const planState = usePlan(bridge);
   const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) };
   return (
     <div className="cockpit">
@@ -66,11 +68,11 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         </div>
       </header>
       <div className="ck-body" role="tabpanel">
-        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} /> : <p className="empty">Loading…</p> : null}
+        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}
-        {tab === 'plan' ? <PlanTab bridge={bridge} /> : null}
+        {tab === 'plan' ? <PlanTab state={planState} /> : null}
         {tab === 'history' ? <HistoryTab bridge={bridge} /> : null}
         {tab === 'subs' ? <SubscriptionsTab bridge={bridge} /> : null}
       </div>
@@ -277,7 +279,13 @@ export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; 
   );
 }
 
-function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboard }) {
+function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; dashboard: Dashboard; plan?: ReturnType<typeof usePlan>; onPlan?(): void }) {
+  // A build that needs the spec agreed first asks on the Plan tab, where the question is shown
+  useEffect(() => {
+    if (plan?.asking) {
+      onPlan?.();
+    }
+  }, [plan?.asking]);
   const now = useNow(dashboard.now.length > 0);
   const actions: NodeActions = {
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
@@ -287,6 +295,7 @@ function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashbo
   const openJob = (runId: string) => void bridge.host('host.openRun', { runId });
   return (
     <>
+      {plan?.plan ? <PlanNews plan={plan.plan} actions={plan.actions} /> : null}
       {dashboard.yourTurn.length ? (
         <section className="dz" aria-label="Your turn">
           <div className="dz-head">

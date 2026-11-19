@@ -8,6 +8,7 @@ import {
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
+import { hadLastWord } from '../roadmap/Finished';
 import { roadmapBoardModel } from '../roadmap/BoardModel';
 import { acceptanceItems, checkAcceptance } from '../roadmap/Verification';
 import { listRunReceipts, parseRunReceipt, receiptInputFrom, receiptLine, writeRunReceipt, type RunReceipt } from '../roadmap/Receipts';
@@ -559,5 +560,12 @@ suite('Roadmap', () => {
     assert.strictEqual(fs.readFileSync(nodePath.join(root, 'notes.md'), 'utf8'), 'x');
     assert.match(agreeSpec(root, '.relay/milestones/none.md') ?? '', /is not there/);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+  test('a finished job\'s chat is marked done only after the agent in charge has had its last word', () => {
+    const turn = (state: string, startedAt: number | null, createdAt = 0) => ({ state, startedAt, createdAt });
+    // No reply yet, a reply from before the result, a reply still under way, one waiting to start: not yet
+    assert.deepStrictEqual([hadLastWord(undefined, 100), hadLastWord(turn('ended', 90), 100), hadLastWord(turn('running', 110), 100), hadLastWord(turn('queued', null, 110), 100)], [false, false, false, false]);
+    // A reply that began after the result and has ended (however it ended): yes
+    assert.deepStrictEqual([hadLastWord(turn('ended', 110), 100), hadLastWord(turn('failed', 100), 100), hadLastWord(turn('ended', null, 120), 100)], [true, true, true]);
   });
 });

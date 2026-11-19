@@ -25,6 +25,8 @@ export interface PlanActions {
   planRoadmap(): void;
   /** Opens a milestone as a map in its own tab. Not offered on the map itself. */
   map?(id: string, title: string): void;
+  /** Puts away the line about a slice that was built and checked. */
+  dismiss?(specPath: string): void;
   /** Closes the question about a spec that is not agreed. */
   cancel(): void;
 }
@@ -284,6 +286,41 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
   );
 }
 
+/** On the Dashboard: slices that were just built and checked, each with what can be built next. */
+export function PlanNews({ plan, actions }: { plan: Plan; actions: PlanActions }) {
+  if (!plan.news.length) {
+    return null;
+  }
+  return (
+    <section className="dz" aria-label="Just finished">
+      {plan.news.map((entry) => (
+        <div key={entry.specPath} className="plan-news">
+          <Icon name="pass-filled" />
+          <span className="plan-news-text">
+            <b>{entry.title}</b> was built and checked.{entry.next ? ` Next: ${entry.next.title}.` : ''}
+          </span>
+          {entry.next ? (
+            <button type="button" className="btn sm primary" title="Agents build it, review it and check it against its spec" onClick={() => actions.build(entry.next?.specPath ?? '', false)}>
+              <Icon name="play" /> Build next
+            </button>
+          ) : null}
+          {entry.reportPath ? (
+            <button type="button" className="link" onClick={() => actions.open(entry.reportPath as string)}>
+              Report
+            </button>
+          ) : null}
+          <button type="button" className="link" onClick={() => actions.openChat(entry.sessionId)}>
+            Chat
+          </button>
+          <button type="button" className="icon-btn" title="Put this away" aria-label="Put this away" onClick={() => actions.dismiss?.(entry.specPath)}>
+            <Icon name="close" />
+          </button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 /** The plan, kept up to date, with everything that can be done to it. Shared by the Plan tab and the map. */
 export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; actions: PlanActions } {
   const [plan, setPlan] = useState<Plan | undefined>();
@@ -331,14 +368,15 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     planMilestone: (id, title) => void bridge.host('host.plan.milestone', { id, title }).then((answer) => said(answer, 'It could not be started.')),
     planRoadmap: () => void bridge.host('host.plan.roadmap', {}).then((answer) => said(answer, 'It could not be started.')),
     map: (id, title) => void bridge.host('host.plan.map', { id, title }),
+    dismiss: (specPath) => void bridge.host('host.plan.dismiss', { specPath }),
     cancel: () => setAsking(undefined),
   };
   return { plan, asking, note, actions };
 }
 
 /** The Plan tab: the roadmap, what is done, and a button to build what is next. */
-export function PlanTab({ bridge }: { bridge: Bridge }) {
-  const { plan, asking, note, actions } = usePlan(bridge);
+export function PlanTab({ state }: { state: ReturnType<typeof usePlan> }) {
+  const { plan, asking, note, actions } = state;
   if (!plan) {
     return <p className="empty">Loading…</p>;
   }

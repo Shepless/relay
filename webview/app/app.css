@@ -3190,3 +3190,21 @@ button.tree-ref:hover {
 .graph-arrow.kind-next path {
   fill: var(--vscode-foreground);
 }
+
+.plan-news {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border-left: 3px solid var(--vscode-testing-iconPassed, #3fb950);
+  border-radius: 6px;
+}
+.plan-news > .codicon {
+  color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.plan-news-text {
+  flex: 1;
+  min-width: 0;
+}

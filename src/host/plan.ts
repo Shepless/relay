@@ -6,6 +6,7 @@ import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, milestoneStanding, sliceSteps, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { hadLastWord } from '../roadmap/Finished';
 import { agreeSpec } from '../roadmap/SpecAgree';
 
 /**
@@ -24,9 +25,11 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root) }) };
   };
 
+  // (set further down, once what settles a finished slice is defined)
+  let settleLater: () => void = () => undefined;
   // The roadmap, its specs and the job reports are files: when one changes, the tab reads again
   let timer: NodeJS.Timeout | undefined;
-  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed()), 400));
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater()), 400));
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     for (const pattern of ['.relay/roadmap.md', '.relay/milestones/**', '.relay/reports/**']) {
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern));
@@ -48,6 +51,83 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     }
     return sessionId ?? null;
   };
+
+  /**
+   * A slice that was built and checked. Relay learns of it from the job report, never from an agent
+   * saying so: tests passed, reviewers approved, every acceptance item met. Then two things follow by
+   * themselves. The Dashboard says so, with what can be built next. And once the agent in charge has
+   * had its last word, its chat is marked done. The tick in the milestone's list stays the user's.
+   */
+  interface Finished {
+    runId: string;
+    specPath: string;
+    title: string;
+    at: number;
+    sessionId: string;
+    /** The chat was marked done (or was already). */
+    chatDone: boolean;
+    /** Put away by the user, or too old to be news when first seen. */
+    dismissed: boolean;
+  }
+  const NEWS = 'relay.plan.finished';
+  const FRESH_MS = 10 * 60_000;
+  let finished = context.workspaceState.get<Finished[]>(NEWS) ?? [];
+  const saveFinished = () => void context.workspaceState.update(NEWS, (finished = finished.slice(-50)));
+  const settle = (): void => {
+    const root = rootOf();
+    if (!root) {
+      return;
+    }
+    // The newest job of each slice; one that is still going is not looked at
+    const latest = new Map<string, { id: string; coordinatorSessionId: string }>();
+    for (const run of runtime.orchestration.listRuns()) {
+      if (run.specPath) {
+        latest.set(run.specPath.replace(/\\/g, '/'), run);
+      }
+    }
+    const unseen = [...latest].filter(([, run]) => !finished.some((entry) => entry.runId === run.id) && !runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
+    let changedNews = false;
+    if (unseen.length) {
+      const { roadmap } = load(root);
+      for (const [specPath, run] of unseen) {
+        const slice = findSlice(roadmap, specPath)?.slice;
+        if (!slice || !['verified', 'shipped'].includes(slice.status) || slice.receipt?.run !== run.id) {
+          continue;
+        }
+        const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
+        // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
+        const old = Date.now() - ended > FRESH_MS;
+        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old });
+        changedNews = true;
+      }
+    }
+    for (const entry of finished.filter((candidate) => !candidate.chatDone)) {
+      const session = runtime.journal.getSession(entry.sessionId);
+      if (!session || session.parentSessionId || session.doneAt) {
+        entry.chatDone = true;
+        changedNews = true;
+        continue;
+      }
+      // Its last word: a reply that began after the job's result reached it, and has ended
+      const last = runtime.journal.listTurns(session.id).at(-1);
+      const spoke = hadLastWord(last, entry.at);
+      const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
+      if (spoke && !asking && !runtime.chatBusy(session.id)) {
+        void runtime.request('session.setDone', { sessionId: session.id, done: true });
+        entry.chatDone = true;
+        changedNews = true;
+      }
+    }
+    if (changedNews) {
+      saveFinished();
+      changed();
+    }
+  };
+  let settling: NodeJS.Timeout | undefined;
+  const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
+  context.subscriptions.push({ dispose: runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && settleSoon()) });
+  settleLater = settleSoon;
+  settleSoon();
 
   /** Starts a chat with the agent in charge and gives it its first message. */
   const ask = async (text: string, title: string, what?: string): Promise<string | null> => {
@@ -92,7 +172,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, news: [], problems: [] };
       }
       const { active, roadmap } = load(root);
       return {
@@ -102,6 +182,16 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         planning: planningNow(''),
         total: roadmap.totalSlices,
         done: roadmap.shippedOrVerifiedCount,
+        news: finished
+          .filter((entry) => !entry.dismissed)
+          .sort((a, b) => b.at - a.at)
+          .slice(0, 3)
+          .map((entry) => {
+            const found = findSlice(roadmap, entry.specPath);
+            const next = found?.milestone.slices.find((slice) => !slice.checked && !['verified', 'shipped', 'building'].includes(slice.status) && !!slice.spec && slice.unblocked);
+            const report = found?.slice.receipt?.file;
+            return { specPath: entry.specPath, title: found?.slice.title ?? entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null };
+          }),
         // (a slice listed before its spec is written is shown on its row, not as a fault)
         problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
         milestones: roadmap.milestones.map((milestone) => {
@@ -181,6 +271,14 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         }
       }
       return { problem: await start(specPath, slice.title), needsAgreement: null };
+    },
+    /** Puts away the Dashboard's line about a finished slice. */
+    dismiss(specPath: string): void {
+      for (const entry of finished) {
+        entry.dismissed ||= entry.specPath === specPath;
+      }
+      saveFinished();
+      changed();
     },
     /** The user agrees a spec as it stands, without building it. */
     agree(specPath: string): string | null {

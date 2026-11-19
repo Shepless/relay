@@ -14,7 +14,7 @@ import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings, summaryLine } from
 import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { MilestoneCard, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
+import { MilestoneCard, PlanNews, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
 import { RoadmapMap } from './PlanMap';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
@@ -320,7 +320,7 @@ suite('Cockpit and agent cards', () => {
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
   const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, runId: null, sessionId: null, ...more });
   const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
-  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
+  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
@@ -492,5 +492,13 @@ suite('Cockpit and agent cards', () => {
   });
   test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
     assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
+  });
+  test('the Dashboard says when a slice was built and checked, with what can be built next', () => {
+    const news = [{ specPath: 'a.md', title: 'Operator precedence engine', at: 1, sessionId: 's1', reportPath: '.relay/reports/r.md', next: { specPath: 'b.md', title: 'Guard-digit numeric accuracy' } }];
+    const html = renderToStaticMarkup(<PlanNews plan={plan({ news })} actions={planActions} />);
+    assert.match(html, /<b>Operator precedence engine<\/b> was built and checked\. Next: Guard-digit numeric accuracy\.<\/span><button type="button" class="btn sm primary"[^>]*>.*Build next<\/button>.*Report<\/button>.*Chat<\/button>.*aria-label="Put this away"/);
+    const last = renderToStaticMarkup(<PlanNews plan={plan({ news: [{ ...news[0], next: null, reportPath: null }] })} actions={planActions} />);
+    assert.deepEqual([last.includes('Build next'), last.includes('Report'), last.includes('was built and checked.</span>')], [false, false, true]);
+    assert.equal(renderToStaticMarkup(<PlanNews plan={plan()} actions={planActions} />), '');
   });
 });
