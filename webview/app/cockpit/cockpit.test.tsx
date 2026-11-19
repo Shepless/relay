@@ -217,7 +217,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(list, /1 of 3 topics needs a look\..*Not checked yet\./);
     assert.deepEqual([...list.matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest', 'Basics', 'Zed']);
     assert.deepEqual([...renderToStaticMarkup(<KnowledgeList map={map} filter="coder" actions={none} />).matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest']);
-    assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [topic('A'), topic('B')] }} filter="" actions={none} />), /All 2 topics are up to date\./);
+    assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [topic('A'), topic('B')] }} filter="" actions={none} />), /Both topics are up to date\./);
     assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [] }} filter="" actions={none} />), /No knowledge yet.*what your agents should know about this project without being told each time/);
   });
 
