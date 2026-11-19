@@ -50,6 +50,7 @@ const session = (state: Session['state']): Session => ({
   baseTree: null,
   createdAt: 0,
   updatedAt: 0,
+  doneAt: null,
 });
 const actions: ItemActions = { cwd: '/work/project', openLink: () => undefined, openFile: () => undefined, openDiff: () => undefined, answer: () => undefined };
 const count = (html: string, piece: string) => html.split(piece).length - 1;

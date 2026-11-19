@@ -2597,3 +2597,14 @@ button.tree-ref:hover {
 .step:not([open]) > .step-detail {
   display: none;
 }
+
+/* A chat that is waiting on the user */
+.turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 var(--s-2);
+}
+.work > .dz-row {
+  margin-bottom: 6px;
+}

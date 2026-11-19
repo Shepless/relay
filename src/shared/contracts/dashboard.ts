@@ -82,6 +82,15 @@ export const workSchema = z.object({
   root: workNodeSchema,
   loops: z.array(loopStorySchema),
   updatedAt: z.number(),
+  /**
+   * Where the chat stands. working: an agent in it is working. your_turn: nothing is running and it
+   * has not been marked done. done: the user marked it done, or it has sat untouched for long enough.
+   */
+  stage: z.enum(['working', 'your_turn', 'done']),
+  /** Why it is the user's turn, in one plain line. Empty while working. */
+  why: z.string(),
+  /** True when it asks something of the user or has a problem: what the badge counts. */
+  asks: z.boolean(),
   /** When the first thing was asked in this chat, and when the work came to rest (null while it is under way). */
   startedAt: z.number(),
   endedAt: z.number().nullable(),
@@ -94,6 +103,8 @@ export const needsYouSchema = z.object({
   text: z.string(),
   agent: z.string(),
   sessionId: z.string(),
+  /** The chat the user started that this belongs to. */
+  chatId: z.string(),
   runId: z.string().nullable(),
   /** For an answer: the question to answer. For a decision: the gate and its choices. */
   questionId: z.string().nullable(),
@@ -104,7 +115,11 @@ export type NeedsYou = z.infer<typeof needsYouSchema>;
 
 export const dashboardSchema = z.object({
   needsYou: z.array(needsYouSchema),
+  /** Open chats waiting on the user, those that ask something first. */
+  yourTurn: z.array(workSchema),
+  /** Open chats with an agent at work. */
   now: z.array(workSchema),
+  /** Chats that are done, newest first. */
   recent: z.array(workSchema),
   usage: z.array(usageRowSchema),
 });

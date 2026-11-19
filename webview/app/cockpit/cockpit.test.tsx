@@ -48,7 +48,7 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('what needs you names the agent and carries its one action', () => {
-    const need = (more: Partial<NeedsYou>): NeedsYou => ({ kind: 'answer', text: 'Run npm test?', agent: 'Critic', sessionId: 's', runId: null, questionId: 'q', gateId: null, options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }], ...more });
+    const need = (more: Partial<NeedsYou>): NeedsYou => ({ kind: 'answer', text: 'Run npm test?', agent: 'Critic', sessionId: 's', chatId: 's', runId: null, questionId: 'q', gateId: null, options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }], ...more });
     const row = (value: NeedsYou) => renderToStaticMarkup(<NeedsYouRow need={value} onAnswer={() => undefined} onDecide={() => undefined} onContinue={() => undefined} onOpen={() => undefined} />);
     assert.match(row(need({})), /<b>Critic<\/b> needs your answer: Run npm test\?<\/span><button type="button" class="btn sm">Allow once<\/button><button type="button" class="btn sm">Refuse<\/button>/);
     assert.match(row(need({ kind: 'decision', agent: 'Lead', text: 'Ship without docs?', options: [{ id: 'yes', label: 'yes' }] })), /<b>Lead<\/b> needs your decision: Ship without docs\?/);
@@ -75,7 +75,7 @@ suite('Cockpit and agent cards', () => {
     const checker = node('Reviewer2', { agent: 'Reviewer', sessionId: 'reviewer2', headline: 'Review: Fix the findings', state: 'working', activity: 'Thinking', since: 700_000, dispatchId: 'd21', startedAt: 700_000 });
     const built = story({ loopId: 'l1', title: 'Build the calculator', state: 'approved', tries: 2, dispatchIds: ['d1'], startedAt: 130_000, endedAt: 490_000 });
     const fixing = story({ loopId: 'l2', title: 'Fix the findings', state: 'running', tries: 1, maxTries: 2, lines: [{ attempt: 1, text: 'Coder built it' }], dispatchIds: ['d20', 'd21'], startedAt: 600_000, endedAt: null });
-    const work: Work = { sessionId: 'lead', title: 'Ask the designer for a calculator', runId: 'r1', active: true, startedAt: 0, endedAt: null, root: node('Lead', { activity: 'Finished its reply', children: [designer, firstBuild, review, fixer, checker] }), loops: [built, fixing], updatedAt: 0 };
+    const work: Work = { sessionId: 'lead', title: 'Ask the designer for a calculator', runId: 'r1', active: true, stage: 'working', why: '', asks: false, startedAt: 0, endedAt: null, root: node('Lead', { activity: 'Finished its reply', children: [designer, firstBuild, review, fixer, checker] }), loops: [built, fixing], updatedAt: 0 };
     assert.deepEqual(stepsOf(work).map((part) => [part.story?.title ?? part.nodes[0].agent, stepStatus(part).tone, stepStatus(part).word]), [
       ['UIDesigner', 'done', 'Done'],
       // Approved, but it took a second try: amber, and it says so
@@ -102,6 +102,14 @@ suite('Cockpit and agent cards', () => {
     // Finished work, and work that needs the user
     const done = renderToStaticMarkup(<WorkCard work={{ ...work, active: false, endedAt: 800_000, root: node('Lead', { children: [designer] }), loops: [] }} now={999_999} actions={actions} onOpenJob={() => undefined} />);
     assert.match(done, /How long it took, start to finish">.*13m 20s<\/span>.*<div class="work-now tone-done">.*Finished\. Lead is waiting for your next message\./);
+    // A chat that is waiting on the user: why it is theirs, what it asks with its buttons, then Reply and Mark as done
+    const need: NeedsYou = { kind: 'answer', text: 'Which design?', agent: 'Lead', sessionId: 'lead', chatId: 'lead', runId: null, questionId: 'q', gateId: null, options: [{ id: 'a', label: 'Design A' }, { id: 'b', label: 'Design B' }] };
+    const turn = { needs: [need], onAnswer: () => undefined, onDecide: () => undefined, onContinue: () => undefined, onDone: () => undefined };
+    const yours = renderToStaticMarkup(<WorkCard work={{ ...work, active: false, stage: 'your_turn', why: 'Lead asked you: Which design?', asks: true, endedAt: 800_000, root: node('Lead', { children: [designer] }), loops: [] }} now={0} actions={actions} onOpenJob={() => undefined} turn={turn} />);
+    assert.match(yours, /<div class="work-now tone-waiting">.*<span>Lead asked you: Which design\?<\/span><\/div><div class="dz-row urgent">.*Design A<\/button><button type="button" class="btn sm">Design B<\/button>.*<div class="turn-actions"><button type="button" class="btn sm primary">.*Reply<\/button><button type="button" class="btn sm" title="Nothing more to do here\. It leaves the Dashboard and stays in History; a message to it opens it again\.">.*Mark as done<\/button><\/div>/);
+    const quiet = renderToStaticMarkup(<WorkCard work={{ ...work, active: false, stage: 'your_turn', why: 'Lead finished. It is waiting for your next message.', asks: false, endedAt: 1, root: node('Lead'), loops: [] }} now={0} actions={actions} onOpenJob={() => undefined} turn={{ ...turn, needs: [] }} />);
+    assert.match(quiet, /<div class="work-now tone-idle">.*Lead finished\. It is waiting for your next message\./);
+    assert.equal(quiet.includes('dz-row'), false);
     const asks = renderToStaticMarkup(<WorkCard work={{ ...work, root: node('Lead', { state: 'waiting', activity: 'Waiting for you: Which port?' }), loops: [] }} now={0} actions={actions} onOpenJob={() => undefined} />);
     assert.match(asks, /<div class="work-now tone-waiting">.*Lead needs you\. Which port\?/);
   });
@@ -192,7 +200,7 @@ suite('Cockpit and agent cards', () => {
   test('a chat is listed by its title: the name the user gave it, else what was first asked; a helper by its agent', () => {
     assert.deepEqual([chatTitle({ runner: null }), chatTitle({ runner: { autoTitle: 'Add a parser' } }), chatTitle({ runner: { autoTitle: 'Add a parser', title: ' Parser work ' } }), chatTitle({ runner: { autoTitle: 'Add a parser', title: '' } })], [undefined, 'Add a parser', 'Parser work', 'Add a parser']);
     assert.deepEqual([titleFrom('\n  Add a parser \nwith tests'), titleFrom('x'.repeat(100)).length, titleFrom('  \n')], ['Add a parser', 80, '']);
-    const chat = (more: Partial<Session>): Session => ({ id: 's', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: null, worktreeId: null, parentSessionId: null, dispatchId: null, state: 'working', cwd: null, runner: null, baseTree: null, createdAt: 0, updatedAt: 0, ...more });
+    const chat = (more: Partial<Session>): Session => ({ id: 's', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: null, worktreeId: null, parentSessionId: null, dispatchId: null, state: 'working', cwd: null, runner: null, baseTree: null, createdAt: 0, updatedAt: 0, doneAt: null, ...more });
     const draw = (session: Session, helper = false) => renderToStaticMarkup(<HistoryRow session={session} helper={helper} onOpen={() => undefined} onTitle={() => undefined} />);
     const named = draw(chat({ runner: { autoTitle: 'Add a parser', title: 'Parser work' } }));
     assert.match(named, /<span class="chat-title" title="Parser work">Parser work<\/span><span role="button" tabindex="0" class="icon-btn title-pencil" title="Name this chat"/);
@@ -201,6 +209,10 @@ suite('Cockpit and agent cards', () => {
     const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
     assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
     assert.equal(helper.includes('title-pencil'), false);
+    // An open chat says so; one marked done says so and can be reopened
+    assert.match(draw(chat({ state: 'idle' })), /<span class="pill tone-idle">Open<\/span>/);
+    const finished = renderToStaticMarkup(<HistoryRow session={chat({ state: 'stopped', doneAt: 5 })} helper={false} onOpen={() => undefined} onTitle={() => undefined} onReopen={() => undefined} />);
+    assert.match(finished, /<span class="pill tone-done">Done<\/span><button type="button" class="link" title="Put this chat back on the Dashboard">Reopen<\/button>/);
     // Only a chat the user started can be deleted from the list, and only when the list offers it
     const offered = (session: Session, isHelper: boolean) => renderToStaticMarkup(<HistoryRow session={session} helper={isHelper} onOpen={() => undefined} onTitle={() => undefined} onDelete={() => undefined} />).includes('Delete this chat');
     assert.deepEqual([offered(chat({}), false), offered(chat({ parentSessionId: 'lead' }), true), named.includes('Delete this chat')], [true, false, false]);

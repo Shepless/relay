@@ -188,7 +188,16 @@ function Step({ part, index, lead, now, actions }: { part: { story: LoopStory | 
  * One piece of work, told so anyone can follow it: what was asked, what is happening right now in
  * one sentence, how long it has taken, then its steps in order, one line each, with a colour.
  */
-export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: number; actions: NodeActions; onOpenJob(runId: string): void }) {
+/** What the user can do with a chat that is waiting on them: answer what it asks, reply, or say it is done. */
+export interface TurnActions {
+  needs: NeedsYou[];
+  onAnswer(need: NeedsYou, optionId: string): void;
+  onDecide(need: NeedsYou, option: string): void;
+  onContinue(need: NeedsYou): void;
+  onDone(): void;
+}
+
+export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; now: number; actions: NodeActions; onOpenJob(runId: string): void; turn?: TurnActions }) {
   const steps = stepsOf(work);
   const lead = work.root;
   const waitingOn = activeUnder(lead);
@@ -204,7 +213,9 @@ export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: n
           : work.active
             ? `${lead.agent} is getting ready.`
             : `Finished. ${lead.agent} is waiting for your next message.`;
-  const tone = needsYou ? 'waiting' : lead.state === 'failed' || lead.state === 'cut_off' ? 'failed' : work.active ? 'working' : 'done';
+  const yours = work.stage === 'your_turn';
+  // A chat that is waiting on the user says why in its own line; a working one says what is happening
+  const tone = yours ? (work.asks ? 'waiting' : 'idle') : needsYou ? 'waiting' : lead.state === 'failed' || lead.state === 'cut_off' ? 'failed' : work.active ? 'working' : 'done';
   return (
     <div className={`work${work.active ? '' : ' finished'}`}>
       <div className="work-head">
@@ -223,9 +234,24 @@ export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: n
         ) : null}
       </div>
       <div className={`work-now tone-${tone}`}>
-        {tone === 'working' ? <RelayMark /> : <Icon name={tone === 'waiting' ? 'bell-dot' : tone === 'failed' ? 'error' : 'pass-filled'} />}
-        <span>{sentence}</span>
+        {tone === 'working' ? <RelayMark /> : <Icon name={tone === 'waiting' ? 'bell-dot' : tone === 'failed' ? 'error' : tone === 'idle' ? 'comment-discussion' : 'pass-filled'} />}
+        <span>{yours ? work.why : sentence}</span>
       </div>
+      {turn ? (
+        <>
+          {turn.needs.map((need, index) => (
+            <NeedsYouRow key={`${need.sessionId}:${need.questionId ?? need.gateId ?? index}`} need={need} onAnswer={(optionId) => turn.onAnswer(need, optionId)} onDecide={(option) => turn.onDecide(need, option)} onContinue={() => turn.onContinue(need)} onOpen={() => actions.openChat(need.sessionId)} />
+          ))}
+          <div className="turn-actions">
+            <button type="button" className="btn sm primary" onClick={() => actions.openChat(work.sessionId)}>
+              <Icon name="reply" /> Reply
+            </button>
+            <button type="button" className="btn sm" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={turn.onDone}>
+              <Icon name="check" /> Mark as done
+            </button>
+          </div>
+        </>
+      ) : null}
       {steps.length ? (
         <div className="steps-of-work">
           {steps.map((part, index) => (
@@ -247,21 +273,27 @@ function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashbo
   const openJob = (runId: string) => void bridge.host('host.openRun', { runId });
   return (
     <>
-      {dashboard.needsYou.length ? (
-        <section className="dz dz-action" aria-label="Needs you">
+      {dashboard.yourTurn.length ? (
+        <section className="dz" aria-label="Your turn">
           <div className="dz-head">
             <h2>
-              Needs you <span className="count">{dashboard.needsYou.length}</span>
+              Your turn <span className="count">{dashboard.yourTurn.length}</span>
             </h2>
           </div>
-          {dashboard.needsYou.map((need, index) => (
-            <NeedsYouRow
-              key={`${need.sessionId}:${need.questionId ?? need.gateId ?? index}`}
-              need={need}
-              onAnswer={(optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } })}
-              onDecide={(option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option })}
-              onContinue={() => void bridge.request('session.resume', { sessionId: need.sessionId })}
-              onOpen={() => actions.openChat(need.sessionId)}
+          {dashboard.yourTurn.map((work) => (
+            <WorkCard
+              key={work.sessionId}
+              work={work}
+              now={now}
+              actions={actions}
+              onOpenJob={openJob}
+              turn={{
+                needs: dashboard.needsYou.filter((need) => need.chatId === work.sessionId),
+                onAnswer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }),
+                onDecide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }),
+                onContinue: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }),
+                onDone: () => void bridge.request('session.setDone', { sessionId: work.sessionId, done: true }),
+              }}
             />
           ))}
         </section>
@@ -278,7 +310,7 @@ function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashbo
         ) : (
           <div className="dz-quiet">
             <Icon name="pass" />
-            <span>All quiet. Nothing is running.</span>
+            <span>{dashboard.yourTurn.length ? 'Nothing is running. The chats above are waiting on you.' : 'All quiet. Nothing is running.'}</span>
             <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.newChat', {})}>
               <Icon name="add" /> New chat
             </button>
@@ -294,7 +326,7 @@ const RUNS_ON: Record<string, string> = { claude: 'Claude Code', antigravity: 'A
 
 /** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */
 function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboard | undefined }) {
-  const works = dashboard ? [...dashboard.now, ...dashboard.recent] : [];
+  const works = dashboard ? [...dashboard.now, ...dashboard.yourTurn, ...dashboard.recent] : [];
   const key = works.map((work) => `${work.sessionId}:${work.updatedAt}`).join(',');
   const [chats, setChats] = useState<{ work: Work; files: FileChange[] }[]>([]);
   const [copies, setCopies] = useState<{ worktree: Worktree; files: FileChange[] }[]>([]);
@@ -412,7 +444,7 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
 const CHAT_STATE: Record<Session['state'], keyof typeof STATE> = { starting: 'starting', idle: 'idle', working: 'working', needs_user: 'waiting', stopped: 'stopped', failed: 'failed', interrupted: 'cut_off' };
 
 /** One line of the History list. A chat the user started leads with its title, which can be changed here; a helper leads with its agent. */
-export function HistoryRow({ session, helper, onOpen, onTitle, onDelete }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void; onDelete?(): void }) {
+export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReopen }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void; onDelete?(): void; onReopen?(): void }) {
   const state = STATE[CHAT_STATE[session.state]];
   return (
     <div
@@ -444,7 +476,26 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete }: { ses
       ) : null}
       <span className="spacer" />
       {!helper ? <span className="hint">{session.agentName}</span> : null}
-      <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
+      {!helper && session.doneAt ? (
+        <>
+          <span className="pill tone-done">Done</span>
+          {onReopen ? (
+            <button
+              type="button"
+              className="link"
+              title="Put this chat back on the Dashboard"
+              onClick={(event) => {
+                event.stopPropagation();
+                onReopen();
+              }}
+            >
+              Reopen
+            </button>
+          ) : null}
+        </>
+      ) : (
+        <span className={`pill tone-${state.tone}`}>{helper ? (session.state === 'stopped' ? 'Closed' : state.word) : session.state === 'working' || session.state === 'starting' ? 'Working' : session.state === 'needs_user' ? 'Asks you' : session.state === 'failed' || session.state === 'interrupted' ? state.word : 'Open'}</span>
+      )}
       <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
     </div>
   );
@@ -467,7 +518,7 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
     .filter((session) => !session.parentSessionId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((session) => !wanted || (chatTitle(session) ?? '').toLowerCase().includes(wanted) || [session, ...helpersOf(session)].some((other) => other.agentName.toLowerCase().includes(wanted)));
-  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
+  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onReopen={() => void bridge.request('session.setDone', { sessionId: session.id, done: false })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
   return (
     <>
       <div className="top-actions">

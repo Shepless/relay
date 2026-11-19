@@ -463,6 +463,17 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
   });
 
+  test('a message to a chat that was marked done opens it again', async () => {
+    const coder = await open('Coder');
+    send(coder, script({ say: 'done' }));
+    await runtime.sessions.settled(coder.id);
+    value(await runtime.request('session.setDone', { sessionId: coder.id, done: true }) as Outcome<Session>);
+    assert.equal(typeof runtime.journal.getSession(coder.id)?.doneAt, 'number');
+    send(coder, script({ say: 'more' }));
+    await runtime.sessions.settled(coder.id);
+    assert.equal(runtime.journal.getSession(coder.id)?.doneAt, null);
+  });
+
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
     const coder = await open('Coder');
     const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);

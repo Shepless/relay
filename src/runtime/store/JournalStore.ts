@@ -4,7 +4,7 @@ import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
   worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
-  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt`;
+  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt, done_at AS doneAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
   created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
@@ -90,6 +90,21 @@ export class JournalStore {
   /** True for a chat of Relay's own, which gets no preamble, no agent settings and no tools. */
   isInternal(id: string): boolean {
     return this.core.get<{ internal: number }>('SELECT internal FROM sessions WHERE id = ?', id)?.internal === 1;
+  }
+
+  /**
+   * Marks a chat as done (`at`), or opens it again (null). This is the user's own flag: it stops
+   * nothing, removes nothing and does not count as activity in the chat.
+   */
+  setDone(id: string, at: number | null): Outcome<Session> {
+    return this.core.transaction(() => {
+      const changed = this.core.run('UPDATE sessions SET done_at = ? WHERE id = ?', at, id);
+      if (changed.changes === 0) {
+        return refuse('not_found', `sessions ${id} does not exist`);
+      }
+      this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      return ok(this.getSession(id) as Session);
+    });
   }
 
   setSessionState(id: string, to: SessionState): Outcome<Session> {

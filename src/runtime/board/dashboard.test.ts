@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import type { WorkNode } from '../../shared/contracts/dashboard';
 import { TestWorld } from '../testing/harness';
-import { activityOf, buildDashboard } from './dashboard';
+import { activityOf, buildDashboard, lastQuestion } from './dashboard';
 
 suite('Dashboard', () => {
   let world: TestWorld;
@@ -86,16 +86,18 @@ suite('Dashboard', () => {
       ],
     ]);
     assert.equal(typeof dashboard.now[0].root.children[0].since, 'number');
-    // Finished or quiet work is recent, not now
-    assert.deepEqual(dashboard.recent.map((work) => [work.sessionId, work.root.state, work.root.result]).sort(), [
-      ['cut', 'cut_off', null],
-      ['old', 'stopped', 'Requested → Done\n- docs → written'],
+    assert.deepEqual([dashboard.now[0].stage, dashboard.now[0].why], ['working', '']);
+    // Nothing running, and not marked done: it is the user's turn. The one that asks something comes first.
+    assert.deepEqual(dashboard.yourTurn.map((work) => [work.sessionId, work.asks, work.why]), [
+      ['cut', true, 'Helper was cut off and could not carry on by itself.'],
+      ['old', false, 'Docs finished. It is waiting for your next message.'],
     ]);
-    // Needs you: the question with its choices, the decision with its choices, and the chat that was cut off
-    assert.deepEqual(dashboard.needsYou.map((need) => [need.kind, need.agent, need.text, need.questionId, need.gateId !== null, need.options.map((option) => option.label)]).sort(), [
-      ['answer', 'Critic', 'Run npm test?', 'q', false, ['Allow once']],
-      ['cut_off', 'Helper', 'Was cut off when the window closed and could not be continued.', null, false, []],
-      ['decision', 'Lead', 'Ship without docs?', null, true, ['yes', 'no']],
+    assert.deepEqual(dashboard.recent, []);
+    // What needs the user says which chat it belongs to: the question with its choices, the decision, the cut-off chat
+    assert.deepEqual(dashboard.needsYou.map((need) => [need.kind, need.agent, need.chatId, need.text, need.questionId, need.gateId !== null, need.options.map((option) => option.label)]).sort(), [
+      ['answer', 'Critic', 'lead', 'Run npm test?', 'q', false, ['Allow once']],
+      ['cut_off', 'Helper', 'cut', 'Was cut off when the window closed and could not be continued.', null, false, []],
+      ['decision', 'Lead', 'lead', 'Ship without docs?', null, true, ['yes', 'no']],
     ]);
 
     // The same picture through the API, and a helper's own chat sees its own helpers
@@ -104,6 +106,62 @@ suite('Dashboard', () => {
     const own = await runtime.request('session.work', { sessionId: 'coder' });
     assert.deepEqual(own.ok && [own.value.sessionId, own.value.root.agent, own.value.root.children.map((child) => child.agent)], ['coder', 'Coder', ['Scout']]);
     assert.equal((await runtime.request('session.work', { sessionId: 'nobody' })).ok, false);
+  });
+
+  test('a chat is open until the user says it is done: working, then the user\'s turn, then done; a message opens it again', async () => {
+    const runtime = world.open();
+    const { journal, orchestration } = runtime;
+    const stages = (limits: { doneAfterMs?: number; now?: number } = {}) => {
+      const dashboard = buildDashboard(journal, orchestration, [], { recent: 12, ...limits });
+      return { now: dashboard.now.map((work) => work.sessionId), yours: dashboard.yourTurn.map((work) => [work.sessionId, work.why]), done: dashboard.recent.map((work) => work.sessionId), needs: dashboard.needsYou.length };
+    };
+    journal.createSession({ id: 'lead', agentName: 'Lead', runnerKind: 'fake' });
+    journal.setSessionState('lead', 'idle');
+    const turn = made(journal.createTurn({ sessionId: 'lead', source: 'user' }));
+    journal.upsertItem({ sessionId: 'lead', turnId: turn.id, kind: 'user_message', payload: { text: 'Add a power button' } });
+    journal.setSessionState('lead', 'working');
+    journal.setTurnState(turn.id, 'running');
+    assert.deepEqual(stages(), { now: ['lead'], yours: [], done: [], needs: 0 });
+    // Refused while it works: marking done never stops anything
+    assert.equal((await runtime.request('session.setDone', { sessionId: 'lead', done: true })).ok, false);
+
+    // Its reply ends with a question in plain words: the chat is the user's turn, and the line shows the question
+    journal.upsertItem({ sessionId: 'lead', turnId: turn.id, kind: 'assistant_message', payload: { text: 'The designer made three options.\n\n**Which design do you want me to build?**' } });
+    journal.setTurnState(turn.id, 'ended');
+    journal.setSessionState('lead', 'idle');
+    assert.deepEqual(stages(), { now: [], yours: [['lead', 'Lead asked you: Which design do you want me to build?']], done: [], needs: 0 });
+    // Closing the AI tool to save memory changes nothing about the chat being open
+    journal.setSessionState('lead', 'stopped');
+    assert.deepEqual(stages().yours.map(([id]) => id), ['lead']);
+
+    // Left untouched long enough it counts as done, without anything being written
+    const day = 24 * 60 * 60 * 1000;
+    const touched = journal.getSession('lead')!.updatedAt;
+    assert.deepEqual(stages({ doneAfterMs: 3 * day, now: touched + 2 * day }).yours.length, 1);
+    assert.deepEqual(stages({ doneAfterMs: 3 * day, now: touched + 4 * day }), { now: [], yours: [], done: ['lead'], needs: 0 });
+    assert.deepEqual(stages({ doneAfterMs: 0, now: touched + 400 * day }).yours.length, 1);
+    // ... but never while it asks something of the user
+    journal.upsertItem({ sessionId: 'lead', itemId: 'q', kind: 'question', payload: { questionId: 'q', title: 'Which port?', state: 'open', options: [] } });
+    const asking = stages({ doneAfterMs: 3 * day, now: touched + 40 * day });
+    assert.deepEqual([asking.yours, asking.needs], [[['lead', 'Lead asked you: Which port?']], 1]);
+
+    // Marked done by the user: it leaves the Dashboard, what it asked goes with it, and nothing else changes
+    const done = await runtime.request('session.setDone', { sessionId: 'lead', done: true });
+    assert.equal(done.ok && typeof done.value.doneAt, 'number');
+    assert.deepEqual(stages(), { now: [], yours: [], done: ['lead'], needs: 0 });
+    assert.equal(journal.getSession('lead')?.state, 'stopped');
+    assert.equal(journal.listItems('lead').length, 3);
+    // Reopened by hand
+    await runtime.request('session.setDone', { sessionId: 'lead', done: false });
+    assert.deepEqual(stages().yours.map(([id]) => id), ['lead']);
+    // A helper's chat is not marked by itself
+    journal.createSession({ id: 'coder', agentName: 'Coder', runnerKind: 'fake', parentSessionId: 'lead' });
+    assert.equal((await runtime.request('session.setDone', { sessionId: 'coder', done: true })).ok, false);
+
+    assert.deepEqual(
+      ['Shall I go ahead?', 'Done.\n\nWhich one do you want?', 'I picked A. Is that right?', 'All done.', '- one\n- two?', '', 'Why? Because.'].map(lastQuestion),
+      ['Shall I go ahead?', 'Which one do you want?', 'Is that right?', undefined, 'two?', undefined, undefined],
+    );
   });
 
   test('what an agent is doing is one plain line read from its chat', () => {

@@ -87,13 +87,13 @@ suite('Runtime', () => {
 
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
     const first = world.open();
-    assert.equal(first.schemaVersion, 8);
+    assert.equal(first.schemaVersion, 9);
     first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
     first.close();
     const second = world.open();
-    assert.equal(second.schemaVersion, 8);
+    assert.equal(second.schemaVersion, 9);
     assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
-    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 8);
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 9);
     assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
   });
 

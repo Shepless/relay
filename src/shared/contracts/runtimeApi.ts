@@ -106,6 +106,8 @@ export const runtimeRequests = {
   },
   /** Deletes a chat for good, with the chats of the agents that helped in it and the records of its jobs. Refused while any of them is working. */
   'session.delete': { params: sessionOnly, result: z.object({ sessions: z.array(z.string()) }) },
+  /** Marks a chat the user started as done, or opens it again. Refused while an agent in it is working. It stops and removes nothing. */
+  'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
   'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
   /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */

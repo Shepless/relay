@@ -26,6 +26,7 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
+- When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
 If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
 End every turn with a short "Requested → Done" summary.
 </relay-tools>`;
@@ -100,6 +101,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         const config = configOf(session);
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
+      chatsDoneAfterMs: Math.max(0, vscode.workspace.getConfiguration('relay').get<number>('chats.doneAfterDays', 3)) * 24 * 60 * 60 * 1000,
       worktreesHome: path.join(relayDir(), 'worktrees'),
       recordsHome: path.join(relayDir(), 'records'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node

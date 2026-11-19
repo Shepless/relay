@@ -49,6 +49,8 @@ export const sessionSchema = z.object({
   baseTree: z.string().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** When the user marked this chat as done; null while it is open. A message to it opens it again. */
+  doneAt: z.number().nullable(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 

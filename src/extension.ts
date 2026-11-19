@@ -36,10 +36,12 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
   status.command = 'relay.cockpit.open';
   const refresh = async () => {
-    const board = await runtime.request('board.get', {});
-    const needs = board.ok ? board.value.cards.filter((card) => card.column === 'needs_you').length : 0;
-    const working = board.ok ? board.value.cards.filter((card) => card.column === 'working').length : 0;
-    status.text = needs ? `$(bell-dot) Relay: ${needs} need${needs === 1 ? 's' : ''} you` : working ? `$(sync~spin) Relay: ${working} working` : '$(comment-discussion) Relay';
+    // The same picture the Dashboard draws, so the count here can never disagree with it
+    const dashboard = await runtime.request('dashboard.get', {});
+    const needs = dashboard.ok ? dashboard.value.needsYou.length : 0;
+    const working = dashboard.ok ? dashboard.value.now.length : 0;
+    const yours = dashboard.ok ? dashboard.value.yourTurn.length : 0;
+    status.text = needs ? `$(bell-dot) Relay: ${needs} need${needs === 1 ? 's' : ''} you` : working ? `$(sync~spin) Relay: ${working} working` : yours ? `$(comment-discussion) Relay: your turn in ${yours}` : '$(comment-discussion) Relay';
     status.tooltip = 'Open the Relay Cockpit';
     panels.needsYou(needs);
     status.backgroundColor = needs ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
@@ -52,7 +54,7 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   let timer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     status,
-    { dispose: runtime.onChange((event) => (event.table === 'sessions' || event.table === 'items') && (timer ??= setTimeout(() => ((timer = undefined), void refresh()), 250))) },
+    { dispose: runtime.onChange((event) => (event.table === 'sessions' || event.table === 'items') && (timer ??= setTimeout(() => ((timer = undefined), void refresh()), 1000))) },
     // Start a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff
     vscode.commands.registerCommand('relay.slice.start', async (specPath?: string) => {
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;

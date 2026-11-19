@@ -84,6 +84,8 @@ export interface RuntimeDeps {
   /** Knowledge packs whose review is overdue. */
   stalePacks?(folder: string): string[];
   /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
+  /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. */
+  chatsDoneAfterMs?: number;
   worktreesHome?: string;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
@@ -500,6 +502,19 @@ export class Runtime {
         log.info('session.deleted', { sessionId: params.sessionId, sessions: removed.sessions, runs: removed.runs });
         return { sessions: ids };
       },
+      'session.setDone': (params) => {
+        const session = journal.getSession(params.sessionId);
+        if (!session || session.parentSessionId) {
+          return session ? refuse('conflict', 'only a chat you started yourself can be marked done; a helper goes with the chat it helped in') : undefined;
+        }
+        if (params.done) {
+          const busy = chatTree(this.core, session.id).map((id) => journal.getSession(id)).find((member) => member?.state === 'working' || member?.state === 'starting');
+          if (busy) {
+            return refuse('conflict', `${busy.agentName} is still working in this chat. Wait for it, or stop it first.`);
+          }
+        }
+        return journal.setDone(session.id, params.done ? this.core.clock.now() : null);
+      },
       'session.setTitle': (params) => {
         const session = journal.getSession(params.sessionId);
         // (an empty title goes back to what was first asked)
@@ -598,12 +613,12 @@ export class Runtime {
       'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)));
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs });
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down)
         const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER });
-        const works = [...all.now, ...all.recent];
+        const works = [...all.now, ...all.yourTurn, ...all.recent];
         const own = works.find((work) => work.sessionId === params.sessionId);
         if (own) {
           return own;

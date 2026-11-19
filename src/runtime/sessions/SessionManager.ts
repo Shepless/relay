@@ -351,6 +351,10 @@ export class SessionManager {
     if (!live || live.closing) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
     }
+    // A message to a chat that was marked done opens it again: the one place that happens
+    if (journal.getSession(sessionId)?.doneAt) {
+      journal.setDone(sessionId, null);
+    }
     const created = journal.createTurn({ sessionId, source: input.source });
     if (!created.ok) {
       return created;

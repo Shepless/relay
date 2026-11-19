@@ -192,6 +192,17 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
           </span>
         ) : null}
         <span className="spacer" />
+        {!session.parentSessionId ? (
+          session.doneAt ? (
+            <button type="button" className="btn sm" title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
+              Done · Reopen
+            </button>
+          ) : !status.busy ? (
+            <button type="button" className="btn sm" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+              <Icon name="check" /> Mark as done
+            </button>
+          ) : null
+        ) : null}
         <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>
       </header>
       <div

@@ -200,6 +200,12 @@
           "type": "boolean",
           "default": true,
           "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages."
+        },
+        "relay.chats.doneAfterDays": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "description": "A chat left untouched for this many days, with nothing asked of you, counts as done and leaves the Dashboard (it stays in History, and a message to it opens it again). 0 means never: a chat is done only when you mark it."
         }
       }
     }

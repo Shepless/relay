@@ -277,4 +277,12 @@ ALTER TABLE knowledge_deliveries ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    // When the user marked a chat as done. Separate from whether its AI tool is running: a chat is
+    // open until the user says otherwise, whatever its process is doing.
+    version: 9,
+    sql: `
+ALTER TABLE sessions ADD COLUMN done_at INTEGER;
+`,
+  },
 ];

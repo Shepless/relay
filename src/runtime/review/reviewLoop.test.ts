@@ -166,7 +166,7 @@ suite('Review loop, checks and receipts', function () {
     // The other chat is whole, and the Dashboard still builds
     assert.equal(runtime.journal.listItems(other.id).length > 0, true);
     const dashboard = await runtime.request('dashboard.get', {});
-    assert.equal(dashboard.ok && [...dashboard.value.now, ...dashboard.value.recent].length, 1);
+    assert.equal(dashboard.ok && [...dashboard.value.now, ...dashboard.value.yourTurn, ...dashboard.value.recent].length, 1);
     assert.equal((await runtime.request('session.delete', { sessionId: lead.id })).ok, false);
   });
 
