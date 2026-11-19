@@ -30,6 +30,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
         options: (Array.isArray(session.runner?.options) ? session.runner.options : []) as SubscriptionFacts['sessions'][number]['options'],
       })),
       usage: runtime.usage.list(),
+      accounts: runtime.accounts(),
       asked: Object.fromEntries(runtime.offered().map((entry) => [entry.name, entry.options as SubscriptionFacts['sessions'][number]['options']])),
       asking,
       failed,

@@ -8,7 +8,7 @@ import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -51,9 +51,32 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
     const own = configs[session.agentName];
     return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
   };
+  /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
+  const routeQuestion = (agentName: string) => {
+    const configs = getAgentConfigs();
+    const definition = configs[agentName]?.definition;
+    if (!definition || definition.variantOf) {
+      return undefined;
+    }
+    const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
+    const kindOf = (runner: string) => runnerKindOfCommand(configs[runner]?.command ?? '', configs[runner]?.args ?? []);
+    const usage = runtime.usage.list();
+    const question: RouteQuestion = {
+      agent: definition,
+      runners,
+      switchAtPercent: vscode.workspace.getConfiguration('relay').get<number>('fallbacks.switchAtPercent', 95),
+      limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
+      modelsOf: (runner) =>
+        Object.values(configs)
+          .flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : []))
+          .filter((model): model is string => !!model),
+    };
+    return { question, kindOf, definition };
+  };
+  let runtime!: Runtime;
   try {
     fs.mkdirSync(folder, { recursive: true });
-    const runtime: Runtime = new Runtime({
+    runtime = new Runtime({
       storePath: path.join(folder, 'relay.db'),
       log: { info: line('info'), warn: line('warn') },
       clientInfo: { name: 'relay', version },
@@ -124,30 +147,29 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
       // out (then its fallbacks, in order), or it reviews work built on the same model family
       routeFor: (agentName, need) => {
-        const configs = getAgentConfigs();
-        const definition = configs[agentName]?.definition;
-        if (!definition || definition.variantOf) {
+        const asked = routeQuestion(agentName);
+        if (!asked) {
           return undefined;
         }
-        const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
-        const kindOf = (runner: string) => runnerKindOfCommand(configs[runner]?.command ?? '', configs[runner]?.args ?? []);
-        const usage = runtime.usage.list();
+        const { question, kindOf, definition } = asked;
         const builder = need.differFromSession ? runtime.journal.getSession(need.differFromSession) : undefined;
         const built = builder && configOf(builder)?.definition;
         const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
-        const question: RouteQuestion = {
-          agent: definition,
-          runners,
-          switchAtPercent: vscode.workspace.getConfiguration('relay').get<number>('fallbacks.switchAtPercent', 95),
-          limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
-          modelsOf: (runner) =>
-            Object.values(configs).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : [])).filter((model): model is string => !!model),
-          differFrom: builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined,
-        };
+        question.differFrom = builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined;
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
         const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
         const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
         return pick && { ...pick, runnerKind: kindOf(pick.runner) };
+      },
+      // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room
+      nextRouteFor: (session) => {
+        const asked = routeQuestion(session.agentName);
+        if (!asked) {
+          return undefined;
+        }
+        const on = session.runner?.route as { runner: string; model?: string } | undefined;
+        const next = nextRoute(asked.question, on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model });
+        return next && { ...next, runnerKind: asked.kindOf(next.runner) };
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

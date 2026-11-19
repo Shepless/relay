@@ -39,6 +39,7 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
+  nextRouteFor?: (session: { agentName: string }) => (SessionRoute & { sameTool: boolean }) | undefined;
   routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }) => SessionRoute | undefined;
   /** Keep Relay's own record of folders that are not in git, as the product does. */
   records = false;
@@ -79,6 +80,7 @@ export class TestWorld {
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
       routeFor: (agentName, need) => this.routeFor?.(agentName, need),
+      nextRouteFor: (session) => this.nextRouteFor?.(session),
       permissions: this.permissions,
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),

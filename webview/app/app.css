@@ -2448,3 +2448,12 @@ button.tree-ref:hover {
 .btn.preview .codicon {
   color: var(--handing);
 }
+
+.sub-account {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--s-2);
+  font-size: 12px;
+  color: var(--muted);
+}

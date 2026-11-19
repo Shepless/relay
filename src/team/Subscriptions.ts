@@ -24,6 +24,8 @@ export interface SubscriptionFacts {
   trying?: Map<string, string>;
   notes?: Map<string, { text: string; bad: boolean; undo: string | null }>;
   usage: UsageRow[];
+  /** Who each kind of tool says is signed in. */
+  accounts?: Record<string, { label: string | null; email: string | null; plan: string | null }>;
 }
 
 const USAGE_KINDS = new Set(['claude', 'codex', 'antigravity']);
@@ -62,6 +64,7 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       name,
       kind,
       command: [config.command, ...(config.args ?? [])].join(' '),
+      account: facts.accounts?.[kind] ?? null,
       open: facts.sessions.filter((session) => session.runnerKind === kind && session.open).length,
       limits: facts.usage.filter((row) => row.runnerKind === kind),
       usageSupported: USAGE_KINDS.has(kind),

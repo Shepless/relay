@@ -14,6 +14,7 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
       { runnerKind: 'claude', open: true, options: [{ category: 'model', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] }, { category: 'effort', values: [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }] }, { category: 'permission_mode', values: [{ id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }] }] },
       { runnerKind: 'claude', open: true, options: [] },
     ],
+    accounts: { claude: { label: null, email: 'someone@example.com', plan: 'Max' } },
     usage: [
       { runnerKind: 'claude', label: 'Current session', usedPercent: 40, resetsAt: null, status: null, updatedAt: 1 },
       { runnerKind: 'antigravity', label: 'Weekly limit', usedPercent: 5, resetsAt: 9, status: null, updatedAt: 1 },
@@ -68,6 +69,10 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     assert.deepStrictEqual(versionOf({ command: 'agy', args: ['acp'] }, listed), { kind: 'own', current: null, available: null });
     // The list could not be read: the version is still shown, with nothing offered
     assert.deepStrictEqual(versionOf(claude, {}), { kind: 'fixed', current: '0.108.1', available: null });
+  });
+
+  test('who is signed in is shown on the subscriptions of that kind of tool, when the tool has said', () => {
+    assert.deepStrictEqual(buildSubscriptions(facts).map((sub) => [sub.name, sub.account?.email ?? null, sub.account?.plan ?? null]), [['Claude Code', 'someone@example.com', 'Max'], ['Antigravity', null, null], ['Mine', null, null]]);
   });
 
   test('the editor\'s choices are what the tool last offered, plus the models the team already names', () => {

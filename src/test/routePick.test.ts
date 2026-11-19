@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
 
 suite('Route pick: which AI tool and model a new chat starts on', () => {
   const NOW = 1_000_000;
@@ -73,6 +73,20 @@ suite('Route pick: which AI tool and model a new chat starts on', () => {
     assert.deepStrictEqual([second?.runner, second?.model, second?.tag], ['Antigravity', 'gemini-4-argon', 'a second opinion from another model family']);
     // Nothing else to run on: the same as the first reviewer, and nothing claimed
     assert.strictEqual(ask({ agent: { ...reviewer, fallbacks: [] }, differFrom: { runner: 'Codex', model: 'gpt-6' }, avoid: { runner: 'Claude Code', model: 'fable' } }), undefined);
+  });
+
+  test('after a usage limit cuts a reply off, the chat\'s next option is the first other one with room, and whether it is the same AI tool', () => {
+    const question: RouteQuestion = { agent: { name: 'Lead', agent: 'Claude Code', model: 'fable', effort: 'high', fallbacks: ['opus', 'Antigravity/gemini-4-argon'] }, runners: ['Claude Code', 'Antigravity'], limitsOf: (runner) => limits[runner] ?? [], switchAtPercent: 95, modelsOf: () => ['fable', 'opus', 'gemini-4-argon'], now: NOW };
+    const from = { runner: 'Claude Code', model: 'fable' };
+    limits['Claude Code'] = [{ label: 'Current week (Fable only)', usedPercent: 100 }];
+    assert.deepStrictEqual(nextRoute(question, from), { runner: 'Claude Code', model: 'opus', effort: 'high', sameTool: true, why: 'Claude Code · fable ran out of usage, so Lead carries on on Claude Code · opus.', tag: 'fable ran out of usage' });
+    // The whole tool is out: the next option is on another tool, which a chat cannot move to with its memory
+    limits['Claude Code'] = [{ label: 'Current session', usedPercent: 100 }];
+    const other = nextRoute(question, from);
+    assert.deepStrictEqual([other?.runner, other?.model, other?.sameTool, other?.effort], ['Antigravity', 'gemini-4-argon', false, undefined]);
+    // Already on a fallback: the one after it; and nothing when there is no other option
+    assert.strictEqual(nextRoute(question, { runner: 'Claude Code', model: 'opus' })?.model, 'gemini-4-argon');
+    assert.strictEqual(nextRoute({ ...question, agent: { ...question.agent, fallbacks: [] } }, from), undefined);
   });
 
   test('an agent whose AI tool is not set up is left alone', () => {

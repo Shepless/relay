@@ -76,7 +76,7 @@ suite('Cockpit and agent cards', () => {
 
   test('a subscription is one line until it is opened: its name, open chats, and the limit closest to running out', () => {
     const row = (label: string, usedPercent: number, resetsAt: number | null = null) => ({ runnerKind: 'claude', label, usedPercent, resetsAt, status: null, updatedAt: 0 });
-    const sub = { name: 'Claude Code', kind: 'claude', command: 'npx @agentclientprotocol/claude-agent-acp@latest', open: 2, usageSupported: true, limits: [row('Current session', 12), row('Current week (all models)', 91.4, 86_400_000)], models: [{ id: 'opus', label: 'Opus 5.5' }], modelsState: 'read' as const, version: { kind: 'fixed' as const, current: '0.108.1', available: null, trying: null, note: null } as Subscription['version'], agents: ['Lead', 'Coder'] };
+    const sub = { name: 'Claude Code', kind: 'claude', account: { label: null, email: 'someone@example.com', plan: 'Max' }, command: 'npx @agentclientprotocol/claude-agent-acp@latest', open: 2, usageSupported: true, limits: [row('Current session', 12), row('Current week (all models)', 91.4, 86_400_000)], models: [{ id: 'opus', label: 'Opus 5.5' }], modelsState: 'read' as const, version: { kind: 'fixed' as const, current: '0.108.1', available: null, trying: null, note: null } as Subscription['version'], agents: ['Lead', 'Coder'] };
     const none = { update: () => undefined, refresh: () => undefined, readModels: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
     assert.equal(tightest(sub.limits)?.label, 'Current week (all models)');
     const html = renderToStaticMarkup(<SubscriptionCard sub={sub} reading={false} actions={none} />);
@@ -87,6 +87,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<span class="limit-label">Current week \(all models\) · starts again [^<]+<\/span><span class="limit-value">91%<\/span><span class="bar full" role="progressbar"/);
     assert.match(html, /<span class="tag" title="opus">Opus 5\.5<\/span>/);
     assert.match(html, /<span class="tag">Lead<\/span><span class="tag">Coder<\/span>/);
+    assert.match(html, /<div class="sub-account" title="Who this AI tool says is signed in">.*someone@example\.com · Max plan<\/div>/);
     assert.match(html, /<code class="command">npx @agentclientprotocol\/claude-agent-acp@latest<\/code>/);
     assert.match(html, /Sign in<\/button>.*Edit<\/button><button type="button" class="btn sm danger">.*Remove<\/button>/);
     // A tool that reports nothing says so, and offers no refresh
@@ -100,7 +101,7 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('a subscription\'s version is said plainly, with the one thing to do about it', () => {
-    const base = { name: 'Claude Code', kind: 'claude', command: 'npx x', open: 0, usageSupported: true, limits: [], models: [], modelsState: 'read' as const, agents: [] };
+    const base = { name: 'Claude Code', kind: 'claude', account: null, command: 'npx x', open: 0, usageSupported: true, limits: [], models: [], modelsState: 'read' as const, agents: [] };
     const none = { update: () => undefined, refresh: () => undefined, readModels: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
     const draw = (version: Partial<Subscription['version']>) => renderToStaticMarkup(<SubscriptionCard sub={{ ...base, version: { kind: 'fixed', current: '0.108.1', available: null, trying: null, note: null, ...version } }} reading={false} actions={none} />);
     // Up to date: nothing to do, and no badge on the closed card

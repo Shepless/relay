@@ -1,3 +1,4 @@
+import { cutOffByUsage } from './limits';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, type Access } from './access';
 import { titleFrom } from '../../shared/title';
@@ -31,6 +32,10 @@ export interface SessionManagerDeps {
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
   routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
+  /** Where a chat whose reply was cut off by a usage limit could carry on: the agent's next option that has room. */
+  nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
+  /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
+  onUsageLimit?(session: Session): void;
   /**
    * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
    * unless its agent file names one, and a permission request that still arrives is allowed at once
@@ -74,6 +79,8 @@ export interface TurnEnded {
 
 interface Live {
   adapter: RunnerAdapter;
+  /** The last reply was cut off by a usage limit and has been picked up once already. */
+  retriedAfterLimit?: boolean;
   /** The turn the adapter is working on. */
   turnId: string | undefined;
   stopRequested: boolean;
@@ -605,6 +612,58 @@ export class SessionManager {
         }
       }
       this.finishTurn(sessionId, live, next, end);
+      await this.afterUsageLimit(sessionId, live, next, end);
+    }
+  }
+
+  /**
+   * A reply that was cut short by a usage limit is picked up again on the agent's next option when
+   * that is another model of the same AI tool: the chat keeps its memory, is told what happened, and
+   * carries on. An option on another tool cannot take over a chat's memory, so that is said instead.
+   * Tried once per message: a second cut-off in a row is left as it is.
+   */
+  private async afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<void> {
+    const { journal, log } = this.deps;
+    const items = journal.listTurnItems(turn.id);
+    const reply = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
+    if (live.stopRequested || !cutOffByUsage(end, reply)) {
+      live.retriedAfterLimit = false;
+      return;
+    }
+    const session = journal.getSession(sessionId) as Session;
+    this.deps.onUsageLimit?.(session);
+    if (live.retriedAfterLimit || journal.isInternal(sessionId)) {
+      return;
+    }
+    live.retriedAfterLimit = true;
+    const next = this.deps.nextRouteFor?.(session);
+    const say = (text: string) => journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'usage_limit', text } });
+    if (!next) {
+      say(`${session.agentName} ran out of usage and has nothing else set to run on. It can carry on when its usage starts again; add something under "If its usage runs out" in the Team tab to avoid this.`);
+      return;
+    }
+    const options = (journal.getSession(sessionId)?.runner?.options ?? []) as RunnerOption[];
+    const models = options.find((option) => option.category === 'model');
+    const model = next.sameTool && next.model ? models?.values.find((value) => value.id === next.model || value.id.toLowerCase() === next.model?.toLowerCase() || value.label.toLowerCase() === next.model?.toLowerCase()) : undefined;
+    if (!models || !model) {
+      say(`${session.agentName} ran out of usage. Its next option is ${next.runner}${next.model ? ` · ${next.model}` : ''}, ${next.sameTool ? 'which its AI tool does not offer here' : "on another AI tool, which cannot pick up this chat's memory"}. Start a new chat to carry on there, or wait until its usage starts again.`);
+      return;
+    }
+    try {
+      this.recordOptions(sessionId, await live.adapter.setOption(models.id, model.id));
+    } catch {
+      say(`${session.agentName} ran out of usage, and its AI tool would not switch to ${model.label}.`);
+      return;
+    }
+    const { sameTool: _same, ...route } = next;
+    journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), route } });
+    journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'route', text: `${session.agentName} ran out of usage part-way through its reply, so this chat carries on on ${next.runner} · ${model.label}.` } });
+    log.info('turn.retried_after_limit', { sessionId, turnId: turn.id });
+    // The same chat, so it remembers everything up to the cut-off: it is told what happened and what it was on
+    const asked = items.find((item) => item.kind === 'user_message');
+    const again = journal.createTurn({ sessionId, source: 'system' });
+    if (again.ok) {
+      journal.upsertItem({ sessionId, turnId: again.value.id, kind: 'user_message', payload: { source: 'system', from: 'Relay', text: `Your last reply was cut off because the AI tool ran out of usage on the model you were on. You are now on another model. Carry on from where you stopped; do not start again. What you were asked:\n\n${String(asked?.payload.text ?? '')}` } });
     }
   }
 

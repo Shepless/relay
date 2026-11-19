@@ -60,6 +60,8 @@ export interface RuntimeDeps {
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
+  /** Where a chat whose reply was cut off by a usage limit could carry on. */
+  nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
   routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
@@ -122,6 +124,7 @@ export class Runtime {
   readonly tools: ToolContext;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
+  private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
@@ -154,6 +157,9 @@ export class Runtime {
       stopGraceMs: deps.timing?.stopGraceMs,
       settingsFor: deps.settingsFor,
       routeFor: deps.routeFor,
+      nextRouteFor: deps.nextRouteFor,
+      // (the next chat for this agent should see the limit, so it starts on a fallback)
+      onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
       permissions: deps.permissions,
       continueAfterRestart: deps.continueAfterRestart !== false,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
@@ -195,7 +201,15 @@ export class Runtime {
           log,
           clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
           resumeBusyWaitMs: deps.timing?.resumeBusyWaitMs,
-          onNotification: (method, params) => this.usage.notification(session.runnerKind, method, params),
+          onNotification: (method, params) => {
+            this.usage.notification(session.runnerKind, method, params);
+            // Who is signed in, when the tool says: kept in memory only, shown on its subscription, never logged
+            const status = method === '_auth/status_update' ? (params.authStatus as { label?: unknown; account?: { email?: unknown; plan?: unknown } } | undefined) : undefined;
+            if (status) {
+              const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
+              this.signedIn.set(session.runnerKind, { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) });
+            }
+          },
         });
       },
     });
@@ -686,6 +700,11 @@ export class Runtime {
    * Run once after construction: closes what an earlier host left running and can prove is ours
    * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
    */
+  /** Who each kind of AI tool says is signed in, when it has said. */
+  accounts(): Record<string, { label: string | null; email: string | null; plan: string | null }> {
+    return Object.fromEntries(this.signedIn);
+  }
+
   /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`). */
   offered(): { name: string; options: unknown[] }[] {
     return this.journal

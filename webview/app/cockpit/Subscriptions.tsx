@@ -133,6 +133,11 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
         )}
       </summary>
       <div className="sub-body">
+        {sub.account && (sub.account.email || sub.account.plan || sub.account.label) ? (
+          <div className="sub-account" title="Who this AI tool says is signed in">
+            <Icon name="account" /> {[sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ')}
+          </div>
+        ) : null}
         <VersionBlock sub={sub} actions={actions} />
         <div className="sub-section">
           <div className="sub-label">

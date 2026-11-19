@@ -11,6 +11,8 @@ export const subscriptionSchema = z.object({
   kind: z.string(),
   /** The command that starts it. */
   command: z.string(),
+  /** Who is signed in, when the tool has said: shown on its card only. */
+  account: z.object({ label: z.string().nullable(), email: z.string().nullable(), plan: z.string().nullable() }).nullable(),
   /** How many chats are open on it now. */
   open: z.number(),
   limits: z.array(usageRowSchema),

@@ -430,6 +430,39 @@ suite('Sessions on the fake runner', function () {
     assert.equal(fs.existsSync(path.join(plain, '.git')), false);
   });
 
+  test('a reply cut off by a usage limit is picked up once on the agent\'s next model, in the same chat; an option on another tool is said instead', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.nextRouteFor = (session) => (session.agentName === 'Coder' ? { runner: 'Tool', runnerKind: 'generic', model: 'Fast', sameTool: true, why: 'w', tag: 't' } : session.agentName === 'Critic' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'x', sameTool: false, why: 'w', tag: 't' } : undefined);
+    const coder = await open('Coder');
+    const model = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model')?.current;
+    assert.equal(model(coder), 'fake-smart');
+    send(coder, script({ say: 'You have reached your usage limit.' }));
+    await runtime.sessions.settled(coder.id);
+    // The chat moved to the next model and was told to carry on; the second cut-off in a row is left alone
+    assert.equal(model(coder), 'fake-fast');
+    const turns = runtime.journal.listTurns(coder.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['system', 'ended']]);
+    assert.match(String(runtime.journal.listTurnItems(turns[1].id).find((item) => item.kind === 'user_message')?.payload.text), /^Your last reply was cut off because the AI tool ran out of usage on the model you were on\. You are now on another model\. Carry on from where you stopped; do not start again\. What you were asked:/);
+    assert.deepEqual(items(coder).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Coder ran out of usage part-way through its reply, so this chat carries on on Tool · Fast.']]);
+    assert.equal(world.events('turn.retried_after_limit').length, 1);
+    // An option on another AI tool cannot take the chat's memory: nothing is switched, and the chat says what to do
+    const critic = await open('Critic');
+    send(critic, script({ say: 'Usage limit reached.' }));
+    await runtime.sessions.settled(critic.id);
+    assert.deepEqual([runtime.journal.listTurns(critic.id).length, model(critic)], [1, 'fake-smart']);
+    assert.match(String(items(critic).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Critic ran out of usage\. Its next option is Other Tool · x, on another AI tool, which cannot pick up this chat's memory\. Start a new chat/);
+    // No other option at all
+    const lead = await open('Lead');
+    send(lead, script({ say: 'Rate limit exceeded.' }));
+    await runtime.sessions.settled(lead.id);
+    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Lead ran out of usage and has nothing else set to run on\./);
+    // An ordinary reply changes nothing
+    const other = await open('Docs');
+    send(other, script({ say: 'All done.' }));
+    await runtime.sessions.settled(other.id);
+    assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
+  });
+
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
     const coder = await open('Coder');
     const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);
