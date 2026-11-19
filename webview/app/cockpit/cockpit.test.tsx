@@ -311,11 +311,16 @@ suite('Cockpit and agent cards', () => {
     };
     const block = { turn: undefined, opening: undefined, summary: undefined, edits: [], entries: [notice({ noticeKind: 'loop', loopId: 'l1' }), notice({ noticeKind: 'worker', dispatchId: 'd1' }), notice({ noticeKind: 'worker', dispatchId: 'd2' }), notice({ noticeKind: 'worker', dispatchId: 'd9' })] };
     const html = renderToStaticMarkup(<TurnView block={block as unknown as Parameters<typeof TurnView>[0]['block']} actions={chat} />);
-    // The builder appears once, inside the card; the helper outside it has its own card
+    // The build's first try, which did not pass, is one red line; the try under way has its own small heading
+    assert.match(html, /<div class="tl-row ev tone-failed loop-try"><span class="tl-mark st-failed" aria-hidden="true"><\/span><span class="ev-who">Try 1<\/span><span class="ev-what">Coder built it · tests failed \(2\) → sent back<\/span><\/div><div class="tl-sep"><span>Add the parser · try 2 of 3<\/span><span class="tl-sep-note">Coder is fixing<\/span><\/div>/);
+    // The builder appears once, as one line that opens; the helper outside the build has a line of its own
     assert.equal(html.split('Lead → Coder').length - 1, 1);
-    assert.match(html, /<details class="loop tone-working" open="">.*Lead → Coder.*<\/details>/);
-    assert.match(html, /<div class="chat-node handoff"><div class="handoff-label">.*Handed to Scout<\/div>.*Lead → Scout.*<span class="pill tone-done">Done<\/span>/);
-    assert.match(html, /Open the job/);
+    assert.match(html, /<details class="tl-row ev handover-line tone-working"><summary><span class="tl-mark st-working" aria-hidden="true"><\/span><span class="ev-who">Lead → Coder<\/span><span class="ev-what">Add the parser<\/span><span class="pill tone-working">Working<\/span>.*Right now: Run npm test/);
+    assert.match(html, /<details class="tl-row ev handover-line tone-done"><summary><span class="tl-mark st-done" aria-hidden="true"><\/span><span class="ev-who">Lead → Scout<\/span><span class="ev-what">Find the grammar<\/span><span class="pill tone-done">Done<\/span>/);
+    // While it runs there is no closing line; once approved, one line says so, with the report and the job
+    assert.equal(html.includes('loop-end'), false);
+    const ended = renderToStaticMarkup(<TurnView block={block as unknown as Parameters<typeof TurnView>[0]['block']} actions={{ ...chat, loops: new Map([['l1', story({ state: 'approved', reportPath: '/r.md', endedAt: 5 })]]) }} />);
+    assert.match(ended, /<div class="tl-row ev tone-done loop-end"><span class="tl-mark st-done" aria-hidden="true"><\/span><span class="ev-who">Approved<\/span><span class="ev-what">on try 2<\/span><button type="button" class="link">Report<\/button><button type="button" class="link">Open the job<\/button><\/div>/);
   });
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
   const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, runId: null, sessionId: null, ...more });

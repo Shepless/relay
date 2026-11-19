@@ -5,7 +5,9 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
-import { Icon, RelayMark, TitleEdit } from '../ui';
+import type { JobView } from '../../../src/shared/contracts/jobView';
+import { JobGraph } from '../board/JobGraph';
+import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
 import { Composer, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
@@ -18,7 +20,14 @@ interface Data {
 }
 
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
-export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessionId: string | undefined }) {
+export function ChatView({ bridge, sessionId: initial, embedded = false }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean }) {
+  // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
+  const [pane, setPane] = useState<string | undefined>();
+  const [job, setJob] = useState<JobView | undefined>();
+  const [narrow, setNarrow] = useState(false);
+  // (a helper's chat shown beside another is read until the user chooses to step in)
+  const [speaking, setSpeaking] = useState(!embedded);
+  const frame = useRef<HTMLDivElement>(null);
   const [sessionId, setSessionId] = useState(initial);
   const [data, setData] = useState<Data | undefined>();
   const [missing, setMissing] = useState(false);
@@ -63,9 +72,12 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
       const tree = await bridge.request('session.work', { sessionId });
       if (tree.ok) {
         setWork(tree.value);
+        // The job this chat is in charge of, for the strip under its title and the pane beside it
+        const view = !embedded && tree.value.runId ? await bridge.request('job.view', { runId: tree.value.runId }) : undefined;
+        setJob(view?.ok ? view.value : undefined);
       }
     }
-  }, [bridge, sessionId]);
+  }, [bridge, sessionId, embedded]);
 
   useEffect(() => {
     void load();
@@ -103,6 +115,16 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
       });
     });
   }, [bridge, sessionId, load, loadPending, loadWorkers]);
+
+  // Two chats side by side need room: in a narrow window the one beside takes the place of this one
+  useEffect(() => {
+    if (embedded || !frame.current || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => setNarrow((entries[0]?.contentRect.width ?? 0) < 860));
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, [embedded, sessionId, !data]);
 
   // Follows the newest content unless the user has scrolled up to read
   useEffect(() => {
@@ -162,20 +184,27 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     answer: (questionId, answer) => void bridge.request('session.answer', { sessionId, questionId, answer }).then(say),
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
-    openChat: (id) => void bridge.host('host.openChat', { sessionId: id }),
+    // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
+    openChat: (id) => (embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
     agent: session.agentName,
     iconOf: (name) => icons.get(name),
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
-    openJob: (runId) => void bridge.host('host.openRun', { runId }),
+    openJob: (runId) => (embedded || !job ? void bridge.host('host.openRun', { runId }) : setPane('job')),
     preview: (path) => void bridge.host('host.preview', { sessionId, path }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
   const shownOptions = options.filter((option) => option.category !== 'permission_mode');
 
-  return (
-    <div className="chat">
+  // Everyone helping in this chat, in the order they were first given work: the tabs of the pane beside it
+  const helpers = [...new Map([...helping.nodes.values()].sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)).map((node) => [node.sessionId, node])).values()];
+  const open = pane && (pane === 'job' ? !!job : helpers.some((node) => node.sessionId === pane)) ? pane : undefined;
+  const question = data.items.find((item) => item.kind === 'question' && item.payload.state === 'open');
+  const running = work?.loops.filter((story) => story.state === 'running').at(-1);
+
+  const chat = (
+    <div className={`chat${embedded ? ' embedded' : ''}`} hidden={!!open && narrow}>
       <header className="chat-head">
         <span className="agent-face" aria-hidden="true">
           <Icon name={icons.get(session.agentName) ?? 'person'} />
@@ -203,9 +232,10 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
             </button>
           ) : null
         ) : null}
-        {/* (closed, but its helpers are still at work: it is waiting, and wakes by itself) */}
-        <span className={`pill tone-${session.state === 'stopped' && waitingOn.length ? 'working' : (HEAD_TONE[session.state] ?? 'idle')}`}>{session.state === 'stopped' && waitingOn.length ? `Waiting for ${waitingOn.join(' and ')}` : (STATE_LABEL[session.state] ?? session.state)}</span>
+        {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
+        {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
+      {job && !embedded ? <JobStrip view={job} tries={running ? `try ${running.tries} of ${running.maxTries}` : ''} onPick={(node) => setPane(node.sessionId && node.kind === 'agent' ? node.sessionId : 'job')} /> : null}
       <div
         className="transcript"
         ref={scroller}
@@ -215,19 +245,19 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         }}
       >
         {blocks.length ? blocks.map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
-        <NowLine agent={session.agentName} busy={status.busy} waitingOn={waitingOn} asking={status.openQuestions > 0} />
       </div>
       {!pending.tracked ? <div className="pending-note">This folder has too many files for Relay to keep track of, and it is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
       {pending.files.length ? (
-        <div className="pending">
-          <div className="pending-head">
+        <details className="pending">
+          <summary className="pending-head">
+            <Icon name="chevron-right" />
             <span className="label">
-              {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to review
+              {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to keep or undo
             </span>
-            <button type="button" className="secondary" onClick={() => void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending()))}>
+            <button type="button" className="btn sm" onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
               Keep all
             </button>
-          </div>
+          </summary>
           {pending.files.map((file) => (
             <div key={file.path} className="pending-file">
               <button type="button" className="file-ref" onClick={() => actions.openDiff(file.path)} title="Open the diff">
@@ -242,13 +272,32 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
               </button>
             </div>
           ))}
-        </div>
+        </details>
       ) : null}
+      <NowStrip
+        agent={session.agentName}
+        busy={status.busy}
+        working={helpers.filter((node) => node.state === 'working' || node.state === 'starting')}
+        needing={helpers.filter((node) => node.state === 'waiting')}
+        question={question ? { id: question.itemId, title: String(question.payload.title ?? ''), options: Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string }[]) : [] } : undefined}
+        tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
+        onAnswer={(questionId, optionId) => actions.answer(questionId, { optionId })}
+        onOpen={(id) => actions.openChat?.(id)}
+        onStop={(id) => actions.stop?.(id)}
+      />
       {problem ? (
         <div className="problem" role="alert">
           {problem}
         </div>
       ) : null}
+      {!speaking ? (
+        <div className="composer composer-resume">
+          <span>Read only. Messaging {session.agentName} while it works can change what it does.</span>
+          <button type="button" className="secondary" onClick={() => setSpeaking(true)}>
+            Message {session.agentName}
+          </button>
+        </div>
+      ) : (
       <Composer
         bridge={bridge}
         cwd={session.cwd}
@@ -267,8 +316,162 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
         onResume={() => void bridge.request('session.resume', { sessionId }).then(say)}
         onOption={(optionId, value) => void (optionId === CAREFUL ? bridge.request('session.setCareful', { sessionId, level: value as 'fast' | 'balanced' | 'thorough' }) : bridge.request('session.setOption', { sessionId, optionId, value })).then(say)}
       />
+      )}
     </div>
   );
+  if (embedded) {
+    return chat;
+  }
+  return (
+    <div ref={frame} className={`chat-split${open ? ' open' : ''}`}>
+      {chat}
+      {open ? (
+        <aside className="chat-pane" aria-label="Beside this chat">
+          <div className="pane-head">
+            {narrow ? (
+              <button type="button" className="link" onClick={() => setPane(undefined)}>
+                ‹ {session.agentName}'s chat
+              </button>
+            ) : null}
+            <div className="pane-tabs" role="tablist">
+              {job ? (
+                <button type="button" role="tab" aria-selected={open === 'job'} className={open === 'job' ? 'active' : ''} onClick={() => setPane('job')}>
+                  Job
+                </button>
+              ) : null}
+              {helpers.map((node) => (
+                <button type="button" key={node.sessionId} role="tab" aria-selected={open === node.sessionId} className={open === node.sessionId ? 'active' : ''} onClick={() => setPane(node.sessionId)}>
+                  {node.agent}
+                </button>
+              ))}
+            </div>
+            <span className="spacer" />
+            {open === 'job' && job ? (
+              <button type="button" className="icon-btn" title="Open the job full size" aria-label="Open the job full size" onClick={() => void bridge.host('host.openRun', { runId: job.runId })}>
+                <Icon name="screen-full" />
+              </button>
+            ) : open !== 'job' ? (
+              <button type="button" className="icon-btn" title="Open this chat in its own tab" aria-label="Open this chat in its own tab" onClick={() => void bridge.host('host.openChat', { sessionId: open })}>
+                <Icon name="link-external" />
+              </button>
+            ) : null}
+            {!narrow ? (
+              <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => setPane(undefined)}>
+                <Icon name="close" />
+              </button>
+            ) : null}
+          </div>
+          {open === 'job' && job ? (
+            <div className="pane-job">
+              <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(helpers.some((node) => node.sessionId === id) ? id : 'job')} />
+            </div>
+          ) : (
+            <ChatView key={open} bridge={bridge} sessionId={open} embedded />
+          )}
+        </aside>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The job at a glance, under the chat's title: each go at a task and each run of the tests, in the
+ * order they happened. A step opens that agent's chat beside this one; the tests open the job.
+ */
+export function JobStrip({ view, tries, onPick }: { view: JobView; tries: string; onPick(node: JobView['nodes'][number]): void }) {
+  const steps = view.nodes;
+  const last = Math.max(1, ...steps.map((node) => node.attempt));
+  return (
+    <div className="job-strip" role="group" aria-label="The job at a glance">
+      {steps.map((node, index) => {
+        const before = steps[index - 1];
+        // (a later try starts where the line turns back)
+        const back = !!before && node.attempt > before.attempt;
+        return (
+          <span key={node.id} className="job-step-wrap">
+            {index ? back ? <span className="job-back" title="Sent back for another try">↩</span> : <span className="job-join" /> : null}
+            <button type="button" className={`job-step${node.attempt < last && node.kind !== 'lead' ? ' was' : ''}`} title={`${node.agent}: ${node.word}${node.attempt > 1 ? ` (try ${node.attempt})` : ''}`} onClick={() => onPick(node)}>
+              {node.kind === 'lead' ? <span className="tl-mark say" aria-hidden="true" /> : <span className={`tl-mark st-${node.tone}`} aria-hidden="true" />}
+              {node.agent}
+            </button>
+          </span>
+        );
+      })}
+      {tries ? <span className="job-tries">{tries}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * Pinned above the message box: the one thing that matters now. Something asked of the user (with
+ * the buttons to answer it), else who is working and for how long, else nothing.
+ */
+export function NowStrip({ agent, busy, working, needing, question, tries, onAnswer, onOpen, onStop, now: fixed }: { agent: string; busy: boolean; working: WorkNode[]; needing: WorkNode[]; question: { id: string; title: string; options: { id: string; label: string }[] } | undefined; tries: string; onAnswer(questionId: string, optionId: string): void; onOpen(sessionId: string): void; onStop(sessionId: string): void; now?: number }) {
+  const live = useNow(fixed === undefined && working.length > 0);
+  const now = fixed ?? live;
+  if (question) {
+    return (
+      <div className="now-strip ask" role="status">
+        <span className="now-text">
+          <b>{agent}</b> asked: {question.title.split('\n')[0] || 'a question'}
+        </span>
+        <span className="spacer" />
+        {question.options.length ? (
+          question.options.map((option) => (
+            <button type="button" key={option.id} className="btn sm" onClick={() => onAnswer(question.id, option.id)}>
+              {option.label}
+            </button>
+          ))
+        ) : (
+          <span className="hint">Answer it above.</span>
+        )}
+      </div>
+    );
+  }
+  if (needing.length) {
+    const first = needing[0];
+    return (
+      <div className="now-strip ask" role="status">
+        <span className="now-text">
+          <b>{first.agent}</b> is waiting for you{first.activity.startsWith('Waiting for you: ') ? `: ${first.activity.slice('Waiting for you: '.length)}` : ''}
+        </span>
+        <span className="spacer" />
+        <button type="button" className="btn sm" onClick={() => onOpen(first.sessionId)}>
+          Open {first.agent}'s chat
+        </button>
+      </div>
+    );
+  }
+  if (busy) {
+    return (
+      <div className="now-strip" role="status">
+        <RelayMark />
+        <span className="now-text">
+          <b>{agent}</b> is working
+        </span>
+      </div>
+    );
+  }
+  if (working.length) {
+    const first = working[0];
+    return (
+      <div className="now-strip" role="status">
+        <RelayMark />
+        <span className="now-text">
+          <b>{working.map((node) => node.agent).join(' and ')}</b> {working.length === 1 ? 'is' : 'are'} working
+        </span>
+        <span className="hint">{[tries, first.since !== null && now ? elapsed(first.since, now) : '', working.length === 1 ? first.activity : ''].filter(Boolean).join(' · ')}</span>
+        <span className="spacer" />
+        <button type="button" className="btn sm" onClick={() => onOpen(first.sessionId)}>
+          Open {first.agent}'s chat
+        </button>
+        <button type="button" className="btn sm" onClick={() => onStop(first.sessionId)}>
+          Stop
+        </button>
+      </div>
+    );
+  }
+  return null;
 }
 
 const CAREFUL = 'relay:careful';
@@ -283,31 +486,6 @@ const STATE_LABEL: Record<string, string> = {
   failed: 'Problem',
   interrupted: 'Cut off',
 };
-
-/**
- * The last line of a chat: what is happening right now. An agent at work, an agent waiting for the
- * agents it gave work to, or nothing when the chat is simply waiting for the user's next message.
- */
-export function NowLine({ agent, busy, waitingOn, asking }: { agent: string; busy: boolean; waitingOn: string[]; asking: boolean }) {
-  if (asking) {
-    return null;
-  }
-  if (busy) {
-    return (
-      <div className="now-line" role="status">
-        <RelayMark /> {agent} is working…
-      </div>
-    );
-  }
-  if (waitingOn.length) {
-    return (
-      <div className="now-line waiting" role="status">
-        <RelayMark /> {agent} is waiting for {waitingOn.length === 1 ? waitingOn[0] : `${waitingOn.slice(0, -1).join(', ')} and ${waitingOn.at(-1)}`}. {waitingOn.length === 1 ? 'Its report' : 'Their reports'} will arrive here, and {agent} carries on then. You do not need to do anything.
-      </div>
-    );
-  }
-  return null;
-}
 
 /** How long ago, in a few plain words. */
 const ago = (then: number, now: number) => {

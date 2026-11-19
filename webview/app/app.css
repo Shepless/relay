@@ -3201,3 +3201,419 @@ button.tree-ref:hover {
   flex: 1;
   min-width: 0;
 }
+
+/*
+ * The chat, second layout. What is sent in sits on the right; what comes back runs down one line on
+ * the left. Two marks only, both solid: a speech bubble where an agent speaks, a circle for how a
+ * piece of work stands. This section comes last so it decides how the chat looks.
+ */
+.chat-split {
+  display: flex;
+  height: 100%;
+}
+.chat-split > .chat {
+  flex: 1;
+  min-width: 0;
+}
+.chat-split.open > .chat {
+  max-width: none;
+}
+.chat-pane {
+  width: 46%;
+  max-width: 680px;
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: color-mix(in srgb, var(--vscode-sideBar-background, transparent) 55%, transparent);
+}
+.chat-split > .chat[hidden] + .chat-pane {
+  width: 100%;
+  max-width: none;
+  border-left: 0;
+}
+.chat-pane > .chat {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  max-width: none;
+  margin: 0;
+}
+.chat.embedded > .chat-head {
+  display: none;
+}
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-3);
+  border-bottom: 1px solid var(--line);
+}
+.pane-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+}
+.pane-tabs button {
+  padding: 3px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pane-tabs button.active {
+  color: var(--vscode-foreground);
+  border-bottom-color: var(--working);
+}
+.pane-job {
+  flex: 1;
+  overflow: auto;
+  padding: var(--s-3);
+}
+
+/* The job at a glance, under the title */
+.job-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px var(--s-4);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.job-step-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.job-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 9px 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.job-step:hover {
+  border-color: var(--working);
+}
+.job-step.was {
+  opacity: 0.55;
+}
+.job-step .tl-mark {
+  position: static;
+  box-shadow: none;
+  transform: scale(0.74);
+  margin: -1px -2px;
+}
+.job-join {
+  width: 12px;
+  height: 2px;
+  background: var(--line);
+}
+.job-back {
+  color: var(--waiting);
+}
+.job-tries {
+  margin-left: auto;
+  padding-left: var(--s-3);
+  color: var(--muted);
+  font-size: 12px;
+  flex: none;
+}
+
+/* What was sent in: on the right, the same whoever sent it */
+.turn {
+  gap: var(--s-3);
+  padding-bottom: var(--s-4);
+}
+.opening,
+.opening-mail,
+.opening-dispatch,
+.opening-system,
+.opening-user,
+.opening:not(.opening-system) {
+  align-self: flex-end;
+  max-width: min(78%, 68ch);
+  padding: var(--s-2) var(--s-3);
+  border-radius: 12px 12px 3px 12px;
+  border: 1px solid color-mix(in srgb, var(--waiting) 30%, var(--line));
+  border-left-width: 1px;
+  background: color-mix(in srgb, var(--waiting) 11%, var(--vscode-input-background));
+}
+.opening.alert {
+  border-color: var(--failed);
+}
+.in-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  font-size: 12px;
+}
+.in-name {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--waiting) 75%, var(--vscode-foreground));
+}
+.in-what {
+  color: var(--muted);
+}
+.in-head .tl-time {
+  margin-left: auto;
+  padding-left: var(--s-3);
+}
+.in-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.in-body {
+  margin-top: var(--s-1);
+  padding-top: var(--s-1);
+  border-top: 1px solid var(--line);
+  max-height: 320px;
+  overflow: auto;
+}
+
+/* What came back: one line down the left */
+.tl {
+  position: relative;
+  padding-left: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.tl::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--line);
+}
+.tl > * {
+  min-width: 0;
+}
+.tl-row {
+  position: relative;
+}
+.tl-say {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+.tl-name,
+.ev-who {
+  font-weight: 600;
+}
+.tl-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tl-mark {
+  position: absolute;
+  left: -30px;
+  top: 1px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--idle);
+  color: var(--vscode-editor-background);
+  /* (a ring of the page's own colour, so the line stops short of the mark) */
+  box-shadow: 0 0 0 3px var(--vscode-editor-background);
+  box-sizing: border-box;
+}
+.tl-mark.say {
+  left: -31px;
+  top: 2px;
+  width: 20px;
+  height: 15px;
+  border-radius: 6px;
+  background: var(--working);
+}
+.tl-mark.say::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  bottom: -5px;
+  border: 5px solid transparent;
+  border-top-color: var(--working);
+  border-left-width: 0;
+  border-bottom-width: 0;
+}
+.tl-mark.st-done {
+  background: var(--done);
+}
+.tl-mark.st-done::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border: solid var(--vscode-editor-background);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.tl-mark.st-working {
+  background: var(--working);
+}
+.tl-mark.st-working::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--vscode-editor-background);
+  border-right-color: transparent;
+  box-sizing: border-box;
+  animation: tl-turn 0.9s linear infinite;
+}
+.tl-mark.st-waiting {
+  background: var(--waiting);
+}
+.tl-mark.st-waiting::after {
+  content: '!';
+  font-size: 12px;
+  font-weight: 700;
+}
+.tl-mark.st-failed {
+  background: var(--failed);
+}
+.tl-mark.st-failed::after {
+  content: '✕';
+  font-size: 10px;
+  font-weight: 700;
+}
+.tl-mark.st-idle {
+  left: -26px;
+  top: 6px;
+  width: 10px;
+  height: 10px;
+}
+@keyframes tl-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-mark.st-working::after {
+    animation: none;
+  }
+}
+
+/* Something that happened: one line, which opens */
+.tl-row.ev > summary,
+.tl-row.ev.loop-try,
+.tl-row.ev.loop-end {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  list-style: none;
+}
+.tl-row.ev > summary {
+  cursor: pointer;
+  border-radius: 4px;
+}
+.tl-row.ev > summary::-webkit-details-marker {
+  display: none;
+}
+.tl-row.ev > summary:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.ev-what {
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ev-more {
+  margin: var(--s-1) 0 var(--s-1);
+  padding-left: var(--s-3);
+  border-left: 2px solid var(--line);
+  display: grid;
+  gap: var(--s-1);
+}
+.ev-now {
+  color: var(--muted);
+}
+.ev-actions {
+  display: flex;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+.tl-sep {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin-top: var(--s-1);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tl-sep-note {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+}
+.tl .steps,
+.tl .message,
+.tl .summary,
+.tl .reasoning,
+.tl .edits,
+.tl .notice,
+.tl .turn-end {
+  margin-left: 0;
+}
+.tl .summary {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: var(--s-2) 0 0;
+}
+
+/* Pinned above the message box: the one thing that matters now */
+.now-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  padding: 6px var(--s-4);
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--working) 9%, transparent);
+}
+.now-strip.ask {
+  background: color-mix(in srgb, var(--waiting) 11%, transparent);
+}
+.now-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+details.pending > summary {
+  cursor: pointer;
+  list-style: none;
+  align-items: center;
+}
+details.pending > summary::-webkit-details-marker {
+  display: none;
+}
+details.pending[open] > summary > .codicon {
+  transform: rotate(90deg);
+}
+/* (a chat that makes way for the one beside it, in a narrow window) */
+.chat[hidden] {
+  display: none;
+}

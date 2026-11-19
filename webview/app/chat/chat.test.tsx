@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
-import { NowLine, StartForm } from './ChatView';
-import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions } from './Items';
+import { JobStrip, NowStrip, StartForm } from './ChatView';
+import type { WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { JobView } from '../../../src/shared/contracts/jobView';
+import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -87,25 +89,32 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
   });
 
-  test('work passing between agents is a card that says who and what: a report back, a question, a task', () => {
+  test('whatever is sent in sits on the right and looks the same, whoever sent it; what comes back runs down one line', () => {
     const draw = (payload: Record<string, unknown>, more: Partial<ItemActions> = {}) => {
       const [block] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', payload), item('assistant_message', 't1', { text: 'Thanks.' })]);
-      return renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, agent: 'Lead', iconOf: (name) => ({ Coder: 'code', Lead: 'compass' })[name], ...more }} />);
+      return renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, agent: 'Lead', ...more }} />);
     };
-    // A report back: folded, green, with the subject in the line and the whole report one click away
+    // The user's own message: their name, the time, the whole text, nothing folded
+    const mine = draw({ text: 'Add a parser.\nKeep it small.' });
+    assert.match(mine, /<div class="opening opening-user"><div class="in-head"><span class="in-name">You<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Add a parser\.\nKeep it small\.<\/div><\/div>/);
+    // A report back from a helper: the same message, under the helper's name, its first line shown and the rest one click away
     const back = draw({ text: '[worker_done] Coder finished: Add the parser\n\nIt is **done**.\n- a.ts', source: 'mail', from: 'Coder' });
-    assert.match(back, /<details class="handover back"><summary><span class="agent-face" aria-hidden="true"><span class="codicon codicon-code" aria-hidden="true"><\/span><\/span><span class="handover-who"><b>Coder<\/b> reported back<\/span><span class="handover-subject">Coder finished: Add the parser<\/span><span class="codicon codicon-reply"/);
-    assert.match(back, /<div class="handover-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
+    assert.match(back, /<div class="opening opening-mail"><div class="in-head"><span class="in-name">Coder<\/span><span class="in-what">reported back<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Coder finished: Add the parser<\/div><details class="in-more"><summary>the full message<\/summary><div class="in-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
     assert.equal(back.includes('[worker_done]'), false);
-    // Then the agent that received it speaks, under its own name
-    assert.match(back, /<\/details><div class="byline"><span class="agent-face" aria-hidden="true"><span class="codicon codicon-compass" aria-hidden="true"><\/span><\/span><span class="node-agent">Lead<\/span><\/div><div class="message">/);
-    assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<details class="handover">.*<b>Coder<\/b> has a question/);
-    assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<details class="handover alert">.*codicon-bell.*<b>Relay<\/b> needs your attention/);
-    // In the helper's own chat, the task it was given is open to read
-    assert.match(draw({ text: 'Add the parser\n\nWrite a.ts', source: 'dispatch', from: 'Lead' }, { agent: 'Coder' }), /<details class="handover" open=""><summary>.*<b>Lead<\/b> gave it this task<\/span><span class="handover-subject">Add the parser<\/span>/);
+    // Then the agent that received it speaks: a speech bubble, its name, and what it said, on the line
+    assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
+    assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="in-what">has a question<\/span>/);
+    assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<div class="opening opening-mail alert">.*<span class="in-name">Relay<\/span><span class="in-what">needs your attention<\/span>/);
+    // In the helper's own chat, the task it was given reads the same way, from whoever gave it
+    assert.match(draw({ text: 'Add the parser\n\nWrite a.ts', source: 'dispatch', from: 'Lead' }, { agent: 'Coder' }), /<span class="in-name">Lead<\/span><span class="in-what">gave it this task<\/span>.*<div class="opening-text">Add the parser<\/div><details class="in-more">.*Write a\.ts/);
+    // What Relay sends on the user's behalf (a build started from the Plan tab) is a message like any other
+    const relay = draw({ text: 'Build the roadmap slice specified in .relay/milestones/M1/02.md.\nRead the spec first. A run for it already exists (run: 70f3ab26-05f6-4045-979a-1b6f85a3c519).', source: 'system' });
+    assert.match(relay, /<div class="opening opening-system"><div class="in-head"><span class="in-name">Relay<\/span>.*<div class="opening-text">Build the roadmap slice specified in \.relay\/milestones\/M1\/02\.md\.<\/div><details class="in-more">/);
     // A plain message with no kind still reads
-    assert.match(draw({ text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), /<b>Coder<\/b> sent a message<\/span><span class="handover-subject">Task 4 is done\.<\/span>/);
+    assert.match(draw({ text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Task 4 is done\.<\/div><\/div>/);
     assert.deepEqual(parseMail('[answer] Re: x\n\nSpaces.\nAlways.'), { kind: 'answer', subject: 'Re: x', body: 'Spaces.\nAlways.' });
+    // Long ids an agent quotes are cut short; one inside a path is left whole so the path still opens
+    assert.equal(shortIds('started loop cd066b73-a5a9-41a0-bb34-c1e95085110c on run `70f3ab26-05f6-4045-979a-1b6f85a3c519`; see .relay/runs/70f3ab26-05f6-4045-979a-1b6f85a3c519/report.md'), 'started loop cd066b73… on run `70f3ab26…`; see .relay/runs/70f3ab26-05f6-4045-979a-1b6f85a3c519/report.md');
   });
 
   test('steps that follow each other are one quiet line, in plain words; opened, each is a row', () => {
@@ -147,12 +156,29 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(html.includes('Preview old.html'), false);
   });
 
-  test('the foot of a chat says what is happening now: working, waiting on helpers, or nothing', () => {
-    const line = (props: Parameters<typeof NowLine>[0]) => renderToStaticMarkup(<NowLine {...props} />);
-    assert.match(line({ agent: 'Lead', busy: true, waitingOn: ['Coder'], asking: false }), /Lead is working…/);
-    assert.match(line({ agent: 'Lead', busy: false, waitingOn: ['UIDesigner'], asking: false }), /Lead is waiting for UIDesigner\. Its report will arrive here, and Lead carries on then\. You do not need to do anything\./);
-    assert.match(line({ agent: 'Lead', busy: false, waitingOn: ['Coder', 'Critic', 'Tester'], asking: false }), /waiting for Coder, Critic and Tester\. Their reports/);
-    assert.deepEqual([line({ agent: 'Lead', busy: false, waitingOn: [], asking: false }), line({ agent: 'Lead', busy: true, waitingOn: [], asking: true })], ['', '']);
+  test('the strip above the message box is the one thing that matters now: what is asked of you, else who is working', () => {
+    const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: 'Review it', state: 'working', activity: 'Read a.ts', since: 0, reasons: [], result: null, dispatchId: 'd', startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
+    const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} question={undefined} tries="" onAnswer={() => undefined} onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
+    // A question comes first, with its answers as buttons
+    assert.match(strip({ busy: true, working: [helper('Coder')], question: { id: 'q', title: 'Run npm install?\nIt adds a package.', options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }] } }), /<div class="now-strip ask" role="status"><span class="now-text"><b>Lead<\/b> asked: Run npm install\?<\/span><span class="spacer"><\/span><button type="button" class="btn sm">Allow once<\/button><button type="button" class="btn sm">Refuse<\/button><\/div>/);
+    assert.match(strip({ question: { id: 'q', title: 'Which name?', options: [] } }), /Answer it above\./);
+    // A helper that is waiting for the user, then this agent working, then its helpers working
+    assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
+    assert.match(strip({ busy: true, working: [helper('Coder')] }), /<div class="now-strip" role="status">.*<b>Lead<\/b> is working<\/span><\/div>/);
+    assert.match(strip({ working: [helper('Reviewer')], tries: 'try 1 of 3' }), /<b>Reviewer<\/b> is working<\/span><span class="hint">try 1 of 3 · 2m 38s · Read a\.ts<\/span>.*Open Reviewer&#x27;s chat<\/button><button type="button" class="btn sm">Stop<\/button>/);
+    assert.match(strip({ working: [helper('Coder'), helper('Critic')] }), /<b>Coder and Critic<\/b> are working/);
+    // Nothing to say: nothing shown
+    assert.equal(strip({}), '');
+  });
+
+  test('the job at a glance sits under the title: each step in order, a later try after a turn back, and what it stands at', () => {
+    const step = (id: string, agent: string, more: Partial<JobView['nodes'][number]> = {}): JobView['nodes'][number] => ({ id, kind: 'agent', agent, title: 'Add the parser', role: 'build', state: 'done', word: 'Built', tone: 'done', attempt: 1, loopId: 'l1', sessionId: id, startedAt: 0, endedAt: 1, activity: '', detail: { task: '', why: [], knowledge: [], tools: [], files: [], result: null, tests: null, problem: null }, ...more });
+    const view: JobView = { runId: 'r1', title: 'Ship it', edges: [], timeline: [], nodes: [step('lead', 'Lead', { kind: 'lead', role: 'lead', word: 'In charge', tone: 'working' }), step('b1', 'Coder'), step('c1', 'Tests', { kind: 'tests', word: 'Failed (2)', tone: 'failed', sessionId: null }), step('b2', 'Coder', { attempt: 2, word: 'Fixed' }), step('r2', 'Reviewer', { attempt: 2, word: 'Reviewing', tone: 'working' })] };
+    const html = renderToStaticMarkup(<JobStrip view={view} tries="try 2 of 3" onPick={() => undefined} />);
+    assert.match(html, /<div class="job-strip" role="group" aria-label="The job at a glance"><span class="job-step-wrap"><button type="button" class="job-step" title="Lead: In charge"><span class="tl-mark say" aria-hidden="true"><\/span>Lead<\/button>/);
+    assert.match(html, /<span class="job-join"><\/span><button type="button" class="job-step was" title="Coder: Built"><span class="tl-mark st-done" aria-hidden="true"><\/span>Coder<\/button>.*<button type="button" class="job-step was" title="Tests: Failed \(2\)"><span class="tl-mark st-failed"/);
+    assert.match(html, /<span class="job-back" title="Sent back for another try">↩<\/span><button type="button" class="job-step" title="Coder: Fixed \(try 2\)">.*<button type="button" class="job-step" title="Reviewer: Reviewing \(try 2\)"><span class="tl-mark st-working" aria-hidden="true"><\/span>Reviewer<\/button><\/span><span class="job-tries">try 2 of 3<\/span>/);
+    assert.equal(count(html, 'job-back'), 1);
   });
 
   test('a notice Relay has no wording for is shown as it was written, never by its internal name', () => {

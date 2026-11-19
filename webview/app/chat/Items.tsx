@@ -5,7 +5,7 @@ import { relativeInside } from '../../../src/shared/contracts/changes';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
-import { AgentNode, Icon, LoopCard, RelayMark, timing, useNow } from '../ui';
+import { Icon, RelayMark, STATE, elapsed, timing, useNow } from '../ui';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -45,6 +45,20 @@ export interface WorkerView {
 }
 
 const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
+const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/**
+ * Long ids an agent quotes (a job's, a task's) mean nothing to a reader: they are cut to their first
+ * part. An id inside a path or a link is left whole, so the path still opens.
+ */
+export function shortIds(value: string): string {
+  return value.replace(/(?<![\w/.:-])([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w/.-])/gi, '$1…');
+}
+
+/** How a piece of work stands, as the mark on the chat's line: done, running, waiting for you, failed, or nothing to say. */
+export function Mark({ tone }: { tone: string }) {
+  return <span className={`tl-mark st-${tone}`} aria-hidden="true" />;
+}
 
 /** The HTML files a piece of text names, each once: what an agent made that can be looked at, not only read. */
 export function pagesIn(text: string): string[] {
@@ -113,29 +127,50 @@ export function Steps({ items, actions }: { items: Item[]; actions: ItemActions 
   );
 }
 
+/** How long a reply took, or has taken so far. */
+function Took({ block }: { block: TurnBlock }) {
+  const started = block.turn?.startedAt ?? null;
+  const running = block.turn?.state === 'running';
+  const now = useNow(running && started !== null);
+  if (started === null) {
+    return null;
+  }
+  const end = block.turn?.endedAt ?? (running ? now : null);
+  return end === null ? null : <span className="tl-time">{elapsed(started, end)}{running ? ' so far' : ''}</span>;
+}
+
+/**
+ * One turn. What was sent in (by the user, by Relay, by another agent) is a message on the right.
+ * What came back runs down one line on the left: the agent speaking, then each thing that happened.
+ */
 export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemActions }) {
   const ended = turnEndLabel(block.turn);
   const spoke = block.entries.some((item) => item.kind === 'assistant_message' || item.kind === 'tool_call' || item.kind === 'reasoning') || !!block.summary;
+  const parts = flowOf(block.entries);
+  const below = parts.length > 0 || !!block.summary || block.edits.length > 0 || (!!ended && block.turn?.state !== 'queued');
   return (
     <section className={`turn turn-${block.turn?.state ?? 'none'}`} data-turn={block.turn?.id}>
       {block.opening ? <Opening item={block.opening} queued={block.turn?.state === 'queued'} actions={actions} /> : null}
-      {spoke && actions.agent ? (
-        <div className="byline">
-          <span className="agent-face" aria-hidden="true">
-            <Icon name={actions.iconOf?.(actions.agent) ?? 'person'} />
-          </span>
-          <span className="node-agent">{actions.agent}</span>
+      {below ? (
+        <div className="tl">
+          {spoke && actions.agent ? (
+            <div className="tl-row tl-say">
+              <span className="tl-mark say" aria-hidden="true" />
+              <span className="tl-name">{actions.agent}</span>
+              <Took block={block} />
+            </div>
+          ) : null}
+          {parts.map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
+          {block.summary ? (
+            <div className="summary">
+              <Markdown text={shortIds(text(block.summary))} onLink={actions.openLink} />
+              <Previews pages={pagesIn(text(block.summary))} actions={actions} />
+            </div>
+          ) : null}
+          {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
+          {ended && block.turn?.state !== 'queued' ? <div className={`turn-end turn-end-${block.turn?.state}`}>{ended}</div> : null}
         </div>
       ) : null}
-      {flowOf(block.entries).map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
-      {block.summary ? (
-        <div className="summary">
-          <Markdown text={text(block.summary)} onLink={actions.openLink} />
-          <Previews pages={pagesIn(text(block.summary))} actions={actions} />
-        </div>
-      ) : null}
-      {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
-      {ended && block.turn?.state !== 'queued' ? <div className={`turn-end turn-end-${block.turn?.state}`}>{ended}</div> : null}
     </section>
   );
 }
@@ -158,50 +193,43 @@ export function parseMail(raw: string): { kind: string | undefined; subject: str
 }
 
 /**
- * What opened a turn. The user's own message is a bubble on the right. A message from another agent
- * is a card that says who it is from and what it is (a report back, a question, a task), with its
- * full text one click away: the agent's reply underneath says what it made of it.
+ * What was sent in to open a turn, always on the right and always drawn the same way, whoever sent
+ * it: the user, Relay on the user's behalf, or another agent. Only the name differs. A message
+ * written for an agent shows its first line, with the whole of it one click away.
  */
 function Opening({ item, queued, actions }: { item: Item; queued: boolean; actions: ItemActions }) {
   const from = typeof item.payload.from === 'string' ? item.payload.from : undefined;
   const source = typeof item.payload.source === 'string' ? item.payload.source : 'user';
   const images = Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : [];
-  if (source === 'mail' || source === 'dispatch') {
-    const mail = parseMail(text(item));
-    const kind = source === 'dispatch' ? 'dispatch' : (mail.kind ?? '');
-    const back = kind === 'worker_done' || kind === 'answer';
-    const card = (
-      <details className={`handover${back ? ' back' : ''}${kind === 'escalation' ? ' alert' : ''}`} open={source === 'dispatch'}>
-        <summary>
-          <span className="agent-face" aria-hidden="true">
-            <Icon name={from && from !== 'Relay' ? (actions.iconOf?.(from) ?? 'person') : 'bell'} />
-          </span>
-          <span className="handover-who">
-            <b>{from ?? 'Another agent'}</b> {MAIL_LEAD[kind] ?? 'sent a message'}
-          </span>
-          <span className="handover-subject">{mail.subject}</span>
-          <Icon name={back ? 'reply' : 'arrow-right'} />
-        </summary>
-        <div className="handover-body">
-          <Markdown text={mail.body || mail.subject} onLink={actions.openLink} />
-        </div>
-      </details>
-    );
-    return (
-      <>
-        {card}
-        <Previews pages={pagesIn(text(item))} actions={actions} />
-      </>
-    );
-  }
+  const raw = text(item);
+  const sent = source === 'mail' || source === 'dispatch';
+  const mail = sent ? parseMail(raw) : undefined;
+  const kind = source === 'dispatch' ? 'dispatch' : (mail?.kind ?? '');
+  const who = source === 'user' ? 'You' : sent ? (from ?? 'Another agent') : 'Relay';
+  // (a message for an agent: its first line here, the rest folded)
+  const first = source === 'user' ? raw : mail ? mail.subject || mail.body.split('\n')[0] : raw.split('\n')[0].replace(/^\[\w+\]\s*/, '');
+  const rest = source === 'user' ? '' : mail ? mail.body : raw.split('\n').slice(1).join('\n').trim();
   return (
-    <div className={`opening opening-${source}`}>
-      {source !== 'user' ? <div className="label">Relay</div> : null}
-      {queued ? <div className="label">Waiting to send</div> : null}
-      <div className="opening-text">{text(item)}</div>
+    <div className={`opening opening-${source}${kind === 'escalation' ? ' alert' : ''}`}>
+      <div className="in-head">
+        <span className="in-name">{who}</span>
+        {sent && MAIL_LEAD[kind] ? <span className="in-what">{MAIL_LEAD[kind]}</span> : null}
+        {queued ? <span className="in-what">waiting to send</span> : null}
+        <span className="tl-time">{clock(item.createdAt)}</span>
+      </div>
+      <div className="opening-text">{source === 'user' ? first : shortIds(first)}</div>
       {images.map((image, index) => (
         <img key={index} className="attachment" alt="Attached image" src={`data:${image.mimeType};base64,${image.data}`} />
       ))}
+      {rest ? (
+        <details className="in-more">
+          <summary>the full message</summary>
+          <div className="in-body">
+            <Markdown text={rest} onLink={actions.openLink} />
+          </div>
+        </details>
+      ) : null}
+      <Previews pages={pagesIn(raw)} actions={actions} />
     </div>
   );
 }
@@ -211,7 +239,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
     case 'assistant_message':
       return (
         <div className="message">
-          <Markdown text={text(item)} onLink={actions.openLink} />
+          <Markdown text={shortIds(text(item))} onLink={actions.openLink} />
         </div>
       );
     case 'reasoning':
@@ -224,7 +252,12 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
     case 'tool_call':
       return <ToolRow item={item} actions={actions} />;
     case 'question':
-      return <QuestionCard item={item} actions={actions} />;
+      return (
+        <div className="tl-row ev">
+          <Mark tone={item.payload.state === 'open' ? 'waiting' : 'done'} />
+          <QuestionCard item={item} actions={actions} />
+        </div>
+      );
     case 'notice':
       if (item.payload.noticeKind === 'sign_in_needed') {
         const methods = Array.isArray(item.payload.methods) ? (item.payload.methods as { id: string; name: string; description?: string }[]) : [];
@@ -245,7 +278,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
       }
       if (item.payload.noticeKind === 'loop') {
         const story = actions.loops?.get(String(item.payload.loopId));
-        return story ? <LoopInChat story={story} actions={actions} /> : null;
+        return story ? <LoopLines story={story} actions={actions} /> : null;
       }
       if (item.payload.noticeKind === 'worker') {
         const dispatchId = String(item.payload.dispatchId);
@@ -253,7 +286,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
           return null;
         }
         const node = actions.nodes?.get(dispatchId);
-        return node ? <HelperCard node={node} actions={actions} /> : <WorkerCard item={item} actions={actions} />;
+        return node ? <HandoverLine node={node} actions={actions} /> : <WorkerCard item={item} actions={actions} />;
       }
       return <Notice item={item} />;
     case 'user_message':
@@ -445,30 +478,111 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
   );
 }
 
-/** A helper as it is now: "Lead → Coder", what it is on, its state in words, and what it is doing. */
-function HelperCard({ node, actions }: { node: WorkNode; actions: ItemActions }) {
+/** What a helper's state is called on its line: what it did when it is done, what it is doing while it works. */
+function wordOf(node: WorkNode): string {
+  return node.verdict === 'approved' ? 'Approved' : node.verdict === 'changes_needed' ? 'Asked for changes' : STATE[node.state].word;
+}
+
+/**
+ * Work handed to a helper, as one line on the chat's line: who to whom, what, how it stands and how
+ * long it took. Opened: what it is doing or what it reported, why it runs as it does, and its chat.
+ */
+export function HandoverLine({ node, actions, open = false }: { node: WorkNode; actions: ItemActions; open?: boolean }) {
   const now = useNow(timing(node));
+  const tone = node.verdict === 'changes_needed' ? 'failed' : STATE[node.state].tone;
+  const end = node.endedAt ?? (timing(node) ? now : null);
+  const live = node.state === 'working' || node.state === 'starting' || node.state === 'waiting';
   return (
-    <div className="chat-node handoff">
-      <div className="handoff-label">
-        <Icon name="arrow-right" /> Handed to {node.agent}
+    <details className={`tl-row ev handover-line tone-${tone}`} open={open}>
+      <summary>
+        <Mark tone={tone} />
+        <span className="ev-who">
+          {actions.agent ? `${actions.agent} → ` : ''}
+          {node.agent}
+        </span>
+        <span className="ev-what">{node.headline}</span>
+        <span className={`pill tone-${tone}`}>{wordOf(node)}</span>
+        {node.startedAt !== null && end !== null ? <span className="tl-time">{elapsed(node.startedAt, end)}</span> : null}
+      </summary>
+      <div className="ev-more">
+        {live && node.activity ? <div className="ev-now">Right now: {node.activity}</div> : null}
+        {node.result ? <Markdown text={shortIds(node.result)} onLink={actions.openLink} /> : !live ? <span className="hint">It reported nothing.</span> : null}
+        {node.reasons.length ? (
+          <div className="tags">
+            {node.reasons.map((reason) => (
+              <span key={reason} className="work-pill">
+                {reason}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className="ev-actions">
+          {actions.openChat ? (
+            <button type="button" className="btn sm" onClick={() => actions.openChat?.(node.sessionId)}>
+              <Icon name="comment" /> Open {node.agent}'s chat
+            </button>
+          ) : null}
+          {live && actions.stop ? (
+            <button type="button" className="btn sm" onClick={() => actions.stop?.(node.sessionId)}>
+              <Icon name="debug-stop" /> Stop
+            </button>
+          ) : null}
+        </div>
       </div>
-      <AgentNode node={node} from={actions.agent} now={now} actions={{ openChat: (id) => actions.openChat?.(id), stop: actions.stop, openLink: actions.openLink }} />
-    </div>
+    </details>
   );
 }
 
-/** A whole build, check and review in the chat that asked for it: one card, with the agents on it inside. */
-function LoopInChat({ story, actions }: { story: LoopStory; actions: ItemActions }) {
-  // One row per agent: an agent given a second try is the same chat, on its latest attempt
+const LOOP_END: Record<string, string> = { approved: 'Approved', changes_needed: 'Still needs changes', failed: 'Failed', stopped: 'Stopped', interrupted: 'Cut off when the window closed' };
+
+/**
+ * A build, check and review, told down the chat's line. A try that did not pass is one red line
+ * that says why. The try under way (or the last one) follows under its own small heading, each
+ * agent on it a line of its own, so live work is never buried under a failed try.
+ */
+export function LoopLines({ story, actions }: { story: LoopStory; actions: ItemActions }) {
+  // One line per agent: an agent given a second try is the same chat, on its latest attempt
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
-  const now = useNow(nodes.some(timing));
+  const earlier = story.lines.filter((line) => line.attempt < story.tries);
+  const current = story.lines.find((line) => line.attempt === story.tries);
+  const tone = story.state === 'approved' ? 'done' : story.state === 'running' ? 'working' : 'failed';
   return (
-    <LoopCard story={story} onOpenJob={actions.openJob ? () => actions.openJob?.(story.runId) : undefined}>
-      {nodes.map((node) => (
-        <AgentNode key={node.sessionId} node={node} from={actions.agent} now={now} actions={{ openChat: (id) => actions.openChat?.(id), stop: actions.stop, openLink: actions.openLink }} />
+    <>
+      {earlier.map((line) => (
+        <div key={line.attempt} className="tl-row ev tone-failed loop-try">
+          <Mark tone="failed" />
+          <span className="ev-who">Try {line.attempt}</span>
+          <span className="ev-what">{line.text}</span>
+        </div>
       ))}
-    </LoopCard>
+      <div className="tl-sep">
+        <span>
+          {story.title}
+          {story.maxTries > 1 ? ` · try ${story.tries} of ${story.maxTries}` : ''}
+        </span>
+        {current ? <span className="tl-sep-note">{current.text}</span> : null}
+      </div>
+      {nodes.map((node) => (
+        <HandoverLine key={node.sessionId} node={node} actions={actions} />
+      ))}
+      {story.state !== 'running' ? (
+        <div className={`tl-row ev tone-${tone} loop-end`}>
+          <Mark tone={tone} />
+          <span className="ev-who">{LOOP_END[story.state] ?? story.state}</span>
+          <span className="ev-what">{story.state === 'approved' ? (story.tries > 1 ? `on try ${story.tries}` : '') : `after ${story.tries} ${story.tries === 1 ? 'try' : 'tries'}`}</span>
+          {story.reportPath ? (
+            <button type="button" className="link" onClick={() => actions.openFile(story.reportPath as string)}>
+              Report
+            </button>
+          ) : null}
+          {actions.openJob ? (
+            <button type="button" className="link" onClick={() => actions.openJob?.(story.runId)}>
+              Open the job
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
