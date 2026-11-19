@@ -2066,3 +2066,75 @@ button.tree-ref:hover {
 .start-bar select {
   max-width: 170px;
 }
+
+/* What a project changes about a shared agent */
+.change-summary {
+  border: 1px solid color-mix(in srgb, var(--handing) 50%, transparent);
+  background: color-mix(in srgb, var(--handing) 7%, transparent);
+  border-radius: var(--radius);
+  padding: var(--s-2) var(--s-3);
+  margin-bottom: var(--s-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.change-summary.none {
+  flex-direction: row;
+  gap: var(--s-2);
+  border-color: var(--line);
+  background: none;
+  color: var(--muted);
+}
+.change-summary-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--s-1);
+}
+.change-summary-head .codicon {
+  color: var(--handing);
+}
+.change-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.change-what {
+  flex: 0 0 220px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.change-values {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change-values s {
+  color: var(--muted);
+}
+.field.changed {
+  border-left: 3px solid var(--handing);
+  padding-left: var(--s-2);
+  margin-left: calc(-1 * var(--s-2) - 3px);
+}
+.changed-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--t-small);
+}
+.changed-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  line-height: 16px;
+  color: var(--handing);
+  background: color-mix(in srgb, var(--handing) 16%, transparent);
+  white-space: nowrap;
+}
+.instructions.changed {
+  border-color: var(--handing) !important;
+}

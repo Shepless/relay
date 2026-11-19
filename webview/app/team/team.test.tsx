@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
-import { AgentForm, Choice, Fallbacks, parseFallback, YesNo } from './AgentEditor';
+import { AgentForm, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
 import { AgentCard, TeamTree, liveStates, scopeOf, teamTree } from './TeamTab';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
@@ -89,6 +89,36 @@ suite('Team tab and agent editor', () => {
     assert.match(fresh, /<option value="" selected="">Choose…<\/option><option value="Claude Code">Claude Code<\/option>/);
     assert.equal(fresh.includes('Same as the shared agent'), false);
     assert.match(fresh, /Relay has not been able to ask this tool for its models yet\./);
+  });
+
+  test('what a project changes about an agent is listed at the top and marked on each setting, with a way to take each back', () => {
+    const inherited = { agent: 'Claude Code', model: 'fable', effort: 'medium', handoffs: 'Coder', 'read-only': 'false', default: 'true' };
+    const values = { model: 'opus', 'read-only': 'true', handoffs: 'Loner', effort: '  ' };
+    const changes = projectChanges(values, inherited, 'Use tabs here.');
+    assert.deepEqual(changes.map((change) => [change.key, change.from, change.to]), [
+      ['model', 'fable', 'opus'],
+      ['handoffs', 'Coder', 'Loner'],
+      ['read-only', 'no', 'yes'],
+      ['instructions', '', 'extra instructions added'],
+    ]);
+    const summary = renderToStaticMarkup(<ChangeSummary changes={changes} onReset={() => undefined} />);
+    assert.match(summary, /This project changes 4 things about this agent/);
+    assert.match(summary, /<span class="change-what">Model<\/span><span class="change-values"><s>fable<\/s> → <b>opus<\/b><\/span><button type="button" class="icon-btn" title="Take this change back: use the shared agent&#x27;s model"/);
+    assert.match(summary, /<span class="change-what">May give work to<\/span><span class="change-values">added: Loner<\/span>/);
+    assert.match(summary, /<span class="change-what">Read only<\/span><span class="change-values"><s>no<\/s> → <b>yes<\/b>/);
+    assert.match(renderToStaticMarkup(<ChangeSummary changes={[]} onReset={() => undefined} />), /This project changes nothing about this agent yet\. It works exactly like the shared agent\./);
+    // On the form: a changed setting is marked and says what the shared agent has; an unchanged one is not
+    const edit: AgentEdit = { name: 'Lead', scope: 'project_change', exists: true, own: values, inherited, instructions: 'Use tabs here.', baseInstructions: 'You lead.', source: 'project_change', canReset: false, hasProjectChange: true };
+    const form = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={values} instructions="Use tabs here." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    assert.match(form, /<label class="field changed"><span class="field-label">Model<\/span>.*?<span class="changed-tag">Changed for this project<\/span><span class="hint">The shared agent has: fable<\/span><button type="button" class="link">Use the shared agent&#x27;s<\/button>/);
+    assert.match(form, /<label class="field"><span class="field-label">How hard it thinks<\/span>/);
+    assert.match(form, /<label class="field changed"><span class="field-label">Read only<\/span>.*?The shared agent has: no/);
+    assert.match(form, /<div class="field changed"><span class="field-label">May give work to<\/span><span class="changed-line">/);
+    assert.match(form, /<span class="changed-tag">Added for this project<\/span>/);
+    assert.equal(form.split('changed-tag').length - 1, 4);
+    // The shared agent's own page marks nothing
+    const shared = renderToStaticMarkup(<AgentForm edit={{ ...edit, scope: 'shared', inherited: {} }} team={team} isNew={false} name="Lead" values={values} instructions="x" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+    assert.equal(/changed-tag|field changed|instructions changed/.test(shared), false);
   });
 
   test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {

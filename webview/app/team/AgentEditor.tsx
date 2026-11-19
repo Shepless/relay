@@ -7,13 +7,110 @@ import { SOURCE_LABEL, useTeam } from './TeamTab';
 const list = (text: string | undefined) => (text ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
 const SCOPE_TITLE: Record<EditScope, string> = { shared: 'In every project', project_change: 'Changes for this project only', project: 'This project only' };
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/** What a project's file changes about one setting: what the shared agent has, and a way back to it. */
+export interface Change {
+  shared: string;
+  onReset(): void;
+}
+
+/** Said under a setting this project changes, so it stands out from the ones it leaves alone. */
+function ChangedLine({ change }: { change: Change }) {
   return (
-    <label className="field">
+    <span className="changed-line">
+      <span className="changed-tag">Changed for this project</span>
+      <span className="hint">The shared agent has: {change.shared || 'nothing set'}</span>
+      <button
+        type="button"
+        className="link"
+        onClick={(event) => {
+          event.preventDefault();
+          change.onReset();
+        }}
+      >
+        Use the shared agent's
+      </button>
+    </span>
+  );
+}
+
+function Field({ label, hint, change, children }: { label: string; hint?: string; change?: Change; children: ReactNode }) {
+  return (
+    <label className={`field${change ? ' changed' : ''}`}>
       <span className="field-label">{label}</span>
       {children}
+      {change ? <ChangedLine change={change} /> : null}
       {hint ? <span className="hint">{hint}</span> : null}
     </label>
+  );
+}
+
+/** The settings an agent file holds, as the editor names them. */
+export const SETTING_LABEL: Record<string, string> = {
+  description: 'What it is for',
+  icon: 'Icon',
+  default: 'New chats start with this agent',
+  agent: 'AI tool',
+  model: 'Model',
+  effort: 'How hard it thinks',
+  mode: 'Mode',
+  fallbacks: 'If its usage runs out',
+  'native-subagents': "May use its AI tool's own helpers",
+  handoffs: 'May give work to',
+  'max-rounds': 'Tries for a build, check and review',
+  'read-only': 'Read only',
+  knowledge: 'Knowledge topics',
+};
+const YES_NO = new Set(['default', 'native-subagents', 'read-only']);
+const shown = (key: string, value: string | undefined) => (YES_NO.has(key) && value ? (/^(true|yes|on)$/i.test(value) ? 'yes' : 'no') : (value ?? ''));
+
+/** What a project's file changes, as a list: each setting it sets, from what to what. */
+export function projectChanges(values: Record<string, string>, inherited: Record<string, string>, instructions: string): { key: string; label: string; from: string; to: string }[] {
+  return [
+    ...Object.keys(SETTING_LABEL)
+      .filter((key) => (values[key] ?? '').trim() !== '')
+      .map((key) => ({ key, label: SETTING_LABEL[key], from: shown(key, inherited[key]), to: shown(key, values[key]) })),
+    ...(instructions.trim() ? [{ key: 'instructions', label: 'Instructions', from: '', to: 'extra instructions added' }] : []),
+  ];
+}
+
+/** The summary at the top of a project's changes: everything it changes at a glance, each with a way to take it back. */
+export function ChangeSummary({ changes, onReset }: { changes: ReturnType<typeof projectChanges>; onReset(key: string): void }) {
+  if (!changes.length) {
+    return (
+      <div className="change-summary none">
+        <Icon name="info" />
+        <span>This project changes nothing about this agent yet. It works exactly like the shared agent. Change any setting below to make it different here.</span>
+      </div>
+    );
+  }
+  return (
+    <div className="change-summary">
+      <div className="change-summary-head">
+        <Icon name="diff" />
+        <b>
+          This project changes {changes.length} {changes.length === 1 ? 'thing' : 'things'} about this agent
+        </b>
+      </div>
+      {changes.map((change) => (
+        <div key={change.key} className="change-row">
+          <span className="change-what">{change.label}</span>
+          <span className="change-values">
+            {change.key === 'instructions' ? (
+              change.to
+            ) : change.key === 'handoffs' || change.key === 'knowledge' ? (
+              <>added: {change.to}</>
+            ) : (
+              <>
+                <s>{change.from || 'not set'}</s> → <b>{change.to}</b>
+              </>
+            )}
+          </span>
+          <button type="button" className="icon-btn" title={`Take this change back: use the shared agent's ${change.label.toLowerCase()}`} aria-label={`Take back the change to ${change.label}`} onClick={() => onReset(change.key)}>
+            <Icon name="discard" />
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -114,6 +211,8 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
   const inherited = edit?.inherited ?? {};
   const layered = edit?.scope === 'project_change';
   const under = (key: string) => (layered ? (inherited[key] ?? '') : undefined);
+  /** Set for a setting this project's file changes. */
+  const changeOf = (key: string): Change | undefined => (layered && (values[key] ?? '').trim() !== '' ? { shared: shown(key, inherited[key]), onReset: () => onValue(key, '') } : undefined);
   const runner = values.agent || inherited.agent || '';
   const catalog = team.catalog[runner] ?? { models: [], efforts: [], modes: [] };
   const named = (ids: string[]) => ids.map((id) => ({ id, label: id }));
@@ -149,10 +248,10 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="Name">
           <input type="text" value={name} disabled={!isNew} onChange={(event) => onName(event.target.value)} />
         </Field>
-        <Field label="What it is for" hint="One line. Other agents read this to decide who to give work to.">
+        <Field label="What it is for" change={changeOf('description')} hint="One line. Other agents read this to decide who to give work to.">
           <input type="text" value={values.description ?? ''} placeholder={inherited.description ?? 'For example: writes and fixes code'} onChange={(event) => onValue('description', event.target.value)} />
         </Field>
-        <Field label="Icon">
+        <Field label="Icon" change={changeOf('icon')}>
           <span className="field-row">
             <span className="agent-face" aria-hidden="true">
               <Icon name={values.icon || inherited.icon || 'person'} />
@@ -160,14 +259,14 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
             <Choice label="Icon" value={values.icon} options={named(ICONS)} inherited={under('icon')} empty="person" free={false} onChange={(value) => onValue('icon', value)} />
           </span>
         </Field>
-        <Field label="New chats start with this agent">
+        <Field label="New chats start with this agent" change={changeOf('default')}>
           <YesNo value={values.default} fallback={false} inherited={layered ? inherited.default : undefined} onChange={(value) => onValue('default', value)} />
         </Field>
       </section>
 
       <section className="form-section">
         <h2>What it runs on</h2>
-        <Field label="AI tool" hint="One of your subscriptions.">
+        <Field label="AI tool" change={changeOf('agent')} hint="One of your subscriptions.">
           <select value={values.agent ?? ''} onChange={(event) => onValue('agent', event.target.value)}>
             {layered ? <option value="">Same as the shared agent ({inherited.agent})</option> : <option value="">Choose…</option>}
             {values.agent && !team.runners.includes(values.agent) ? <option value={values.agent}>{values.agent} (not set up)</option> : null}
@@ -178,47 +277,50 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
             ))}
           </select>
         </Field>
-        <Field label="Model" hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
+        <Field label="Model" change={changeOf('model')} hint={catalog.models.length ? undefined : 'Relay has not been able to ask this tool for its models yet. See Subscriptions.'}>
           <Choice label="Model" value={values.model} options={catalog.models} inherited={under('model')} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
         </Field>
-        <Field label="How hard it thinks">
+        <Field label="How hard it thinks" change={changeOf('effort')}>
           <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} inherited={under('effort')} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
-        <Field label="Mode" hint="The tool's own way of working, such as auto or plan.">
+        <Field label="Mode" change={changeOf('mode')} hint="The tool's own way of working, such as auto or plan.">
           <Choice label="Mode" value={values.mode} options={named(catalog.modes)} inherited={under('mode')} empty="Automatic, when the tool offers it" onChange={(value) => onValue('mode', value)} />
         </Field>
-        <div className="field">
+        <div className={`field${changeOf('fallbacks') ? ' changed' : ''}`}>
           <span className="field-label">If its usage runs out, use instead</span>
+          {changeOf('fallbacks') ? <ChangedLine change={changeOf('fallbacks') as Change} /> : null}
           <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
           <span className="hint">{layered && inherited.fallbacks && !values.fallbacks ? `Same as the shared agent: ${inherited.fallbacks}. Adding one here replaces that list.` : 'Tried in this order. With none, it waits for its usage to start again.'}</span>
         </div>
-        <Field label="May use its AI tool's own helpers" hint="Some tools can start helpers of their own. No keeps it to this team.">
+        <Field label="May use its AI tool's own helpers" change={changeOf('native-subagents')} hint="Some tools can start helpers of their own. No keeps it to this team.">
           <YesNo value={values['native-subagents']} fallback={true} inherited={layered ? inherited['native-subagents'] : undefined} onChange={(value) => onValue('native-subagents', value)} />
         </Field>
       </section>
 
       <section className="form-section">
         <h2>Its place in the team</h2>
-        <div className="field">
+        <div className={`field${changeOf('handoffs') ? ' changed' : ''}`}>
           <span className="field-label">May give work to</span>
+          {changeOf('handoffs') ? <ChangedLine change={changeOf('handoffs') as Change} /> : null}
           {ticks(
             'handoffs',
             team.agents.filter((other) => other.name !== name).map((other) => ({ name: other.name, label: other.name, icon: other.icon ?? 'person', title: other.description ?? '' })),
           )}
           <span className="hint">{layered ? 'A project can add to who the shared agent may give work to, not take away.' : 'Agents of this project only are added by themselves. Nobody ticked means it does the work itself.'}</span>
         </div>
-        <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
+        <Field label="Tries for a build, check and review" change={changeOf('max-rounds')} hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
           <Choice label="Tries" value={values['max-rounds']} options={named(['1', '2', '3', '4', '5', '6', '8', '10'])} inherited={under('max-rounds')} empty="3 (the usual)" free={false} onChange={(value) => onValue('max-rounds', value)} />
         </Field>
-        <Field label="Read only" hint="For reviewers and researchers: it may read anything and change nothing. Relay checks after every reply that nothing was changed.">
+        <Field label="Read only" change={changeOf('read-only')} hint="For reviewers and researchers: it may read anything and change nothing. Relay checks after every reply that nothing was changed.">
           <YesNo value={values['read-only']} fallback={false} inherited={layered ? inherited['read-only'] : undefined} onChange={(value) => onValue('read-only', value)} />
         </Field>
       </section>
 
       <section className="form-section">
         <h2>What it knows</h2>
-        <div className="field">
+        <div className={`field${changeOf('knowledge') ? ' changed' : ''}`}>
           <span className="field-label">Knowledge topics it is given</span>
+          {changeOf('knowledge') ? <ChangedLine change={changeOf('knowledge') as Change} /> : null}
           {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
           {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
         </div>
@@ -232,7 +334,13 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
             <pre>{edit.baseInstructions}</pre>
           </details>
         ) : null}
-        <textarea className="instructions" rows={18} value={instructions} placeholder={layered ? 'Anything to add for this project. It is told this after the shared instructions.' : 'How this agent should work, in plain words.'} aria-label="Instructions" onChange={(event) => onInstructions(event.target.value)} />
+        {layered && instructions.trim() ? (
+          <span className="changed-line">
+            <span className="changed-tag">Added for this project</span>
+            <span className="hint">The agent is told this after the shared instructions.</span>
+          </span>
+        ) : null}
+        <textarea className={`instructions${layered && instructions.trim() ? ' changed' : ''}`} rows={layered ? 8 : 18} value={instructions} placeholder={layered ? 'Anything to add for this project. It is told this after the shared instructions.' : 'How this agent should work, in plain words.'} aria-label="Instructions" onChange={(event) => onInstructions(event.target.value)} />
       </section>
     </>
   );
@@ -297,6 +405,9 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
     setConfirm(undefined);
     setScope(next);
   };
+  const changes = scope === 'project_change' && edit ? projectChanges(values, edit.inherited, instructions) : [];
+  // (what is on screen differs from what the file holds)
+  const changed = !!edit && (instructions !== edit.instructions || Object.keys(SETTING_LABEL).some((key) => (values[key] ?? '') !== (edit.own[key] ?? '')));
   const removable = !isNew && edit?.exists && (scope !== 'shared' || edit.source === 'yours');
 
   return (
@@ -321,12 +432,13 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
           {team.hasProject ? (
             <button type="button" role="tab" aria-selected={scope === 'project_change'} className={`ck-tab${scope === 'project_change' ? ' active' : ''}`} onClick={() => go('project_change')}>
               {SCOPE_TITLE.project_change}
-              {edit?.hasProjectChange ? <span className="ck-badge">on</span> : null}
+              {scope === 'project_change' && edit ? changes.length ? <span className="ck-badge">{changes.length}</span> : null : edit?.hasProjectChange ? <span className="ck-badge">on</span> : null}
             </button>
           ) : null}
         </div>
       ) : null}
-      {scope === 'project_change' ? <p className="hint">Only what you fill in here changes; everything left empty stays as the shared agent has it. The shared agent itself is not touched.</p> : null}
+      {scope === 'project_change' && edit ? <ChangeSummary changes={changes} onReset={(key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' })))} /> : null}
+      {scope === 'project_change' && edit && changed ? <p className="hint">Not saved yet. Press Save to keep these changes.</p> : null}
       {scope === 'shared' && edit?.hasProjectChange ? <p className="hint">This project also changes this agent. See "{SCOPE_TITLE.project_change}".</p> : null}
       {note ? (
         <div className={note.bad ? 'problem' : 'saved'} role="status">
