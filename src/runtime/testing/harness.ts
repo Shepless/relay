@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { KnowledgePack } from '../orchestration/tools';
+import type { CommandRunner } from '../commands/CommandRunner';
 import { Runtime } from '../Runtime';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
@@ -30,6 +31,8 @@ export class TestWorld {
   agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[] }> = { Lead: {}, Coder: {}, Critic: {} };
   packs: KnowledgePack[] = [];
   limits: { maxDepth?: number; maxParallel?: number } = {};
+  /** Set to script what project commands (setup, the check) do, instead of running them. */
+  commands: CommandRunner | undefined;
 
   /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
@@ -51,6 +54,9 @@ export class TestWorld {
       knowledgeFor: () => this.packs,
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,
+      worktreesHome: path.join(this.dir, 'worktrees'),
+      commands: this.commands,
+      commandShell: 'none',
       preambleFor: () => this.preamble,
       timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
     });

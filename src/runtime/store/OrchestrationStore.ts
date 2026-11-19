@@ -104,6 +104,15 @@ export class OrchestrationStore {
     return this.core.all<Run>(`SELECT ${RUN_COLUMNS} FROM runs ORDER BY created_at, rowid`);
   }
 
+  /** Records the worktree made for a run. */
+  setRunWorktree(id: string, worktreeId: string): void {
+    this.core.transaction(() => {
+      if (this.core.run('UPDATE runs SET worktree_id = ?, updated_at = ? WHERE id = ?', worktreeId, this.core.clock.now(), id).changes) {
+        this.core.emit({ table: 'runs', op: 'update', id, runId: id });
+      }
+    });
+  }
+
   setRunState(id: string, to: RunState): Outcome<Run> {
     const now = this.core.clock.now();
     return this.core.move({

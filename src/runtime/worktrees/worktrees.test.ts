@@ -1,0 +1,202 @@
+import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Session } from '../../shared/contracts/journal';
+import type { Runtime } from '../Runtime';
+import type { Outcome } from '../store/StoreCore';
+import { TestWorld } from '../testing/harness';
+import type { Worktrees } from './Worktrees';
+
+async function waitFor(what: string, check: () => boolean, ms = 10000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+suite('Worktrees', function () {
+  this.timeout(40000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  let repo: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  const write = (file: string, text: string, root = repo) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  };
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const open = async (agentName: string, cwd = repo): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd }));
+  const startRun = (lead: Session, title: string, worktree?: 'run' | 'current' | 'new') => {
+    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: title })) as { runId: string };
+    const { taskId } = value(runtime.orchestrator.taskCreate(lead.id, { runId, title, spec: 'edit a.txt' })) as { taskId: string };
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder', worktree }));
+    return { runId, taskId };
+  };
+  const done = (taskId: string) => waitFor(`task ${taskId}`, () => ['completed', 'failed'].includes(runtime.orchestration.getTask(taskId)?.state ?? ''));
+  const trees = () => runtime.worktrees as Worktrees;
+
+  setup(async () => {
+    world = new TestWorld();
+    repo = path.join(world.dir, 'ws');
+    fs.mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'user.email', 'test@localhost');
+    git(repo, 'config', 'user.name', 'Test');
+    write('.gitignore', 'node_modules/\n.env\n.setup-ran\n');
+    write('a.txt', 'original\n');
+    write('sub/b.txt', 'b\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'start');
+    world.agents.Coder.onDispatch = [
+      { write: { path: 'a.txt', text: 'from $task\n' } },
+      { write: { path: 'only-$task', text: 'mine\n' } },
+      { wait: 200 },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['a.txt'] } } },
+    ];
+    runtime = await world.start();
+  });
+  teardown(() => world.shutdown());
+
+  test('two runs at once, editing the same path, give two independent diffs and leave the main checkout alone', async () => {
+    const leadOne = await open('Lead');
+    const leadTwo = await open('Lead');
+    const one = startRun(leadOne, 'Run one');
+    const two = startRun(leadTwo, 'Run two');
+    await Promise.all([done(one.taskId), done(two.taskId)]);
+    await runtime.orchestrator.quiet();
+
+    const [first, second] = [one, two].map((run) => trees().get(runtime.orchestration.getRun(run.runId)?.worktreeId as string));
+    assert.ok(first && second && first.id !== second.id);
+    assert.deepEqual([first.state, second.state, first.step], ['ready', 'ready', 'done']);
+    assert.notEqual(first.path, second.path);
+    assert.ok(first.path.startsWith(path.join(world.dir, 'worktrees')) && first.branch.startsWith('relay/run-one-'));
+
+    // Each run sees its own edit of the same file, and only its own files
+    assert.equal(fs.readFileSync(path.join(first.path, 'a.txt'), 'utf8'), `from ${one.taskId}\n`);
+    assert.equal(fs.readFileSync(path.join(second.path, 'a.txt'), 'utf8'), `from ${two.taskId}\n`);
+    assert.deepEqual(value(await trees().diff(first.id)), [
+      { path: 'a.txt', status: 'modified', added: 1, removed: 1 },
+      { path: `only-${one.taskId}`, status: 'added', added: 1, removed: 0 },
+    ]);
+    assert.deepEqual(value(await trees().diff(second.id)), [
+      { path: 'a.txt', status: 'modified', added: 1, removed: 1 },
+      { path: `only-${two.taskId}`, status: 'added', added: 1, removed: 0 },
+    ]);
+    // The checkout the user works in was not touched
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+    assert.equal(git(repo, 'status', '--porcelain'), '');
+
+    // A second worker of the same run shares its run's worktree
+    const { taskId: again } = value(runtime.orchestrator.taskCreate(leadOne.id, { runId: one.runId, title: 'more', spec: 's' })) as { taskId: string };
+    value(runtime.orchestrator.workerStart(leadOne.id, { taskId: again, agent: 'Coder' }));
+    await done(again);
+    const workers = runtime.orchestration.listRunDispatches(one.runId).map((dispatch) => runtime.journal.getSession(dispatch.sessionId as string) as Session);
+    assert.deepEqual(workers.map((session) => [session.worktreeId, session.cwd]), [
+      [first.id, first.path],
+      [first.id, first.path],
+    ]);
+    assert.equal(trees().list().length, 2);
+  });
+
+  test('a fresh worktree is made usable: shared folders linked, ignored files copied, setup run once the user allows it', async () => {
+    write('node_modules/dep/index.js', 'module.exports = 1;\n');
+    write('.env', 'SECRET=1\n');
+    write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules', 'sub', '../outside'], copy: ['.env', 'a.txt', 'missing.txt'], setup: 'echo ran > .setup-ran' }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'settings');
+    const lead = await open('Lead');
+    const one = startRun(lead, 'Needs setup');
+    await done(one.taskId);
+    await runtime.orchestrator.quiet();
+    const first = trees().get(runtime.orchestration.getRun(one.runId)?.worktreeId as string);
+    assert.ok(first);
+    assert.equal(fs.lstatSync(path.join(first.path, 'node_modules')).isSymbolicLink(), true);
+    assert.equal(fs.realpathSync(path.join(first.path, 'node_modules')), fs.realpathSync(path.join(repo, 'node_modules')));
+    // A tracked folder is not linked, a tracked file is not "copied": both are simply in the worktree
+    assert.equal(fs.lstatSync(path.join(first.path, 'sub')).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(first.path, '.env'), 'utf8'), 'SECRET=1\n');
+    // What was linked and copied is not part of what the run changed
+    assert.deepEqual(value(await trees().diff(first.id)).map((file) => file.path), ['a.txt', `only-${one.taskId}`]);
+
+    // The setup command waits for the user: asked as a card, never run unasked
+    assert.equal(first.step, 'setup_needs_consent');
+    assert.equal(fs.existsSync(path.join(first.path, '.setup-ran')), false);
+    const card = runtime.journal.listItems(lead.id).find((item) => item.kind === 'question');
+    assert.match(String(card?.payload.title), /echo ran > \.setup-ran/);
+    await runtime.sessions.settled(lead.id);
+    assert.equal(runtime.journal.getSession(lead.id)?.state, 'needs_user');
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'always' }));
+    await waitFor('the setup to run', () => fs.existsSync(path.join(first.path, '.setup-ran')));
+    await waitFor('the step', () => trees().get(first.id)?.step === 'done');
+    assert.deepEqual(runtime.consents.list().map((answer) => [answer.label, answer.value]), [['Run "echo ran > .setup-ran" in new worktrees of ws', 'allow']]);
+
+    // The answer stands: the next worktree is set up without asking
+    const two = startRun(lead, 'Second run');
+    await done(two.taskId);
+    const second = trees().get(runtime.orchestration.getRun(two.runId)?.worktreeId as string);
+    assert.ok(second);
+    assert.deepEqual([second.step, fs.readFileSync(path.join(second.path, '.setup-ran'), 'utf8')], ['done', 'ran\n']);
+    assert.equal(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length, 1);
+  });
+
+  test('finishing: unmerged work is not removed without a yes; a merge that conflicts merges nothing; a clean merge lands', async () => {
+    const lead = await open('Lead');
+    const one = startRun(lead, 'Clean');
+    const two = startRun(lead, 'Conflicts');
+    await Promise.all([done(one.taskId), done(two.taskId)]);
+    await runtime.orchestrator.quiet();
+    const clean = trees().get(runtime.orchestration.getRun(one.runId)?.worktreeId as string);
+    const clash = trees().get(runtime.orchestration.getRun(two.runId)?.worktreeId as string);
+    assert.ok(clean && clash);
+
+    assert.deepEqual(await trees().remove(clean.id), { ok: false, reason: 'conflict', detail: 'this worktree holds work that has not been merged; removing it would throw that work away' });
+    assert.equal(fs.existsSync(clean.path), true);
+
+    const merged = value(await trees().merge(clean.id, 'Run one: edit a.txt'));
+    assert.deepEqual([merged.merged, merged.files.map((file) => file.path)], [true, ['a.txt', `only-${one.taskId}`]]);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), `from ${one.taskId}\n`);
+    assert.match(git(repo, 'log', '--oneline', '-1'), /Run one: edit a\.txt/);
+    const removed = value(await trees().remove(clean.id));
+    assert.deepEqual([removed.state, fs.existsSync(clean.path), git(repo, 'branch', '--list', clean.branch)], ['removed', false, '']);
+
+    // The second run changed the same line: its merge is refused whole
+    const before = git(repo, 'rev-parse', 'HEAD');
+    const refused = await trees().merge(clash.id, 'Run two');
+    assert.equal(refused.ok, false);
+    assert.deepEqual([git(repo, 'rev-parse', 'HEAD'), git(repo, 'status', '--porcelain'), fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')], [before, '', `from ${one.taskId}\n`]);
+    assert.equal(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), false);
+    // Its work is still there, on its branch, until the user says to throw it away
+    assert.equal((await trees().remove(clash.id)).ok, false);
+    assert.equal(value(await trees().remove(clash.id, { discard: true })).state, 'removed');
+    assert.deepEqual(trees().list().map((worktree) => worktree.state), ['removed', 'removed']);
+    assert.equal(git(repo, 'worktree', 'list').trim().split('\n').length, 1);
+  });
+
+  test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
+    const lead = await open('Lead');
+    const here = startRun(lead, 'In place', 'current');
+    await done(here.taskId);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), `from ${here.taskId}\n`);
+    assert.equal(runtime.orchestration.getRun(here.runId)?.worktreeId, null);
+    assert.equal(trees().list().length, 0);
+
+    const plain = path.join(world.dir, 'plain');
+    fs.mkdirSync(plain);
+    const outside = await open('Lead', plain);
+    const loose = startRun(outside, 'No git');
+    await done(loose.taskId);
+    assert.equal(fs.readFileSync(path.join(plain, 'a.txt'), 'utf8'), `from ${loose.taskId}\n`);
+    assert.deepEqual(
+      runtime.journal.listItems(outside.id).filter((item) => item.payload.noticeKind === 'no_git').map((item) => item.payload.text),
+      ['This folder is not in git, so this run works in place. Running another run here at the same time is not safe.'],
+    );
+    assert.equal(trees().list().length, 0);
+  });
+});

@@ -7,6 +7,7 @@ import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
 import { DISPATCH_TRANSITIONS, RUN_TRANSITIONS, TASK_TRANSITIONS, isTerminal } from '../store/transitions';
+import type { WorktreeChoice } from '../worktrees/RunFolders';
 import { workerPreamble } from './workerPreamble';
 
 export interface OrchestratorLimits {
@@ -24,7 +25,7 @@ export interface OrchestratorDeps {
   log: RuntimeLog;
   agents(): AgentInfo[];
   /** The folder a worker runs in: the coordinator's own, or a new worktree for the run (phase 5). */
-  folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: 'current' | 'new' }): Promise<{ cwd: string; worktreeId: string | null }>;
+  folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: WorktreeChoice }): Promise<{ cwd: string; worktreeId: string | null }>;
   limits?: Partial<OrchestratorLimits>;
 }
 
@@ -124,7 +125,7 @@ export class Orchestrator {
    * Starts one attempt at a task and returns at once. The worker's runner is started in the
    * background; its report, or the failure to start, arrives as mail.
    */
-  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: 'current' | 'new'; sessionId?: string }): Reply {
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string }): Reply {
     const { store, journal } = this.deps;
     const task = store.getTask(input.taskId);
     const run = task && this.activeRunOf(caller, task.runId);
@@ -155,7 +156,7 @@ export class Orchestrator {
     }
     store.setTaskState(task.id, 'dispatched');
     this.deps.log.info('dispatch.created', { runId: task.runId, taskId: task.id, dispatchId: created.value.id, attempt: created.value.attempt, agent: input.agent });
-    this.later(this.launch(run.value, task, created.value, input.worktree ?? 'current', reuse));
+    this.later(this.launch(run.value, task, created.value, input.worktree ?? 'run', reuse));
     return ok({
       dispatchId: created.value.id,
       taskId: task.id,
@@ -164,7 +165,7 @@ export class Orchestrator {
     });
   }
 
-  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: 'current' | 'new', reuse: Session | undefined): Promise<void> {
+  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined): Promise<void> {
     const { store, journal, sessions } = this.deps;
     const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
     let session = reuse;
@@ -414,6 +415,9 @@ export class Orchestrator {
   private userAnswered(sessionId: string, question: Item, answer: string | undefined): void {
     if (answer === undefined) {
       return;
+    }
+    if (question.payload.consent) {
+      return; // a consent card: whoever put it up acts on the answer; no agent is waiting on it
     }
     if (typeof question.payload.gateId === 'string') {
       this.gateResolve('user', { gateId: question.payload.gateId, resolution: answer });

@@ -70,7 +70,10 @@ export const TOOLS: readonly Tool[] = [
     input: z.object({
       taskId: id('The task.'),
       agent: z.string().min(1).describe('The agent to give it to.'),
-      worktree: z.enum(['current', 'new']).optional().describe('"current" (default) works in your folder; "new" gives the worker a git worktree of its own.'),
+      worktree: z
+        .enum(['run', 'current', 'new'])
+        .optional()
+        .describe('"run" (default): the run\'s own git worktree, shared by its workers. "new": a worktree for this task alone. "current": your own folder; only when the user asked for that.'),
       sessionId: z.string().optional().describe('For a follow-up: the session of a worker of yours that already knows the work.'),
     }),
     run: (context, caller, args) => context.orchestrator.workerStart(caller, args),

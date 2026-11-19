@@ -8,6 +8,7 @@ import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
 import { areasOf, everyoneAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
 import { version } from '../../package.json';
 
 function readText(file: string): string {
@@ -40,6 +41,7 @@ export function startRuntime(context: vscode.ExtensionContext): Runtime | undefi
         const config = getAgentConfigs()[session.agentName];
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
+      worktreesHome: path.join(relayDir(), 'worktrees'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(context.extensionPath, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
       // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { fileChangeSchema } from './changes';
 import { questionAnswerSchema } from './items';
+import { worktreeSchema } from './worktrees';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -23,6 +24,8 @@ export const STORE_TABLES = [
   'reviews',
   'processes',
   'knowledge_deliveries',
+  'worktrees',
+  'standing_answers',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -116,6 +119,16 @@ export const runtimeRequests = {
   },
   /** Stops a run and every worker in it. */
   'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
+  'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
+  /** What a run changed: its worktree against where it started, untracked files included. */
+  'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** Commits what the run left and merges its branch into the checkout it came from. Refused, with nothing merged, on a conflict. */
+  'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
+  /** Removes a worktree. Refused while it holds unmerged work unless `discard` carries the user's confirmation. */
+  'worktree.remove': { params: z.object({ worktreeId: z.string().min(1), discard: z.boolean().optional() }), result: worktreeSchema },
+  /** The answers the user gave once to stand for later, for the settings screen. */
+  'answers.list': { params: z.object({}), result: z.array(z.object({ key: z.string(), label: z.string(), value: z.string(), createdAt: z.number() })) },
+  'answers.remove': { params: z.object({ key: z.string().min(1) }), result: z.object({}) },
   'runs.list': {
     params: z.object({}),
     result: z.array(runSchema),

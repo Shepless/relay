@@ -203,4 +203,29 @@ CREATE TABLE drafts (
 );
 `,
   },
+  {
+    // Worktrees made for runs, and answers the user gave once to stand for later (for example: run this command)
+    version: 5,
+    sql: `
+CREATE TABLE worktrees (
+  id TEXT PRIMARY KEY,
+  repo_root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  base_tree TEXT,
+  run_id TEXT REFERENCES runs(id),
+  state TEXT NOT NULL,
+  step TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  removed_at INTEGER
+);
+CREATE TABLE standing_answers (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  value TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`,
+  },
 ];

@@ -1,0 +1,57 @@
+import type { ProcessRegistry } from '../processes/ProcessRegistry';
+import type { ProcessSpawner } from '../processes/ProcessSpawner';
+
+export interface CommandResult {
+  /** The exit code; null when the command was killed or never started. */
+  code: number | null;
+  timedOut: boolean;
+  /** The end of what it printed (both streams), for a person to read. Never logged. */
+  tail: string;
+}
+
+/** Runs a project's own command (a setup step, the project check). Replaced in tests that script the result. */
+export interface CommandRunner {
+  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number }): Promise<CommandResult>;
+}
+
+/**
+ * Runs the command through the user's login shell, as they would in a terminal. Its process is
+ * recorded like every other child the runtime starts, and killed with its whole group on timeout.
+ */
+export class ShellCommandRunner implements CommandRunner {
+  constructor(
+    private readonly spawner: ProcessSpawner,
+    private readonly registry: ProcessRegistry,
+    private readonly shell: 'login' | 'none' = 'login',
+  ) {}
+
+  async run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number }): Promise<CommandResult> {
+    const keep = input.tailChars ?? 8000;
+    let child;
+    try {
+      child = this.shell === 'login' ? this.spawner.spawn({ command: 'sh', args: ['-c', input.command], cwd: input.cwd, shell: 'login' }) : this.spawner.spawn({ command: '/bin/sh', args: ['-c', input.command], cwd: input.cwd, shell: 'none' });
+    } catch {
+      return { code: null, timedOut: false, tail: 'The command could not be started.' };
+    }
+    this.registry.track(child, input.sessionId ?? null);
+    child.stdin.end();
+    let tail = '';
+    const gather = (chunk: Buffer) => {
+      tail = (tail + chunk.toString('utf8')).slice(-keep);
+    };
+    child.stdout.on('data', gather);
+    child.stderr.on('data', gather);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }, input.timeoutMs ?? 30 * 60_000);
+    const { code } = await child.exited;
+    clearTimeout(timer);
+    return { code: timedOut ? null : code, timedOut, tail };
+  }
+}

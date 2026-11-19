@@ -11,6 +11,10 @@ import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type P
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
 import { SessionManager } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
+import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
+import { Consents } from './store/Consents';
+import { RunFolders } from './worktrees/RunFolders';
+import { Worktrees } from './worktrees/Worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
 import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
@@ -38,6 +42,12 @@ export interface RuntimeDeps {
   knowledgeFor?(session: Session): KnowledgePack[];
   /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
   mcpServer?: { script: string; command: string; env?: Record<string, string> };
+  /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
+  worktreesHome?: string;
+  /** Runs a project's own commands (worktree setup, the project check). */
+  commands?: CommandRunner;
+  /** 'none' runs project commands with plain `sh` instead of the user's login shell (tests). */
+  commandShell?: 'login' | 'none';
   limits?: Partial<OrchestratorLimits>;
   /** Waiting times, shortened in tests. */
   timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number };
@@ -63,6 +73,9 @@ export class Runtime {
   readonly sessions: SessionManager;
   readonly changes: Changes;
   readonly orchestrator: Orchestrator;
+  readonly consents: Consents;
+  readonly commands: CommandRunner;
+  readonly worktrees: Worktrees | undefined;
   readonly tools: ToolContext;
   private readonly toolServer: ToolServer;
   private readonly core: StoreCore;
@@ -127,6 +140,25 @@ export class Runtime {
       },
     });
 
+    this.consents = new Consents(this.core);
+    this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.worktrees = deps.worktreesHome
+      ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
+      : undefined;
+    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log });
+    // A consent card's answer: remembered when it is to stand, and acted on
+    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
+      const consent = question.payload.consent as { key?: unknown; label?: unknown; worktreeId?: unknown } | undefined;
+      if (!consent || typeof consent.key !== 'string' || !('optionId' in answer)) {
+        return;
+      }
+      if (answer.optionId === 'always') {
+        this.consents.set(consent.key, String(consent.label ?? ''), 'allow');
+      }
+      if ((answer.optionId === 'always' || answer.optionId === 'once') && typeof consent.worktreeId === 'string') {
+        void this.worktrees?.runSetup(consent.worktreeId);
+      }
+    });
     this.orchestrator = new Orchestrator({
       journal: this.journal,
       store: this.orchestration,
@@ -134,6 +166,7 @@ export class Runtime {
       processes: this.processes,
       log,
       agents: () => deps.agents?.() ?? [],
+      folderFor: (input) => folders.folderFor(input),
       limits: deps.limits,
     });
     const maxDepth = deps.limits?.maxDepth ?? 2;
@@ -284,6 +317,18 @@ export class Runtime {
           );
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
+      'worktrees.list': () => this.worktrees?.list() ?? [],
+      'worktree.changes': async (params) => {
+        const files = await this.worktrees?.diff(params.worktreeId);
+        return files?.ok ? { files: files.value } : (files ?? undefined);
+      },
+      'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
+      'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
+      'answers.list': () => this.consents.list(),
+      'answers.remove': (params) => {
+        this.consents.remove(params.key);
+        return {};
+      },
       'runs.list': () => orchestration.listRuns(),
       'run.get': (params) => {
         const run = orchestration.getRun(params.runId);

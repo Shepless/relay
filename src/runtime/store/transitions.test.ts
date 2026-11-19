@@ -3,6 +3,7 @@ import { TestWorld } from '../testing/harness';
 import { JournalStore } from './JournalStore';
 import { OrchestrationStore } from './OrchestrationStore';
 import { StoreCore, type Outcome } from './StoreCore';
+import { WORKTREE_TRANSITIONS } from './transitions';
 
 /**
  * Every table's state machine, tried exhaustively through the store: each state against each state.
@@ -171,6 +172,23 @@ suite('Store transitions', () => {
       assert.equal(allowed, machine.legalMoves);
     });
   }
+
+  test('worktrees: creating → ready or failed → removed, and nothing else', () => {
+    const expected: Record<string, string[]> = { creating: ['ready', 'failed'], ready: ['removed'], failed: ['removed'], removed: [] };
+    const read = (id: string) => core.get<{ id: string; state: 'creating' | 'ready' | 'failed' | 'removed' }>('SELECT id, state FROM worktrees WHERE id = ?', id);
+    let allowed = 0;
+    for (const from of Object.keys(expected)) {
+      for (const to of Object.keys(expected)) {
+        const id = world.ids.next();
+        core.run(`INSERT INTO worktrees (id, repo_root, path, branch, base_commit, state, step, created_at) VALUES (?, '/r', '/w', 'b', 'c', ?, 'x', 0)`, id, from);
+        const outcome = core.move({ table: 'worktrees', id, to: to as never, map: WORKTREE_TRANSITIONS, read, event: (row) => ({ id: row.id }) });
+        assert.equal(outcome.ok, expected[from].includes(to), `${from} → ${to}`);
+        assert.equal(read(id)?.state, outcome.ok ? to : from);
+        allowed += outcome.ok ? 1 : 0;
+      }
+    }
+    assert.equal(allowed, 4);
+  });
 
   test('a move on a row that does not exist is refused as not found', () => {
     assert.deepEqual(journal.setSessionState('nope', 'idle'), { ok: false, reason: 'not_found', detail: 'sessions nope does not exist' });

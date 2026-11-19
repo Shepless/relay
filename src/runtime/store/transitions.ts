@@ -1,5 +1,6 @@
 import type { SessionState, TurnState } from '../../shared/contracts/journal';
 import type { CheckState, DispatchState, GateState, ProcessState, RunState, TaskState } from '../../shared/contracts/orchestration';
+import type { WorktreeState } from '../../shared/contracts/worktrees';
 
 /**
  * Which state may follow which, per table (brief, section 7.2). A state that maps to an empty list
@@ -79,6 +80,13 @@ export const PROCESS_TRANSITIONS: TransitionMap<ProcessState> = {
   // Silence never proves an exit; only an observed exit closes the record
   exit_unknown: ['exited'],
   exited: [],
+};
+
+export const WORKTREE_TRANSITIONS: TransitionMap<WorktreeState> = {
+  creating: ['ready', 'failed'],
+  ready: ['removed'],
+  failed: ['removed'],
+  removed: [],
 };
 
 export function isTerminal<S extends string>(map: TransitionMap<S>, state: S): boolean {

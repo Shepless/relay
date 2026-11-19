@@ -487,8 +487,14 @@ export class SessionManager {
       if (session.state === 'working' || session.state === 'needs_user') {
         journal.setSessionState(sessionId, live.closing ? 'stopped' : 'failed');
       }
-    } else if (session.state === 'working' || (session.state === 'needs_user' && this.openQuestions(sessionId).length === 0)) {
-      journal.setSessionState(sessionId, 'idle');
+    } else {
+      // A card that outlives the turn (asked through a tool) keeps the session showing as needing the user
+      const waiting = this.openQuestions(sessionId).length > 0;
+      if (session.state === 'working') {
+        journal.setSessionState(sessionId, waiting ? 'needs_user' : 'idle');
+      } else if (session.state === 'needs_user' && !waiting) {
+        journal.setSessionState(sessionId, 'idle');
+      }
     }
     const ended = { session: journal.getSession(sessionId) as Session, turn: journal.getTurn(turn.id) as Turn };
     for (const listener of [...this.turnListeners]) {
