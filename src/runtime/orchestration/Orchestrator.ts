@@ -121,6 +121,15 @@ export class Orchestrator {
   recover(): number {
     const { store } = this.deps;
     let abandoned = 0;
+    const cutLoopRuns = new Set(store.lastRecovery.loops.map((loopId) => store.getLoop(loopId)?.runId));
+    // A build, check and review that was under way has nothing driving it any more: its coordinator is told, once
+    for (const loopId of store.lastRecovery.loops) {
+      const loop = store.getLoop(loopId);
+      const run = loop && store.getRun(loop.runId);
+      if (loop && run) {
+        this.send({ runId: run.id, from: 'relay', to: loop.callerSessionId, type: 'escalation', subject: `Cut off by a restart: ${loop.title}`, body: `Relay was restarted while this was being built, checked and reviewed (try ${loop.round} of ${loop.maxRounds}). The files changed so far are kept in the job's folder. Start it again with review_loop_start, giving run ${run.id}, and say in the task that work may already be partly done.`, payload: { loopId, reason: 'interrupted' } });
+      }
+    }
     for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
       for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
         if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
@@ -131,8 +140,12 @@ export class Orchestrator {
         if (task.state === 'dispatched' || task.state === 'blocked') {
           store.setTaskState(task.id, 'failed', { result: { reason: 'interrupted', dispatchId: dispatch.id } });
         }
-        store.sendMessage({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });
         abandoned++;
+        // (a worker of a cut-off build, check and review: its coordinator has already been told about the whole of it)
+        if (cutLoopRuns.has(run.id)) {
+          continue;
+        }
+        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });
       }
     }
     if (abandoned) {
@@ -740,7 +753,7 @@ export class Orchestrator {
   }
 
   /** The dispatch a session is working on now, if any. */
-  private currentDispatch(sessionId: string): Dispatch | undefined {
+  currentDispatch(sessionId: string): Dispatch | undefined {
     const session = this.deps.journal.getSession(sessionId);
     const parent = session?.parentSessionId;
     if (!parent) {

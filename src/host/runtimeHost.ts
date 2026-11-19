@@ -91,6 +91,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         }
         return required;
       },
+      // A window reload or close mid-job does not end the job: Relay carries on when the window is back
+      continueAfterRestart: vscode.workspace.getConfiguration('relay').get<boolean>('continueAfterRestart', true),
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: vscode.workspace.getConfiguration('relay').get<string>('permissions', 'auto') === 'ask' ? 'ask' : 'auto',
       // Antigravity prints its usage for `<its command> -p /usage`

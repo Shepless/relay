@@ -77,6 +77,9 @@ export interface OrchestrationRecoveryCounts {
 
 /** Runs, tasks, dispatches, mail, gates and the evidence a receipt is built from (brief, section 7.2). */
 export class OrchestrationStore {
+  /** The loops the last `recover` found running, which no longer have anything driving them. */
+  lastRecovery: { loops: string[] } = { loops: [] };
+
   constructor(private readonly core: StoreCore) {}
 
   // Runs
@@ -620,9 +623,11 @@ export class OrchestrationStore {
       for (const check of checks) {
         this.finishCheck(check.id, 'interrupted');
       }
-      for (const loop of this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`)) {
+      const loops = this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`);
+      for (const loop of loops) {
         this.endLoop(loop.id, 'interrupted', { reason: 'host_restart' });
       }
+      this.lastRecovery = { loops: loops.map((loop) => loop.id) };
       return { dispatchesUnknown: dispatches.length, checksInterrupted: checks.length };
     });
   }

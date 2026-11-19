@@ -34,6 +34,8 @@ export interface SessionManagerDeps {
   permissions?: 'auto' | 'ask';
   /** Reads what turns change from git. Without it, turns carry no edits. */
   changes?: Changes;
+  /** After a restart, queued messages are sent when their chat is continued, instead of waiting for the user. */
+  continueAfterRestart?: boolean;
   /** How long a stopped turn may take to return before its runner is closed. */
   stopGraceMs?: number;
 }
@@ -102,6 +104,13 @@ export class SessionManager {
   onRuntimeAnswer(listener: (sessionId: string, question: Item, answer: QuestionAnswer) => void): () => void {
     this.answerListeners.add(listener);
     return () => this.answerListeners.delete(listener);
+  }
+
+  /** Marks chats as closed for no reason of the user's (they sat idle, or the host restarted): mail may start them again. */
+  markRetired(sessionIds: string[]): void {
+    for (const id of sessionIds) {
+      this.retired.add(id);
+    }
   }
 
   /** True for a session that was closed only because it sat idle. */
@@ -199,7 +208,8 @@ export class SessionManager {
         adapter,
         turnId: undefined,
         stopRequested: false,
-        held: journal.queuedTurns(session.id).length > 0, // turns left queued by a restart wait for the user
+        // (turns left queued by a restart wait for the user, unless Relay is set to carry on by itself)
+        held: !this.deps.continueAfterRestart && journal.queuedTurns(session.id).length > 0,
         preambleDue: !opened.resumed && !internal,
         pumping: undefined,
         closing: false,

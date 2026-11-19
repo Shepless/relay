@@ -459,6 +459,8 @@ The engine's design is sound and tested against a scripted runner. It is not yet
 
 | 14 | Permissions | **Automatic across the board.** Agents get on with the work; Relay never asks the owner to allow an action. A chat starts in its runner's automatic mode, any permission request that still arrives is allowed at once and recorded in the chat, and a project's own commands (tests, setup) run without a card. The setting `relay.permissions: ask` brings the cards back. Agents marked "can look, cannot change" are still refused, and still checked after every reply. |
 
+| 15 | A window reload or close mid-job | **Carry on automatically.** When the window is back, Relay continues each chat that was working, with its memory, and tells the agent it was cut off and to pick up where it left off. Chats that were idle are started again when a message arrives for them. A build, check and review that was cut off is handed back to the agent in charge to start again, with the files kept. The setting `relay.continueAfterRestart` turns this off. (This replaces the brief's "never resume without the user".) |
+
 **Still open** (each has a recommendation; work can start on milestone A without them):
 
 | # | Decision | Recommendation |

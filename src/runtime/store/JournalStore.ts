@@ -33,6 +33,9 @@ export interface RecoveryCounts {
 
 /** The journal: the chat's source of truth (brief, section 7.1). */
 export class JournalStore {
+  /** Which chats the last `recover` found cut off mid-work, and which it closed because they were idle. */
+  lastRecovery: { interrupted: string[]; closed: string[] } = { interrupted: [], closed: [] };
+
   constructor(private readonly core: StoreCore) {}
 
   // Sessions
@@ -316,6 +319,7 @@ export class JournalStore {
       for (const session of idle) {
         this.setSessionState(session.id, 'stopped');
       }
+      this.lastRecovery = { interrupted: sessions.map((session) => session.id), closed: idle.map((session) => session.id) };
       return { turnsInterrupted: turns.length, sessionsInterrupted: sessions.length, sessionsClosed: idle.length };
     });
   }

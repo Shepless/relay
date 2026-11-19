@@ -211,6 +211,7 @@ const NOTICES: Record<string, string> = {
   runner_exited: 'The agent\'s runner stopped',
   runner_start_failed: 'The agent\'s runner could not be started',
   resume_busy: 'This chat could not be continued yet',
+  continued_after_restart: 'Cut off when the window closed. Relay continued this chat by itself',
   context_not_restored: 'The runner started a new session: the agent does not remember the conversation above',
 };
 const REASONS: Record<string, string> = {

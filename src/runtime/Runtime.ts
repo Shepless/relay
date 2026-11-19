@@ -47,6 +47,11 @@ export interface RuntimeDeps {
   /** The agents a chat can be started with. */
   agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;
+  /**
+   * When the host starts again after closing mid-work (a window reload or close), carry on by itself:
+   * continue the chats that were working, with their memory, and let mail start the others. Default true.
+   */
+  continueAfterRestart?: boolean;
   /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
@@ -108,10 +113,12 @@ export class Runtime {
   readonly worktrees: Worktrees | undefined;
   readonly tools: ToolContext;
   private readonly toolServer: ToolServer;
+  private readonly carryOn: boolean;
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
 
   constructor(deps: RuntimeDeps) {
+    this.carryOn = deps.continueAfterRestart !== false;
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: deps.log });
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
@@ -138,6 +145,7 @@ export class Runtime {
       stopGraceMs: deps.timing?.stopGraceMs,
       settingsFor: deps.settingsFor,
       permissions: deps.permissions,
+      continueAfterRestart: deps.continueAfterRestart !== false,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is
       // never sent here: an agent reads a pack with knowledge_get when its task touches it.
       preambleFor: (session) => {
@@ -555,9 +563,59 @@ export class Runtime {
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     const report = await this.processes.reconcile();
-    // After the store's own recovery: work that was under way has no runner any more
+    if (this.carryOn) {
+      await this.continueAfterRestart();
+    }
+    // After the store's own recovery: work that could not be continued has no runner any more
     this.orchestrator.recover();
     return report;
+  }
+
+  /**
+   * Carries on after a restart that cut work off (the owner's decision of 2026-11-19): each chat that
+   * was working is continued with its memory and told to pick up where it left off; chats that were
+   * idle may be started again by mail. A worker of a build, check and review is not continued: that
+   * procedure has nothing driving it any more, and its coordinator is told to start it again.
+   */
+  private async continueAfterRestart(): Promise<void> {
+    const { interrupted, closed } = this.journal.lastRecovery;
+    this.sessions.markRetired(closed);
+    const cutLoopRuns = new Set(this.orchestration.lastRecovery.loops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
+    await Promise.all(
+      interrupted.map(async (sessionId) => {
+        const session = this.journal.getSession(sessionId);
+        if (!session || this.journal.isInternal(sessionId)) {
+          return;
+        }
+        const dispatch = this.orchestrator.currentDispatch(sessionId);
+        const task = dispatch && this.orchestration.getTask(dispatch.taskId);
+        if (task && cutLoopRuns.has(task.runId)) {
+          return;
+        }
+        const resumed = await this.sessions.resume(sessionId);
+        if (!resumed.ok) {
+          this.core.log.warn('runtime.continue_failed', { sessionId });
+          return;
+        }
+        if (dispatch?.state === 'start_unknown') {
+          this.orchestration.setDispatchState(dispatch.id, 'ready', { sessionId });
+        }
+        this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
+        this.sessions.send(sessionId, {
+          source: 'system',
+          from: 'Relay',
+          text: [
+            '[restart] You were cut off',
+            ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
+            '',
+            'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+            ...(dispatch && task ? [`When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
+          ].join('\n'),
+        });
+        this.sessions.continueQueue(sessionId);
+        this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });
+      }),
+    );
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */
