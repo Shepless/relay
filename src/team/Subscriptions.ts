@@ -1,0 +1,82 @@
+import type { RunnerCatalog, Subscription } from '../shared/contracts/subscriptions';
+import type { UsageRow } from '../shared/contracts/usage';
+
+/**
+ * The Subscriptions tab's model and the agent editor's choices, worked out from what is set up
+ * and what Relay has seen. Pure: everything is passed in.
+ */
+export interface SubscriptionFacts {
+  /** `relay.agents`: each AI tool and the command that starts it. */
+  runners: Record<string, { command: string; args?: string[] }>;
+  kindOf(runner: string): string;
+  /** The team: who runs on what, and who falls back to what. */
+  agents: { name: string; agent: string; model?: string; fallbacks: string[] }[];
+  /** Every chat Relay knows, oldest first: which tool it is on, whether it is open, and what the tool offered. */
+  sessions: { runnerKind: string; open: boolean; options: { category: string; values: { id: string; label: string }[] }[] }[];
+  usage: UsageRow[];
+}
+
+const USAGE_KINDS = new Set(['claude', 'codex', 'antigravity']);
+
+/** What a tool offered the last time a chat started on it. */
+function offered(facts: SubscriptionFacts, kind: string, category: string): { id: string; label: string }[] {
+  const last = facts.sessions.filter((session) => session.runnerKind === kind && session.options.some((option) => option.category === category)).at(-1);
+  return last?.options.find((option) => option.category === category)?.values ?? [];
+}
+
+/** The models the team's files name for a tool: its agents' own, and the ones others fall back to. */
+function named(facts: SubscriptionFacts, runner: string): string[] {
+  const names = Object.keys(facts.runners);
+  return [
+    ...new Set(
+      facts.agents.flatMap((agent) => [
+        agent.agent === runner ? agent.model : undefined,
+        ...agent.fallbacks.map((entry) => {
+          const other = names.find((name) => entry.startsWith(`${name}/`));
+          return other ? (other === runner ? entry.slice(other.length + 1) : undefined) : agent.agent === runner ? entry : undefined;
+        }),
+      ]),
+    ),
+  ].filter((model): model is string => !!model);
+}
+
+export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
+  return Object.entries(facts.runners).map(([name, config]) => {
+    const kind = facts.kindOf(name);
+    return {
+      name,
+      kind,
+      command: [config.command, ...(config.args ?? [])].join(' '),
+      open: facts.sessions.filter((session) => session.runnerKind === kind && session.open).length,
+      limits: facts.usage.filter((row) => row.runnerKind === kind),
+      usageSupported: USAGE_KINDS.has(kind),
+      models: offered(facts, kind, 'model'),
+      agents: facts.agents.filter((agent) => agent.agent === name || agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
+    };
+  });
+}
+
+const EFFORTS = ['low', 'medium', 'high'];
+
+/**
+ * The choices the agent editor offers for each tool: what the tool itself offered last time, and
+ * the models the team's files already name (so a tool that has never been started still has some).
+ */
+export function runnerCatalogs(facts: SubscriptionFacts): Record<string, RunnerCatalog> {
+  return Object.fromEntries(
+    Object.keys(facts.runners).map((name) => {
+      const kind = facts.kindOf(name);
+      const models = offered(facts, kind, 'model');
+      const known = new Set(models.flatMap((model) => [model.id.toLowerCase(), model.label.toLowerCase()]));
+      const efforts = offered(facts, kind, 'effort').map((value) => value.id);
+      return [
+        name,
+        {
+          models: [...models, ...named(facts, name).filter((model) => !known.has(model.toLowerCase())).map((model) => ({ id: model, label: model }))],
+          efforts: efforts.length ? efforts : EFFORTS,
+          modes: offered(facts, kind, 'permission_mode').map((value) => value.id),
+        },
+      ];
+    }),
+  );
+}

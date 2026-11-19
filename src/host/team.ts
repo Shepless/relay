@@ -4,7 +4,8 @@ import * as vscode from 'vscode';
 import { invalidateAgentConfigs } from '../config/AgentConfig';
 import { listBuiltinAgentStatuses, resetBuiltinAgent } from '../config/Builtins';
 import type { Runtime } from '../runtime/Runtime';
-import type { AgentSave, EditScope } from '../shared/contracts/team';
+import type { AgentSave, EditScope, Team } from '../shared/contracts/team';
+import { projectAreas } from '../team/AgentKnowledge';
 import { agentFile, buildTeam, readAgentForEdit, removeAgent, saveAgent, type TeamPlaces } from '../team/TeamModel';
 import { relayDir } from '../utils/RelayHome';
 
@@ -13,12 +14,14 @@ import { relayDir } from '../utils/RelayHome';
  * Every edit is a file write; the team is read again from the files afterwards, so a file changed
  * by hand shows the same way.
  */
-export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, changed: () => void) {
+export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, catalog: () => Team['catalog'], changed: () => void) {
   const places = (): TeamPlaces => ({
     relay: relayDir(),
     project: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
     runners: Object.keys(vscode.workspace.getConfiguration('relay').get<Record<string, unknown>>('agents', {})),
     builtins: listBuiltinAgentStatuses(context.extensionUri).map((status) => ({ name: status.name, state: status.state })),
+    catalog: catalog(),
+    topics: projectAreas().map((area) => ({ name: area.name, title: area.title, everyone: area.everyone === true })),
     // What the agent's AI tool refused last time it started: the one honest test of a model name
     notOffered: (agent) => {
       const last = runtime.journal
@@ -61,6 +64,15 @@ export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     }
   };
   watch();
+  // The AI tools that are set up are part of the same picture
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('relay.agents')) {
+        invalidateAgentConfigs();
+        changed();
+      }
+    }),
+  );
 
   return {
     get: () => buildTeam(places()),

@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
-import { AgentForm, YesNo } from './AgentEditor';
+import { AgentForm, Choice, Fallbacks, parseFallback, YesNo } from './AgentEditor';
 import { AgentCard, TeamTree, liveStates, scopeOf, teamTree } from './TeamTab';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
@@ -11,6 +11,8 @@ const team: Team = {
   runners: ['Claude Code', 'Antigravity'],
   problems: [],
   hasProject: true,
+  catalog: { 'Claude Code': { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'medium', 'high'], modes: ['auto', 'plan'] }, Antigravity: { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }], efforts: ['low', 'medium', 'high'], modes: [] } },
+  topics: [{ name: 'overview', title: 'Overview', everyone: true }, { name: 'parser', title: 'The parser', everyone: false }],
 };
 
 suite('Team tab and agent editor', () => {
@@ -67,20 +69,49 @@ suite('Team tab and agent editor', () => {
     assert.deepEqual([...liveStates(dashboard)], [['Coder', 'waiting']]);
   });
 
-  test('the form for a project\'s changes shows the shared agent\'s values as placeholders and its hand-offs as fixed', () => {
-    const edit: AgentEdit = { name: 'Lead', scope: 'project_change', exists: false, own: {}, inherited: { agent: 'Claude Code', model: 'fable', handoffs: 'Coder', 'read-only': 'false', default: 'true', 'native-subagents': 'false' }, instructions: '', baseInstructions: 'You lead.', source: 'builtin', canReset: false, hasProjectChange: false };
-    const html = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={{ handoffs: 'Loner' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
+  test('the form for a project\'s changes offers "same as the shared agent" first, and shows its hand-offs as fixed', () => {
+    const edit: AgentEdit = { name: 'Lead', scope: 'project_change', exists: false, own: {}, inherited: { agent: 'Claude Code', model: 'fable', effort: 'medium', icon: 'compass', handoffs: 'Coder', fallbacks: 'Antigravity/gemini-4-argon', 'read-only': 'false', default: 'true', 'native-subagents': 'false' }, instructions: '', baseInstructions: 'You lead.', source: 'builtin', canReset: false, hasProjectChange: false };
+    const html = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={{ handoffs: 'Loner', knowledge: 'parser, gone' }} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(html, /<input type="text" disabled="" value="Lead"\/>/);
-    assert.match(html, /<input type="text" placeholder="fable" value=""\/>/);
     assert.match(html, /<option value="" selected="">Same as the shared agent \(Claude Code\)<\/option>/);
+    // The model is a choice from what the shared agent's tool offers
+    assert.match(html, /<select aria-label="Model"><option value="" selected="">Same as the shared agent \(fable\)<\/option><option value="fable">Fable 5\.2<\/option><option value="opus">Opus 5\.5<\/option><option value="\u0000other">Something else…<\/option><\/select>/);
+    assert.match(html, /<select aria-label="Icon"><option value="" selected="">Same as the shared agent \(compass\)<\/option><option value="person">person<\/option>/);
     assert.match(html, /<input type="checkbox" disabled="" checked=""\/>.*Coder<\/label>/);
     assert.match(html, /<input type="checkbox" checked=""\/>.*Loner<\/label>/);
-    assert.match(html, /<option value="" selected="">Same as the shared agent \(no\)<\/option>/);
+    assert.match(html, /Same as the shared agent: Antigravity\/gemini-4-argon\. Adding one here replaces that list\./);
+    // Knowledge is ticked from the project's topics; a name that is gone can still be unticked; topics for everyone are only mentioned
+    assert.match(html, /<label class="check" title="The parser"><input type="checkbox" checked=""\/> parser<\/label><label class="check" title=""><input type="checkbox" checked=""\/> gone \(not found\)<\/label>/);
+    assert.match(html, /Every agent is given anyway: overview\./);
     assert.match(html, /<summary>The shared agent&#x27;s instructions \(these come first\)<\/summary><pre>You lead\.<\/pre>/);
     // A new shared agent: plain choices, nothing underneath
     const fresh = renderToStaticMarkup(<AgentForm edit={undefined} team={team} isNew name="" values={{}} instructions="" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
     assert.match(fresh, /<option value="" selected="">Choose…<\/option><option value="Claude Code">Claude Code<\/option>/);
     assert.equal(fresh.includes('Same as the shared agent'), false);
+    assert.match(fresh, /This tool lists its models after its first chat\./);
+  });
+
+  test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {
+    const models = team.catalog['Claude Code'].models;
+    const draw = (value: string | undefined) => renderToStaticMarkup(<Choice label="Model" value={value} options={models} empty="The tool's own choice" onChange={() => undefined} />);
+    assert.match(draw(undefined), /<option value="" selected="">The tool&#x27;s own choice<\/option>/);
+    assert.match(draw('Opus 5.5'), /<option value="opus" selected="">Opus 5\.5<\/option>/);
+    assert.match(draw('sonnet'), /<option value="sonnet" selected="">sonnet<\/option><option value="\u0000other">Something else…<\/option>/);
+    assert.equal(draw('fable').includes('<input'), false);
+  });
+
+  test('fallbacks are an ordered list of tool and model, each a choice', () => {
+    assert.deepEqual([parseFallback('Antigravity/gemini-4-argon', 'Claude Code', team.runners), parseFallback('opus', 'Claude Code', team.runners), parseFallback('Antigravity/', 'Claude Code', team.runners)], [
+      { runner: 'Antigravity', model: 'gemini-4-argon' },
+      { runner: 'Claude Code', model: 'opus' },
+      { runner: 'Antigravity', model: '' },
+    ]);
+    const html = renderToStaticMarkup(<Fallbacks value="Antigravity/gemini-4-argon, opus, Cursor/x" own="Claude Code" team={{ ...team, runners: [...team.runners] }} onChange={() => undefined} />);
+    assert.match(html, /<span class="node-round">1<\/span><select aria-label="Fallback 1: AI tool"><option value="Claude Code">Claude Code<\/option><option value="Antigravity" selected="">Antigravity<\/option><\/select>.*<option value="gemini-4-argon" selected="">gemini-4-argon<\/option>/);
+    assert.match(html, /<select aria-label="Fallback 2: AI tool"><option value="Claude Code" selected="">Claude Code<\/option>.*<option value="opus" selected="">Opus 5\.5<\/option>/);
+    // A fallback written by hand that names something unknown is kept as it is
+    assert.match(html, /<select aria-label="Fallback 3: model">.*<option value="Cursor\/x" selected="">Cursor\/x<\/option>/);
+    assert.match(html, /Add a fallback<\/button>/);
   });
 
   test('a yes/no setting writes nothing when it is left at its default', () => {

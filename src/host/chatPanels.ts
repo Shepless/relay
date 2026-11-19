@@ -8,6 +8,7 @@ import { relativeInside } from '../shared/contracts/changes';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
 import { validate } from '../shared/validate';
+import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
 
 const VIEW_TYPE = 'relay.chat';
@@ -52,7 +53,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     }),
   );
 
-  const team = teamHost(context, runtime, () => {
+  const subs = subscriptionsHost(runtime);
+  const team = teamHost(context, runtime, subs.catalogs, () => {
     for (const view of views) {
       void view.postMessage({ type: 'team' } satisfies HostToWebview);
     }
@@ -94,6 +96,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
+    'host.subs.get': async () => subs.get(),
+    'host.subs.add': async () => (await subs.add(), {}),
+    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
+    'host.subs.edit': async () => (await subs.edit(), {}),
+    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
     'host.team.get': async () => team.get(),
     'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
     'host.team.save': async (save: AgentSave) => team.save(save),

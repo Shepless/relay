@@ -30,20 +30,118 @@ export function YesNo({ value, fallback, inherited, onChange }: { value: string 
   );
 }
 
+/** The icons an agent can have: a fixed set, so it is a choice and not something to spell. */
+export const ICONS = ['person', 'compass', 'layers', 'code', 'git-pull-request', 'beaker', 'search', 'shield', 'layout', 'file-text', 'eye', 'book', 'bug', 'checklist', 'database', 'server', 'globe', 'graph', 'lightbulb', 'paintcan', 'tools', 'rocket', 'terminal', 'telescope', 'pencil', 'megaphone', 'law', 'lock', 'cloud', 'device-mobile', 'symbol-color', 'organization', 'zap', 'heart', 'star-full', 'robot'];
+
+const OTHER = '\u0000other';
+
+/**
+ * A choice from a known list. Where a file underneath already decides it, "same as the shared
+ * agent" is the first choice; otherwise the first choice is leaving it to the tool. A value that is
+ * not in the list is kept and shown, and "Something else…" opens a box to type one.
+ */
+export function Choice({ value, options, inherited, empty, label, free = true, onChange }: { value: string | undefined; options: { id: string; label: string }[]; inherited?: string; empty: string; label: string; free?: boolean; onChange(value: string): void }) {
+  const [typing, setTyping] = useState(false);
+  const current = value ?? '';
+  // (an agent file may name a model by its id or by the name the tool shows)
+  const match = options.find((option) => option.id === current) ?? options.find((option) => option.id.toLowerCase() === current.toLowerCase() || option.label.toLowerCase() === current.toLowerCase());
+  const known = current === '' || !!match;
+  return (
+    <span className="field-row">
+      <select
+        aria-label={label}
+        value={typing ? OTHER : (match?.id ?? current)}
+        onChange={(event) => {
+          setTyping(event.target.value === OTHER);
+          if (event.target.value !== OTHER) {
+            onChange(event.target.value);
+          }
+        }}
+      >
+        <option value="">{inherited !== undefined ? `Same as the shared agent (${inherited || empty})` : empty}</option>
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
+          </option>
+        ))}
+        {!known ? <option value={current}>{current}</option> : null}
+        {free ? <option value={OTHER}>Something else…</option> : null}
+      </select>
+      {typing ? <input type="text" autoFocus value={current} placeholder="Type it as the tool names it" aria-label={`${label}, typed`} onChange={(event) => onChange(event.target.value)} /> : null}
+    </span>
+  );
+}
+
+/** A fallback as the file writes it: `Tool/model`, or `Tool/` for that tool's own choice. */
+export const parseFallback = (entry: string, own: string, runners: string[]) => {
+  const runner = runners.find((candidate) => entry.startsWith(`${candidate}/`));
+  return runner ? { runner, model: entry.slice(runner.length + 1) } : { runner: own, model: entry };
+};
+
+/** What to run on instead when usage runs out: an ordered list of tool and model, each a choice. */
+export function Fallbacks({ value, own, team, onChange }: { value: string; own: string; team: Team; onChange(value: string): void }) {
+  const rows = list(value).map((entry) => parseFallback(entry, own, team.runners));
+  const write = (next: { runner: string; model: string }[]) => onChange(next.map((row) => `${row.runner}/${row.model}`).join(', '));
+  const set = (index: number, change: Partial<{ runner: string; model: string }>) => write(rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
+  return (
+    <div className="fallbacks">
+      {rows.map((row, index) => (
+        <div key={index} className="fallback-row">
+          <span className="node-round">{index + 1}</span>
+          <select aria-label={`Fallback ${index + 1}: AI tool`} value={row.runner} onChange={(event) => set(index, { runner: event.target.value, model: '' })}>
+            {!team.runners.includes(row.runner) ? <option value={row.runner}>{row.runner} (not set up)</option> : null}
+            {team.runners.map((runner) => (
+              <option key={runner} value={runner}>
+                {runner}
+              </option>
+            ))}
+          </select>
+          <Choice label={`Fallback ${index + 1}: model`} value={row.model} options={team.catalog[row.runner]?.models ?? []} empty="The tool's own choice" onChange={(model) => set(index, { model })} />
+          <button type="button" className="icon-btn" title="Remove this fallback" aria-label={`Remove fallback ${index + 1}`} onClick={() => write(rows.filter((_, at) => at !== index))}>
+            <Icon name="close" />
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn sm" disabled={!team.runners.length} onClick={() => write([...rows, { runner: team.runners.find((runner) => runner !== own) ?? own, model: '' }])}>
+        <Icon name="add" /> Add a fallback
+      </button>
+    </div>
+  );
+}
+
 /** The form itself, drawn from an edit and the team; it holds no file knowledge of its own. */
 export function AgentForm({ edit, team, isNew, name, values, instructions, onName, onValue, onInstructions }: { edit: AgentEdit | undefined; team: Team; isNew: boolean; name: string; values: Record<string, string>; instructions: string; onName(name: string): void; onValue(key: string, value: string): void; onInstructions(text: string): void }) {
   const inherited = edit?.inherited ?? {};
   const layered = edit?.scope === 'project_change';
-  const text = (key: string, placeholder: string) => <input type="text" value={values[key] ?? ''} placeholder={inherited[key] ?? placeholder} onChange={(event) => onValue(key, event.target.value)} />;
-  const given = new Set(list(inherited.handoffs));
-  const chosen = new Set(list(values.handoffs));
-  const toggle = (other: string) => {
-    const next = new Set(chosen);
-    if (!next.delete(other)) {
-      next.add(other);
-    }
-    onValue('handoffs', [...next].join(', '));
+  const under = (key: string) => (layered ? (inherited[key] ?? '') : undefined);
+  const runner = values.agent || inherited.agent || '';
+  const catalog = team.catalog[runner] ?? { models: [], efforts: [], modes: [] };
+  const named = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+  const ticks = (key: string, all: { name: string; label: string; icon?: string; title?: string }[]) => {
+    const given = new Set(list(inherited[key]));
+    const chosen = new Set(list(values[key]));
+    const toggle = (item: string) => {
+      const next = new Set(chosen);
+      if (!next.delete(item)) {
+        next.add(item);
+      }
+      onValue(key, [...next].join(', '));
+    };
+    // (a name the file holds that is no longer in the list stays visible, so it can be unticked)
+    const extra: typeof all = [...chosen].filter((item) => !all.some((entry) => entry.name === item)).map((item) => ({ name: item, label: `${item} (not found)` }));
+    return (
+      <div className="checks">
+        {[...all, ...extra].map((item) => (
+          <label key={item.name} className="check" title={item.title ?? ''}>
+            <input type="checkbox" checked={given.has(item.name) || chosen.has(item.name)} disabled={given.has(item.name)} onChange={() => toggle(item.name)} />
+            {item.icon ? <Icon name={item.icon} /> : null} {item.label}
+          </label>
+        ))}
+      </div>
+    );
   };
+  const everyone = team.topics.filter((topic) => topic.everyone);
+  const own = team.topics.filter((topic) => !topic.everyone);
   return (
     <>
       <section className="form-section">
@@ -52,12 +150,14 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
           <input type="text" value={name} disabled={!isNew} onChange={(event) => onName(event.target.value)} />
         </Field>
         <Field label="What it is for" hint="One line. Other agents read this to decide who to give work to.">
-          {text('description', 'For example: writes and fixes code')}
+          <input type="text" value={values.description ?? ''} placeholder={inherited.description ?? 'For example: writes and fixes code'} onChange={(event) => onValue('description', event.target.value)} />
         </Field>
-        <Field label="Icon" hint="The name of a VS Code icon, such as code, eye or compass.">
+        <Field label="Icon">
           <span className="field-row">
-            <Icon name={values.icon || inherited.icon || 'person'} />
-            {text('icon', 'person')}
+            <span className="agent-face" aria-hidden="true">
+              <Icon name={values.icon || inherited.icon || 'person'} />
+            </span>
+            <Choice label="Icon" value={values.icon} options={named(ICONS)} inherited={under('icon')} empty="person" free={false} onChange={(value) => onValue('icon', value)} />
           </span>
         </Field>
         <Field label="New chats start with this agent">
@@ -67,28 +167,31 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
 
       <section className="form-section">
         <h2>What it runs on</h2>
-        <Field label="AI tool">
+        <Field label="AI tool" hint="One of your subscriptions.">
           <select value={values.agent ?? ''} onChange={(event) => onValue('agent', event.target.value)}>
             {layered ? <option value="">Same as the shared agent ({inherited.agent})</option> : <option value="">Choose…</option>}
-            {team.runners.map((runner) => (
-              <option key={runner} value={runner}>
-                {runner}
+            {values.agent && !team.runners.includes(values.agent) ? <option value={values.agent}>{values.agent} (not set up)</option> : null}
+            {team.runners.map((entry) => (
+              <option key={entry} value={entry}>
+                {entry}
               </option>
             ))}
           </select>
         </Field>
-        <Field label="Model" hint="As the AI tool names it. Leave empty for the tool's own choice.">
-          {text('model', "the tool's own choice")}
+        <Field label="Model" hint={catalog.models.length ? undefined : 'This tool lists its models after its first chat.'}>
+          <Choice label="Model" value={values.model} options={catalog.models} inherited={under('model')} empty="The tool's own choice" onChange={(value) => onValue('model', value)} />
         </Field>
-        <Field label="How hard it thinks" hint="The tool's effort setting, such as low, medium or high.">
-          {text('effort', "the tool's own choice")}
+        <Field label="How hard it thinks">
+          <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} inherited={under('effort')} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
-        <Field label="Mode" hint="The tool's own mode, such as auto or plan.">
-          {text('mode', 'auto, when the tool offers it')}
+        <Field label="Mode" hint="The tool's own way of working, such as auto or plan.">
+          <Choice label="Mode" value={values.mode} options={named(catalog.modes)} inherited={under('mode')} empty="Automatic, when the tool offers it" onChange={(value) => onValue('mode', value)} />
         </Field>
-        <Field label="If its usage runs out, use instead" hint="In order, separated by commas. A model on the same tool, or Tool/model for another tool: Antigravity/gemini-4-argon.">
-          {text('fallbacks', 'nothing: it waits')}
-        </Field>
+        <div className="field">
+          <span className="field-label">If its usage runs out, use instead</span>
+          <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
+          <span className="hint">{layered && inherited.fallbacks && !values.fallbacks ? `Same as the shared agent: ${inherited.fallbacks}. Adding one here replaces that list.` : 'Tried in this order. With none, it waits for its usage to start again.'}</span>
+        </div>
         <Field label="May use its AI tool's own helpers" hint="Some tools can start helpers of their own. No keeps it to this team.">
           <YesNo value={values['native-subagents']} fallback={true} inherited={layered ? inherited['native-subagents'] : undefined} onChange={(value) => onValue('native-subagents', value)} />
         </Field>
@@ -98,20 +201,14 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <h2>Its place in the team</h2>
         <div className="field">
           <span className="field-label">May give work to</span>
-          <div className="checks">
-            {team.agents
-              .filter((other) => other.name !== name)
-              .map((other) => (
-                <label key={other.name} className="check" title={other.description ?? ''}>
-                  <input type="checkbox" checked={given.has(other.name) || chosen.has(other.name)} disabled={given.has(other.name)} onChange={() => toggle(other.name)} />
-                  <Icon name={other.icon ?? 'person'} /> {other.name}
-                </label>
-              ))}
-          </div>
-          <span className="hint">{layered ? 'A project can add to who the shared agent may give work to, not take away.' : "Agents of this project only are added by themselves. Nobody ticked means it does the work itself."}</span>
+          {ticks(
+            'handoffs',
+            team.agents.filter((other) => other.name !== name).map((other) => ({ name: other.name, label: other.name, icon: other.icon ?? 'person', title: other.description ?? '' })),
+          )}
+          <span className="hint">{layered ? 'A project can add to who the shared agent may give work to, not take away.' : 'Agents of this project only are added by themselves. Nobody ticked means it does the work itself.'}</span>
         </div>
         <Field label="Tries for a build, check and review" hint="How many times work it starts may be built, tested and reviewed before it stops and asks you.">
-          {text('max-rounds', '3')}
+          <Choice label="Tries" value={values['max-rounds']} options={named(['1', '2', '3', '4', '5', '6', '8', '10'])} inherited={under('max-rounds')} empty="3 (the usual)" free={false} onChange={(value) => onValue('max-rounds', value)} />
         </Field>
         <Field label="Read only" hint="For reviewers and researchers: it may read anything and change nothing. Relay checks after every reply that nothing was changed.">
           <YesNo value={values['read-only']} fallback={false} inherited={layered ? inherited['read-only'] : undefined} onChange={(value) => onValue('read-only', value)} />
@@ -120,9 +217,11 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
 
       <section className="form-section">
         <h2>What it knows</h2>
-        <Field label="Knowledge topics it is given" hint={layered ? 'Added to the shared agent\'s topics. Names of folders in .relay/knowledge, separated by commas.' : 'Names of folders in .relay/knowledge, separated by commas. Topics for everyone are given anyway.'}>
-          {text('knowledge', 'none of its own')}
-        </Field>
+        <div className="field">
+          <span className="field-label">Knowledge topics it is given</span>
+          {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
+          {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
+        </div>
       </section>
 
       <section className="form-section">

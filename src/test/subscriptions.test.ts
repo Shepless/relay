@@ -1,0 +1,42 @@
+import * as assert from 'assert';
+import { buildSubscriptions, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
+
+suite('Subscriptions: the AI tools that are set up, and what each offers', () => {
+  const facts: SubscriptionFacts = {
+    runners: { 'Claude Code': { command: 'npx', args: ['@agentclientprotocol/claude-agent-acp@latest'] }, Antigravity: { command: 'agy', args: ['acp'] }, Mine: { command: 'my-agent' } },
+    kindOf: (runner) => ({ 'Claude Code': 'claude', Antigravity: 'antigravity' })[runner] ?? 'generic',
+    agents: [
+      { name: 'Lead', agent: 'Claude Code', model: 'fable', fallbacks: ['Antigravity/gemini-4-argon', 'Claude Code/opus'] },
+      { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-carbon', fallbacks: ['sonnet-ish', 'Claude Code/opus'] },
+    ],
+    sessions: [
+      { runnerKind: 'claude', open: false, options: [{ category: 'model', values: [{ id: 'old', label: 'Old' }] }] },
+      { runnerKind: 'claude', open: true, options: [{ category: 'model', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] }, { category: 'effort', values: [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }] }, { category: 'permission_mode', values: [{ id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }] }] },
+      { runnerKind: 'claude', open: true, options: [] },
+    ],
+    usage: [
+      { runnerKind: 'claude', label: 'Current session', usedPercent: 40, resetsAt: null, status: null, updatedAt: 1 },
+      { runnerKind: 'antigravity', label: 'Weekly limit', usedPercent: 5, resetsAt: 9, status: null, updatedAt: 1 },
+    ],
+  };
+
+  test('each subscription carries its command, open chats, usage, models and the agents on it', () => {
+    assert.deepStrictEqual(
+      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.open, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents]),
+      [
+        ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus'], ['Lead', 'Reviewer']],
+        ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], [], ['Lead', 'Reviewer']],
+        ['Mine', 'generic', 'my-agent', 0, false, [], [], []],
+      ],
+    );
+  });
+
+  test('the editor\'s choices are what the tool last offered, plus the models the team already names', () => {
+    const catalogs = runnerCatalogs(facts);
+    // Offered by the tool, newest chat that reported any; "opus" is not added twice
+    assert.deepStrictEqual(catalogs['Claude Code'], { models: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'max'], modes: ['auto', 'plan'] });
+    // Never started: the models the team's files name, and the usual efforts
+    assert.deepStrictEqual(catalogs.Antigravity, { models: [{ id: 'gemini-4-argon', label: 'gemini-4-argon' }, { id: 'gemini-4-carbon', label: 'gemini-4-carbon' }, { id: 'sonnet-ish', label: 'sonnet-ish' }], efforts: ['low', 'medium', 'high'], modes: [] });
+    assert.deepStrictEqual(catalogs.Mine, { models: [], efforts: ['low', 'medium', 'high'], modes: [] });
+  });
+});

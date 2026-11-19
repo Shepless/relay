@@ -1042,8 +1042,9 @@ button.file-ref:hover {
 
 /* Cockpit frame: a tab strip that stays put over the tab's content */
 .cockpit {
-  min-height: 100%;
-  padding-bottom: var(--s-4);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
 }
 .cockpit h2 {
@@ -1122,7 +1123,124 @@ button.file-ref:hover {
   flex: none;
 }
 .ck-body {
-  padding: 10px 12px 0;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px var(--s-4);
+}
+/* Stays at the foot of the Dashboard however long the list above it is */
+.ck-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1);
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+.ck-footer .q-chip .bar {
+  width: 34px;
+  height: 4px;
+}
+.ck-footer .q-chip .bar > i {
+  background: var(--q, var(--done));
+}
+
+/* Subscriptions: one line each until opened */
+.subs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.sub {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  min-width: 0;
+}
+.sub > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 8px 10px;
+  cursor: pointer;
+  min-width: 0;
+}
+.sub > summary:hover {
+  background: var(--card-hover);
+}
+.sub > summary > .codicon {
+  font-size: 16px;
+  color: var(--working);
+}
+.sub-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: var(--t-small);
+  font-variant-numeric: tabular-nums;
+}
+.sub-top .bar {
+  width: 60px;
+}
+.sub-body {
+  padding: 0 10px 10px;
+  border-top: 1px solid var(--line);
+}
+.sub-section {
+  margin-top: 10px;
+}
+.sub-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  margin-bottom: var(--s-1);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sub-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+.tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: var(--t-small);
+  line-height: 18px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  white-space: nowrap;
+}
+.command {
+  display: block;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-family: var(--code-font);
+  font-size: var(--t-small);
+  background: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--muted) 12%, transparent));
+  overflow-wrap: anywhere;
+}
+.sub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
 }
 .ck-body .problem {
   margin-bottom: var(--s-2);
@@ -1790,4 +1908,31 @@ button.tree-ref:hover {
   border-radius: var(--radius);
   color: var(--done);
   margin-bottom: var(--s-2);
+}
+
+/* Choices in the agent editor */
+.field-row select {
+  flex: 0 1 320px;
+  min-width: 0;
+}
+.fallbacks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.fallback-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  width: 100%;
+}
+.fallback-row > select {
+  flex: 0 1 180px;
+  min-width: 0;
+}
+.fallback-row > .field-row {
+  flex: 1;
+  min-width: 0;
 }

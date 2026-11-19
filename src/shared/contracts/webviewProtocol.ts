@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { changeEventSchema } from './runtimeApi';
+import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
 /**
@@ -26,6 +27,16 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** The AI tools that are set up, with their usage, models and who runs on them. */
+  'host.subs.get': { params: z.object({}), result: z.array(subscriptionSchema) },
+  /** Adds an AI tool: asks which (from the public list of tools, or a command of the user's own) in VS Code's own pickers. */
+  'host.subs.add': { params: z.object({}), result: z.object({}) },
+  /** Removes an AI tool, after asking. */
+  'host.subs.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** Opens the setting that holds the AI tools' commands. */
+  'host.subs.edit': { params: z.object({}), result: z.object({}) },
+  /** Opens a terminal on the tool's own sign-in. */
+  'host.subs.signIn': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
   /** The team: every agent, what it runs on, who it may give work to, where it comes from. */
   'host.team.get': { params: z.object({}), result: teamSchema },
   /** One agent's file in a scope, for the editor. `problem` says why it cannot be edited there. */

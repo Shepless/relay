@@ -4,7 +4,8 @@ import type { LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/co
 import type { Item } from '../../../src/shared/contracts/journal';
 import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
-import { NeedsYouRow, UsageCards, WorkCard } from './Cockpit';
+import { NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
+import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
@@ -70,18 +71,33 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /Lead → Coder/);
   });
 
-  test('usage is a bar per limit, grouped by AI tool, with when it starts again', () => {
-    const html = renderToStaticMarkup(
-      <UsageCards
-        rows={[
-          { runnerKind: 'claude', label: '5-hour limit', usedPercent: 91.4, resetsAt: null, updatedAt: 0 },
-          { runnerKind: 'claude', label: 'Weekly limit', usedPercent: 12, resetsAt: null, updatedAt: 0 },
-          { runnerKind: 'codex', label: 'Weekly limit', usedPercent: 75, resetsAt: null, updatedAt: 0 },
-        ] as Parameters<typeof UsageCards>[0]['rows']}
-      />,
-    );
-    assert.match(html, /<span class="work-title">Claude Code<\/span>.*<span class="limit-value">91% used<\/span><span class="bar full"><i style="width:91\.4%"><\/i><\/span>/);
-    assert.match(html, /<span class="work-title">Codex<\/span>.*<span class="bar high">/);
+  test('a subscription is one line until it is opened: its name, open chats, and the limit closest to running out', () => {
+    const row = (label: string, usedPercent: number, resetsAt: number | null = null) => ({ runnerKind: 'claude', label, usedPercent, resetsAt, status: null, updatedAt: 0 });
+    const sub = { name: 'Claude Code', kind: 'claude', command: 'npx @agentclientprotocol/claude-agent-acp@latest', open: 2, usageSupported: true, limits: [row('Current session', 12), row('Current week (all models)', 91.4, 86_400_000)], models: [{ id: 'opus', label: 'Opus 5.5' }], agents: ['Lead', 'Coder'] };
+    const none = { refresh: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
+    assert.equal(tightest(sub.limits)?.label, 'Current week (all models)');
+    const html = renderToStaticMarkup(<SubscriptionCard sub={sub} reading={false} actions={none} />);
+    // Collapsed by default, with the summary line carrying the essentials
+    assert.match(html, /^<details class="sub"><summary>.*<span class="sub-name">Claude Code<\/span><span class="pill tone-working">2 open chats<\/span>.*<span class="sub-top" title="Current week \(all models\): 91% used"><span class="bar full"><i style="width:91\.4%"><\/i><\/span><b>91%<\/b><\/span><\/summary>/);
+    // Opened: every limit with when it starts again, the models, who runs on it, how it is started, and what can be done
+    assert.match(html, /<span class="limit-label">Current session<\/span><span class="limit-value">12%<\/span>/);
+    assert.match(html, /<span class="limit-label">Current week \(all models\) · starts again [^<]+<\/span><span class="limit-value">91%<\/span><span class="bar full" role="progressbar"/);
+    assert.match(html, /<span class="tag" title="opus">Opus 5\.5<\/span>/);
+    assert.match(html, /<span class="tag">Lead<\/span><span class="tag">Coder<\/span>/);
+    assert.match(html, /<code class="command">npx @agentclientprotocol\/claude-agent-acp@latest<\/code>/);
+    assert.match(html, /Sign in<\/button>.*Edit<\/button><button type="button" class="btn sm danger">.*Remove<\/button>/);
+    // A tool that reports nothing says so, and offers no refresh
+    const quiet = renderToStaticMarkup(<SubscriptionCard sub={{ ...sub, name: 'Other', kind: 'generic', usageSupported: false, limits: [], models: [], agents: [], open: 0 }} reading={false} actions={none} />);
+    assert.match(quiet, /<span class="hint">usage not reported<\/span>/);
+    assert.match(quiet, /Other does not tell Relay how much is used\./);
+    assert.equal(quiet.includes('Read usage again'), false);
+  });
+
+  test('the Dashboard\'s footer shows the limit closest to running out for each AI tool', () => {
+    const row = (runnerKind: string, label: string, usedPercent: number) => ({ runnerKind, label, usedPercent, resetsAt: null, status: null, updatedAt: 0 });
+    const html = renderToStaticMarkup(<UsageFooter usage={[row('claude', 'Session', 12), row('claude', 'Week', 93), row('codex', 'Week', 75)]} onOpen={() => undefined} />);
+    assert.match(html, /^<footer class="ck-footer" aria-label="Usage"><button type="button" class="q-chip hot" title="Claude Code: Week, 93% used\. Open Subscriptions\."><span>Claude Code<\/span>.*<b>93%<\/b><\/button><button type="button" class="q-chip warm"[^>]*><span>Codex<\/span>/);
+    assert.match(renderToStaticMarkup(<UsageFooter usage={[]} onOpen={() => undefined} />), /Usage has not been read yet/);
   });
 
   test('in a chat, a helper is drawn live from the work tree, and helpers of a build, check and review are inside its one card', () => {

@@ -8,15 +8,16 @@ import { useLive } from '../board/BoardView';
 import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
+import { SubscriptionsTab, tightest } from './Subscriptions';
 import { AgentNode, Icon, LoopCard, STATE, timing, useNow, type NodeActions } from '../ui';
 
-type Tab = 'dashboard' | 'changes' | 'team' | 'history' | 'usage';
+type Tab = 'dashboard' | 'changes' | 'team' | 'history' | 'subs';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'pulse' },
   { id: 'changes', label: 'Changes', icon: 'diff' },
   { id: 'team', label: 'Team', icon: 'organization' },
   { id: 'history', label: 'History', icon: 'history' },
-  { id: 'usage', label: 'Usage', icon: 'dashboard' },
+  { id: 'subs', label: 'Subscriptions', icon: 'credit-card' },
 ];
 
 /** The Relay Cockpit: one view in the right-hand side bar with a tab strip. Every tab is a query on the store. */
@@ -54,12 +55,13 @@ export function Cockpit({ bridge, popped }: { bridge: Bridge; popped: boolean })
         </div>
       </header>
       <div className="ck-body" role="tabpanel">
-        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} onUsage={() => setTab('usage')} /> : <p className="empty">Loading…</p> : null}
+        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'history' ? <HistoryTab bridge={bridge} /> : null}
-        {tab === 'usage' ? <UsageTab bridge={bridge} /> : null}
+        {tab === 'subs' ? <SubscriptionsTab bridge={bridge} /> : null}
       </div>
+      {tab === 'dashboard' && dashboard ? <UsageFooter usage={dashboard.usage} onOpen={() => setTab('subs')} /> : null}
     </div>
   );
 }
@@ -120,8 +122,7 @@ export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: n
   );
 }
 
-function DashboardTab({ bridge, dashboard, onUsage }: { bridge: Bridge; dashboard: Dashboard; onUsage(): void }) {
-  const [showRecent, setShowRecent] = useState(false);
+function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboard }) {
   const now = useNow(dashboard.now.some((work) => timing(work.root)));
   const actions: NodeActions = {
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
@@ -129,8 +130,6 @@ function DashboardTab({ bridge, dashboard, onUsage }: { bridge: Bridge; dashboar
     openLink: (href) => void bridge.host('host.openExternal', { url: href }),
   };
   const openJob = (runId: string) => void bridge.host('host.openRun', { runId });
-  // The highest limit per AI tool, as one chip each
-  const chips = [...new Set(dashboard.usage.map((row) => row.runnerKind))].map((kind) => dashboard.usage.filter((row) => row.runnerKind === kind).sort((a, b) => b.usedPercent - a.usedPercent)[0]);
   return (
     <>
       {dashboard.needsYou.length ? (
@@ -170,29 +169,8 @@ function DashboardTab({ bridge, dashboard, onUsage }: { bridge: Bridge; dashboar
             </button>
           </div>
         )}
-        {dashboard.recent.length ? (
-          <>
-            <button type="button" className="link dz-recent" aria-expanded={showRecent} onClick={() => setShowRecent(!showRecent)}>
-              {showRecent ? 'Hide' : 'Show'} recent ({dashboard.recent.length})
-            </button>
-            {showRecent ? dashboard.recent.map((work) => <WorkCard key={work.sessionId} work={work} now={now} actions={actions} onOpenJob={openJob} />) : null}
-          </>
-        ) : null}
       </section>
 
-      {chips.length ? (
-        <section className="dz dz-team" aria-label="Usage">
-          <div className="dz-strip">
-            {chips.map((row) => (
-              <button type="button" key={row.runnerKind} className={`q-chip${row.usedPercent >= 90 ? ' hot' : row.usedPercent >= 70 ? ' warm' : ''}`} title={`${RUNS_ON[row.runnerKind] ?? row.runnerKind}: ${row.label}`} onClick={onUsage}>
-                <Icon name="dashboard" />
-                <span>{RUNS_ON[row.runnerKind] ?? row.runnerKind}</span>
-                <b>{Math.round(row.usedPercent)}%</b>
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : null}
     </>
   );
 }
@@ -369,68 +347,26 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
   );
 }
 
-/** How much of each AI tool's allowance is used, and when it starts again. Read without spending any. */
-export function UsageCards({ rows }: { rows: UsageRow[] }) {
-  const kinds = [...new Set(rows.map((row) => row.runnerKind))];
+/** The usage strip that stays at the foot of the Dashboard: the limit closest to running out for each AI tool. */
+export function UsageFooter({ usage, onOpen }: { usage: UsageRow[]; onOpen(): void }) {
+  const chips = [...new Set(usage.map((row) => row.runnerKind))].map((kind) => tightest(usage.filter((row) => row.runnerKind === kind)) as UsageRow);
   return (
-    <>
-      {kinds.map((kind) => (
-        <section key={kind} className="work">
-          <div className="work-head">
-            <Icon name="dashboard" />
-            <span className="work-title">{RUNS_ON[kind] ?? kind}</span>
-          </div>
-          {rows
-            .filter((row) => row.runnerKind === kind)
-            .map((row) => (
-              <div key={row.label} className="limit">
-                <span className="limit-label">{row.label}</span>
-                <span className="limit-value">
-                  {Math.round(row.usedPercent)}% used{row.resetsAt ? ` · starts again ${new Date(row.resetsAt).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
-                </span>
-                <span className={`bar${row.usedPercent >= 90 ? ' full' : row.usedPercent >= 70 ? ' high' : ''}`}>
-                  <i style={{ width: `${Math.min(100, Math.max(0, row.usedPercent))}%` }} />
-                </span>
-              </div>
-            ))}
-        </section>
-      ))}
-    </>
-  );
-}
-
-function UsageTab({ bridge }: { bridge: Bridge }) {
-  const usage = useLive(bridge, async () => {
-    const answer = await bridge.request('usage.get', {});
-    return answer.ok ? answer.value.limits : undefined;
-  });
-  const [reading, setReading] = useState(false);
-  return (
-    <>
-      <div className="top-actions">
-        <button
-          type="button"
-          className="btn sm"
-          disabled={reading}
-          onClick={() => {
-            setReading(true);
-            void bridge.request('usage.refresh', {}).finally(() => setReading(false));
-          }}
-        >
-          <Icon name="refresh" /> {reading ? 'Reading…' : 'Read again now'}
-        </button>
-        <span className="hint">Reading usage costs nothing.</span>
-      </div>
-      {usage?.length ? (
-        <UsageCards rows={usage} />
+    <footer className="ck-footer" aria-label="Usage">
+      {chips.length ? (
+        chips.map((row) => (
+          <button type="button" key={row.runnerKind} className={`q-chip${row.usedPercent >= 90 ? ' hot' : row.usedPercent >= 70 ? ' warm' : ''}`} title={`${RUNS_ON[row.runnerKind] ?? row.runnerKind}: ${row.label}, ${Math.round(row.usedPercent)}% used. Open Subscriptions.`} onClick={onOpen}>
+            <span>{RUNS_ON[row.runnerKind] ?? row.runnerKind}</span>
+            <span className={`bar${row.usedPercent >= 90 ? ' full' : row.usedPercent >= 70 ? ' high' : ''}`}>
+              <i style={{ width: `${Math.min(100, Math.max(0, row.usedPercent))}%` }} />
+            </span>
+            <b>{Math.round(row.usedPercent)}%</b>
+          </button>
+        ))
       ) : (
-        <div className="empty-card">
-          <div className="empty-card-head">
-            <Icon name="dashboard" /> Nothing heard yet
-          </div>
-          <span>Usage for each AI tool appears here once it has been read.</span>
-        </div>
+        <button type="button" className="link" onClick={onOpen}>
+          Usage has not been read yet
+        </button>
       )}
-    </>
+    </footer>
   );
 }

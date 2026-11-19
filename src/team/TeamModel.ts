@@ -18,6 +18,8 @@ export interface TeamPlaces {
   builtins: { name: string; state: 'default' | 'modified' | 'deleted' }[];
   /** What each agent's AI tool said it does not offer, last time the agent started. */
   notOffered?: (agent: string) => string[];
+  catalog?: Team['catalog'];
+  topics?: Team['topics'];
 }
 
 const SUFFIX = '.agent.md';
@@ -84,6 +86,8 @@ export function buildTeam(places: TeamPlaces): Team {
       ...errors.map((error) => `An agent file was skipped: ${error}`),
     ].filter(Boolean),
     hasProject: !!places.project,
+    catalog: places.catalog ?? {},
+    topics: places.topics ?? [],
   };
 }
 

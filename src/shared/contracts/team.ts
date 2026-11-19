@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { runnerCatalogSchema } from './subscriptions';
 
 /**
  * The team as the Team tab and the agent editor see it (design, section 6.2): every agent, what it
@@ -42,6 +43,10 @@ export const teamSchema = z.object({
   problems: z.array(z.string()),
   /** Whether a project folder is open, so an agent can be changed for this project only. */
   hasProject: z.boolean(),
+  /** What each AI tool offers, for the editor's choices. */
+  catalog: z.record(z.string(), runnerCatalogSchema),
+  /** The knowledge topics an agent can be given. */
+  topics: z.array(z.object({ name: z.string(), title: z.string(), everyone: z.boolean() })),
 });
 export type Team = z.infer<typeof teamSchema>;
 
