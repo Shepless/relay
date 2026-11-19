@@ -42,13 +42,14 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
       },
       1500,
     ) ?? [];
-  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length };
+  const pending = usePending(bridge, dashboard);
+  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) };
   return (
     <div className="cockpit">
       <header className="ck-header">
         <div className="ck-tabs" role="tablist">
           {TABS.map((entry) => (
-            <button type="button" key={entry.id} role="tab" aria-selected={tab === entry.id} className={`ck-tab${tab === entry.id ? ' active' : ''}`} title={entry.label} onClick={() => setTab(entry.id)}>
+            <button type="button" key={entry.id} role="tab" aria-selected={tab === entry.id} className={`ck-tab${tab === entry.id ? ' active' : ''}`} title={entry.id === 'changes' && badge.changes ? `${badge.changes} changed file${badge.changes === 1 ? '' : 's'} to keep or undo` : entry.label} onClick={() => setTab(entry.id)}>
               <Icon name={entry.icon} />
               <span>{entry.label}</span>
               {badge[entry.id] ? <span className="ck-badge">{badge[entry.id]}</span> : null}
@@ -66,7 +67,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
       </header>
       <div className="ck-body" role="tabpanel">
         {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} /> : <p className="empty">Loading…</p> : null}
-        {tab === 'changes' ? <ChangesTab bridge={bridge} dashboard={dashboard} /> : null}
+        {tab === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}
         {tab === 'plan' ? <PlanTab bridge={bridge} /> : null}
@@ -337,13 +338,25 @@ function DashboardTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashbo
 
 const RUNS_ON: Record<string, string> = { claude: 'Claude Code', antigravity: 'Antigravity', codex: 'Codex', generic: 'Other' };
 
-/** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */
-function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboard | undefined }) {
+interface Pending {
+  chats: { work: Work; files: FileChange[] }[];
+  copies: { worktree: Worktree; files: FileChange[] }[];
+  /** Reads the lists again, after something was kept or undone. */
+  refresh(): void;
+}
+
+/** How many changed files wait for a keep or an undo: what the Changes tab's badge counts. */
+export const pendingCount = (chats: { files: unknown[] }[]): number => chats.reduce((total, chat) => total + chat.files.length, 0);
+
+/**
+ * The files agents changed that have not been kept or undone, by chat, and each job's separate
+ * copy of the project. Read here, not in the tab, so the tab's badge is right while another tab shows.
+ */
+function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
   const works = dashboard ? [...dashboard.now, ...dashboard.yourTurn, ...dashboard.recent] : [];
   const key = works.map((work) => `${work.sessionId}:${work.updatedAt}`).join(',');
-  const [chats, setChats] = useState<{ work: Work; files: FileChange[] }[]>([]);
-  const [copies, setCopies] = useState<{ worktree: Worktree; files: FileChange[] }[]>([]);
-  const [note, setNote] = useState<string | undefined>();
+  const [chats, setChats] = useState<Pending['chats']>([]);
+  const [copies, setCopies] = useState<Pending['copies']>([]);
   const [version, setVersion] = useState(0);
   useEffect(() => {
     let current = true;
@@ -369,11 +382,18 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
       current = false;
     };
   }, [bridge, key, version]);
+  return { chats, copies, refresh: () => setVersion((n) => n + 1) };
+}
+
+/** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */
+function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pending }) {
+  const { chats, copies } = pending;
+  const [note, setNote] = useState<string | undefined>();
   const done = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, said: string) => {
     // (when it worked the list itself shows it; only a problem needs saying)
     void said;
     setNote(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
-    setVersion((n) => n + 1);
+    pending.refresh();
   };
   const file = (entry: FileChange, onOpen: () => void, more?: ReactNode) => (
     <div key={entry.path} className="chg-file">

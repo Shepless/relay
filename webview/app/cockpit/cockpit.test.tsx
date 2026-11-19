@@ -6,7 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
-import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } from './Cockpit';
+import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, pendingCount, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
@@ -489,5 +489,8 @@ suite('Cockpit and agent cards', () => {
     assert.ok(placed.edges.every((edge) => /^M-?\d+ -?\d+( L-?\d+ -?\d+)+$/.test(edge.path)));
     // The map is offered from the Plan tab
     assert.equal(renderToStaticMarkup(<PlanView plan={all} actions={{ ...planActions, map: () => undefined }} />).includes('Show map'), true);
+  });
+  test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
+    assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
   });
 });
