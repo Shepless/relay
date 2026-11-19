@@ -70,7 +70,44 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     chatDone: boolean;
     /** Put away by the user, or too old to be news when first seen. */
     dismissed: boolean;
+    /** How adding its work to the project went, when it was tried and did not simply succeed. */
+    landing?: { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string };
+    /** Its work is in the project (or there was nothing to add). */
+    landed?: boolean;
   }
+  const setting = <T,>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay.plan').get<T>(key) ?? fallback;
+  // Whether the project is in git: there each build has its own copy, so several can run at once
+  let inGit = false;
+  const lookForGit = () => {
+    const root = rootOf();
+    void (root && runtime.worktrees ? runtime.worktrees.repoRootOf(root) : Promise.resolve(undefined)).then((top) => {
+      if (inGit !== !!top) {
+        inGit = !!top;
+        changed();
+      }
+    });
+  };
+  lookForGit();
+  /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
+  const holdsWork = (runId: string) => {
+    const run = runtime.orchestration.getRun(runId);
+    return !!run?.worktreeId && runtime.worktrees?.get(run.worktreeId)?.state === 'ready';
+  };
+  /** Adds one finished job's work to the project, and remembers how it went. */
+  const landNow = async (entry: Finished): Promise<void> => {
+    entry.landing = { state: 'adding', files: [], text: '' };
+    changed();
+    const answer = await runtime.request('run.land', { runId: entry.runId });
+    const result = answer.ok ? answer.value : { state: 'blocked' as const, files: [], text: answer.error.issues[0] ?? 'It could not be added.' };
+    if (result.state === 'added' || result.state === 'nothing') {
+      entry.landing = undefined;
+      entry.landed = true;
+    } else {
+      entry.landing = { state: result.state, files: result.files, text: result.text };
+    }
+    saveFinished();
+    changed();
+  };
   const NEWS = 'relay.plan.finished';
   const FRESH_MS = 10 * 60_000;
   let finished = context.workspaceState.get<Finished[]>(NEWS) ?? [];
@@ -99,7 +136,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
         // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
         const old = Date.now() - ended > FRESH_MS;
-        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old });
+        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old });
         changedNews = true;
       }
     }
@@ -123,6 +160,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     if (changedNews) {
       saveFinished();
       changed();
+    }
+    // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
+    if (setting('addWhenChecked', true)) {
+      for (const entry of finished.filter((candidate) => !candidate.landed && !candidate.landing && holdsWork(candidate.runId))) {
+        void landNow(entry);
+      }
     }
   };
   let settling: NodeJS.Timeout | undefined;
@@ -174,9 +217,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, check: null, news: [], problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], problems: [] };
       }
       const { active, roadmap } = load(root);
+      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
       return {
         title: roadmap.project?.title ?? 'Plan',
         hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
@@ -184,6 +228,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         planning: planningNow(''),
         total: roadmap.totalSlices,
         done: roadmap.shippedOrVerifiedCount,
+        parallel: inGit,
+        limit,
         check: resolveProjectCheck(root).command ?? null,
         news: finished
           .filter((entry) => !entry.dismissed)
@@ -201,9 +247,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
-          const finished = (slice: (typeof milestone.slices)[number]) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
+          const isFinished = (slice: (typeof milestone.slices)[number]) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
           const building = milestone.slices.some((slice) => slice.status === 'building');
-          const next = building || beingPlanned ? undefined : [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1)).find((slice) => !finished(slice) && !!slice.spec && slice.unblocked);
+          const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
+          const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
+          // One at a time where builds share the folder; up to the limit where each has its own copy
+          const room = inGit ? active.length < limit : active.length === 0 && !building;
+          const next = room ? buildable[0] : undefined;
           return {
             id: milestone.id,
             title: milestone.title,
@@ -217,6 +267,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
             planning: beingPlanned,
             next: next?.specPath ?? null,
+            ready: room ? buildable.filter((slice) => slice.status === 'agreed').map((slice) => slice.specPath) : [],
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -235,6 +286,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 acceptance: { total: slice.spec?.acceptance.length ?? 0, met: report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
+                landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string } | null => {
+                  const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
+                  if (!entry || entry.landed || !holdsWork(entry.runId)) {
+                    return null;
+                  }
+                  return entry.landing ?? { state: 'waiting', files: [], text: '' };
+                })(),
                 runId: running?.runId ?? null,
                 sessionId: running?.sessionId ?? null,
               };
@@ -264,6 +322,15 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       if (slice.status === 'building') {
         return { problem: 'This slice is already being built.', needsAgreement: null };
+      }
+      // Builds that share the folder would write over each other; builds with their own copy are limited in number
+      const under = runtime.activeSpecs().length;
+      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      if (!inGit && under > 0) {
+        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null };
+      }
+      if (inGit && under >= limit) {
+        return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null };
       }
       if (slice.status === 'draft' || slice.status === 'drifted') {
         if (!agree) {
@@ -312,6 +379,62 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       saveFinished();
       changed();
+    },
+    /** Starts every slice of a milestone that is ready and agreed, up to the limit on builds at once. */
+    async buildReady(id: string): Promise<{ problem: string | null; said: string | null }> {
+      const milestone = this.get().milestones.find((candidate) => candidate.id === id);
+      if (!milestone) {
+        return { problem: 'That milestone is no longer in the plan.', said: null };
+      }
+      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      const room = Math.max(0, limit - runtime.activeSpecs().length);
+      const wanted = milestone.ready.slice(0, room);
+      let started = 0;
+      let problem: string | null = null;
+      for (const specPath of wanted) {
+        const answer = await this.build(specPath, false);
+        if (answer.problem || answer.needsAgreement) {
+          problem = answer.problem ?? problem;
+          break;
+        }
+        started++;
+      }
+      const unagreed = milestone.slices.filter((slice) => (slice.status === 'draft' || slice.status === 'drifted') && slice.hasSpec && !slice.blockedOn.length && !slice.checked).length;
+      const left = milestone.ready.length - started;
+      const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : '', unagreed ? `${unagreed} ${unagreed === 1 ? 'is' : 'are'} waiting for you to agree ${unagreed === 1 ? 'its spec' : 'their specs'}.` : ''].filter(Boolean).join(' ');
+      return { problem, said: said || null };
+    },
+    /** Adds a slice's built and checked work to the project, or tries again after it was stopped. */
+    async land(specPath: string): Promise<string | null> {
+      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
+      if (!entry || !holdsWork(entry.runId)) {
+        return 'There is nothing of this slice waiting to be added.';
+      }
+      await landNow(entry);
+      return null;
+    },
+    /** Hands work that could not be added back to the chat that built it, with what stopped it. */
+    async fixLanding(specPath: string): Promise<string | null> {
+      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
+      const run = entry && runtime.orchestration.getRun(entry.runId);
+      const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
+      if (!entry?.landing || !run || !copy) {
+        return 'There is nothing to fix for this slice.';
+      }
+      const session = runtime.journal.getSession(run.coordinatorSessionId);
+      if (session && session.state !== 'idle' && session.state !== 'working') {
+        await runtime.request('session.resume', { sessionId: session.id });
+      }
+      const text =
+        entry.landing.state === 'clash'
+          ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${entry.landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
+          : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${entry.landing.text}`;
+      const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });
+      if (!sent.ok) {
+        return sent.error.issues[0] ?? 'The chat could not be told.';
+      }
+      openChat(run.coordinatorSessionId);
+      return null;
     },
     /** The user agrees a spec as it stands, without building it. */
     agree(specPath: string): string | null {

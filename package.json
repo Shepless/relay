@@ -201,6 +201,18 @@
           "default": true,
           "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages."
         },
+        "relay.plan.buildAtOnce": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "How many slices of a plan may be built at the same time. Each is built in its own copy of the project, so this only applies to projects that are in git; elsewhere builds run one at a time."
+        },
+        "relay.plan.addWhenChecked": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a slice is built and checked, add its work to your project by itself. Its work is first combined with what was added since and tested again, in the build's own copy; a clash or a failing test stops it and leaves your project as it was. Turn this off to add each one yourself from the Plan tab."
+        },
         "relay.chats.doneAfterDays": {
           "type": "number",
           "default": 3,

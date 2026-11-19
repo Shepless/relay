@@ -28,6 +28,8 @@ export const planSliceSchema = z.object({
   acceptance: z.object({ total: z.number(), met: z.number().nullable() }),
   /** Its last job report, when it has one. */
   report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
+  /** Where its finished work stands on its way into the project (a project in git): waiting to be added, being added, or stopped and why. Null when there is nothing to add. */
+  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked']), files: z.array(z.string()), text: z.string() }).nullable(),
   /** Its last job ran no tests (the project has none): reviewers and the acceptance items are what it was judged by. */
   noTests: z.boolean(),
   /** The job and the chat building it now. */
@@ -49,6 +51,8 @@ export const planMilestoneSchema = z.object({
   done: z.number(),
   /** Scoped, with no slices written yet: it can be planned. */
   canPlan: z.boolean(),
+  /** The slices that can be built right now: agreed, waiting on nothing, not built or being built. */
+  ready: z.array(z.string()),
   /** The slice to build next: the first that is ready, has a spec and waits on nothing. Null while one is being built. */
   next: z.string().nullable(),
   /** The chat in which it is being planned right now. */
@@ -67,6 +71,9 @@ export const planSchema = z.object({
   milestones: z.array(planMilestoneSchema),
   total: z.number(),
   done: z.number(),
+  /** Several slices may be built at once (the project is in git, so each build has its own copy), and how many. */
+  parallel: z.boolean(),
+  limit: z.number(),
   /** The command Relay runs to test a build of this project, or null when it knows none (builds are then not tested by Relay). */
   check: z.string().nullable(),
   /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */

@@ -14,7 +14,7 @@ import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings, summaryLine } from
 import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { MilestoneCard, PlanNews, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
+import { Landing, MilestoneCard, PlanNews, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
 import { RoadmapMap } from './PlanMap';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
@@ -323,9 +323,9 @@ suite('Cockpit and agent cards', () => {
     assert.match(ended, /<div class="tl-row ev tone-done loop-end"><span class="tl-mark st-done" aria-hidden="true"><\/span><span class="ev-who">Approved<\/span><span class="ev-what">on try 2<\/span><button type="button" class="link">Report<\/button><button type="button" class="link">Open the job<\/button><\/div>/);
   });
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
-  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, runId: null, sessionId: null, ...more });
-  const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
-  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, check: 'npm test', news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
+  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
+  const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, ready: [], planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
+  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
@@ -514,5 +514,24 @@ suite('Cockpit and agent cards', () => {
     const known = renderToStaticMarkup(<PlanView plan={plan({ check: 'node --test calculator/' })} actions={can} />);
     assert.match(known, /Tests: <code>node --test calculator\/<\/code>.*Change<\/button>/);
     assert.equal(known.includes('plan-nocheck'), false);
+  });
+  test('slices that do not need each other can be built together; finished work says where it stands on its way into the project', () => {
+    const can = { ...planActions, buildReady: () => undefined, land: () => undefined, fixLanding: () => undefined };
+    const a = slice({ specPath: 'a.md', title: 'Parser' });
+    const b = slice({ specPath: 'b.md', title: 'Window' });
+    const together = renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [a, b], ready: ['a.md', 'b.md'], next: 'a.md' })} actions={can} open />);
+    assert.match(together, /<button type="button" class="btn sm primary"[^>]*>.*Build all 2 that are ready<\/button>/);
+    // One ready slice needs no second button; nor does a project where builds run one at a time
+    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [a, b], ready: ['a.md'] })} actions={can} open />).includes('Build all'), false);
+    const row = (landing: PlanSlice['landing']) => renderToStaticMarkup(<Landing slice={slice({ status: 'verified', landing })} actions={can} />);
+    assert.match(row({ state: 'adding', files: [], text: '' }), /relay-mark.*Adding its work to your project: combining it with what was added since, and testing again\./);
+    assert.equal(row({ state: 'adding', files: [], text: '' }).includes('<button'), false);
+    assert.match(row({ state: 'waiting', files: [], text: '' }), /not in your project yet\..*<button type="button" class="btn sm primary">Add to my project<\/button>/);
+    assert.match(row({ state: 'clash', files: ['calculator/calculator.js'], text: '' }), /<div class="plan-landing stopped" role="status">.*Not added: it clashes with work added to your project since it began\. Files: calculator\/calculator\.js\.<\/span><button[^>]*>Have it fixed<\/button><button type="button" class="btn sm">Try again<\/button>/);
+    assert.match(row({ state: 'tests_failed', files: [], text: '2 failing' }), /the tests fail\.<\/span><button[^>]*>Have it fixed<\/button>/);
+    const blocked = row({ state: 'blocked', files: [], text: 'Your project folder has changes of its own in the way.' });
+    assert.match(blocked, /Not added\. Your project folder has changes of its own in the way\.<\/span><button type="button" class="btn sm">Try again<\/button>/);
+    assert.equal(blocked.includes('Have it fixed'), false);
+    assert.equal(row(null), '');
   });
 });

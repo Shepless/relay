@@ -25,6 +25,12 @@ export interface PlanActions {
   planRoadmap(): void;
   /** Opens a milestone as a map in its own tab. Not offered on the map itself. */
   map?(id: string, title: string): void;
+  /** Starts every ready slice of a milestone, up to the limit on builds at once. */
+  buildReady?(id: string): void;
+  /** Adds a built and checked slice's work to the project, or tries again. */
+  land?(specPath: string): void;
+  /** Hands work that could not be added back to its chat to be fixed. */
+  fixLanding?(specPath: string): void;
   /** Asks for the command that runs the project's tests. */
   setCheck?(): void;
   /** Puts away the line about a slice that was built and checked. */
@@ -59,6 +65,44 @@ export function SignOff({ slice, why, actions }: { slice: PlanSlice; why: Asking
           Cancel
         </button>
       </div>
+    </div>
+  );
+}
+
+const LANDING: Record<NonNullable<PlanSlice['landing']>['state'], string> = {
+  waiting: 'Built and checked. Its work is in its own copy, not in your project yet.',
+  adding: 'Adding its work to your project: combining it with what was added since, and testing again.',
+  clash: 'Not added: it clashes with work added to your project since it began.',
+  tests_failed: 'Not added: once combined with what was added since, the tests fail.',
+  refused: 'Not added: the tests were not allowed to run on the combined work.',
+  blocked: 'Not added.',
+};
+
+/** Where a finished slice's work stands on its way into the project, with what can be done about it. */
+export function Landing({ slice, actions }: { slice: PlanSlice; actions: PlanActions }) {
+  const landing = slice.landing;
+  if (!landing) {
+    return null;
+  }
+  const stopped = landing.state !== 'waiting' && landing.state !== 'adding';
+  return (
+    <div className={`plan-landing${stopped ? ' stopped' : ''}`} role="status">
+      {landing.state === 'adding' ? <RelayMark /> : <Icon name={stopped ? 'warning' : 'info'} />}
+      <span>
+        {LANDING[landing.state]}
+        {landing.state === 'clash' && landing.files.length ? ` Files: ${landing.files.join(', ')}.` : ''}
+        {landing.state === 'blocked' && landing.text ? ` ${landing.text}` : ''}
+      </span>
+      {(landing.state === 'clash' || landing.state === 'tests_failed') && actions.fixLanding ? (
+        <button type="button" className="btn sm primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy" onClick={() => actions.fixLanding?.(slice.specPath)}>
+          Have it fixed
+        </button>
+      ) : null}
+      {landing.state !== 'adding' && actions.land ? (
+        <button type="button" className={`btn sm${landing.state === 'waiting' ? ' primary' : ''}`} onClick={() => actions.land?.(slice.specPath)}>
+          {landing.state === 'waiting' ? 'Add to my project' : 'Try again'}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -127,6 +171,7 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           </button>
         ) : null}
       </div>
+      {slice.landing ? <Landing slice={slice} actions={actions} /> : null}
       {asking ? <SignOff slice={slice} why={asking} actions={actions} /> : null}
     </div>
   );
@@ -200,6 +245,11 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
           </div>
         ) : null}
         <div className="sub-actions">
+          {milestone.ready.length > 1 && actions.buildReady ? (
+            <button type="button" className="btn sm primary" title="These slices do not need each other, so they are built at the same time, each in its own copy of the project" onClick={() => actions.buildReady?.(milestone.id)}>
+              <Icon name="run-all" /> Build all {milestone.ready.length} that are ready
+            </button>
+          ) : null}
           {milestone.canPlan ? (
             <button type="button" className="btn sm primary" title="The agent in charge writes the slices and their specs with you, in a chat" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
               <Icon name="list-ordered" /> Plan this milestone
@@ -347,10 +397,12 @@ export function PlanNews({ plan, actions }: { plan: Plan; actions: PlanActions }
 }
 
 /** The plan, kept up to date, with everything that can be done to it. Shared by the Plan tab and the map. */
-export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; actions: PlanActions } {
+export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; told?: string; actions: PlanActions } {
   const [plan, setPlan] = useState<Plan | undefined>();
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
   const [note, setNote] = useState<string | undefined>();
+  // (something done, said plainly: not a problem)
+  const [told, setTold] = useState<string | undefined>();
   useEffect(() => {
     const load = () => void bridge.host('host.plan.get', {}).then((answer) => answer.ok && setPlan(answer.value));
     load();
@@ -393,16 +445,23 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     planMilestone: (id, title) => void bridge.host('host.plan.milestone', { id, title }).then((answer) => said(answer, 'It could not be started.')),
     planRoadmap: () => void bridge.host('host.plan.roadmap', {}).then((answer) => said(answer, 'It could not be started.')),
     map: (id, title) => void bridge.host('host.plan.map', { id, title }),
+    buildReady: (id) =>
+      void bridge.host('host.plan.buildReady', { id }).then((answer) => {
+        said(answer, 'They could not be started.');
+        setTold(answer.ok ? (answer.value.said ?? undefined) : undefined);
+      }),
+    land: (specPath) => void bridge.host('host.plan.land', { specPath }).then((answer) => said(answer, 'It could not be added.')),
+    fixLanding: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => said(answer, 'The chat could not be told.')),
     setCheck: () => void bridge.host('host.plan.setCheck', {}).then((answer) => said(answer, 'It could not be saved.')),
     dismiss: (specPath) => void bridge.host('host.plan.dismiss', { specPath }),
     cancel: () => setAsking(undefined),
   };
-  return { plan, asking, note, actions };
+  return { plan, asking, note, told, actions };
 }
 
 /** The Plan tab: the roadmap, what is done, and a button to build what is next. */
 export function PlanTab({ state }: { state: ReturnType<typeof usePlan> }) {
-  const { plan, asking, note, actions } = state;
+  const { plan, asking, note, told, actions } = state;
   if (!plan) {
     return <p className="empty">Loading…</p>;
   }
@@ -411,6 +470,11 @@ export function PlanTab({ state }: { state: ReturnType<typeof usePlan> }) {
       {note ? (
         <div className="problem" role="status">
           {note}
+        </div>
+      ) : null}
+      {told ? (
+        <div className="said" role="status">
+          {told}
         </div>
       ) : null}
       <PlanView plan={plan} asking={asking} actions={actions} />

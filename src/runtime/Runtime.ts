@@ -720,6 +720,7 @@ export class Runtime {
         const files = await this.worktrees?.diff(params.worktreeId);
         return files?.ok ? { files: files.value } : (files ?? undefined);
       },
+      'run.land': (params) => this.land(params.runId),
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
@@ -802,6 +803,52 @@ export class Runtime {
       .filter((run) => run.state === 'active' && run.specPath)
       .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') || ['working', 'starting'].includes(this.journal.getSession(run.coordinatorSessionId)?.state ?? ''))
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
+  }
+
+  /** Jobs are added to a project one at a time: each is combined with what the one before it added. */
+  private landing: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
+   * close together; they are taken in turn, so each is tested together with what was added before it.
+   */
+  land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+    const next = this.landing.then(async () => {
+      const run = this.orchestration.getRun(runId);
+      const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+      if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
+        return { state: 'nothing' as const, files: [], text: '' };
+      }
+      const title = run.objective.split('\n')[0].slice(0, 120);
+      await this.worktrees.commit(worktree.id, title);
+      const synced = await this.worktrees.sync(worktree.id);
+      if (!synced.ok) {
+        return { state: 'blocked' as const, files: [], text: synced.detail };
+      }
+      if (synced.value.clash.length) {
+        return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+      }
+      // Combined with newer work: the tests are run again on the combination before the project sees it
+      if (synced.value.updated) {
+        const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot });
+        if (checked.kind === 'refused') {
+          return { state: 'refused' as const, files: [], text: 'The tests were not allowed to run on the combined work, so it was not added.' };
+        }
+        if (checked.kind === 'ran' && checked.check.state !== 'passed') {
+          return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000) };
+        }
+      }
+      const merged = await this.worktrees.merge(worktree.id, title);
+      if (!merged.ok) {
+        // (the user's own checkout has changes in the way: theirs to move, never Relay's to overwrite)
+        return { state: 'blocked' as const, files: [], text: 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' };
+      }
+      await this.worktrees.remove(worktree.id).catch(() => undefined);
+      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
+      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '' };
+    });
+    this.landing = next.catch(() => undefined);
+    return next;
   }
 
   /** Whether a chat, or any agent it handed work to, is still working. */

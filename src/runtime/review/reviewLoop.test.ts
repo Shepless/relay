@@ -45,6 +45,7 @@ suite('Review loop, checks and receipts', function () {
     value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId }));
   };
   const receiptOf = (loopId: string) => fs.readFileSync(loopOf(loopId)?.receiptPath as string, 'utf8');
+  const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
   const front = (text: string, key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(text)?.[1];
   const settle = async (lead: Session) => {
     await runtime.reviewLoop.quiet();
@@ -637,6 +638,48 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
     assert.deepEqual(runtime.orchestration.listChecks(started.runId).map((check) => [check.command, check.state, check.passCount]), [['node --test calculator/', 'passed', 7]]);
     assert.equal(loopOf(started.loopId)?.state, 'approved');
+  });
+
+  test('builds that ran side by side are added to the project one at a time: each is combined with what came before and tested again; a clash stops with nothing lost', async () => {
+    // Three builders, each in its own copy of the project: two change different files, the third changes the first one's file
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
+    world.agents.Third = { onDispatch: [{ write: { path: 'a.txt', text: 'third wants this line\n' } }, report({ files: ['a.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0, tail: '  9 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const one = start(lead);
+    const two = start(lead, { title: 'Add b', builder: 'Second' });
+    const three = start(lead, { title: 'Change a again', builder: 'Third' });
+    await Promise.all([ended(one.loopId), ended(two.loopId), ended(three.loopId)]);
+    await settle(lead);
+    assert.deepEqual([one, two, three].map((job) => loopOf(job.loopId)?.state), ['approved', 'approved', 'approved']);
+    // Nothing has reached the project yet: each job's work is on its own branch
+    assert.deepEqual([read('a.txt'), fs.existsSync(path.join(repo, 'b.txt'))], ['original\n', false]);
+    const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    // The first goes straight in: the project has not moved since it began, so its tests still stand
+    const first = await land(one.runId);
+    assert.deepEqual([first.state, first.files, read('a.txt').startsWith('built by ')], ['added', ['a.txt'], true]);
+    const checksBefore = runtime.orchestration.listChecks(two.runId).length;
+    // The second is combined with the first in its own copy, tested again there, and only then added
+    const second = await land(two.runId);
+    assert.deepEqual([second.state, read('b.txt'), read('a.txt').startsWith('built by ')], ['added', 'second\n', true]);
+    assert.equal(runtime.orchestration.listChecks(two.runId).length, checksBefore + 1);
+    // The third changed a file the first also changed: it is stopped, the files are named, and the project is as it was
+    const third = await land(three.runId);
+    assert.deepEqual([third.state, third.files], ['clash', ['a.txt']]);
+    assert.equal(read('a.txt').startsWith('built by '), true);
+    // (no merge is left half-done in the project: only Relay's own job reports are new there)
+    assert.equal(git('status', '--porcelain', '--', 'a.txt', 'b.txt').trim(), '');
+    assert.equal(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), false);
+    // Its work is still whole on its own branch, and its copy is left clean for an agent to resolve the clash in
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(three.runId)?.worktreeId as string);
+    assert.equal(copy?.state, 'ready');
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'third wants this line\n');
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: copy?.path, encoding: 'utf8' }).trim(), '');
+    // Adding the same job twice changes nothing; the copies of the jobs that were added are gone
+    assert.equal((await land(one.runId)).state, 'nothing');
+    assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
   });
 
   test('check commands are found and their counts read; lanes match paths', () => {

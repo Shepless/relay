@@ -225,6 +225,34 @@ export class Worktrees {
     return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', 'the run\'s changes could not be committed on its branch');
   }
 
+  /**
+   * Brings a job's branch up to date with the checkout it came from, in the job's own copy: what
+   * was added to the project since the job began is merged into the job's branch. The project is
+   * not touched. A clash is undone and its files named: nothing is left half-merged, nothing guessed.
+   */
+  async sync(id: string): Promise<Outcome<{ updated: boolean; clash: string[] }>> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready') {
+      return refuse('not_found', `worktree ${id} is not ready`);
+    }
+    const head = (await git.run(worktree.repoRoot, ['rev-parse', 'HEAD'])).stdout.trim();
+    const behind = await git.run(worktree.repoRoot, ['rev-list', '--count', `${worktree.branch}..${head}`]);
+    if (!head || Number(behind.stdout.trim()) === 0) {
+      return ok({ updated: false, clash: [] });
+    }
+    const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
+    const merged = await git.run(worktree.path, ['merge', '--no-edit', head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    if (merged.code !== 0) {
+      const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+      await git.run(worktree.path, ['merge', '--abort']);
+      this.deps.log.info('worktree.sync_clash', { worktreeId: id, files: clash.length });
+      return ok({ updated: false, clash: clash.length ? clash : ['(git did not say which files)'] });
+    }
+    this.deps.log.info('worktree.synced', { worktreeId: id });
+    return ok({ updated: true, clash: [] });
+  }
+
   async merge(id: string, message: string): Promise<Outcome<{ merged: boolean; files: FileChange[] }>> {
     const { git } = this.deps;
     const worktree = this.get(id);

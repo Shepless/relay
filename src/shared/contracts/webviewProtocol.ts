@@ -43,6 +43,12 @@ export const hostRequests = {
   /** Has a slice's spec reviewed before anything is built. */
   'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Ticks a slice off as done in its milestone's list, or back on. */
+  /** Starts every slice of a milestone that is ready, up to the limit on builds at once. Says how many started and what was left. */
+  'host.plan.buildReady': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
+  /** Adds a built and checked slice's work to the project (or tries again after it was stopped). */
+  'host.plan.land': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Hands a slice whose work could not be added (a clash, or tests failing once combined) back to its chat to be fixed. */
+  'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts away the Dashboard's line about a slice that was built and checked. */

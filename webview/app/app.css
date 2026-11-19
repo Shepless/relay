@@ -3663,3 +3663,23 @@ details.pending[open] > summary > .codicon {
 .plan-check {
   margin-bottom: 8px;
 }
+
+.plan-landing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 2px 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.plan-landing > span:not(.codicon):not(.relay-mark) {
+  flex: 1 1 24ch;
+  min-width: 0;
+}
+.plan-landing.stopped > .codicon {
+  color: var(--waiting);
+}
+.plan-landing.stopped {
+  color: var(--vscode-foreground);
+}

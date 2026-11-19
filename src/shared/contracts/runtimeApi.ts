@@ -240,6 +240,15 @@ export const runtimeRequests = {
     params: z.object({}),
     result: z.array(runSchema),
   },
+  /**
+   * Adds a finished job's work to the project. In the job's own copy first: the project's latest
+   * state is merged in and the tests run on the result. Only then is the project touched. A clash,
+   * or tests that fail on the combined work, stops it with the project as it was.
+   */
+  'run.land': {
+    params: z.object({ runId: z.string().min(1) }),
+    result: z.object({ state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked']), files: z.array(z.string()), text: z.string() }),
+  },
   /** One job as a graph of who was given what, with its story in plain words. */
   'job.view': { params: z.object({ runId: z.string().min(1) }), result: jobViewSchema },
   'run.get': {
