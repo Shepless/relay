@@ -2,13 +2,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
-import type { KnowledgeMap } from '../shared/contracts/knowledge';
+import type { KnowledgeMap, TopicEdit } from '../shared/contracts/knowledge';
 import { areaOwners, projectAreas, watchKnowledge } from '../team/AgentKnowledge';
 import { createArea, setEveryone } from '../team/Knowledge';
 import { checkArea, checkSources, verifiedDate, type HealthIssue } from '../team/KnowledgeHealth';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { planFor, type Flag } from '../team/KnowledgeUpkeep';
+import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
 import { log } from '../utils/Logger';
 import { deepWanted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from './knowledgeUpkeep';
 
@@ -220,6 +221,72 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         mode: upkeepSettings().mode,
         runsOn: runsOnText(),
       };
+    },
+    /** A topic's settings and files, for its page. */
+    read(name: string): { problem: string | null; topic?: TopicEdit } {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      if (!area) {
+        return { problem: 'That topic is no longer there.' };
+      }
+      const waiting = queue.find((entry) => entry.topic === name);
+      return {
+        problem: null,
+        topic: {
+          name: area.name,
+          scope: area.scope,
+          settings: topicSettings(area),
+          files: topicFileRows(area).map(({ rel, heading, tokens }) => ({ rel, heading, tokens })),
+          owners: areaOwners().get(area.name) ?? [],
+          agents: Object.values(getAgentConfigs()).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.name] : [])),
+          upkeep: active.has(name) ? { state: 'running', kind: active.get(name) ?? null, why: '' } : waiting ? { state: 'waiting', kind: waiting.kind, why: waiting.why } : { state: 'none', kind: null, why: '' },
+        },
+      };
+    },
+    save(name: string, settings: TopicEdit['settings']): { problem: string | null } {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      const problem = area ? saveTopicSettings(area, settings) : 'That topic is no longer there.';
+      changed();
+      return { problem: problem ?? null };
+    },
+    async openFile(name: string, rel: string): Promise<void> {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      const file = area && topicFileRows(area).find((row) => row.rel === rel);
+      if (file) {
+        await vscode.window.showTextDocument(vscode.Uri.file(file.path), { preview: false });
+      }
+    },
+    async addFile(name: string): Promise<void> {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      if (!area) {
+        return;
+      }
+      const about = await vscode.window.showInputBox({ title: `New file in ${area.title}`, prompt: 'What is this file about? It becomes the file\'s name and heading.', placeHolder: 'For example: Known issues, or How refunds work' });
+      if (!about?.trim()) {
+        return;
+      }
+      const made = addTopicFile(area, about);
+      if (typeof made === 'string') {
+        void vscode.window.showWarningMessage(made);
+        return;
+      }
+      changed();
+      await vscode.window.showTextDocument(vscode.Uri.file(made.path), { preview: false });
+    },
+    async remove(name: string): Promise<boolean> {
+      const area = projectAreas().find((candidate) => candidate.name === name);
+      if (!area) {
+        return false;
+      }
+      const owners = areaOwners().get(name) ?? [];
+      const answer = await vscode.window.showWarningMessage(`Delete the knowledge topic "${area.title}"?`, { modal: true, detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` }, 'Delete');
+      if (answer !== 'Delete') {
+        return false;
+      }
+      await vscode.workspace.fs.delete(vscode.Uri.file(area.dir), { recursive: true, useTrash: true });
+      queue = queue.filter((entry) => entry.topic !== name);
+      saveQueue();
+      changed();
+      return true;
     },
     /** A quick check or deep research of a topic, started by the user: now, whatever the limits on doing so automatically. */
     async refresh(name: string, kind: 'quick' | 'deep'): Promise<{ problem: string | null }> {

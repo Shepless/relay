@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { changeEventSchema } from './runtimeApi';
-import { knowledgeMapSchema } from './knowledge';
+import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -40,6 +40,17 @@ export const hostRequests = {
   'host.knowledge.refresh': { params: z.object({ name: z.string().min(1), kind: z.enum(['quick', 'deep']) }), result: z.object({ problem: z.string().nullable() }) },
   /** Opens the settings for how knowledge is kept up to date. */
   'host.knowledge.settings': { params: z.object({}), result: z.object({}) },
+  /** Opens a topic's page: what it is, when agents get it, how it is kept up, and its files. */
+  'host.openTopic': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** A topic's settings and files, for its page. */
+  'host.knowledge.read': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), topic: topicEditSchema.optional() }) },
+  'host.knowledge.save': { params: z.object({ name: z.string().min(1), settings: topicEditSchema.shape.settings }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens one of a topic's files in the editor, to be written like any other file. */
+  'host.knowledge.openFile': { params: z.object({ name: z.string().min(1), rel: z.string().min(1) }), result: z.object({}) },
+  /** Adds a file to a topic, after asking what it is about, and opens it. */
+  'host.knowledge.addFile': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** Deletes a topic, after asking. Its folder goes to the system's bin, so it can be got back. */
+  'host.knowledge.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({ removed: z.boolean() }) },
   /** Makes a new topic in this project, after asking its name. */
   'host.knowledge.create': { params: z.object({}), result: z.object({}) },
   /** Gives a topic's essentials to every agent, or stops doing so. */

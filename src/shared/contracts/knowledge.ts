@@ -36,6 +36,27 @@ export const knowledgeTopicSchema = z.object({
 });
 export type KnowledgeTopic = z.infer<typeof knowledgeTopicSchema>;
 
+/** A topic's settings and files, for its editor page. */
+export const topicEditSchema = z.object({
+  name: z.string(),
+  scope: z.enum(['project', 'shared']),
+  settings: z.object({
+    title: z.string(),
+    description: z.string(),
+    covers: z.array(z.string()),
+    everyone: z.boolean(),
+    reviewEvery: z.string(),
+    minEffort: z.string(),
+    reviewers: z.array(z.string()),
+  }),
+  files: z.array(z.object({ rel: z.string(), heading: z.string(), tokens: z.number() })),
+  owners: z.array(z.string()),
+  /** Every agent, for the "who must review" choices. */
+  agents: z.array(z.string()),
+  upkeep: z.object({ state: z.enum(['none', 'waiting', 'running']), kind: z.enum(['quick', 'deep']).nullable(), why: z.string() }),
+});
+export type TopicEdit = z.infer<typeof topicEditSchema>;
+
 export const knowledgeMapSchema = z.object({
   topics: z.array(knowledgeTopicSchema),
   /** When health was last checked; 0 when never. */

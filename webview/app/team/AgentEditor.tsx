@@ -33,7 +33,7 @@ function ChangedLine({ change }: { change: Change }) {
   );
 }
 
-function Field({ label, hint, change, children }: { label: string; hint?: string; change?: Change; children: ReactNode }) {
+export function Field({ label, hint, change, children }: { label: string; hint?: string; change?: Change; children: ReactNode }) {
   return (
     <label className={`field${change ? ' changed' : ''}`}>
       <span className="field-label">{label}</span>

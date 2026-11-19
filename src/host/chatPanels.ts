@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { AppBoot } from '../shared/contracts/appBoot';
+import type { TopicEdit } from '../shared/contracts/knowledge';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
@@ -154,6 +155,15 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.knowledge.get': async () => knowledge.get(),
+    'host.openTopic': async ({ name }: { name: string }) => {
+      openPage('topic', { topicName: name }, `${name} (knowledge)`);
+      return {};
+    },
+    'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),
+    'host.knowledge.save': async ({ name, settings }: { name: string; settings: TopicEdit['settings'] }) => knowledge.save(name, settings),
+    'host.knowledge.openFile': async ({ name, rel }: { name: string; rel: string }) => (await knowledge.openFile(name, rel), {}),
+    'host.knowledge.addFile': async ({ name }: { name: string }) => (await knowledge.addFile(name), {}),
+    'host.knowledge.remove': async ({ name }: { name: string }) => ({ removed: await knowledge.remove(name) }),
     'host.knowledge.check': async () => (void knowledge.check(), {}),
     'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
     'host.knowledge.settings': async () => (await knowledge.settings(), {}),
@@ -313,8 +323,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope }, title: string): void {
-    const key = `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}`;
+  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string }, title: string): void {
+    const key = `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}`;
     const existing = pages.get(key);
     if (existing) {
       return existing.reveal();

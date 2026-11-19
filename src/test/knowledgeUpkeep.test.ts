@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { readArea } from '../team/Knowledge';
+import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
 import { defaultRunsOn, fixRenames, parseRunsOn, planFor, resultOf, stampVerified, upkeepTask } from '../team/KnowledgeUpkeep';
 
 suite('Keeping knowledge up to date', () => {
@@ -66,6 +67,33 @@ suite('Keeping knowledge up to date', () => {
     assert.match(deep.spec, /^Research and bring fully up to date the knowledge topic "Ingest" in \.relay\/knowledge\/ingest\/, because it is past its review date\./);
     assert.strictEqual(deep.spec.includes('needs deep research'), false);
     assert.deepStrictEqual(['Done.\nRESULT: updated', 'x\nresult: Still true\n', 'Too big.\nRESULT: needs deep research', 'RESULT: updated\nlater\nRESULT: still true', 'no line', 'RESULT: maybe'].map(resultOf), ['updated', 'still_true', 'needs_deep', 'still_true', undefined, undefined]);
+  });
+
+  test('a topic\'s settings are read from and written to the front of its README, keeping what Relay does not know and everything below', () => {
+    const load = topic('payments', { 'overview.md': body(['src/pay.ts']), 'notes.md': '# Notes\n' }, '---\ntitle: Payments\ndescription: Old words\ninclude: [src/pay]\nx-team: billing\n---\n# Payments\n\nWritten by hand.\n');
+    assert.deepStrictEqual(topicSettings(load()), { title: 'Payments', description: 'Old words', covers: ['src/pay'], everyone: false, reviewEvery: '', minEffort: '', reviewers: [] });
+    assert.deepStrictEqual(topicFileRows(load()).map((row) => row.rel).sort(), ['notes.md', 'overview.md']);
+    assert.strictEqual(saveTopicSettings(load(), { title: 'Card payments', description: 'How cards are taken: and refunded', covers: ['src/pay', ' src/refund/ ', ''], everyone: true, reviewEvery: '90d', minEffort: 'high', reviewers: ['Security', 'Reviewer'] }), undefined);
+    const readme = fs.readFileSync(path.join(dir, '.relay/knowledge/payments/README.md'), 'utf8');
+    assert.match(readme, /^---\ntitle: Card payments\ndescription: "How cards are taken: and refunded"\ninclude: \[src\/pay, src\/refund\/\]\neveryone: true\nreview-every: 90d\nmin-effort: high\nrequire-review: \[Security, Reviewer\]\nx-team: billing\n---\n# Payments\n\nWritten by hand\./);
+    assert.deepStrictEqual(topicSettings(load()), { title: 'Card payments', description: 'How cards are taken: and refunded', covers: ['src/pay', 'src/refund/'], everyone: true, reviewEvery: '90d', minEffort: 'high', reviewers: ['Security', 'Reviewer'] });
+    // Turning things off removes their lines
+    saveTopicSettings(load(), { ...topicSettings(load()), everyone: false, reviewEvery: '', minEffort: '', reviewers: [], covers: [] });
+    assert.match(fs.readFileSync(path.join(dir, '.relay/knowledge/payments/README.md'), 'utf8'), /^---\ntitle: Card payments\ndescription: "How cards are taken: and refunded"\ninclude: \[\]\nx-team: billing\n---\n/);
+    // What is refused, with nothing written
+    const before = fs.readFileSync(path.join(dir, '.relay/knowledge/payments/README.md'), 'utf8');
+    const settings = topicSettings(load());
+    assert.match(String(saveTopicSettings(load(), { ...settings, title: '  ' })), /Give the topic a name/);
+    assert.match(String(saveTopicSettings(load(), { ...settings, covers: ['../elsewhere'] })), /is not a path inside the project/);
+    assert.match(String(saveTopicSettings(load(), { ...settings, covers: ['/etc'] })), /is not a path inside the project/);
+    assert.match(String(saveTopicSettings(load(), { ...settings, reviewEvery: 'often' })), /a number and d, w or m/);
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.relay/knowledge/payments/README.md'), 'utf8'), before);
+    // A new file is named from what it is about, and is not written over
+    const made = addTopicFile(load(), 'Known issues');
+    assert.strictEqual(typeof made !== 'string' && path.basename(made.path), 'known-issues.md');
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.relay/knowledge/payments/known-issues.md'), 'utf8'), '# Known issues\n\n');
+    assert.match(String(addTopicFile(load(), 'Known issues')), /already a file called known-issues\.md/);
+    assert.match(String(addTopicFile(load(), '  ')), /Say what the file is about/);
   });
 
   test('what the two kinds run on comes from the researcher unless it is set', () => {

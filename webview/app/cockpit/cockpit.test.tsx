@@ -9,7 +9,9 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
+import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
 import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings } from './Knowledge';
+import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
@@ -200,6 +202,21 @@ suite('Cockpit and agent cards', () => {
     assert.deepEqual([...renderToStaticMarkup(<KnowledgeList map={map} filter="coder" actions={none} />).matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest']);
     assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [topic('A'), topic('B')] }} filter="" actions={none} />), /All 2 topics are up to date\./);
     assert.match(renderToStaticMarkup(<KnowledgeList map={{ ...map, topics: [] }} filter="" actions={none} />), /No knowledge yet.*what your agents should know about this project without being told each time/);
+  });
+
+  test('a topic\'s page says what it is, when agents get it, how it is kept right, and lists its files to open', () => {
+    const topic: TopicEdit = { name: 'payments', scope: 'project', settings: { title: 'Payments', description: 'How cards are taken', covers: ['src/pay'], everyone: false, reviewEvery: '90d', minEffort: '', reviewers: ['Security', 'Gone'] }, files: [{ rel: 'overview.md', heading: 'How it works', tokens: 1500 }], owners: ['Coder'], agents: ['Coder', 'Security'], upkeep: { state: 'none', kind: null, why: '' } };
+    const none = () => undefined;
+    const html = renderToStaticMarkup(<TopicForm topic={topic} settings={topic.settings} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />);
+    assert.match(html, /<span class="field-label">Name<\/span><input type="text" value="Payments"\/>/);
+    assert.match(html, /<input type="text" aria-label="Path 1" placeholder="src\/payments" value="src\/pay"\/>.*Add a path<\/button>/);
+    assert.match(html, /An agent whose task names a file under one of these starts with this topic\./);
+    assert.match(html, /<button type="button" class="tag link-tag" title="Open Coder">Coder<\/button>/);
+    assert.match(html, /<option value="90d" selected="">Every 90 days<\/option>/);
+    // Reviewers are ticked from the team; one that is gone can still be unticked
+    assert.match(html, /<input type="checkbox"\/>Coder<\/label><label class="check"><input type="checkbox" checked=""\/>Security<\/label><label class="check"><input type="checkbox" checked=""\/>Gone \(not found\)<\/label>/);
+    assert.match(html, /<button type="button" class="topic-file" title="Open this file">.*<span class="file-ref">overview\.md<\/span><span class="topic-file-heading">How it works<\/span><span class="node-time">about 1\.5k tokens<\/span><\/button>.*Add a file<\/button>/);
+    assert.match(renderToStaticMarkup(<TopicForm topic={{ ...topic, files: [], owners: [] }} settings={{ ...topic.settings, covers: [] }} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />), /No files yet\./);
   });
 
   test('what agents suggest for the project\'s knowledge waits for a yes or no', () => {

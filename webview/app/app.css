@@ -2679,3 +2679,52 @@ button.tree-ref:hover {
 .proposal .sub-actions {
   margin-top: 2px;
 }
+
+/* A knowledge topic's page */
+.path-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.path-rows .fallback-row input {
+  flex: 1;
+  min-width: 0;
+}
+.path-rows .fallback-row > .codicon {
+  color: var(--muted);
+}
+.topic-file {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  text-align: left;
+  min-width: 0;
+}
+.topic-file:hover {
+  background: var(--card-hover);
+}
+.topic-file > .codicon {
+  color: var(--muted);
+  position: relative;
+  top: 2px;
+}
+.topic-file-heading {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.link-tag {
+  cursor: pointer;
+  color: var(--vscode-textLink-foreground);
+}
+.link-tag:hover {
+  text-decoration: underline;
+}

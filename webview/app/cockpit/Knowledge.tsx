@@ -113,8 +113,8 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
               </button>
             </>
           ) : null}
-          <button type="button" className="btn sm" onClick={() => actions.open(topic.name)}>
-            <Icon name="go-to-file" /> Open
+          <button type="button" className="btn sm primary" title="Change what it covers, when agents get it and how it is kept right; and open its files" onClick={() => actions.open(topic.name)}>
+            <Icon name="edit" /> Edit
           </button>
           <button type="button" className="btn sm" title={topic.everyone ? 'Stop giving its essentials to every agent' : 'Give its essentials to every agent, whatever their task'} onClick={() => actions.everyone(topic.name, !topic.everyone)}>
             <Icon name={topic.everyone ? 'circle-slash' : 'broadcast'} /> {topic.everyone ? 'Not for everyone' : 'Give to everyone'}
@@ -273,7 +273,7 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
           {note}
         </div>
       ) : null}
-      <KnowledgeList map={map} filter={filter} actions={{ refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.knowledge.open', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
+      <KnowledgeList map={map} filter={filter} actions={{ refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.openTopic', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
     </>
   );
 }
