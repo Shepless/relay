@@ -180,6 +180,11 @@ suite('Dashboard', () => {
     assert.equal(read(), 'Thinking');
     journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 't', kind: 'tool_call', payload: { callId: 't', title: 'Run npm test', state: 'running' } });
     assert.equal(read(), 'Run npm test');
+    // One of Relay's own tools is said by what it does, never by its name
+    journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 'relay', kind: 'tool_call', payload: { callId: 'relay', title: 'mcp__relay__review_loop_start', state: 'running' } });
+    assert.equal(read(), 'Started a build, check and review');
+    journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 'relay', kind: 'tool_call', payload: { callId: 'relay', title: 'mcp__relay__review_loop_start', state: 'completed' } });
+    journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 't', kind: 'tool_call', payload: { callId: 't', title: 'Run npm test', state: 'running' } });
     journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 't', kind: 'tool_call', payload: { callId: 't', title: 'Run npm test', state: 'completed' } });
     assert.equal(read(), 'Thinking');
     journal.upsertItem({ sessionId: 's', turnId: turn.id, itemId: 'a', kind: 'assistant_message', payload: { text: 'All' } });

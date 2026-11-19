@@ -1,3 +1,4 @@
+import { stepTitle } from '../../shared/steps';
 import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
@@ -25,7 +26,7 @@ export function activityOf(session: Session, turns: Turn[], items: Item[]): { ac
     const last = items.filter((item) => item.turnId === running.id && !item.hidden && item.kind !== 'user_message').at(-1);
     const doing =
       last?.kind === 'tool_call' && (last.payload.state === 'running' || last.payload.state === 'pending')
-        ? firstLine(last.payload.title ?? last.payload.runnerTool ?? 'Using a tool', 70)
+        ? firstLine(stepTitle(last), 70)
         : last?.kind === 'reasoning'
           ? 'Thinking'
           : last?.kind === 'assistant_message'

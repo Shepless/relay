@@ -49,7 +49,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   };
 
   /** Starts a chat with the agent in charge and gives it its first message. */
-  const ask = async (text: string, what?: string): Promise<string | null> => {
+  const ask = async (text: string, title: string, what?: string): Promise<string | null> => {
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
@@ -60,6 +60,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return opened.error.issues[0] || 'The agent could not be started.';
     }
     await runtime.request('session.send', { sessionId: opened.value.id, text });
+    // (named for what it is for, so it can be told apart on the Dashboard and in History)
+    await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
     if (what !== undefined) {
       planning = { ...planning, [what.toLowerCase()]: opened.value.id };
       void context.workspaceState.update(PLANNING, planning);
@@ -69,7 +71,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     return null;
   };
 
-  const start = async (specPath: string): Promise<string | null> => {
+  const start = async (specPath: string, title: string): Promise<string | null> => {
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
@@ -79,6 +81,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     if (!answer.ok) {
       return answer.error.issues[0] || 'The slice could not be started.';
     }
+    // The chat is named after the slice it builds, not after the instruction Relay gave it
+    await runtime.request('session.setTitle', { sessionId: answer.value.sessionId, title: `Build: ${title}` });
     openChat(answer.value.sessionId);
     return null;
   };
@@ -175,11 +179,14 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           return { problem, needsAgreement: null };
         }
       }
-      return { problem: await start(specPath), needsAgreement: null };
+      return { problem: await start(specPath, slice.title), needsAgreement: null };
     },
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
     review: (specPath: string) =>
-      ask(`Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from the Plan tab; if they ask for changes, list the changes for me. Do not build anything yet.`),
+      ask(
+        `Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from the Plan tab; if they ask for changes, list the changes for me. Do not build anything yet.`,
+        `Review the spec: ${(rootOf() && findSlice(load(rootOf() as string).roadmap, specPath)?.slice.title) || specPath}`,
+      ),
     /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
     planMilestone(id: string, title: string): Promise<string | null> {
       return ask(
@@ -188,6 +195,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\`)", leaving the brackets out when it needs nothing first. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
           'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
         ].join('\n\n'),
+        `Plan: ${title || id}`,
         id,
       );
     },
@@ -199,6 +207,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
           'Do not build anything. When it is written, tell me the milestones so I can plan the first one from the Plan tab.',
         ].join('\n\n'),
+        'Plan the roadmap',
         '',
       ),
     /** Ticks a slice off (or back on) in its milestone's list. Only ever from the user's click. */
