@@ -6,7 +6,8 @@ import { layoutGroups } from '../graph/layout';
 import { Icon, RelayMark } from '../ui';
 import { SLICE_WORDS, SliceRow, usePlan, type Asking, type PlanActions } from './Plan';
 
-const SIZE = { width: 230, height: 74 };
+// (tall enough for its three lines: the step, the name, and where it stands)
+const SIZE = { width: 230, height: 88 };
 const isDone = (slice: PlanSlice) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
 
 /** One slice as a box: its name, its step, and where it stands. */
@@ -147,7 +148,7 @@ export function PlanMap({ bridge, milestoneId }: { bridge: Bridge; milestoneId?:
     return <p className="empty">There is no roadmap yet. Start one from the Plan tab.</p>;
   }
   return (
-    <div className="run">
+    <div className="run map-page">
       <header className="run-head">
         <h1>{plan.title}</h1>
         <span className="hint">

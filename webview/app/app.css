@@ -3689,3 +3689,25 @@ details.pending[open] > summary > .codicon {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* The map is a canvas: it takes the width and most of the height it is given */
+.run.map-page {
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  box-sizing: border-box;
+}
+.run.map-page .graph-frame {
+  flex: 1;
+  display: flex;
+  min-height: 320px;
+}
+.run.map-page .graph-canvas {
+  flex: 1;
+  height: auto;
+  min-height: clamp(320px, 62vh, 1200px);
+}
+.run.map-page .plan-map-picked {
+  max-width: 1100px;
+}
