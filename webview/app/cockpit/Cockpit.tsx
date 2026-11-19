@@ -9,7 +9,8 @@ import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
 import { SubscriptionsTab, tightest } from './Subscriptions';
-import { AgentNode, Icon, LoopCard, STATE, timing, useNow, type NodeActions } from '../ui';
+import { chatTitle } from '../../../src/shared/title';
+import { AgentNode, Icon, LoopCard, STATE, TitleEdit, timing, useNow, type NodeActions } from '../ui';
 
 type Tab = 'dashboard' | 'changes' | 'team' | 'history' | 'subs';
 const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -296,6 +297,31 @@ function ChangesTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dashboar
 
 const CHAT_STATE: Record<Session['state'], keyof typeof STATE> = { starting: 'starting', idle: 'idle', working: 'working', needs_user: 'waiting', stopped: 'stopped', failed: 'failed', interrupted: 'cut_off' };
 
+/** One line of the History list. A chat the user started leads with its title, which can be changed here; a helper leads with its agent. */
+export function HistoryRow({ session, helper, onOpen, onTitle }: { session: Session; helper: boolean; onOpen(): void; onTitle(title: string): void }) {
+  const state = STATE[CHAT_STATE[session.state]];
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className={`hist-row${helper ? ' helper' : ''}`}
+      onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.target === event.currentTarget) {
+          onOpen();
+        }
+      }}
+    >
+      <Icon name={helper ? 'arrow-small-right' : 'comment'} />
+      {helper ? <span className="node-agent">{session.agentName}</span> : <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={onTitle} />}
+      <span className="spacer" />
+      {!helper ? <span className="hint">{session.agentName}</span> : null}
+      <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
+      <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+    </div>
+  );
+}
+
 /** Every chat in this project, newest first. Helpers are listed under the chat that started them. */
 function HistoryTab({ bridge }: { bridge: Bridge }) {
   const [filter, setFilter] = useState('');
@@ -307,32 +333,22 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
     return <p className="empty">Loading…</p>;
   }
   const wanted = filter.trim().toLowerCase();
+  const helpersOf = (session: Session) => sessions.filter((other) => other.parentSessionId === session.id);
   const tops = sessions
     .filter((session) => !session.parentSessionId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .filter((session) => !wanted || session.agentName.toLowerCase().includes(wanted) || sessions.some((other) => other.parentSessionId === session.id && other.agentName.toLowerCase().includes(wanted)));
-  const row = (session: Session, helper: boolean) => {
-    const state = STATE[CHAT_STATE[session.state]];
-    return (
-      <button type="button" key={session.id} className={`hist-row${helper ? ' helper' : ''}`} onClick={() => void bridge.host('host.openChat', { sessionId: session.id })}>
-        <Icon name={helper ? 'arrow-small-right' : 'comment'} />
-        <span className="node-agent">{session.agentName}</span>
-        <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
-        <span className="spacer" />
-        <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-      </button>
-    );
-  };
+    .filter((session) => !wanted || (chatTitle(session) ?? '').toLowerCase().includes(wanted) || [session, ...helpersOf(session)].some((other) => other.agentName.toLowerCase().includes(wanted)));
+  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} />;
   return (
     <>
       <div className="top-actions">
-        <input className="filter" type="search" placeholder="Filter by agent" aria-label="Filter chats by agent" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        <input className="filter" type="search" placeholder="Filter by title or agent" aria-label="Filter chats by title or agent" value={filter} onChange={(event) => setFilter(event.target.value)} />
       </div>
       {tops.length ? (
         tops.map((session) => (
           <div key={session.id} className="hist-group">
             {row(session, false)}
-            {sessions.filter((other) => other.parentSessionId === session.id).map((other) => row(other, true))}
+            {helpersOf(session).map((other) => row(other, true))}
           </div>
         ))
       ) : (

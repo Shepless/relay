@@ -99,6 +99,8 @@ export const runtimeRequests = {
     params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
     result: sessionSchema,
   },
+  /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
+  'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
   /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */
   'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
   'session.close': { params: sessionOnly, result: sessionSchema },

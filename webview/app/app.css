@@ -1936,3 +1936,47 @@ button.tree-ref:hover {
   flex: 1;
   min-width: 0;
 }
+
+/* Chat titles */
+.chat-head {
+  align-items: center;
+}
+.chat-title,
+.hist-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-title.unnamed {
+  font-weight: 400;
+  color: var(--muted);
+  font-style: italic;
+}
+.title-pencil {
+  opacity: 0;
+  cursor: pointer;
+}
+.chat-head:hover .title-pencil,
+.hist-row:hover .title-pencil,
+.title-pencil:focus-visible {
+  opacity: 1;
+}
+.title-pencil .codicon {
+  font-size: 12px;
+}
+.title-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-weight: 600;
+  padding: 1px 6px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 4px;
+}
+.hist-row {
+  cursor: pointer;
+}

@@ -1,0 +1,15 @@
+/**
+ * A chat's title: the one the user gave it, else the first line of what they first asked. One
+ * place works it out, so the tab, the History list and the Dashboard never disagree.
+ */
+export function chatTitle(session: { runner: Record<string, unknown> | null }): string | undefined {
+  const own = session.runner?.title;
+  const first = session.runner?.autoTitle;
+  return typeof own === 'string' && own.trim() ? own.trim() : typeof first === 'string' && first.trim() ? first.trim() : undefined;
+}
+
+/** The first line of a message, short enough for a title. */
+export function titleFrom(text: string, max = 80): string {
+  const line = (text.split('\n').find((candidate) => candidate.trim()) ?? '').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}

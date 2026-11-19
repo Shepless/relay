@@ -4,7 +4,9 @@ import type { LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/co
 import type { Item } from '../../../src/shared/contracts/journal';
 import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
-import { NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
+import { chatTitle, titleFrom } from '../../../src/shared/title';
+import type { Session } from '../../../src/shared/contracts/journal';
+import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, children: [], ...more });
@@ -98,6 +100,20 @@ suite('Cockpit and agent cards', () => {
     const html = renderToStaticMarkup(<UsageFooter usage={[row('claude', 'Session', 12), row('claude', 'Week', 93), row('codex', 'Week', 75)]} onOpen={() => undefined} />);
     assert.match(html, /^<footer class="ck-footer" aria-label="Usage"><button type="button" class="q-chip hot" title="Claude Code: Week, 93% used\. Open Subscriptions\."><span>Claude Code<\/span>.*<b>93%<\/b><\/button><button type="button" class="q-chip warm"[^>]*><span>Codex<\/span>/);
     assert.match(renderToStaticMarkup(<UsageFooter usage={[]} onOpen={() => undefined} />), /Usage has not been read yet/);
+  });
+
+  test('a chat is listed by its title: the name the user gave it, else what was first asked; a helper by its agent', () => {
+    assert.deepEqual([chatTitle({ runner: null }), chatTitle({ runner: { autoTitle: 'Add a parser' } }), chatTitle({ runner: { autoTitle: 'Add a parser', title: ' Parser work ' } }), chatTitle({ runner: { autoTitle: 'Add a parser', title: '' } })], [undefined, 'Add a parser', 'Parser work', 'Add a parser']);
+    assert.deepEqual([titleFrom('\n  Add a parser \nwith tests'), titleFrom('x'.repeat(100)).length, titleFrom('  \n')], ['Add a parser', 80, '']);
+    const chat = (more: Partial<Session>): Session => ({ id: 's', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: null, worktreeId: null, parentSessionId: null, dispatchId: null, state: 'working', cwd: null, runner: null, baseTree: null, createdAt: 0, updatedAt: 0, ...more });
+    const draw = (session: Session, helper = false) => renderToStaticMarkup(<HistoryRow session={session} helper={helper} onOpen={() => undefined} onTitle={() => undefined} />);
+    const named = draw(chat({ runner: { autoTitle: 'Add a parser', title: 'Parser work' } }));
+    assert.match(named, /<span class="chat-title" title="Parser work">Parser work<\/span><span role="button" tabindex="0" class="icon-btn title-pencil" title="Name this chat"/);
+    assert.match(named, /<span class="hint">Lead<\/span><span class="pill tone-working">Working<\/span>/);
+    assert.match(draw(chat({})), /<span class="chat-title unnamed" title="Untitled chat">Untitled chat<\/span>/);
+    const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
+    assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
+    assert.equal(helper.includes('title-pencil'), false);
   });
 
   test('in a chat, a helper is drawn live from the work tree, and helpers of a build, check and review are inside its one card', () => {

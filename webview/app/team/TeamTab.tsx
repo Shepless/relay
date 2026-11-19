@@ -203,7 +203,6 @@ export function TeamTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dash
         <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.openAgent', {})}>
           <Icon name="add" /> New agent
         </button>
-        <span className="hint">Who gives work to whom. Click an agent to change it.</span>
       </div>
       {team.problems.map((problem) => (
         <div key={problem} className="team-check team-problem">

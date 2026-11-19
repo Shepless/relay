@@ -199,7 +199,7 @@ suite('Chat rendering from journal fixtures', () => {
         <StartForm
           agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }]}
           folders={[{ name: 'app', path: '/work/app' }]}
-          recent={[{ ...session('idle'), id: 'old', updatedAt: 0 }]}
+          recent={[{ ...session('idle'), id: 'old', updatedAt: 0, runner: { autoTitle: 'Fix the parser' } }]}
           agent="Lead"
           folder="/work/app"
           text=""
@@ -220,7 +220,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<span class="hint">Starts with Lead<\/span>.*<button type="button" class="btn primary">Start without a message<\/button>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
-    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="node-agent">Lead<\/span><span class="hint">Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);
+    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);
     // One folder: nothing to choose. With a message, the button just says Start
     assert.equal(html.includes('<select'), false);
     assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="btn primary">Start<\/button>/);

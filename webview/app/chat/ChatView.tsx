@@ -4,7 +4,8 @@ import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
-import { Icon, RelayMark } from '../ui';
+import { chatTitle } from '../../../src/shared/title';
+import { Icon, RelayMark, TitleEdit } from '../ui';
 import { Composer, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
@@ -166,6 +167,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   return (
     <div className="chat">
       <header className="chat-head">
+        {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
         <span className="chat-agent">{session.agentName}</span>
         <span className={`chat-state chat-state-${session.state}`}>{STATE_LABEL[session.state] ?? session.state}</span>
       </header>
@@ -334,8 +336,10 @@ export function StartForm(props: {
           {props.recent.map((session) => (
             <button type="button" key={session.id} className="hist-row" onClick={() => props.onOpen(session.id)}>
               <Icon name="comment" />
-              <span className="node-agent">{session.agentName}</span>
-              <span className="hint">{STATE_LABEL[session.state] ?? session.state}</span>
+              <span className="hist-title">{chatTitle(session) ?? 'Untitled chat'}</span>
+              <span className="hint">
+                {session.agentName} · {STATE_LABEL[session.state] ?? session.state}
+              </span>
               <span className="spacer" />
               <span className="node-time">{ago(session.updatedAt, props.now)}</span>
             </button>

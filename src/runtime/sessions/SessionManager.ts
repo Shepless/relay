@@ -1,3 +1,4 @@
+import { titleFrom } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { splitSummary } from '../../shared/summary';
@@ -351,6 +352,11 @@ export class SessionManager {
       },
     });
     if (input.source === 'user') {
+      // What the user first asked names the chat, until they name it themselves
+      const session = journal.getSession(sessionId);
+      if (session && !session.parentSessionId && typeof session.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
+        journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: titleFrom(input.text) } });
+      }
       live.held = false; // the user speaking again lets the queue move
       this.answeredInChat(sessionId, input.text);
     }

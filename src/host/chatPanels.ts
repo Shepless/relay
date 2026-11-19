@@ -7,6 +7,7 @@ import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
+import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
@@ -22,13 +23,21 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
  * hidden, reloaded or restored panel rebuilds from a query.
  */
 export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime): { needsYou(count: number): void } {
-  const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined }>();
+  const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined; retitle(): void }>();
 
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
   let gathered: ChangeEvent[] = [];
   let timer: NodeJS.Timeout | undefined;
   context.subscriptions.push({
     dispose: runtime.onChange((event) => {
+      // A chat that was named, or got its first message, shows that on its tab
+      if (event.table === 'sessions') {
+        for (const state of panels.values()) {
+          if (state.sessionId === event.id) {
+            state.retitle();
+          }
+        }
+      }
       gathered.push(event);
       timer ??= setTimeout(() => {
         const events = gathered;
@@ -177,14 +186,16 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   }
 
   function attach(panel: vscode.WebviewPanel, sessionId: string | undefined): void {
-    const state = { sessionId };
+    const state = { sessionId, retitle: () => undefined as void };
     panels.set(panel, state);
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
     const retitle = () => {
       const session = state.sessionId ? runtime.journal.getSession(state.sessionId) : undefined;
-      panel.title = session ? session.agentName : 'New chat';
+      const title = session ? (chatTitle(session) ?? session.agentName) : 'New chat';
+      panel.title = title.length > 32 ? `${title.slice(0, 31)}…` : title;
     };
     retitle();
+    state.retitle = retitle;
     const wired = wire(panel.webview, { route: 'chat', ...(sessionId ? { sessionId } : {}) }, (id) => {
       state.sessionId = id;
       retitle();

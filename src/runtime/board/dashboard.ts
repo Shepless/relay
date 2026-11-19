@@ -1,3 +1,4 @@
+import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import type { Dispatch, Loop, Task } from '../../shared/contracts/orchestration';
@@ -176,7 +177,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       }
       return {
         sessionId: session.id,
-        title: latest?.objective ? firstLine(latest.objective) : (root.headline ?? `${session.agentName}'s chat`),
+        // The name the user gave the chat wins; else the job it is on; else what was first asked
+        title: (typeof session.runner?.title === 'string' && session.runner.title.trim()) || (latest?.objective ? firstLine(latest.objective) : (chatTitle(session) ?? root.headline ?? `${session.agentName}'s chat`)),
         runId: latest?.id ?? null,
         active: anyActive(root),
         root,

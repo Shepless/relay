@@ -152,3 +152,71 @@ export function LoopCard({ story, onOpenJob, children }: { story: LoopStory; onO
     </details>
   );
 }
+
+/**
+ * A chat's title, with a pencil to change it. Typing a name and pressing Enter saves it; an empty
+ * name goes back to what was first asked in the chat.
+ */
+export function TitleEdit({ title, fallback, onSave }: { title: string | undefined; fallback: string; onSave(title: string): void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  if (editing) {
+    const done = (save: boolean) => {
+      setEditing(false);
+      if (save && text.trim() !== (title ?? '')) {
+        onSave(text.trim());
+      }
+    };
+    return (
+      <input
+        className="title-input"
+        type="text"
+        autoFocus
+        value={text}
+        maxLength={80}
+        placeholder="Name this chat"
+        aria-label="Name this chat"
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => done(true)}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Enter') {
+            done(true);
+          } else if (event.key === 'Escape') {
+            done(false);
+          }
+        }}
+      />
+    );
+  }
+  return (
+    <>
+      <span className={`chat-title${title ? '' : ' unnamed'}`} title={title ?? fallback}>
+        {title ?? fallback}
+      </span>
+      <span
+        role="button"
+        tabIndex={0}
+        className="icon-btn title-pencil"
+        title="Name this chat"
+        aria-label="Name this chat"
+        onClick={(event) => {
+          event.stopPropagation();
+          setText(title ?? '');
+          setEditing(true);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            event.stopPropagation();
+            setText(title ?? '');
+            setEditing(true);
+          }
+        }}
+      >
+        <Icon name="edit" />
+      </span>
+    </>
+  );
+}

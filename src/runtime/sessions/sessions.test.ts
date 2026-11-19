@@ -1,3 +1,4 @@
+import { chatTitle } from '../../shared/title';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -20,6 +21,8 @@ async function waitFor(what: string, check: () => boolean, ms = 5000): Promise<v
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
 }
+
+const chatTitleOf = (runner: Record<string, unknown> | null | undefined) => chatTitle({ runner: runner ?? null });
 
 suite('Sessions on the fake runner', function () {
   this.timeout(30000);
@@ -369,6 +372,27 @@ suite('Sessions on the fake runner', function () {
         ['setting_unavailable', 'effort', 'max', ['low', 'medium', 'high']],
       ],
     );
+  });
+
+  test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
+    const coder = await open('Coder');
+    const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);
+    assert.equal(title(), undefined);
+    send(coder, 'Add a parser\nwith tests');
+    await runtime.sessions.settled(coder.id);
+    send(coder, 'and docs');
+    await runtime.sessions.settled(coder.id);
+    assert.equal(title(), 'Add a parser');
+    const named = await runtime.request('session.setTitle', { sessionId: coder.id, title: '  Parser work  ' });
+    assert.equal(named.ok && named.value.runner?.title, 'Parser work');
+    assert.equal(title(), 'Parser work');
+    // The Dashboard uses the same name
+    const work = await runtime.request('session.work', { sessionId: coder.id });
+    assert.equal(work.ok && work.value.title, 'Parser work');
+    await runtime.request('session.setTitle', { sessionId: coder.id, title: '' });
+    assert.equal(title(), 'Add a parser');
+    // What the chat runs on is untouched by naming it
+    assert.equal(Array.isArray(runtime.journal.getSession(coder.id)?.runner?.options), true);
   });
 
   test('a chat routed away from its agent\'s own model starts there, says why, and stays there when it is continued', async () => {

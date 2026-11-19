@@ -1,3 +1,4 @@
+import { titleFrom } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
@@ -391,6 +392,11 @@ export class Runtime {
         const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
         return set.ok ? journal.getSession(params.sessionId) : set;
       },
+      'session.setTitle': (params) => {
+        const session = journal.getSession(params.sessionId);
+        // (an empty title goes back to what was first asked)
+        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
+      },
       'session.setCareful': (params) => {
         const session = journal.getSession(params.sessionId);
         return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), careful: params.level } }) : undefined;
@@ -589,6 +595,16 @@ export class Runtime {
    */
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
+    // Chats from before chats had titles are named after what was first asked in them, once
+    for (const session of this.journal.listSessions()) {
+      if (!session.parentSessionId && typeof session.runner?.autoTitle !== 'string') {
+        const asked = this.journal.listItems(session.id).find((item) => item.kind === 'user_message' && !item.payload.source);
+        const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
+        if (title) {
+          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } });
+        }
+      }
+    }
     const report = await this.processes.reconcile();
     // A build, check and review that was under way is picked up from its saved progress (it starts
     // waiting on its tasks again before their chats are continued); one that cannot be is ended.
