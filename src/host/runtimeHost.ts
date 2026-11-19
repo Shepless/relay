@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { getAgentConfigs } from '../config/AgentConfig';
+import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
+import { pickRoute } from '../team/RoutePick';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { log } from '../utils/Logger';
 import { relayDir } from '../utils/RelayHome';
@@ -43,9 +44,16 @@ function readText(file: string): string {
 export function startRuntime(context: vscode.ExtensionContext): { runtime: Runtime; ready: Promise<void> } | undefined {
   const folder = (context.storageUri ?? context.globalStorageUri).fsPath;
   const line = (level: string) => (event: string, facts: LogFacts = {}) => log(`[runtime] ${level} ${event} ${JSON.stringify(facts)}`);
+  /** The runner a chat was started on: its agent's own, or the other AI tool it was routed to. */
+  const configOf = (session: { agentName: string; runner: Record<string, unknown> | null }) => {
+    const configs = getAgentConfigs();
+    const routed = (session.runner?.route as { runner?: unknown } | undefined)?.runner;
+    const own = configs[session.agentName];
+    return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
+  };
   try {
     fs.mkdirSync(folder, { recursive: true });
-    const runtime = new Runtime({
+    const runtime: Runtime = new Runtime({
       storePath: path.join(folder, 'relay.db'),
       log: { info: line('info'), warn: line('warn') },
       clientInfo: { name: 'relay', version },
@@ -62,7 +70,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
             maxRounds: config.definition?.maxRounds,
           })),
       launchFor: (session) => {
-        const config = getAgentConfigs()[session.agentName];
+        const config = configOf(session);
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
       worktreesHome: path.join(relayDir(), 'worktrees'),
@@ -109,6 +117,31 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       settingsFor: (session) => {
         const definition = getAgentConfigs()[session.agentName]?.definition;
         return definition && { model: definition.model, effort: definition.effort, mode: definition.mode, readOnly: definition.readOnly };
+      },
+      // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
+      // out (then its fallbacks, in order), or it reviews work built on the same model family
+      routeFor: (agentName, need) => {
+        const configs = getAgentConfigs();
+        const definition = configs[agentName]?.definition;
+        if (!definition || definition.variantOf) {
+          return undefined;
+        }
+        const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
+        const kindOf = (runner: string) => runnerKindOfCommand(configs[runner]?.command ?? '', configs[runner]?.args ?? []);
+        const usage = runtime.usage.list();
+        const builder = need.differFromSession ? runtime.journal.getSession(need.differFromSession) : undefined;
+        const built = builder && configOf(builder)?.definition;
+        const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
+        const pick = pickRoute({
+          agent: definition,
+          runners,
+          switchAtPercent: vscode.workspace.getConfiguration('relay').get<number>('fallbacks.switchAtPercent', 95),
+          limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
+          modelsOf: (runner) =>
+            Object.values(configs).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : [])).filter((model): model is string => !!model),
+          differFrom: builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined,
+        });
+        return pick && { ...pick, runnerKind: kindOf(pick.runner) };
       },
       // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
       preambleFor: (session) => {

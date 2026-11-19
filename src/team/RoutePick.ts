@@ -1,0 +1,72 @@
+import type { UsageLimit } from '../shared/contracts/usage';
+import { blockingLimit, limitsFor, planRoute, routeKey, routeOrder, words, type Route } from './ModelRouting';
+
+/**
+ * Which AI tool and model a new chat for an agent starts on (design, section 5.2): the agent's own,
+ * unless a usage limit that applies to it is at the switch point, then the first of its fallbacks
+ * that is not. A reviewer is put on a different model family from whoever built the work when one
+ * of its options allows. Pure: everything it needs is passed in.
+ */
+export interface RouteQuestion {
+  agent: { name: string; agent: string; model?: string; effort?: string; fallbacks: string[] };
+  /** The AI tools that are set up. */
+  runners: string[];
+  /** The usage limits last heard for an AI tool. */
+  limitsOf(runner: string): UsageLimit[];
+  /** Switch away from an option when a limit that applies to it is at this percentage. */
+  switchAtPercent: number;
+  /** Who built the work this agent is about to review. */
+  differFrom?: Route;
+  /** Every model named anywhere in the team, by AI tool: tells a limit for one model from a limit for all. */
+  modelsOf(runner: string): string[];
+  now?: number;
+}
+
+export interface RoutePick {
+  /** The AI tool, as it is named in `relay.agents`. */
+  runner: string;
+  model?: string;
+  effort?: string;
+  /** One sentence for the chat, in plain words. */
+  why: string;
+  /** A few words for the agent's card. */
+  tag: string;
+}
+
+/** Words that name a model family in a limit's label, whether or not the team uses that model. */
+const MODEL_WORDS = ['opus', 'sonnet', 'haiku', 'fable', 'mythos', 'gemini', 'flash', 'pro', 'argon', 'neon', 'carbon', 'hydrogen', 'gpt', 'codex', 'mini'];
+const label = (route: Route) => `${route.runner} · ${route.model ?? "the tool's own choice"}`;
+
+/** The pick, or nothing when the agent simply starts on its own AI tool and model. */
+export function pickRoute(question: RouteQuestion): RoutePick | undefined {
+  const { agent } = question;
+  const routes = routeOrder(agent, question.runners).filter((route) => question.runners.includes(route.runner));
+  if (!routes.length) {
+    return undefined;
+  }
+  const blockedBy = (route: Route) => {
+    const runnerWords = new Set([...MODEL_WORDS, ...question.modelsOf(route.runner).flatMap(words)]);
+    return blockingLimit(limitsFor(question.limitsOf(route.runner), runnerWords, new Set(words(route.model ?? ''))), question.switchAtPercent, question.now);
+  };
+  const choice = planRoute(routes, blockedBy, question.differFrom ? { diverseFrom: question.differFrom } : {}, { defaultEffort: agent.effort });
+  const own = routeKey(choice.route) === routeKey(routes[0]);
+  const skipped = choice.skipped.filter((entry, index, all) => all.findIndex((other) => routeKey(other.route) === routeKey(entry.route)) === index);
+  const full = (entry: (typeof skipped)[number]) => `${label(entry.route)} is at ${Math.round(entry.limit.usedPercent)}% of its usage (${entry.limit.label})`;
+  // Effort names belong to an AI tool: on another tool the agent runs on that tool's own choice
+  const pick = { runner: choice.route.runner, model: choice.route.model, effort: choice.route.runner === agent.agent ? agent.effort : undefined };
+  if (skipped.some((entry) => routeKey(entry.route) === routeKey(choice.route))) {
+    return { ...pick, why: `Every option for ${agent.name} is at its usage limit: ${skipped.map(full).join('; ')}. Trying ${label(choice.route)} anyway.`, tag: 'every option is at its usage limit' };
+  }
+  if (choice.reason && question.differFrom) {
+    return own && !skipped.length
+      ? undefined
+      : { ...pick, why: `${agent.name} runs on ${label(choice.route)} here: a different model family from the builder (${question.differFrom.model ?? question.differFrom.runner}), so it does not share its blind spots.`, tag: 'a different model family from the builder' };
+  }
+  if (own) {
+    return undefined;
+  }
+  const first = skipped[0];
+  return first
+    ? { ...pick, why: `${skipped.map(full).join('; ')}, so ${agent.name} runs on ${label(choice.route)} here.`, tag: `${first.route.model ?? first.route.runner} at ${Math.round(first.limit.usedPercent)}% of its usage` }
+    : undefined;
+}

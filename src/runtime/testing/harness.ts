@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { KnowledgePack } from '../orchestration/tools';
 import type { CommandRunner } from '../commands/CommandRunner';
 import { Runtime } from '../Runtime';
+import type { SessionRoute } from '../sessions/SessionManager';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 
 /** What runtime tests replace the outside world with: a clock that only moves when told, ids that count up, a log that remembers. */
@@ -38,6 +39,7 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
+  routeFor?: (agentName: string, need: { differFromSession?: string }) => SessionRoute | undefined;
   settings: Record<string, { model?: string; effort?: string; mode?: string; readOnly?: boolean }> = {};
   limits: { maxDepth?: number; maxParallel?: number } = {};
   /** Reviewers a path rule requires for a set of changed files. */
@@ -73,6 +75,7 @@ export class TestWorld {
       roadmapStatus: () => this.roadmap,
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
+      routeFor: (agentName, need) => this.routeFor?.(agentName, need),
       permissions: this.permissions,
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),

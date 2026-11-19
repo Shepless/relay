@@ -51,6 +51,8 @@ export class Orchestrator {
    * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
    */
   private readonly observers = new Map<string, (event: TaskEvent) => void>();
+  /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
+  private readonly rivals = new Map<string, string>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -91,7 +93,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -99,6 +101,9 @@ export class Orchestrator {
     }
     const taskId = created.value.taskId as string;
     const ended = this.observe(taskId);
+    if (input.differFromSession) {
+      this.rivals.set(taskId, input.differFromSession);
+    }
     const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
       this.observers.delete(taskId);
@@ -296,7 +301,9 @@ export class Orchestrator {
           worktreeId: folder.worktreeId,
           parentSessionId: coordinator.id,
           dispatchId: dispatch.id,
+          differFromSession: this.rivals.get(task.id),
         });
+        this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;
       }
     } catch {

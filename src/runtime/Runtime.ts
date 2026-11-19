@@ -9,7 +9,7 @@ import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
 import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
-import { SessionManager, type AgentSettings } from './sessions/SessionManager';
+import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -58,6 +58,8 @@ export interface RuntimeDeps {
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
+  /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
+  routeFor?(agentName: string, need: { differFromSession?: string }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
@@ -146,6 +148,7 @@ export class Runtime {
       log,
       stopGraceMs: deps.timing?.stopGraceMs,
       settingsFor: deps.settingsFor,
+      routeFor: deps.routeFor,
       permissions: deps.permissions,
       continueAfterRestart: deps.continueAfterRestart !== false,
       // The session's own preamble, then a short index of the packs that concern it. Pack text is

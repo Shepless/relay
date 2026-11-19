@@ -73,6 +73,8 @@ suite('Review loop, checks and receipts', function () {
 
   test('a loop builds, is checked by Relay, is reviewed and approved; the coordinator hears once, with a receipt', async () => {
     const commands = (world.commands = new ScriptedCommands([{ code: 0, tail: '  12 passing (3s)\n' }]));
+    const routed: [string, boolean][] = [];
+    world.routeFor = (agentName, need) => (routed.push([agentName, !!need.differFromSession && runtime.journal.getSession(need.differFromSession)?.agentName === 'Coder']), undefined);
     runtime = await world.start();
     const lead = await open();
     const { loopId, runId } = start(lead, { lanes: ['*.txt'], specPath: '.relay/milestones/v1/parser.md' });
@@ -112,6 +114,8 @@ suite('Review loop, checks and receipts', function () {
     assert.match(receipt, /\| Critic \| all \| approved \| 1 \| yes \| named by the coordinator \|/);
     assert.match(receipt, /\| `\.\/run-checks` \| passed \| 0 \| 12 \| 0 \|/);
     assert.equal(mail[0].body.includes(loop?.receiptPath as string), true);
+    // The reviewer's start was told who built the work, so it can be put on a different model family
+    assert.deepEqual(routed, [['Lead', false], ['Coder', false], ['Critic', true]]);
     // The chat that asked has one card for the whole thing, and its story reads try by try
     assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => [item.itemId, item.payload.loopId, item.payload.title]), [[`loop:${loopId}`, loopId, 'Add the parser']]);
     const work = value(await runtime.request('session.work', { sessionId: lead.id }) as Outcome<{ loops: { loopId: string; state: string; tries: number; lines: { attempt: number; text: string }[]; dispatchIds: string[] }[]; root: { children: { agent: string; state: string; headline: string | null }[] } }>);

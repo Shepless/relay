@@ -309,6 +309,7 @@ export class ReviewLoop {
           role: 'review',
           agent: reviewer.agent,
           sessionId: criticSessions.get(key),
+          differFromSession: builderSession,
         });
         if (started.ok) {
           own(started.value.taskId);

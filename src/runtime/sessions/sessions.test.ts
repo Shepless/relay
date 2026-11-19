@@ -371,6 +371,32 @@ suite('Sessions on the fake runner', function () {
     );
   });
 
+  test('a chat routed away from its agent\'s own model starts there, says why, and stays there when it is continued', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Coder: { model: 'fake-smart', effort: 'high' } };
+    const asked: unknown[] = [];
+    world.routeFor = (agentName, need) => {
+      asked.push([agentName, need.differFromSession]);
+      return agentName === 'Coder' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'fake-fast', why: 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.', tag: 'fake-smart at 97% of its usage' } : undefined;
+    };
+    const coder = await open('Coder');
+    const stored = () => runtime.journal.getSession(coder.id)?.runner as { route?: { runner: string; model: string; tag: string }; options: { category: string; current: string }[] };
+    const current = () => Object.fromEntries(stored().options.map((option) => [option.category, option.current]));
+    // The route's model, and the tool's own effort: the agent's "high" belongs to its own tool
+    assert.deepEqual([stored().route?.runner, current().model, current().effort], ['Other Tool', 'fake-fast', 'medium']);
+    assert.deepEqual(items(coder).map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.']]);
+    // Its card says why in a few words
+    const work = await runtime.request('session.work', { sessionId: coder.id });
+    assert.deepEqual(work.ok && work.value.root.reasons, ['fake-fast · medium', 'fake-smart at 97% of its usage']);
+    // Continued later: not asked again, and still where it started
+    value(await runtime.sessions.close(coder.id));
+    value(await runtime.sessions.resume(coder.id));
+    assert.deepEqual([asked, stored().route?.runner, current().model], [[['Coder', undefined]], 'Other Tool', 'fake-fast']);
+    // An agent that is not routed runs on what its file says
+    const critic = await open('Critic');
+    assert.equal(runtime.journal.getSession(critic.id)?.runner?.route, undefined);
+  });
+
   test('with automatic permissions, agents get on with it: automatic mode, requests allowed at once and recorded, nothing waits on the user', async () => {
     await world.shutdown();
     world = new TestWorld();

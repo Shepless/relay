@@ -205,6 +205,13 @@
           "type": "boolean",
           "default": true,
           "description": "When the window is reloaded or closed while agents are working, carry on by itself when the window is back: continue the chats that were cut off, with their memory, and tell each agent to pick up where it left off."
+        },
+        "relay.fallbacks.switchAtPercent": {
+          "type": "number",
+          "default": 95,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Start an agent on the next of its fallbacks when a usage limit that applies to its own model is at this percentage. 100 means only once it is used up."
         }
       }
     }

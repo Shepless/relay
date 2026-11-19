@@ -26,6 +26,8 @@ export interface SessionManagerDeps {
    * agent may only look. Applied when the runner is up, from the options the runner reports.
    */
   settingsFor?(session: Session): AgentSettings | undefined;
+  /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
+  routeFor?(agentName: string, need: { differFromSession?: string }): SessionRoute | undefined;
   /**
    * 'auto' (the default): agents get on with the work. A chat starts in its runner's automatic mode
    * unless its agent file names one, and a permission request that still arrives is allowed at once
@@ -38,6 +40,19 @@ export interface SessionManagerDeps {
   continueAfterRestart?: boolean;
   /** How long a stopped turn may take to return before its runner is closed. */
   stopGraceMs?: number;
+}
+
+/** Where a chat runs when that is not simply its agent's own AI tool and model, and why. */
+export interface SessionRoute {
+  /** The AI tool, as the host names it. */
+  runner: string;
+  runnerKind: string;
+  model?: string;
+  effort?: string;
+  /** One sentence for the chat. */
+  why: string;
+  /** A few words for the agent's card. */
+  tag: string;
 }
 
 export interface AgentSettings {
@@ -148,9 +163,17 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean }): Promise<Outcome<Session>> {
-    const session = this.deps.journal.createSession(input);
-    return this.start(session, undefined);
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string }): Promise<Outcome<Session>> {
+    // Decided once, when the chat is made: a chat that is continued later stays where it started
+    const route = input.internal ? undefined : this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession });
+    const { differFromSession: _unused, ...row } = input;
+    const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
+    if (route) {
+      this.deps.journal.setRunnerInfo(session.id, { runner: { route } });
+      this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
+      this.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
+    }
+    return this.start(this.deps.journal.getSession(session.id) as Session, undefined);
   }
 
   /**
@@ -192,7 +215,8 @@ export class SessionManager {
         mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
         authenticate,
       });
-      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { capabilities: opened.capabilities, options: opened.options } });
+      // (what the session already holds, such as where it was routed, is kept)
+      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options } });
       if (earlierRunnerSessionId && !opened.resumed) {
         // Said in the transcript: the agent no longer remembers what came before
         journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
@@ -261,7 +285,12 @@ export class SessionManager {
    * has one; what really holds it to "look, do not change" is the check after each of its replies.
    */
   private async applySettings(session: Session, live: Live, reported: RunnerOption[]): Promise<void> {
-    const wanted = this.deps.settingsFor?.(session) ?? {};
+    const wanted = { ...(this.deps.settingsFor?.(session) ?? {}) };
+    const route = this.deps.journal.getSession(session.id)?.runner?.route as SessionRoute | undefined;
+    if (route) {
+      wanted.model = route.model;
+      wanted.effort = route.effort;
+    }
     live.readOnly = wanted.readOnly === true;
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {

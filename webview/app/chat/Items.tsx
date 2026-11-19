@@ -370,6 +370,9 @@ export function Notice({ item }: { item: Item }) {
       </div>
     );
   }
+  if (kind === 'route') {
+    return <div className="notice notice-route">{text(item)}</div>;
+  }
   const reason = typeof item.payload.reason === 'string' ? REASONS[item.payload.reason] : undefined;
   const detail = text(item);
   return (
