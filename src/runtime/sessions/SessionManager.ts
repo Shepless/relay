@@ -223,18 +223,40 @@ export class SessionManager {
     return this.start(moved.value, moved.value.runnerSessionId ?? undefined, methodId);
   }
 
-  private async start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
+  /** Runners being started right now: closing waits for them, so none is left running with nobody to end it. */
+  private readonly startings = new Set<Promise<unknown>>();
+
+  private start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
+    if (this.frozen) {
+      return Promise.resolve(refuse('conflict', 'Relay is closing'));
+    }
+    const started = this.startRunner(session, earlierRunnerSessionId, authenticate);
+    this.startings.add(started);
+    void started.finally(() => this.startings.delete(started));
+    return started;
+  }
+
+  private async startRunner(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
     const { journal, log } = this.deps;
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     const internal = journal.isInternal(session.id);
+    let starting: RunnerAdapter | undefined;
     try {
       const adapter = this.deps.adapterFor(session, this.sinkFor(session.id));
+      starting = adapter;
       const opened = await adapter.open({
         cwd: session.cwd ?? process.cwd(),
         resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
         mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
         authenticate,
       });
+      if (this.frozen) {
+        // The host began to go away while this runner was starting: it is ended at once, and nothing
+        // is written, so the chat is found "starting" at the next start and picked up like any other
+        await adapter.close().catch(() => undefined);
+        await this.deps.registry.closeSession(session.id).catch(() => undefined);
+        return refuse('conflict', 'Relay is closing');
+      }
       // (what the session already holds, such as where it was routed, is kept)
       journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options } });
       if (earlierRunnerSessionId && !opened.resumed) {
@@ -284,6 +306,12 @@ export class SessionManager {
       }
       return idle;
     } catch (error) {
+      if (this.frozen) {
+        // Relay is closing (the store may already be shut): the runner is ended, and nothing more is written
+        await starting?.close().catch(() => undefined);
+        await this.deps.registry.closeSession(session.id).catch(() => undefined);
+        return refuse('conflict', 'Relay is closing');
+      }
       log.warn('session.open_failed', facts);
       journal.upsertItem({
         sessionId: session.id,
@@ -408,13 +436,13 @@ export class SessionManager {
    * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
    * the message.
    */
-  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[] }): Promise<Outcome<Turn>> {
+  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
     const live = this.live.get(sessionId);
     if (!live || live.closing) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
     }
     const working = !!live.turnId && !!live.pumping;
-    const onTask = !!this.deps.journal.getSession(sessionId)?.dispatchId;
+    const onTask = input.onTask ?? !!this.deps.journal.getSession(sessionId)?.dispatchId;
     if (working) {
       live.steering = true;
       const stopped = await this.stop(sessionId);
@@ -450,6 +478,8 @@ export class SessionManager {
     await live.adapter.stopTurn();
     const finished = await Promise.race([live.pumping.then(() => 'done' as const), delay(this.deps.stopGraceMs ?? 10000)]);
     if (finished === 'timeout') {
+      // (the agent could not be interrupted cleanly: this is a stop, and whatever waits on its task is told so)
+      live.steering = false;
       this.deps.log.warn('turn.stop_forced', { sessionId, turnId });
       await this.close(sessionId);
     }
@@ -559,6 +589,34 @@ export class SessionManager {
   }
 
   /** Closes every live session. Called when the host shuts down. */
+  private frozen = false;
+
+  /**
+   * The host is going away (the window closes or reloads). Every runner is ended, and nothing is
+   * written about it: a reply under way stays "running", a chat at work stays "working". That is
+   * what a host that simply died leaves behind, so the next start picks all of it up the one proven
+   * way. Ending the replies as "stopped" here would read as the user stopping the work.
+   */
+  async freezeAll(): Promise<void> {
+    this.frozen = true;
+    const all = [...this.live];
+    this.live.clear();
+    await Promise.all(
+      all.map(async ([sessionId, live]) => {
+        live.closing = true;
+        // (the runner is asked to end its reply so that it exits promptly; nothing it says from here on is written)
+        if (live.turnId) {
+          await Promise.race([live.adapter.stopTurn().catch(() => undefined), delay(2000)]);
+        }
+        await live.adapter.close().catch(() => undefined);
+        await this.deps.registry.closeSession(sessionId).catch(() => undefined);
+        await Promise.race([live.pumping ?? Promise.resolve(), delay(2000)]);
+      }),
+    );
+    // A runner that was still starting ends itself when it sees Relay is closing: waited for, so the store is still there for it
+    await Promise.race([Promise.allSettled([...this.startings]), delay(5000)]);
+  }
+
   async closeAll(): Promise<void> {
     await Promise.all([...this.live.keys()].map((sessionId) => this.close(sessionId)));
   }
@@ -611,6 +669,9 @@ export class SessionManager {
       const prompt = this.promptFor(sessionId, next, live);
       journal.setTurnSent(next.id, prompt.sentChars, prompt.preambleChars);
       const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: prompt.parts });
+      if (this.frozen) {
+        return;
+      }
       if (folder && before && this.deps.changes) {
         const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
         if (after) {
@@ -729,6 +790,9 @@ export class SessionManager {
 
   private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
     const { journal, log } = this.deps;
+    if (this.frozen) {
+      return;
+    }
     // A stop the user asked for is a stop, whatever the runner did on its way out
     const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: live.steering ? 'steered' : 'user' } : end;
     if (final.state !== 'failed') {
@@ -878,7 +942,7 @@ export class SessionManager {
    * on a job, consent to run a command) stay open: only their own buttons settle them.
    */
   private answeredInChat(sessionId: string, text: string): void {
-    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string');
+    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && !item.payload.workflow && typeof item.payload.gateId !== 'string');
     for (const question of mine) {
       const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });

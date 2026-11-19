@@ -99,6 +99,16 @@ export class ReviewLoop {
 
   constructor(private readonly deps: ReviewLoopDeps) {}
 
+  private closing = false;
+
+  /**
+   * The host is going away. Loops under way are left as they stand, still "running" with their
+   * progress saved, to be picked up at the next start. Nothing is ended, asked or started from here on.
+   */
+  stopDriving(): void {
+    this.closing = true;
+  }
+
   /** Resolves when no loop is under way. For tests and shutdown. */
   async quiet(): Promise<void> {
     while (this.running.size) {
@@ -274,7 +284,11 @@ export class ReviewLoop {
       const verdict = task.result?.verdict === 'approved' || task.result?.verdict === 'changes_needed' ? task.result.verdict : undefined;
       return { kind: 'reported', outcome: 'succeeded', summary: String(task.result?.summary ?? ''), files: [], verdict, dispatchId: dispatch.id, sessionId: dispatch.sessionId };
     }
-    return task.state === 'failed' ? { kind: 'ended', reason: String(task.result?.reason ?? 'failed') } : undefined;
+    if (task.state === 'failed') {
+      return { kind: 'ended', reason: String(task.result?.reason ?? 'failed') };
+    }
+    // Its last go came to rest without a report (stopped, failed or abandoned): nobody will ever say more about it
+    return ['stopped', 'failed', 'abandoned', 'stop_unknown'].includes(dispatch.state) ? { kind: 'ended', reason: dispatch.state } : undefined;
   }
 
   private async drive(loopId: string, run: Run, input: ReviewLoopInput, resumed?: LoopProgress): Promise<void> {
@@ -311,6 +325,9 @@ export class ReviewLoop {
       store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), reviewTasks: asked, ...more } satisfies LoopProgress);
 
     for (; ; round++) {
+      if (this.closing) {
+        return;
+      }
       store.setLoopRound(loopId, round);
       if (phase === 'build') {
         // 1. Build, or fix: always the same builder session, which has the work so far
@@ -345,6 +362,9 @@ export class ReviewLoop {
         }
         // 3. The project check, run by Relay on what the builder left
         const checked = await checks.run({ runId: run.id, cwd: folder, askSessionId: run.coordinatorSessionId, project: this.projectOf(run), command: input.check });
+        if (this.closing) {
+          return;
+        }
         if (checked.kind === 'refused') {
           this.gate(loopId, run, builderTask as string, 'The project check was not allowed to run, so the work cannot be verified.');
           return this.finish(loopId, 'changes_needed', 'check_refused');
@@ -429,6 +449,9 @@ export class ReviewLoop {
         return this.finish(loopId, 'approved', 'not_reviewed');
       }
       const verdicts = await Promise.all(reviews.map(async ({ reviewer, key, ended }) => ({ reviewer, key, event: await ended })));
+      if (this.closing) {
+        return;
+      }
       // A reviewer reports before its reply ends; what it did to the files is only known once the reply
       // has ended and been checked, so that is waited for before anything is judged
       await Promise.all(verdicts.map(({ event }) => (event.kind === 'reported' ? this.deps.settled?.(event.sessionId) : undefined)));
@@ -488,6 +511,9 @@ export class ReviewLoop {
 
   /** Stops early with a decision for the coordinator, instead of using up rounds that cannot help. */
   private gate(loopId: string, run: Run, taskId: string, why: string): void {
+    if (this.closing) {
+      return;
+    }
     const gate = this.deps.store.createGate({ taskId, question: `${why} What now?`, options: ['Continue with more rounds', 'Stop here'] });
     if (gate.ok) {
       this.deps.log.info('loop.gated', { loopId, runId: run.id, gateId: gate.value.id });
@@ -496,6 +522,9 @@ export class ReviewLoop {
 
   private async finish(loopId: string, state: 'approved' | 'changes_needed' | 'failed', reason: string | null): Promise<void> {
     const { store, journal, receipts, orchestrator } = this.deps;
+    if (this.closing) {
+      return;
+    }
     const loop = store.getLoop(loopId);
     const run = loop && store.getRun(loop.runId);
     if (!loop || !run || loop.state !== 'running') {

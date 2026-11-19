@@ -192,6 +192,9 @@ export class Workflows {
   /** Asks the user in the workflow's chat; resolves with the option they chose ('stop' when nobody can answer). */
   private ask(sessionId: string, title: string, options: { id: string; label: string }[]): Promise<string> {
     return new Promise((resolve) => {
+      if (this.closing) {
+        return resolve('stop');
+      }
       const asked = this.deps.sessions.askUser(sessionId, { title, options, context: { workflow: true } });
       if (!asked.ok) {
         return resolve('stop');
@@ -211,7 +214,11 @@ export class Workflows {
       const verdict = task.result?.verdict === 'approved' || task.result?.verdict === 'changes_needed' ? task.result.verdict : undefined;
       return { kind: 'reported', outcome: 'succeeded', summary: String(task.result?.summary ?? ''), files: [], verdict, dispatchId: dispatch.id, sessionId: dispatch.sessionId };
     }
-    return task.state === 'failed' ? { kind: 'ended', reason: String(task.result?.reason ?? 'failed') } : undefined;
+    if (task.state === 'failed') {
+      return { kind: 'ended', reason: String(task.result?.reason ?? 'failed') };
+    }
+    // Its last go came to rest without a report (stopped, failed or abandoned): nobody will ever say more about it
+    return ['stopped', 'failed', 'abandoned', 'stop_unknown'].includes(dispatch.state) ? { kind: 'ended', reason: dispatch.state } : undefined;
   }
 
   /**
@@ -232,12 +239,9 @@ export class Workflows {
       this.save(session.id, progress);
       ended = started.value.ended;
     }
-    const event = await ended;
-    if (!this.closing) {
-      progress.waiting = undefined;
-      this.save(session.id, progress);
-    }
-    return event;
+    // (it stays the thing waited on until what comes of it is saved: a restart in between reads its
+    // report again, and does not give the work to anyone a second time)
+    return ended;
   }
 
   /**
@@ -251,7 +255,10 @@ export class Workflows {
     const title = `${workflow.name}: ${stage.name}`;
     if (!state.specPath) {
       const drafted = await this.task(session, run, progress, 'draft', { title, agent: stage.agent, spec: [spec, 'Write the spec as one markdown file inside the project\'s .relay folder (for example .relay/specs/<short-name>.md), with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means. End the summary of your report with a line that gives its path from the project\'s top folder, exactly like this: SPEC: .relay/specs/<short-name>.md'].join('\n\n') });
-      const found = drafted.kind === 'reported' ? SPEC_PATH.exec(drafted.summary)?.[1] : undefined;
+      if (this.closing) {
+        return 'stop';
+      }
+      const found = drafted.kind === 'reported' && drafted.outcome === 'succeeded' ? SPEC_PATH.exec(drafted.summary)?.[1] : undefined;
       if (!found) {
         return { summary: drafted.kind === 'reported' ? `${stage.agent} did not say where it wrote the spec (a line "SPEC: <path>").\n\n${drafted.summary}` : `${stage.agent} did not finish drafting the spec (${drafted.reason}).`, passed: false };
       }
@@ -268,7 +275,10 @@ export class Workflows {
       });
     if (state.approved === undefined && !state.objections) {
       const first = await review('critic');
-      if (first.kind === 'reported' && first.verdict === 'approved') {
+      if (this.closing) {
+        return 'stop';
+      }
+      if (first.kind === 'reported' && first.outcome === 'succeeded' && first.verdict === 'approved') {
         state.approved = true;
       } else {
         state.objections = first.kind === 'reported' ? first.summary : `${critic} gave no verdict (${first.reason}).`;
@@ -278,6 +288,9 @@ export class Workflows {
     if (!state.approved && !state.revised) {
       // One revision: the objections go back to the agent that wrote it
       await this.task(session, run, progress, 'revise', { title: `${title}: revise`, agent: stage.agent, spec: [`${critic} read the spec at ${state.specPath} and asks for changes. Revise the spec to settle them; keep its path. Where you disagree with one, say why in your report.`, state.objections ?? ''].join('\n\n') });
+      if (this.closing) {
+        return 'stop';
+      }
       state.revised = true;
       this.save(session.id, progress);
     }
@@ -288,7 +301,7 @@ export class Workflows {
         { id: 'again', label: 'Send it back again' },
         { id: 'stop', label: 'Stop here' },
       ]);
-      if (answer === 'stop') {
+      if (this.closing || answer === 'stop') {
         return 'stop';
       }
       if (answer === 'again') {
@@ -302,6 +315,9 @@ export class Workflows {
   private async drive(session: Session, run: Run, workflow: WorkflowDef, progress: Progress): Promise<void> {
     const { reviewLoop, checks, store } = this.deps;
     while (progress.index < workflow.stages.length) {
+      if (this.closing) {
+        return;
+      }
       const stage = workflow.stages[progress.index];
       progress.stage = stage.name;
       this.save(session.id, progress);
@@ -368,11 +384,17 @@ export class Workflows {
             return this.finish(session, run, workflow, 'failed', `${stage.agent} did not finish the stage "${stage.name}" (${event.reason.replace(/_/g, ' ')}).`, progress.done);
           }
           let summary = event.summary;
-          let passed = true;
-          if (stage.gate.kind === 'verdict') {
+          // An agent that reports it could not do the stage has not passed it, whatever the gate
+          let passed = event.outcome === 'succeeded';
+          if (!passed) {
+            summary = `${stage.agent} reported that it could not do this stage.\n\n${summary}`;
+          } else if (stage.gate.kind === 'verdict') {
             passed = event.verdict === 'approved' || (event.verdict === undefined && APPROVED.test(summary));
           } else if (stage.gate.kind === 'check') {
             const checked = await checks.run({ runId: run.id, cwd: this.deps.folderOf(store.getRun(run.id) as Run), askSessionId: session.id, command: stage.gate.command });
+            if (this.closing) {
+              return;
+            }
             passed = checked.kind === 'ran' ? checked.check.state === 'passed' : checked.kind === 'none';
             if (!passed) {
               summary = `${summary}\n\nThe check \`${stage.gate.command}\` ${checked.kind === 'ran' ? `failed:\n\n${checked.tail.slice(-1500)}` : 'was not allowed to run.'}`;
@@ -392,6 +414,9 @@ export class Workflows {
       const again = (why: string, to = progress.index) => {
         progress.after = undefined;
         progress.findings = why;
+        // (the stages from there on are done again: what they reported before no longer stands)
+        const redone = new Set(workflow.stages.slice(to).map((entry) => entry.name));
+        progress.done = progress.done.filter((entry) => !redone.has(entry.stage));
         progress.index = to;
         this.save(session.id, progress);
       };
@@ -441,6 +466,8 @@ export class Workflows {
       }
       progress.done.push({ stage: stage.name, summary });
       progress.after = undefined;
+      // (its tries are counted afresh if a later stage sends the work back here)
+      delete progress.rounds[stage.name];
       progress.index++;
       this.save(session.id, progress);
     }

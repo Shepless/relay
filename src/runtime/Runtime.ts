@@ -567,7 +567,10 @@ export class Runtime {
         const workflow = session && (deps.workflowsFor?.(session.cwd) ?? []).find((candidate) => candidate.command.toLowerCase() === params.command.toLowerCase());
         return !session ? undefined : workflow ? this.workflows.start(session.id, workflow, params.request.trim()) : refuse('not_found', `there is no workflow /${params.command}`);
       },
-      'session.interrupt': (params) => sessions.interrupt(params.sessionId, { text: params.text, images: params.images }),
+      'session.interrupt': (params) => {
+        const dispatch = this.orchestrator.currentDispatch(params.sessionId);
+        return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
+      },
       'session.stop': async (params) => {
         const stopped = await sessions.stop(params.sessionId);
         return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
@@ -1053,15 +1056,15 @@ export class Runtime {
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
     this.toolServer.stop();
-    this.checks.cancelWaiting();
+    // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
+    // driving, the runners are ended without a word written, and the next start carries everything
+    // on as it does after a crash. Nothing here may read as "the user stopped it" or "it failed".
+    this.reviewLoop.stopDriving();
     this.workflows.cancelWaiting();
-    await this.orchestrator.quiet();
-    await this.sessions.closeAll();
-    await this.orchestrator.quiet();
-    await this.reviewLoop.quiet();
-    await this.workflows.quiet();
-    await this.upkeep.quiet();
-    await this.orchestrator.quiet();
+    this.checks.cancelWaiting();
+    await this.sessions.freezeAll();
+    // (what the procedures were in the middle of gets a moment to notice and step back)
+    await new Promise((resolve) => setTimeout(resolve, 20));
     this.close();
   }
 

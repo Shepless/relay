@@ -67,6 +67,8 @@ export interface Workflow {
 
 const FRONT = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const unquote = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2');
+// (a trailing "# comment" is not part of a name: the file's own example writes them)
+const bare = (s: string) => unquote(s.replace(/\s+#.*$/, ''));
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 export function parseGate(text: string | undefined): Gate | string {
@@ -90,7 +92,7 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
   const meta: Record<string, string> = {};
   for (const line of (m?.[1] ?? '').split(/\r?\n/)) {
     const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-    if (kv) { meta[kv[1].toLowerCase()] = unquote(kv[2]); }
+    if (kv) { meta[kv[1].toLowerCase()] = kv[1].toLowerCase() === 'command' ? bare(kv[2]) : unquote(kv[2]); }
   }
   const body = m ? text.slice(m[0].length) : text;
   const stages: Stage[] = [];
@@ -117,12 +119,12 @@ export function parseWorkflow(text: string, file: string, scope: Workflow['scope
     const loop: Stage['loop'] = loopRaw !== undefined ? (loopRaw === 'review' || loopRaw === 'signoff' ? loopRaw : undefined) : prior?.loop;
     const critic = fields.critic !== undefined ? (unquote(fields.critic).replace(/\s+#.*$/, '').trim() || undefined) : prior?.critic;
     const check = fields.check !== undefined ? (unquote(fields.check).replace(/\s+#.*$/, '').trim() || undefined) : prior?.check;
-    const agent = unquote(fields.agent ?? '') || prior?.agent;
+    const agent = bare(fields.agent ?? '') || prior?.agent;
     if (!agent) { return `${file}: stage "${name}" has no agent: line`; }
     stages.push({
       name, agent,
       gate: fields.gate ? gate : prior?.gate ?? gate,
-      onFail: fields['on-fail'] ? unquote(fields['on-fail']) : prior?.onFail,
+      onFail: fields['on-fail'] ? bare(fields['on-fail']) : prior?.onFail,
       maxRounds: Math.max(1, Number.parseInt(fields['max-rounds'] ?? '', 10) || prior?.maxRounds || 3),
       ...(loop ? { loop } : {}),
       ...(critic ? { critic } : {}),

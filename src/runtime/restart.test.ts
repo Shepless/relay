@@ -174,6 +174,39 @@ suite('Carrying on after a restart', function () {
     assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.subject]), [['worker_done', 'Review loop approved: Add the parser']]);
   });
 
+  test('closing the window in the ordinary way mid-build ends nothing: the build is picked up at the next start, by the same builder, and approved', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the builder to be mid-reply', () => {
+      const [dispatch] = first.orchestration.listRunDispatches(runId);
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const [dispatch] = first.orchestration.listRunDispatches(runId);
+    // No rows are touched by hand here: this is what Relay itself leaves when the window closes
+    await first.shutdown();
+    const raw = new StoreCore({ path: world.storePath });
+    assert.deepEqual(
+      [raw.get<{ state: string }>('SELECT state FROM loops WHERE id = ?', loopId)?.state, raw.get<{ state: string }>('SELECT state FROM dispatches WHERE id = ?', dispatch.id)?.state, raw.get<{ state: string }>('SELECT state FROM turns WHERE session_id = ?', dispatch.sessionId)?.state, raw.get<{ n: number }>("SELECT COUNT(*) AS n FROM messages WHERE type <> 'dispatch'")?.n],
+      ['running', 'ready', 'running', 0],
+    );
+    raw.close();
+
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    await runtime.reviewLoop.quiet();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
+    assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((attempt) => [attempt.agentName, attempt.state, attempt.id === dispatch.id]), [['Coder', 'succeeded', true], ['Critic', 'succeeded', false]]);
+    // The agent in charge hears once, of the approval: never of a stop or a failure it did not have
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser']);
+  });
+
   test('a restart after the reviewers approved does not set them to review the same thing again: what was left is finished', async () => {
     world.agents.Coder.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built' } } }];
     world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];

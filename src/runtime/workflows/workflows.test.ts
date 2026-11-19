@@ -129,14 +129,8 @@ suite('Workflows and steering', function () {
     // Closing the window does not end the workflow: where it was is still saved
     const raw = new StoreCore({ path: world.storePath });
     assert.match(String(raw.get<{ runner: string }>('SELECT runner_json AS runner FROM sessions WHERE id = ?', lead.id)?.runner), /"workflow":\{"command":"feature"/);
-    // The rows as a host that died mid-stage would have left them
-    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, dispatch.sessionId);
-    raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
-    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, dispatch.sessionId);
-    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL, last_error = NULL WHERE id = ?`, dispatch.id);
-    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, dispatch.taskId);
-    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
-    raw.run(`DELETE FROM messages`);
+    // Nothing was ended by the close: the stage's agent is still "working" on a reply still "running", exactly as a crash leaves it
+    assert.deepEqual([raw.get<{ state: string }>('SELECT state FROM sessions WHERE id = ?', dispatch.sessionId)?.state, raw.get<{ state: string }>('SELECT state FROM dispatches WHERE id = ?', dispatch.id)?.state, raw.get<{ state: string }>('SELECT state FROM tasks WHERE id = ?', dispatch.taskId)?.state, raw.get<{ n: number }>("SELECT COUNT(*) AS n FROM messages WHERE type <> 'dispatch'")?.n], ['working', 'ready', 'dispatched', 0]);
     raw.close();
 
     world.continueAfterRestart = true;

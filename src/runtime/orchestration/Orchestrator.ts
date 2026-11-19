@@ -548,7 +548,7 @@ export class Orchestrator {
     if (answer === undefined) {
       return;
     }
-    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep) {
+    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep || question.payload.workflow) {
       return; // a consent card, or "keep these changes?": whoever put it up acts on the answer; no agent is waiting on it
     }
     if (typeof question.payload.gateId === 'string') {
