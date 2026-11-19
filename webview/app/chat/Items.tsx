@@ -368,7 +368,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   const chosen = options.find((option) => option.id === item.payload.answer);
   const questionId = String(item.payload.questionId);
   // An agent's own question can be set aside; a card that guards something is settled by its buttons only
-  const own = item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && typeof item.payload.gateId !== 'string';
+  const own = item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string';
   const [typed, setTyped] = useState('');
   const send = () => typed.trim() && actions.answer(questionId, { text: typed.trim() });
   return (

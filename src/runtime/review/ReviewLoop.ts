@@ -35,6 +35,8 @@ export interface ReviewLoopDeps {
   log: RuntimeLog;
   /** Resolves when a chat's running reply has ended and been checked. */
   settled?(sessionId: string): Promise<void>;
+  /** Told when a build has been approved: the knowledge its changes made out of date is brought up to date in the same job. */
+  onApproved?(run: Run): void;
   /**
    * Reviewers a change must have because of what it touches: explicit lane and path rules only
    * (brief, section 12). Each comes with the rule that named it.
@@ -417,6 +419,9 @@ export class ReviewLoop {
     }
     const receipt = await receipts.write(run, { ...loop, endedReason: reason });
     store.endLoop(loopId, state, { reason: reason ?? undefined, receiptPath: receipt });
+    if (state === 'approved' && loop.kind === 'review_loop') {
+      this.deps.onApproved?.(run);
+    }
     this.deps.log.info('loop.ended', { loopId, runId: run.id, state, reason, round: loop.round });
     const { data } = await receipts.build(run, store.getLoop(loopId));
     const caller = journal.getSession(loop.callerSessionId) as Session;

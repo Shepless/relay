@@ -313,6 +313,62 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.warnings('session.read_only_broken').length, 1);
   });
 
+  test('after a build is approved, the knowledge it made out of date is updated in the same job, by an agent held to the knowledge folder', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const seen: unknown[] = [];
+    const done: unknown[] = [];
+    let mode: 'automatic' | 'ask' | 'off' = 'automatic';
+    world.upkeepHost = {
+      afterJob: async ({ folder, changed, renames }) => {
+        seen.push([path.basename(folder) !== 'ws', changed, renames]);
+        return { mode, fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge', route: { runner: 'Tool', runnerKind: 'generic', why: 'A quick knowledge check runs on a fast model.', tag: 'quick knowledge check' } }] };
+      },
+      finished: async ({ task, result }) => void done.push([task.topic, task.kind, result]),
+      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : /RESULT: needs deep research/.test(reply) ? 'needs_deep' : undefined),
+    };
+    // The upkeep agent edits the topic, and also a file it has no business touching
+    world.agents.Docs = { onDispatch: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'the librarian was here\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    await runtime.upkeep.quiet();
+    await settle(lead);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    const inJob = (file: string) => fs.readFileSync(path.join(worktree?.path as string, file), 'utf8');
+    // It ran in the job's own folder, was told what the job changed, and its knowledge edit is there with the code
+    assert.deepEqual(seen, [[true, ['a.txt'], []]]);
+    assert.equal(inJob('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    // What it changed outside the knowledge folder was put back, and its chat says so
+    assert.match(inJob('a.txt'), /^built by /);
+    const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
+    assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), ['This task may only change knowledge files. It also changed a.txt; Relay put that file back.']);
+    assert.deepEqual(done, [['ingest', 'quick', 'updated']]);
+    // It ran on what the task asked for, and says why
+    assert.equal((docs.runner?.route as { tag: string }).tag, 'quick knowledge check');
+    // The project's own files are untouched until the job is added
+    assert.equal(fs.existsSync(path.join(repo, '.relay', 'knowledge')), false);
+
+    // Set to ask: nothing starts until the card is answered
+    mode = 'ask';
+    const second = start(lead);
+    await ended(second.loopId);
+    await runtime.upkeep.quiet();
+    await settle(lead);
+    const card = runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.upkeep).at(-1);
+    assert.deepEqual([card?.payload.title, card?.payload.state, done.length], ['This job changed things that 1 knowledge topic describes (ingest). Update it?', 'open', 1]);
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'update' }));
+    await waitFor('the update to run', () => done.length === 2);
+    await runtime.upkeep.quiet();
+    // Off: reported by the host elsewhere, nothing started here
+    mode = 'off';
+    const third = start(lead);
+    await ended(third.loopId);
+    await runtime.upkeep.quiet();
+    assert.equal(done.length, 2);
+  });
+
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };

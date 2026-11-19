@@ -6,10 +6,16 @@ import type { KnowledgeMap } from '../shared/contracts/knowledge';
 import { areaOwners, projectAreas, watchKnowledge } from '../team/AgentKnowledge';
 import { createArea, setEveryone } from '../team/Knowledge';
 import { checkArea, checkSources, verifiedDate, type HealthIssue } from '../team/KnowledgeHealth';
+import { getAgentConfigs } from '../config/AgentConfig';
+import { runnerKindOfCommand } from '../runtime/acp/dialects';
+import { planFor, type Flag } from '../team/KnowledgeUpkeep';
 import { log } from '../utils/Logger';
+import { deepWanted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from './knowledgeUpkeep';
 
 const DAY = 24 * 60 * 60 * 1000;
 const STORE_KEY = 'relay.knowledge.health';
+const QUEUE_KEY = 'relay.knowledge.queue';
+const DEEP_KEY = 'relay.knowledge.deepRuns';
 
 /**
  * The Knowledge tab's side of the host: the topics on disk, their health (checked without any
@@ -21,6 +27,94 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
   let issues = saved?.issues ?? [];
   let checkedAt = saved?.at ?? 0;
   let checking: Promise<void> | undefined;
+
+  // Upkeep that is waiting its turn, and what is under way. Saved, so closing the window loses nothing.
+  type Waiting = { topic: string; kind: 'quick' | 'deep'; why: string };
+  let queue = context.workspaceState.get<Waiting[]>(QUEUE_KEY) ?? [];
+  let deepRuns = context.workspaceState.get<{ day: string; count: number }>(DEEP_KEY) ?? { day: '', count: 0 };
+  const active = new Map<string, 'quick' | 'deep'>();
+  const today = () => new Date().toISOString().slice(0, 10);
+  const saveQueue = () => void context.workspaceState.update(QUEUE_KEY, queue);
+  const want = (entry: Waiting) => {
+    const waiting = queue.find((candidate) => candidate.topic === entry.topic);
+    // (deep research covers what a quick check would have)
+    if (!waiting) {
+      queue.push(entry);
+    } else if (entry.kind === 'deep' && waiting.kind === 'quick') {
+      Object.assign(waiting, entry);
+    }
+    saveQueue();
+  };
+  const flagsOf = (name: string): Flag[] => issues.filter((issue) => issue.area === name && issue.kind !== 'notes').map((issue) => ({ kind: issue.kind, ref: issue.ref, text: issue.text }));
+
+  /** Starts one piece of upkeep now, in a chat of its own. */
+  const start = async (entry: Waiting): Promise<string | undefined> => {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const area = root ? topicsIn(root).find((candidate) => candidate.name === entry.topic) : undefined;
+    if (!root || !area) {
+      return 'That topic is not one of this project\'s own.';
+    }
+    const flags = flagsOf(entry.topic);
+    const task = taskOf({ topic: area.name, title: area.title, kind: entry.kind, why: entry.why, items: flags.map((flag) => flag.text) }, area, root, []);
+    if (!task) {
+      return 'There is no agent to do it. Add one in the Team tab.';
+    }
+    active.set(entry.topic, entry.kind);
+    queue = queue.filter((candidate) => candidate.topic !== entry.topic);
+    saveQueue();
+    changed();
+    const answer = await runtime.request('knowledge.upkeep', { cwd: root, task });
+    if (!answer.ok) {
+      active.delete(entry.topic);
+      changed();
+      return answer.error.issues[0] || 'It could not be started.';
+    }
+    if (entry.kind === 'deep') {
+      deepRuns = { day: today(), count: (deepRuns.day === today() ? deepRuns.count : 0) + 1 };
+      void context.workspaceState.update(DEEP_KEY, deepRuns);
+    }
+    return undefined;
+  };
+
+  /**
+   * Starts the next piece of waiting upkeep when the moment is right: upkeep is set to automatic,
+   * nothing of the kind is already under way, and no agent is working (it never competes with the
+   * user's own work). Deep research also keeps to its limit per day, and waits while the AI tool it
+   * runs on is short of allowance.
+   */
+  const pump = async (): Promise<void> => {
+    const settings = upkeepSettings();
+    if (settings.mode !== 'automatic' || active.size || !queue.length || runtime.journal.listSessions().some((session) => session.state === 'working' || session.state === 'starting')) {
+      return;
+    }
+    const deepAllowed = () => {
+      const on = upkeepRunsOn()?.deep;
+      const kind = on ? runnerKindOfCommand(getAgentConfigs()[on.runner]?.command ?? '', getAgentConfigs()[on.runner]?.args ?? []) : undefined;
+      const used = Math.max(0, ...runtime.usage.list().filter((row) => row.runnerKind === kind).map((row) => row.usedPercent));
+      return (deepRuns.day === today() ? deepRuns.count : 0) < settings.deepPerDay && used < settings.deepBelowUsage;
+    };
+    const next = queue.find((entry) => entry.kind === 'quick') ?? (deepAllowed() ? queue.find((entry) => entry.kind === 'deep') : undefined);
+    if (next) {
+      await start(next);
+    }
+  };
+  const pumping = setInterval(() => void pump(), 10 * 60_000);
+  context.subscriptions.push(
+    { dispose: () => clearInterval(pumping) },
+    deepWanted.event(({ topic, why }) => (want({ topic, kind: 'deep', why }), changed())),
+    upkeepFinished.event(({ task, result }) => {
+      active.delete(task.topic);
+      if (result === 'updated' || result === 'still_true') {
+        // What was flagged has been dealt with; the next check says if anything is left
+        issues = issues.filter((issue) => issue.area !== task.topic);
+        void context.workspaceState.update(STORE_KEY, { issues, at: checkedAt });
+      } else if (result === 'needs_deep') {
+        want({ topic: task.topic, kind: 'deep', why: 'a quick check found it needs more than a quick look' });
+      }
+      changed();
+      void pump();
+    }),
+  );
 
   const check = (): Promise<void> => {
     checking ??= (async () => {
@@ -41,6 +135,18 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       issues = found;
       checkedAt = Date.now();
       void context.workspaceState.update(STORE_KEY, { issues, at: checkedAt });
+      // What the check found is sorted into quick checks and deep research, and waits its turn
+      const { deepShare } = upkeepSettings();
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      for (const area of root ? topicsIn(root) : []) {
+        const plan = planFor(area, flagsOf(area.name), deepShare);
+        if (plan && !active.has(area.name)) {
+          want({ topic: area.name, kind: plan.kind, why: plan.why });
+        }
+      }
+      queue = queue.filter((entry) => !root || topicsIn(root).some((area) => area.name === entry.topic));
+      saveQueue();
+      void pump();
     })().finally(() => {
       checking = undefined;
       changed();
@@ -101,13 +207,28 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
             saved: use?.saved ?? 0,
             tokensGiven: Math.round((use?.characters ?? 0) / 4),
             lastGivenAt: use?.last ?? null,
+            upkeep: active.has(area.name)
+              ? { state: 'running' as const, kind: active.get(area.name) ?? null, why: '' }
+              : queue.some((entry) => entry.topic === area.name)
+                ? { state: 'waiting' as const, kind: queue.find((entry) => entry.topic === area.name)?.kind ?? null, why: queue.find((entry) => entry.topic === area.name)?.why ?? '' }
+                : { state: 'none' as const, kind: null, why: '' },
           };
         }),
         checkedAt,
         checking: !!checking,
         hasProject: !!vscode.workspace.workspaceFolders?.length,
+        mode: upkeepSettings().mode,
+        runsOn: runsOnText(),
       };
     },
+    /** A quick check or deep research of a topic, started by the user: now, whatever the limits on doing so automatically. */
+    async refresh(name: string, kind: 'quick' | 'deep'): Promise<{ problem: string | null }> {
+      if (active.has(name)) {
+        return { problem: 'It is already being worked on.' };
+      }
+      return { problem: (await start({ topic: name, kind, why: 'you asked for it' })) ?? null };
+    },
+    settings: () => vscode.commands.executeCommand('workbench.action.openSettings', 'relay.knowledge'),
     /** A new topic in this project: asks for its name and what it is about, makes its folder, and opens it. */
     async create(): Promise<void> {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;

@@ -106,6 +106,25 @@ export const runtimeRequests = {
   },
   /** Deletes a chat for good, with the chats of the agents that helped in it and the records of its jobs. Refused while any of them is working. */
   'session.delete': { params: sessionOnly, result: z.object({ sessions: z.array(z.string()) }) },
+  /**
+   * Starts one piece of knowledge upkeep in a chat of its own: a quick check of a topic, or
+   * researching it properly. The agent is held to the knowledge folder. Returns once the chat is open.
+   */
+  'knowledge.upkeep': {
+    params: z.object({
+      cwd: z.string().min(1),
+      task: z.object({
+        topic: z.string().min(1),
+        kind: z.enum(['quick', 'deep']),
+        agent: z.string().min(1),
+        title: z.string().min(1),
+        spec: z.string().min(1),
+        dir: z.string().min(1),
+        route: z.object({ runner: z.string(), runnerKind: z.string(), model: z.string().optional(), effort: z.string().optional(), why: z.string(), tag: z.string() }).optional(),
+      }),
+    }),
+    result: z.object({ sessionId: z.string() }),
+  },
   /** Marks a chat the user started as done, or opens it again. Refused while an agent in it is working. It stops and removes nothing. */
   'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
   /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */

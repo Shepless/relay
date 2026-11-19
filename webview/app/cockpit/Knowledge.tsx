@@ -7,6 +7,8 @@ const tokens = (count: number) => (count >= 1000 ? `${(count / 1000).toFixed(cou
 const day = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 export interface TopicActions {
+  /** Starts a quick check or deep research of a topic now. */
+  refresh(name: string, kind: 'quick' | 'deep'): void;
   open(name: string): void;
   everyone(name: string, on: boolean): void;
 }
@@ -32,6 +34,15 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
           </span>
         ) : null}
         <span className="spacer" />
+        {topic.upkeep.state === 'running' ? (
+          <span className="pill tone-working">
+            <RelayMark /> {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
+          </span>
+        ) : topic.upkeep.state === 'waiting' ? (
+          <span className="pill tone-idle" title={topic.upkeep.why}>
+            {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Quick check waiting'}
+          </span>
+        ) : null}
         <span className={`pill tone-${count ? 'waiting' : 'done'}`}>{count ? `${count} to check` : 'Up to date'}</span>
       </summary>
       <div className="sub-body">
@@ -85,7 +96,22 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
               : 'Not given to any agent yet.'}
           </div>
         </div>
+        {topic.upkeep.state === 'waiting' ? (
+          <div className="sub-note spaced">
+            {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'A quick check is waiting'}, because {topic.upkeep.why}. Relay starts it by itself when no agent is busy{topic.upkeep.kind === 'deep' ? ', within its daily limit' : ''}; or start it now below.
+          </div>
+        ) : null}
         <div className="sub-actions">
+          {topic.scope === 'project' ? (
+            <>
+              <button type="button" className="btn sm" disabled={topic.upkeep.state === 'running'} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => actions.refresh(topic.name, 'quick')}>
+                <Icon name="zap" /> Quick check
+              </button>
+              <button type="button" className="btn sm" disabled={topic.upkeep.state === 'running'} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => actions.refresh(topic.name, 'deep')}>
+                <Icon name="telescope" /> Research in depth
+              </button>
+            </>
+          ) : null}
           <button type="button" className="btn sm" onClick={() => actions.open(topic.name)}>
             <Icon name="go-to-file" /> Open
           </button>
@@ -99,6 +125,31 @@ export function TopicCard({ topic, actions, open = false }: { topic: KnowledgeTo
 }
 
 /** The topics, those that need a look first, and what the map says overall. */
+const MODE: Record<KnowledgeMap['mode'], string> = {
+  automatic: 'Relay keeps topics up to date by itself.',
+  ask: 'Relay asks before an agent updates a topic.',
+  off: 'Relay only reports what is out of date; nothing is updated by itself.',
+};
+
+/** How upkeep is set to run, in two lines, with the way to change it. */
+export function UpkeepSettings({ map, onChange }: { map: KnowledgeMap; onChange(): void }) {
+  return (
+    <div className="knowledge-how">
+      <div>
+        <Icon name="sync" /> {MODE[map.mode]}
+      </div>
+      {map.runsOn.quick || map.runsOn.deep ? (
+        <div className="hint">
+          Quick checks run on {map.runsOn.quick || 'the agent\'s own model'}. Deep research runs on {map.runsOn.deep || 'the agent\'s own model'}.
+        </div>
+      ) : null}
+      <button type="button" className="link" onClick={onChange}>
+        Change
+      </button>
+    </div>
+  );
+}
+
 export function KnowledgeList({ map, filter, actions }: { map: KnowledgeMap; filter: string; actions: TopicActions }) {
   const wanted = filter.trim().toLowerCase();
   const topics = map.topics
@@ -145,6 +196,7 @@ export function KnowledgeList({ map, filter, actions }: { map: KnowledgeMap; fil
 export function KnowledgeTab({ bridge }: { bridge: Bridge }) {
   const [map, setMap] = useState<KnowledgeMap | undefined>();
   const [filter, setFilter] = useState('');
+  const [note, setNote] = useState<string | undefined>();
   useEffect(() => {
     const load = () => void bridge.host('host.knowledge.get', {}).then((answer) => answer.ok && setMap(answer.value));
     load();
@@ -177,7 +229,13 @@ export function KnowledgeTab({ bridge }: { bridge: Bridge }) {
         </button>
         {map.topics.length > 4 ? <input className="filter" type="search" placeholder="Filter topics" aria-label="Filter topics" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
       </div>
-      <KnowledgeList map={map} filter={filter} actions={{ open: (name) => void bridge.host('host.knowledge.open', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
+      {map.topics.length ? <UpkeepSettings map={map} onChange={() => void bridge.host('host.knowledge.settings', {})} /> : null}
+      {note ? (
+        <div className="problem" role="status">
+          {note}
+        </div>
+      ) : null}
+      <KnowledgeList map={map} filter={filter} actions={{ refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.knowledge.open', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
     </>
   );
 }

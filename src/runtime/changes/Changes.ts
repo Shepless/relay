@@ -123,6 +123,24 @@ export class Changes {
     });
   }
 
+  /** The files that were renamed or moved between a snapshot and the folder as it is now. */
+  async renames(folder: string, from: string): Promise<{ from: string; to: string }[]> {
+    const now = await this.snapshot(folder);
+    if (!now) {
+      return [];
+    }
+    const shown = await this.git.run(folder, ['diff-tree', '-r', '-M', '--diff-filter=R', '--name-status', '-z', from, now]);
+    const parts = shown.code === 0 ? shown.stdout.split('\0') : [];
+    const out: { from: string; to: string }[] = [];
+    // (each rename is three fields: its score, the old path, the new path)
+    for (let at = 0; at + 2 < parts.length; at += 3) {
+      if (parts[at].startsWith('R')) {
+        out.push({ from: parts[at + 1], to: parts[at + 2] });
+      }
+    }
+    return out;
+  }
+
   /** Keeps a snapshot from being pruned by git's garbage collection, under a ref of Relay's own. */
   async pin(folder: string, name: string, tree: string): Promise<void> {
     const commit = await this.git.run(folder, ['commit-tree', tree, '-m', 'relay snapshot'], {

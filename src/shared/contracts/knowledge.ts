@@ -31,6 +31,8 @@ export const knowledgeTopicSchema = z.object({
   saved: z.number(),
   tokensGiven: z.number(),
   lastGivenAt: z.number().nullable(),
+  /** Upkeep waiting or under way for it: none, a quick check, or deep research; and why. */
+  upkeep: z.object({ state: z.enum(['none', 'waiting', 'running']), kind: z.enum(['quick', 'deep']).nullable(), why: z.string() }),
 });
 export type KnowledgeTopic = z.infer<typeof knowledgeTopicSchema>;
 
@@ -41,5 +43,8 @@ export const knowledgeMapSchema = z.object({
   checking: z.boolean(),
   /** Whether a project folder is open to keep topics in. */
   hasProject: z.boolean(),
+  /** How automatic upkeep is, and what the two kinds of upkeep run on, in words. */
+  mode: z.enum(['automatic', 'ask', 'off']),
+  runsOn: z.object({ quick: z.string(), deep: z.string() }),
 });
 export type KnowledgeMap = z.infer<typeof knowledgeMapSchema>;

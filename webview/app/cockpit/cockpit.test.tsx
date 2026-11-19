@@ -9,7 +9,7 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
-import { KnowledgeList, TopicCard } from './Knowledge';
+import { KnowledgeList, TopicCard, UpkeepSettings } from './Knowledge';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
@@ -167,8 +167,8 @@ suite('Cockpit and agent cards', () => {
   });
 
   test('the Knowledge tab is the map of what agents know: what needs a look comes first, and each topic says what it covers, whose it is and how much it is used', () => {
-    const topic = (name: string, more: Partial<KnowledgeTopic> = {}): KnowledgeTopic => ({ name, title: name, description: null, scope: 'project', everyone: false, dir: `/k/${name}`, files: 2, tokens: 1500, covers: [], owners: [], verified: null, toCheck: [], given: 0, saved: 0, tokensGiven: 0, lastGivenAt: null, ...more });
-    const none = { open: () => undefined, everyone: () => undefined };
+    const topic = (name: string, more: Partial<KnowledgeTopic> = {}): KnowledgeTopic => ({ name, title: name, description: null, scope: 'project', everyone: false, dir: `/k/${name}`, files: 2, tokens: 1500, covers: [], owners: [], verified: null, toCheck: [], given: 0, saved: 0, tokensGiven: 0, lastGivenAt: null, upkeep: { state: 'none', kind: null, why: '' }, ...more });
+    const none = { refresh: () => undefined, open: () => undefined, everyone: () => undefined };
     const ingest = topic('Ingest', { description: 'How files are read in', covers: ['src/ingest'], owners: ['Coder'], verified: '2026-10-01', toCheck: [{ kind: 'missing-ref', text: 'overview.md points to src/old.ts, which no longer exists.', file: 'overview.md' }], given: 3, saved: 2, tokensGiven: 12400 });
     const card = renderToStaticMarkup(<TopicCard topic={ingest} actions={none} />);
     assert.match(card, /^<details class="sub topic needs"><summary>.*<span class="sub-name" title="How files are read in">Ingest<\/span>.*<span class="pill tone-waiting">1 to check<\/span><\/summary>/);
@@ -181,7 +181,19 @@ suite('Cockpit and agent cards', () => {
     assert.match(basics, /<span class="work-pill" title="Its essentials are given to every agent">everyone<\/span><span class="work-pill" title="Shared by all your projects">shared<\/span>.*<span class="pill tone-done">Up to date<\/span>/);
     assert.match(basics, /It names no part of the project, so it is only given when a task or an agent names it\./);
     assert.match(basics, /Every agent gets its essentials\..*Not given to any agent yet\..*Not for everyone<\/button>/);
-    const map: KnowledgeMap = { topics: [topic('Zed'), ingest, topic('Basics')], checkedAt: 0, checking: false, hasProject: true };
+    // Upkeep that is waiting or under way shows on the closed card; either kind can be started by hand
+    const waiting = renderToStaticMarkup(<TopicCard topic={topic('Old', { upkeep: { state: 'waiting', kind: 'deep', why: 'it is past its review date' } })} actions={none} />);
+    assert.match(waiting, /<span class="pill tone-idle" title="it is past its review date">Waiting for deep research<\/span>/);
+    assert.match(waiting, /Waiting for deep research, because it is past its review date\. Relay starts it by itself when no agent is busy, within its daily limit; or start it now below\./);
+    assert.match(waiting, /Quick check<\/button><button type="button" class="btn sm" title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model\. Takes longer and uses more of your allowance\.">.*Research in depth<\/button>/);
+    const running = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'quick', why: '' } })} actions={none} />);
+    assert.match(running, /<span class="pill tone-working">.*Being checked<\/span>/);
+    assert.equal(running.split('disabled=""').length - 1, 2);
+    // A topic shared by all projects is not this project's to rewrite
+    assert.equal(basics.includes('Research in depth'), false);
+    const how = renderToStaticMarkup(<UpkeepSettings map={{ topics: [], checkedAt: 0, checking: false, hasProject: true, mode: 'ask', runsOn: { quick: 'Antigravity · gemini-4-hydrogen · low', deep: 'Antigravity · gemini-4-carbon · high' } }} onChange={() => undefined} />);
+    assert.match(how, /Relay asks before an agent updates a topic\..*Quick checks run on Antigravity · gemini-4-hydrogen · low\. Deep research runs on Antigravity · gemini-4-carbon · high\..*Change<\/button>/);
+    const map: KnowledgeMap = { topics: [topic('Zed'), ingest, topic('Basics')], checkedAt: 0, checking: false, hasProject: true, mode: 'automatic', runsOn: { quick: '', deep: '' } };
     const list = renderToStaticMarkup(<KnowledgeList map={map} filter="" actions={none} />);
     assert.match(list, /1 of 3 topics needs a look\..*Not checked yet\./);
     assert.deepEqual([...list.matchAll(/<span class="sub-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ['Ingest', 'Basics', 'Zed']);

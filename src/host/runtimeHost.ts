@@ -9,6 +9,7 @@ import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { upkeepHost } from './knowledgeUpkeep';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
 import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
@@ -118,6 +119,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       },
       // The knowledge a worker starts a task with: found from the task's words and the files it names
       // (a named pack, a path a pack covers, files that change together), each with its reason
+      knowledgeUpkeep: upkeepHost,
       knowledgeForTask: async ({ session, taskText, role }) => {
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         const areas = projectAreas();

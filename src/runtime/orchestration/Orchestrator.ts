@@ -3,7 +3,7 @@ import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import type { SessionManager, TurnEnded } from '../sessions/SessionManager';
+import type { SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
@@ -55,7 +55,7 @@ export class Orchestrator {
    */
   private readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
-  private readonly rivals = new Map<string, { differFromSession: string; secondOpinion?: boolean }>();
+  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute }>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -96,7 +96,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -104,8 +104,8 @@ export class Orchestrator {
     }
     const taskId = created.value.taskId as string;
     const ended = this.observe(taskId);
-    if (input.differFromSession) {
-      this.rivals.set(taskId, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion });
+    if (input.differFromSession || input.route) {
+      this.rivals.set(taskId, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route });
     }
     const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: input.sessionId, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
@@ -548,7 +548,7 @@ export class Orchestrator {
     if (answer === undefined) {
       return;
     }
-    if (question.payload.consent || question.payload.changeReview) {
+    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep) {
       return; // a consent card, or "keep these changes?": whoever put it up acts on the answer; no agent is waiting on it
     }
     if (typeof question.payload.gateId === 'string') {

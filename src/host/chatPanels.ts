@@ -155,6 +155,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.knowledge.get': async () => knowledge.get(),
     'host.knowledge.check': async () => (void knowledge.check(), {}),
+    'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
+    'host.knowledge.settings': async () => (await knowledge.settings(), {}),
     'host.knowledge.create': async () => (await knowledge.create(), {}),
     'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
     'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),

@@ -1,3 +1,4 @@
+import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat } from './store/deleteChat';
 import { titleFrom } from '../shared/title';
@@ -69,6 +70,8 @@ export interface RuntimeDeps {
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
   knowledgeFor?(session: Session): KnowledgePack[];
+  /** What the host knows and decides about keeping knowledge up to date. */
+  knowledgeUpkeep?: UpkeepHost;
   /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
   knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
   /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
@@ -123,6 +126,7 @@ export class Runtime {
   readonly checks: Checks;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
+  readonly upkeep: Upkeep;
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
@@ -309,8 +313,16 @@ export class Runtime {
     const gitRunner = deps.git ?? new NodeGitRunner();
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
+    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep });
+    // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
+    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
+      if (question.payload.upkeep && 'optionId' in answer && answer.optionId === 'update') {
+        this.upkeep.answered(question.payload.upkeep as Record<string, unknown>);
+      }
+    });
     this.reviewLoop = new ReviewLoop({
       settled: (sessionId) => this.sessions.settled(sessionId),
+      onApproved: (run) => this.upkeep.afterApproved(run),
       store: this.orchestration,
       journal: this.journal,
       orchestrator: this.orchestrator,
@@ -501,6 +513,10 @@ export class Runtime {
         const removed = deleteChat(this.core, params.sessionId);
         log.info('session.deleted', { sessionId: params.sessionId, sessions: removed.sessions, runs: removed.runs });
         return { sessions: ids };
+      },
+      'knowledge.upkeep': async (params) => {
+        const session = await this.upkeep.startAlone(params.task as UpkeepTask, params.cwd);
+        return session ? { sessionId: session.id } : refuse('conflict', 'the agent for this knowledge task could not be started');
       },
       'session.setDone': (params) => {
         const session = journal.getSession(params.sessionId);
@@ -823,6 +839,7 @@ export class Runtime {
     await this.sessions.closeAll();
     await this.orchestrator.quiet();
     await this.reviewLoop.quiet();
+    await this.upkeep.quiet();
     await this.orchestrator.quiet();
     this.close();
   }

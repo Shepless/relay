@@ -235,7 +235,8 @@ export function modelProviderOf(route: Route, catalogLookup?: (runner: string) =
 
 /** A small, fast model (Haiku, Flash, mini...). */
 export function isFastTierModel(model: string | undefined): boolean {
-  return !!model && /haiku|flash|hydrogen|mini|nano|lite/i.test(model);
+  // ("mini" as a word of its own: "gemini" is not a small model)
+  return !!model && /haiku|flash|hydrogen|nano|lite|(^|[^a-z])mini($|[^a-z])/i.test(model);
 }
 
 /**

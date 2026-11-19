@@ -36,6 +36,10 @@ export const hostRequests = {
   'host.knowledge.get': { params: z.object({}), result: knowledgeMapSchema },
   /** Checks every topic's health again now. No model is used. */
   'host.knowledge.check': { params: z.object({}), result: z.object({}) },
+  /** Starts a quick check or deep research of a topic now, whatever the limits on doing so automatically. */
+  'host.knowledge.refresh': { params: z.object({ name: z.string().min(1), kind: z.enum(['quick', 'deep']) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the settings for how knowledge is kept up to date. */
+  'host.knowledge.settings': { params: z.object({}), result: z.object({}) },
   /** Makes a new topic in this project, after asking its name. */
   'host.knowledge.create': { params: z.object({}), result: z.object({}) },
   /** Gives a topic's essentials to every agent, or stops doing so. */

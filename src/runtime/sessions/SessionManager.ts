@@ -176,10 +176,11 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute }): Promise<Outcome<Session>> {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
-    const route = input.internal ? undefined : this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion });
-    const { differFromSession: _unused, secondOpinion: _second, ...row } = input;
+    // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
+    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion }));
+    const { differFromSession: _unused, secondOpinion: _second, route: _route, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { route } });
@@ -842,7 +843,7 @@ export class SessionManager {
    * on a job, consent to run a command) stay open: only their own buttons settle them.
    */
   private answeredInChat(sessionId: string, text: string): void {
-    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && typeof item.payload.gateId !== 'string');
+    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string');
     for (const question of mine) {
       const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });

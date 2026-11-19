@@ -206,6 +206,51 @@
           "default": 3,
           "minimum": 0,
           "description": "A chat left untouched for this many days, with nothing asked of you, counts as done and leaves the Dashboard (it stays in History, and a message to it opens it again). 0 means never: a chat is done only when you mark it."
+        },
+        "relay.knowledge.upkeep": {
+          "type": "string",
+          "enum": [
+            "automatic",
+            "ask",
+            "off"
+          ],
+          "default": "automatic",
+          "enumDescriptions": [
+            "Relay keeps knowledge up to date by itself: renamed files are corrected with no AI, and topics a job made out of date are checked by an agent in that job.",
+            "Renamed files are still corrected. Before an agent updates a topic, a card asks you.",
+            "Nothing is changed. What is out of date is only shown in the Knowledge tab."
+          ],
+          "description": "How far Relay goes by itself in keeping knowledge up to date."
+        },
+        "relay.knowledge.deepWhenShareFlagged": {
+          "type": "number",
+          "default": 0.34,
+          "minimum": 0.05,
+          "maximum": 1,
+          "description": "A topic gets deep research, not a quick check, when more than this share of the files it points to have changed or gone. 0.34 is just over a third."
+        },
+        "relay.knowledge.deepPerDay": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "description": "How many deep researches Relay may start by itself in a day. 0 means never by itself; you can still start one from the Knowledge tab."
+        },
+        "relay.knowledge.deepBelowUsagePercent": {
+          "type": "number",
+          "default": 70,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Relay starts a deep research by itself only while the AI tool it runs on has used less than this much of its allowance."
+        },
+        "relay.knowledge.quickRunsOn": {
+          "type": "string",
+          "default": "",
+          "description": "What quick knowledge checks run on, as Tool/model@effort, for example \"Antigravity/gemini-4-hydrogen@low\". Empty: the fastest model Researcher lists, at low effort."
+        },
+        "relay.knowledge.deepRunsOn": {
+          "type": "string",
+          "default": "",
+          "description": "What deep knowledge research runs on, as Tool/model@effort, for example \"Claude Code/fable@high\". Empty: Researcher's own model, at high effort."
         }
       }
     }

@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { KnowledgePack } from '../orchestration/tools';
 import type { CommandRunner } from '../commands/CommandRunner';
+import type { UpkeepHost } from '../knowledge/Upkeep';
 import type { TaskKnowledge } from '../orchestration/knowledge';
 import { Runtime } from '../Runtime';
 import type { SessionRoute } from '../sessions/SessionManager';
@@ -40,6 +41,8 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
+  /** The host's side of knowledge upkeep, when a test has knowledge to keep up. */
+  upkeepHost?: UpkeepHost;
   /** What the resolver would find for a task, when a test has knowledge to give. */
   taskKnowledge?: (input: { session: { agentName: string }; taskText: string; role: string }) => TaskKnowledge[];
   nextRouteFor?: (session: { agentName: string }) => (SessionRoute & { sameTool: boolean }) | undefined;
@@ -72,6 +75,7 @@ export class TestWorld {
       },
       agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds })),
       knowledgeFor: () => this.packs,
+      knowledgeUpkeep: this.upkeepHost,
       knowledgeForTask: this.taskKnowledge ? async (input) => this.taskKnowledge?.(input) ?? [] : undefined,
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,

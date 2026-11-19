@@ -2631,3 +2631,19 @@ button.tree-ref:hover {
 .hist-row .chat-title {
   flex: 0 1 auto;
 }
+
+.knowledge-how {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--s-2);
+  padding: 6px var(--s-2);
+  margin-bottom: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+.knowledge-how .codicon {
+  font-size: 12px;
+  color: var(--muted);
+}
