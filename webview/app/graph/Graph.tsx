@@ -7,7 +7,7 @@ import { Icon } from '../ui';
  * pinch to zoom, and use the buttons to zoom or to fit the whole picture. Each box is drawn by the
  * caller; clicking one picks it. Boxes are not moved by hand: where they sit says what follows what.
  */
-export function Graph<N, G = never>({ placed, groups = [], picked, onPick, render, renderGroup, label }: { placed: Placed<N>; groups?: PlacedGroup<G>[]; picked?: string; onPick(id: string): void; render(data: N): ReactNode; renderGroup?(data: G): ReactNode; label: string }) {
+export function Graph<N, G = never>({ placed, groups = [], picked, onPick, render, renderGroup, label, wheel = 'ctrl' }: { placed: Placed<N>; groups?: PlacedGroup<G>[]; picked?: string; onPick(id: string): void; render(data: N): ReactNode; renderGroup?(data: G): ReactNode; label: string; /** 'zoom': the wheel zooms (a canvas that is the whole page). 'ctrl': the wheel scrolls the page as usual, and zooms with Ctrl or a pinch (a canvas inside a longer page). */ wheel?: 'zoom' | 'ctrl' }) {
   const box = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look>({ x: 0, y: 0, k: 1 });
   const [dragging, setDragging] = useState(false);
@@ -26,16 +26,20 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
     if (!element) {
       return;
     }
-    const wheel = (event: WheelEvent) => {
+    const onWheel = (event: WheelEvent) => {
+      // (a pinch arrives as a wheel with Ctrl held)
+      if (wheel !== 'zoom' && !event.ctrlKey && !event.metaKey) {
+        return;
+      }
       event.preventDefault();
       const bounds = element.getBoundingClientRect();
       const point = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
       // A pinch (or Ctrl and the wheel) zooms; two fingers or a plain wheel also zooms, as on a map
       setLook((current) => zoomAt(current, point, Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015))));
     };
-    element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, []);
+    element.addEventListener('wheel', onWheel, { passive: false });
+    return () => element.removeEventListener('wheel', onWheel);
+  }, [wheel]);
 
   const down = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
@@ -44,10 +48,20 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
     drag.current = { x: event.clientX, y: event.clientY, moved: false };
     dragged.current = false;
   };
+  const up = () => {
+    drag.current = undefined;
+    setDragging(false);
+    // (the click that ends a drag is swallowed where it lands; after that a box answers the keyboard again)
+    setTimeout(() => (dragged.current = false), 0);
+  };
   const move = (event: ReactPointerEvent<HTMLDivElement>) => {
     const from = drag.current;
     if (!from) {
       return;
+    }
+    // (the button was let go somewhere the canvas could not see: the drag is over)
+    if (!(event.buttons & 1)) {
+      return up();
     }
     const dx = event.clientX - from.x;
     const dy = event.clientY - from.y;
@@ -62,10 +76,6 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
     }
     drag.current = { x: event.clientX, y: event.clientY, moved: true };
     setLook((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
-  };
-  const up = () => {
-    drag.current = undefined;
-    setDragging(false);
   };
   const centre = () => ({ x: boxSize().width / 2, y: boxSize().height / 2 });
 

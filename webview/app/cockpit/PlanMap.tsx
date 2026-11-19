@@ -91,7 +91,7 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
         </span>
         <span>The roadmap runs left to right. Drag to move around, scroll to zoom. Click a milestone or a slice.</span>
       </div>
-      <Graph label="The roadmap: every milestone and its slices" placed={placed} groups={placed.groups} picked={wanted} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <MapNode slice={data.slice} next={data.next} />} renderGroup={(data) => <MilestoneFrame milestone={data.milestone} n={data.n} />} />
+      <Graph wheel="zoom" label="The roadmap: every milestone and its slices" placed={placed} groups={placed.groups} picked={wanted} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <MapNode slice={data.slice} next={data.next} />} renderGroup={(data) => <MilestoneFrame milestone={data.milestone} n={data.n} />} />
       {milestone ? (
         <div className="plan-map-picked">
           <div className="plan-map-milestone">

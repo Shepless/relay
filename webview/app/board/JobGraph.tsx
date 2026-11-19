@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Graph } from '../graph/Graph';
 import { layoutGraph } from '../graph/layout';
@@ -166,6 +166,8 @@ export function JobGraph({ view, onOpenChat, wide: fixed, initial }: { view: Job
     return () => observer.disconnect();
   }, [fixed]);
   const node = view.nodes.find((candidate) => candidate.id === picked);
+  // (laid out when the job or the direction changes, not on every tick of a running job's clock)
+  const placed = useMemo(() => layoutGraph({ nodes: view.nodes.map((entry) => ({ id: entry.id, data: entry })), edges: view.edges }, { direction: wide ? 'LR' : 'TB', ...NODE_SIZE }), [view, wide]);
   return (
     <div ref={box} className={`job${wide ? ' wide' : ''}`}>
       <div className="job-main">
@@ -179,9 +181,9 @@ export function JobGraph({ view, onOpenChat, wide: fixed, initial }: { view: Job
           <span>
             <i className="job-key kind-back" /> sent back
           </span>
-          <span>Drag to move around, scroll to zoom. Click a box to see more.</span>
+          <span>Drag to move around; pinch, or hold Ctrl and scroll, to zoom. Click a box to see more.</span>
         </div>
-        <Graph label="The job, step by step" placed={layoutGraph({ nodes: view.nodes.map((entry) => ({ id: entry.id, data: entry })), edges: view.edges }, { direction: wide ? 'LR' : 'TB', ...NODE_SIZE })} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <JobNodeCard node={data} now={now} />} />
+        <Graph label="The job, step by step" placed={placed} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <JobNodeCard node={data} now={now} />} />
         <h2>What happened</h2>
         <Timeline view={view} picked={picked} onPick={setPicked} />
       </div>

@@ -69,6 +69,8 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
   const [files, setFiles] = useState<FileChange[] | undefined>();
   const [note, setNote] = useState<{ text: string; ok: boolean } | undefined>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // (bumped after adding or discarding, so the list of changed files is read again)
+  const [version, setVersion] = useState(0);
   const worktreeId = data?.worktree?.id;
   const worktreeState = data?.worktree?.state;
 
@@ -76,7 +78,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     if (worktreeId && worktreeState === 'ready') {
       void bridge.request('worktree.changes', { worktreeId }).then((answer) => answer.ok && setFiles(answer.value.files));
     }
-  }, [bridge, worktreeId, worktreeState, data?.checks.length, data?.dispatches.length]);
+  }, [bridge, worktreeId, worktreeState, data?.checks.length, data?.dispatches.length, version]);
 
   if (!data) {
     return <p className="empty">Loading…</p>;
@@ -151,7 +153,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           )}
           {data.worktree.state === 'ready' ? (
             <div className="question-actions">
-              <button type="button" className="primary" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => say(answer, 'Added to your project.'))}>
+              <button type="button" className="primary" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => (setVersion((n) => n + 1), say(answer, answer.ok && answer.value.merged === false ? 'There was nothing new to add.' : 'Added to your project.')))}>
                 Add to my project
               </button>
               {confirmDiscard ? (

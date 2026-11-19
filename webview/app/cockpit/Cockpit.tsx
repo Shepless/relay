@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode, useRef } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Session } from '../../../src/shared/contracts/journal';
@@ -173,12 +173,13 @@ function Step({ part, index, lead, now, actions }: { part: { story: LoopStory | 
         </span>
         <span className={`pill tone-${status.tone}`}>{status.word}</span>
         {began !== null ? <span className="node-time" title={ended ? 'How long this step took' : 'How long this step has been going'}>{elapsed(began, ended ?? now)}</span> : null}
+        {/* (inside the summary: a closed step still says what is happening in it) */}
+        {doing ? (
+          <span className="step-now">
+            {doing.agent}: {doing.activity}
+          </span>
+        ) : null}
       </summary>
-      {doing ? (
-        <div className="step-now">
-          {doing.agent}: {doing.activity}
-        </div>
-      ) : null}
       <div className="step-detail">
         {story ? (
           <>
@@ -280,11 +281,14 @@ export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; 
 }
 
 function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; dashboard: Dashboard; plan?: ReturnType<typeof usePlan>; onPlan?(): void }) {
-  // A build that needs the spec agreed first asks on the Plan tab, where the question is shown
+  // A build that needs the spec agreed first asks on the Plan tab, where the question is shown. Only
+  // at the moment it starts asking: the user can come back here while it waits.
+  const asked = useRef(!!plan?.asking);
   useEffect(() => {
-    if (plan?.asking) {
+    if (plan?.asking && !asked.current) {
       onPlan?.();
     }
+    asked.current = !!plan?.asking;
   }, [plan?.asking]);
   const now = useNow(dashboard.now.length > 0);
   const actions: NodeActions = {

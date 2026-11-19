@@ -3711,3 +3711,30 @@ details.pending[open] > summary > .codicon {
 .run.map-page .plan-map-picked {
   max-width: 1100px;
 }
+
+/* Review sweep: rows that must not squeeze their text to nothing in a narrow panel */
+.dz-row {
+  flex-wrap: wrap;
+}
+.dz-text {
+  flex: 1 1 16ch;
+  min-width: min(16ch, 100%);
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.step > summary {
+  flex-wrap: wrap;
+}
+.step > summary .step-what {
+  flex: 1 1 14ch;
+  min-width: min(14ch, 100%);
+}
+.step > summary .step-now {
+  flex: 0 0 100%;
+  display: block;
+}
+.job-node-agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

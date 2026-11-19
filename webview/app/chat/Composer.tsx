@@ -33,10 +33,11 @@ export function Composer(props: {
   options: RunnerOptionView[];
   initialDraft: string;
   onDraft(text: string): void;
-  onSend(text: string, images: { mimeType: string; data: string }[]): void;
+  /** Resolves false when the message could not be sent: what was typed is then put back. */
+  onSend(text: string, images: { mimeType: string; data: string }[]): void | Promise<boolean>;
   onStop(): void;
   /** Stops the reply under way and gives the agent this message next: it carries on with its work, redirected. */
-  onInterrupt?(text: string, images: { mimeType: string; data: string }[]): void;
+  onInterrupt?(text: string, images: { mimeType: string; data: string }[]): void | Promise<boolean>;
   /** What can be started from this chat with /command: the user's workflows. */
   commands?: { command: string; name: string; description: string }[];
   onContinue(): void;
@@ -52,6 +53,7 @@ export function Composer(props: {
   const [suggest, setSuggest] = useState<Suggest | undefined>();
   const [agents, setAgents] = useState<string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
+  const searching = useRef(0);
 
   useEffect(() => {
     void props.bridge.request('agents.list', {}).then((answer) => answer.ok && setAgents(answer.value.map((agent) => agent.name)));
@@ -79,6 +81,7 @@ export function Composer(props: {
     }
     const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
     if (!match) {
+      searching.current++;
       return setSuggest(undefined);
     }
     const trigger = match[2] as '@' | '#';
@@ -88,7 +91,12 @@ export function Composer(props: {
       const choices = agents.filter((name) => name.toLowerCase().includes(query.toLowerCase())).slice(0, 8);
       setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
     } else {
+      const asked = ++searching.current;
       void props.bridge.host('host.searchFiles', { query, cwd: props.cwd ?? undefined }).then((answer) => {
+        // (an answer that arrives after the text moved on, or after the message was sent, is not shown)
+        if (asked !== searching.current) {
+          return;
+        }
         const choices = answer.ok ? answer.value.paths.slice(0, 8) : [];
         setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
       });
@@ -115,11 +123,17 @@ export function Composer(props: {
     if (!text && !images.length) {
       return;
     }
-    if (now && props.onInterrupt) {
-      props.onInterrupt(text, images);
-    } else {
-      props.onSend(text, images);
-    }
+    const kept = { value, images };
+    searching.current++;
+    const sent = now && props.onInterrupt ? props.onInterrupt(text, images) : props.onSend(text, images);
+    // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
+    void Promise.resolve(sent).then((ok) => {
+      if (ok === false) {
+        setValue((current) => current || kept.value);
+        setImages((current) => (current.length ? current : kept.images));
+        props.onDraft(kept.value);
+      }
+    });
     setValue('');
     setImages([]);
     setSuggest(undefined);

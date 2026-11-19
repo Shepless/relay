@@ -100,7 +100,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<details class="step tone-waiting"><summary><span class="step-no">2<\/span>.*<b>Build, check and review<\/b><span class="step-title">Build the calculator<\/span><\/span><span class="pill tone-waiting">Approved after 2 tries<\/span><span class="node-time" title="How long this step took">6m 00s<\/span>/);
     assert.match(html, /<span class="step-no">3<\/span>.*<b>Reviewer<\/b>.*<span class="pill tone-waiting">Asked for changes<\/span><span class="node-time"[^>]*>1m 30s<\/span>/);
     // The step under way says who is doing what right now, and its clock is running
-    assert.match(html, /<details class="step tone-working"><summary><span class="step-no">4<\/span>.*<span class="pill tone-working">Working<\/span><span class="node-time" title="How long this step has been going">2m 04s<\/span><\/summary><div class="step-now">Reviewer: Thinking<\/div>/);
+    assert.match(html, /<details class="step tone-working"><summary><span class="step-no">4<\/span>.*<span class="pill tone-working">Working<\/span><span class="node-time" title="How long this step has been going">2m 04s<\/span><span class="step-now">Reviewer: Thinking<\/span><\/summary>/);
     assert.equal(html.split('class="step ').length - 1, 4);
     // How steps can come out, each as a colour and plain words
     const one = (state: WorkNode['state'], more: Partial<WorkNode> = {}) => stepStatus({ story: undefined, nodes: [node('X', { state, ...more })] });
@@ -445,7 +445,7 @@ suite('Cockpit and agent cards', () => {
 
   test('the job view draws each step as a box that says who, what and how it went, with the story of the job under it', () => {
     const html = renderToStaticMarkup(<JobGraph view={job()} onOpenChat={() => undefined} wide />);
-    assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Drag to move around, scroll to zoom\. Click a box to see more\./);
+    assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Drag to move around; pinch, or hold Ctrl and scroll, to zoom\. Click a box to see more\./);
     assert.match(html, /class="job-node tone-edge-done">.*<span class="job-node-agent">Coder<\/span>.*<span class="job-node-time">1m 05s<\/span>.*Add the parser<\/span><span class="pill tone-done"> Built<\/span>/);
     assert.match(html, /<span class="job-node-agent">Tests<\/span>.*npm test.*<span class="pill tone-failed"> Failed \(2\)<\/span>/);
     assert.match(html, /<span class="work-pill">try 2<\/span>.*relay-mark.*Fixing/);

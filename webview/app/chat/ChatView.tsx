@@ -47,6 +47,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
+  // The chats helping in this one, for telling their events from everyone else's
+  const helperIds = useRef(new Set<string>());
+  // Questions already answered from here: a second click on the same answer is not sent again
+  const answered = useRef(new Set<string>());
   const stick = useRef(true);
 
   const load = useCallback(async () => {
@@ -93,14 +97,18 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     if (!sessionId) {
       return;
     }
-    bridge.showing(sessionId);
+    // (a chat shown beside another is a guest in that tab: the tab stays the main chat's)
+    if (!embedded) {
+      bridge.showing(sessionId);
+    }
     // Many events arrive while an answer streams; one query per frame answers them all
     let frame = 0;
     let turnChanged = false;
     let workerFrame = 0;
     return bridge.onChanges((events) => {
       // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
-      if (events.some((event) => event.table === 'dispatches' || event.table === 'tasks' || (event.table === 'sessions' && event.sessionId !== sessionId) || (event.table === 'items' && event.sessionId !== sessionId))) {
+      // (only its own helpers: another chat streaming in another tab is none of this one's business)
+      if (events.some((event) => event.table === 'dispatches' || event.table === 'tasks' || event.table === 'loops' || ((event.table === 'sessions' || event.table === 'items') && !!event.sessionId && event.sessionId !== sessionId && helperIds.current.has(event.sessionId)))) {
         // (helpers stream as they work; a few reads a second is plenty for a one-line activity)
         workerFrame ||= window.setTimeout(() => {
           workerFrame = 0;
@@ -152,6 +160,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       node.children.forEach(walk);
     };
     work?.root.children.forEach(walk);
+    helperIds.current = new Set([...nodes.values()].map((node) => node.sessionId));
     const loops = new Map((work?.loops ?? []).map((story) => [story.loopId, story]));
     // Only attempts whose card exists in this chat are folded into it
     const shown = new Set((data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => String(item.payload.loopId)));
@@ -188,7 +197,19 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     },
     openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line }),
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
-    answer: (questionId, answer) => void bridge.request('session.answer', { sessionId, questionId, answer }).then(say),
+    answer: (questionId, answer) => {
+      // (the same question has buttons in two places, and a double click is easy: one answer is sent)
+      if (answered.current.has(questionId)) {
+        return;
+      }
+      answered.current.add(questionId);
+      void bridge.request('session.answer', { sessionId, questionId, answer }).then((reply) => {
+        if (!reply.ok) {
+          answered.current.delete(questionId);
+        }
+        say(reply);
+      });
+    },
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
@@ -242,7 +263,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
         {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
-      {job && !embedded ? <JobStrip view={job} tries={running ? `try ${running.tries} of ${running.maxTries}` : ''} onPick={(node) => setPane(node.sessionId && node.kind === 'agent' ? node.sessionId : 'job')} /> : null}
+      {job && !embedded ? <JobStrip view={job} tries={running ? `try ${running.tries} of ${running.maxTries}` : ''} onPick={(node) => setPane(node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job')} /> : null}
       <div
         className="transcript"
         ref={scroller}
@@ -318,17 +339,15 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         onSend={(text, images) => {
           stick.current = true;
           // "/feature add dark mode" starts that workflow here; anything else is a message to the agent
-          const typed = /^\/([\w-]+)\s*([\s\S]*)$/.exec(text);
-          const workflow = typed && !session.parentSessionId ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
-          if (typed && workflow) {
-            void bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] }).then(say);
-          } else {
-            void bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined }).then(say);
-          }
+          // ("/test" and "/test fix the parser" are commands; "/test/fixtures/a.json is wrong" is a message about a path)
+          const typed = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(text);
+          const workflow = typed && !session.parentSessionId && !images.length ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
+          const sent = typed && workflow ? bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] ?? '' }) : bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined });
+          return sent.then((answer) => (say(answer), answer.ok));
         }}
         onInterrupt={(text, images) => {
           stick.current = true;
-          void bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined }).then(say);
+          return bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined }).then((answer) => (say(answer), answer.ok));
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
@@ -382,7 +401,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
           </div>
           {open === 'job' && job ? (
             <div className="pane-job">
-              <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(helpers.some((node) => node.sessionId === id) ? id : 'job')} />
+              <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(id === sessionId ? undefined : helpers.some((node) => node.sessionId === id) ? id : 'job')} />
             </div>
           ) : (
             <ChatView key={open} bridge={bridge} sessionId={open} embedded />
