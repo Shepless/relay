@@ -14,7 +14,7 @@ export interface RunnerOptionView {
 }
 
 interface Suggest {
-  trigger: '@' | '#';
+  trigger: '@' | '#' | '/';
   /** Where the trigger character sits in the text. */
   at: number;
   query: string;
@@ -35,6 +35,10 @@ export function Composer(props: {
   onDraft(text: string): void;
   onSend(text: string, images: { mimeType: string; data: string }[]): void;
   onStop(): void;
+  /** Stops the reply under way and gives the agent this message next: it carries on with its work, redirected. */
+  onInterrupt?(text: string, images: { mimeType: string; data: string }[]): void;
+  /** What can be started from this chat with /command: the user's workflows. */
+  commands?: { command: string; name: string; description: string }[];
   onContinue(): void;
   onResume(): void;
   /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
@@ -67,6 +71,12 @@ export function Composer(props: {
     props.onDraft(next);
     // A trigger counts at the start or after a space, and runs until the caret with no space in it
     const before = next.slice(0, caret);
+    // A command is the first thing in the message: "/" and then its name
+    const command = /^\/([\w-]*)$/.exec(before);
+    if (command && props.commands?.length) {
+      const choices = props.commands.map((entry) => entry.command).filter((name) => name.toLowerCase().startsWith(command[1].toLowerCase())).slice(0, 8);
+      return setSuggest(choices.length ? { trigger: '/', at: 0, query: command[1], choices, index: 0 } : undefined);
+    }
     const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
     if (!match) {
       return setSuggest(undefined);
@@ -89,7 +99,7 @@ export function Composer(props: {
     if (!suggest) {
       return;
     }
-    const inserted = suggest.trigger === '@' ? `@${choice} ` : `${choice} `;
+    const inserted = suggest.trigger === '@' ? `@${choice} ` : suggest.trigger === '/' ? `/${choice} ` : `${choice} `;
     const next = value.slice(0, suggest.at) + inserted + value.slice(suggest.at + 1 + suggest.query.length);
     setValue(next);
     props.onDraft(next);
@@ -100,12 +110,16 @@ export function Composer(props: {
     });
   };
 
-  const send = () => {
+  const send = (now = false) => {
     const text = value.trim();
     if (!text && !images.length) {
       return;
     }
-    props.onSend(text, images);
+    if (now && props.onInterrupt) {
+      props.onInterrupt(text, images);
+    } else {
+      props.onSend(text, images);
+    }
     setValue('');
     setImages([]);
     setSuggest(undefined);
@@ -190,7 +204,8 @@ export function Composer(props: {
         <ul className="suggest" role="listbox">
           {suggest.choices.map((choice, index) => (
             <li key={choice} role="option" aria-selected={index === suggest.index} className={index === suggest.index ? 'active' : ''} onMouseDown={(event) => (event.preventDefault(), accept(choice))}>
-              {suggest.trigger === '@' ? `@${choice}` : choice}
+              {suggest.trigger === '@' ? `@${choice}` : suggest.trigger === '/' ? `/${choice}` : choice}
+              {suggest.trigger === '/' ? <span className="suggest-note">{props.commands?.find((entry) => entry.command === choice)?.description || props.commands?.find((entry) => entry.command === choice)?.name}</span> : null}
             </li>
           ))}
         </ul>
@@ -208,7 +223,7 @@ export function Composer(props: {
         ref={input}
         rows={1}
         value={value}
-        placeholder={status.busy ? 'Type your next message: it is sent when this reply ends…' : 'Message the agent (@ for agents, # for files)'}
+        placeholder={status.busy ? 'Type your next message: sent when this reply ends, or interrupt to send it now…' : props.commands?.length ? 'Message the agent (@ for agents, # for files, / for workflows)' : 'Message the agent (@ for agents, # for files)'}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
         onKeyDown={onKeyDown}
@@ -260,7 +275,12 @@ export function Composer(props: {
             Stop
           </button>
         ) : null}
-        <button type="button" className="primary" onClick={send} disabled={!value.trim() && !images.length}>
+        {status.busy && props.onInterrupt ? (
+          <button type="button" className="secondary" disabled={!value.trim() && !images.length} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
+            Interrupt
+          </button>
+        ) : null}
+        <button type="button" className="primary" onClick={() => send()} disabled={!value.trim() && !images.length} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
           {status.busy ? 'Send next' : 'Send'}
         </button>
       </div>

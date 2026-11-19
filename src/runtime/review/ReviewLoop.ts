@@ -26,6 +26,8 @@ export interface ReviewLoopInput {
   specPath?: string;
   /** The command that runs the project's tests, for a project Relay cannot work it out for. The user is asked before it is first run. */
   check?: string;
+  /** Started by a procedure of Relay's own (a workflow stage), which hears of its end itself: the agent in charge is not sent a message about it. */
+  silent?: boolean;
 }
 
 export interface ReviewLoopDeps {
@@ -141,7 +143,7 @@ export class ReviewLoop {
       kind: 'review_loop',
       title: input.title,
       maxRounds: Math.max(1, Math.min(10, input.maxRounds ?? orchestrator.triesFor(caller))),
-      config: { builder: input.builder, reviewers, careful, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false },
+      config: { builder: input.builder, reviewers, careful, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false, silent: input.silent === true },
     });
     this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
     // Shown in the chat of the agent in charge, as one card for the whole of it
@@ -233,6 +235,17 @@ export class ReviewLoop {
    * waiting on are waited on again (their chats are continued by the runtime), and a check that was
    * cut off is run again. Returns false when the loop cannot be picked up; the caller then ends it.
    */
+  private readonly enders = new Map<string, ((loop: Loop | undefined) => void)[]>();
+
+  /** Resolves when a loop has ended, with the loop as it ended (at once when it already has). */
+  whenEnded(loopId: string): Promise<Loop | undefined> {
+    const loop = this.deps.store.getLoop(loopId);
+    if (!loop || loop.state !== 'running') {
+      return Promise.resolve(loop);
+    }
+    return new Promise((resolve) => this.enders.set(loopId, [...(this.enders.get(loopId) ?? []), resolve]));
+  }
+
   resume(loopId: string): boolean {
     const { store } = this.deps;
     const loop = store.getLoop(loopId);
@@ -501,6 +514,14 @@ export class ReviewLoop {
       this.deps.onApproved?.(run);
     }
     this.deps.log.info('loop.ended', { loopId, runId: run.id, state, reason, round: loop.round });
+    // Whoever is waiting on it inside Relay (a workflow stage) carries on
+    for (const resume of this.enders.get(loopId) ?? []) {
+      resume(store.getLoop(loopId));
+    }
+    this.enders.delete(loopId);
+    if (loop.config.silent === true) {
+      return;
+    }
     const { data } = await receipts.build(run, store.getLoop(loopId), acceptance);
     const caller = journal.getSession(loop.callerSessionId) as Session;
     const gate = store.listRunGates(run.id).filter((candidate) => candidate.state === 'open').at(-1);

@@ -3683,3 +3683,9 @@ details.pending[open] > summary > .codicon {
 .plan-landing.stopped {
   color: var(--vscode-foreground);
 }
+
+.suggest-note {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}

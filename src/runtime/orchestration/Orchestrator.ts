@@ -652,6 +652,10 @@ export class Orchestrator {
       const run = store.getRun(task.runId) as Run;
       const about = { taskId: task.id, dispatchId: dispatch.id };
       const observed = this.observers.has(task.id);
+      if (turn.state === 'stopped' && turn.stopReason === 'steered') {
+        // Interrupted to be redirected, not stopped: it is still on its task, and its next reply carries on
+        return;
+      }
       if (turn.state === 'stopped') {
         // The user stopped the worker: recorded as a stop, with the clean-up a stop gets
         await this.stopDispatch(dispatch.id, { closeSession: false, taskTo: 'ready' });

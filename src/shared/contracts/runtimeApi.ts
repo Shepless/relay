@@ -117,6 +117,12 @@ export const runtimeRequests = {
     }),
     result: turnSchema,
   },
+  /** The workflows a chat can start with /command: the user's shared ones and the project's own. */
+  'workflows.list': { params: z.object({ sessionId }), result: z.array(z.object({ command: z.string(), name: z.string(), description: z.string(), stages: z.array(z.string()) })) },
+  /** Starts a workflow from a chat: its stages run in order, each by its agent, with its gates as cards in that chat. */
+  'workflow.start': { params: z.object({ sessionId, command: z.string().min(1), request: z.string() }), result: z.object({ runId: z.string(), name: z.string() }) },
+  /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
+  'session.interrupt': { params: z.object({ sessionId, text: z.string().min(1), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional() }), result: turnSchema },
   'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
   /** Lets turns that a stop or a restart left queued run. */
   'session.continue': { params: sessionOnly, result: z.object({ waiting: z.number() }) },

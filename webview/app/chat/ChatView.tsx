@@ -36,6 +36,13 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const [work, setWork] = useState<Work | undefined>();
   const [problem, setProblem] = useState<string | undefined>();
   const [icons, setIcons] = useState<Map<string, string>>(new Map());
+  // What can be started from this chat with /command
+  const [commands, setCommands] = useState<{ command: string; name: string; description: string }[]>([]);
+  useEffect(() => {
+    if (sessionId && !embedded) {
+      void bridge.request('workflows.list', { sessionId }).then((answer) => answer.ok && setCommands(answer.value));
+    }
+  }, [bridge, sessionId, embedded]);
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
   }, [bridge]);
@@ -307,9 +314,21 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         options={session.parentSessionId ? shownOptions : [...shownOptions, { id: CAREFUL, category: 'other', label: 'How thoughtful work started from this chat is. Quick: built and tested. Balanced: and reviewed. Thoughtful: and a second opinion from another model family.', current: String(session.runner?.careful ?? 'balanced'), values: [{ id: 'fast', label: 'Quick' }, { id: 'balanced', label: 'Balanced' }, { id: 'thorough', label: 'Thoughtful' }] }]}
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
+        commands={session.parentSessionId ? [] : commands}
         onSend={(text, images) => {
           stick.current = true;
-          void bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined }).then(say);
+          // "/feature add dark mode" starts that workflow here; anything else is a message to the agent
+          const typed = /^\/([\w-]+)\s*([\s\S]*)$/.exec(text);
+          const workflow = typed && !session.parentSessionId ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
+          if (typed && workflow) {
+            void bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] }).then(say);
+          } else {
+            void bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined }).then(say);
+          }
+        }}
+        onInterrupt={(text, images) => {
+          stick.current = true;
+          void bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined }).then(say);
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}

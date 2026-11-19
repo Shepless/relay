@@ -84,6 +84,8 @@ interface Live {
   /** The turn the adapter is working on. */
   turnId: string | undefined;
   stopRequested: boolean;
+  /** The stop under way is an interruption: the user is redirecting the agent, not ending its work. */
+  steering?: boolean;
   /** Set by a stop: queued turns wait until the user sends something or asks to continue. */
   held: boolean;
   /** The agent can look, but must not change anything. */
@@ -397,6 +399,34 @@ export class SessionManager {
   }
 
   /**
+   * Interrupts a working agent with a message: its reply is stopped where it is, and the message is
+   * the next thing it reads, ahead of nothing else. The agent keeps its chat and whatever task it
+   * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
+   * the message.
+   */
+  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[] }): Promise<Outcome<Turn>> {
+    const live = this.live.get(sessionId);
+    if (!live || live.closing) {
+      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    const working = !!live.turnId && !!live.pumping;
+    const onTask = !!this.deps.journal.getSession(sessionId)?.dispatchId;
+    if (working) {
+      live.steering = true;
+      const stopped = await this.stop(sessionId);
+      if (!stopped.ok || !this.live.has(sessionId)) {
+        return refuse('conflict', 'the agent could not be interrupted; its AI tool had to be closed');
+      }
+    }
+    const text = working && onTask ? `${input.text}\n\n(From Relay: the user interrupted your work with the message above. Take it into account and carry on with the task you were given; report as you were asked to when it is done.)` : input.text;
+    const sent = this.send(sessionId, { source: 'user', text, images: input.images });
+    if (sent.ok) {
+      this.continueQueue(sessionId);
+    }
+    return sent;
+  }
+
+  /**
    * Stops the running turn. It is recorded as `stopped`, which is not a failure. Turns queued behind
    * it stay queued until the user sends something or asks to continue. A runner that does not
    * return in time is closed, and the session with it.
@@ -696,7 +726,7 @@ export class SessionManager {
   private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
     const { journal, log } = this.deps;
     // A stop the user asked for is a stop, whatever the runner did on its way out
-    const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : end;
+    const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: live.steering ? 'steered' : 'user' } : end;
     if (final.state !== 'failed') {
       live.preambleDue = false; // a prompt that carried it got through
     }
@@ -710,6 +740,7 @@ export class SessionManager {
     journal.setTurnState(turn.id, final.state, { stopReason: final.stopReason });
     live.turnId = undefined;
     live.stopRequested = false;
+    live.steering = false;
     live.lastActivity = this.deps.clock.now();
     if (final.state === 'stopped') {
       live.held = true;

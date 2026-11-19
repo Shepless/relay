@@ -41,6 +41,8 @@ export class TestWorld {
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
   permissions: 'auto' | 'ask' = 'ask';
   /** What each agent's file asks for (model, effort, mode, read-only). */
+  /** The workflows a chat can start, when a test has any. */
+  workflows: import('../workflows/Workflows').WorkflowDef[] = [];
   /** A slice's acceptance items and the ruling on them, when a test has a spec. */
   acceptance?: ConstructorParameters<typeof Runtime>[0]['acceptance'];
   specApproved?: (input: { root: string; specPath: string; specText: string }) => void;
@@ -82,6 +84,7 @@ export class TestWorld {
       knowledgeFor: () => this.packs,
       knowledgeUpkeep: this.upkeepHost,
       acceptance: this.acceptance,
+      workflowsFor: () => this.workflows,
       specApproved: (input) => this.specApproved?.(input),
       applyProposal: this.applyProposal,
       knowledgeForTask: this.taskKnowledge ? async (input) => this.taskKnowledge?.(input) ?? [] : undefined,

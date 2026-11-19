@@ -8,6 +8,7 @@ import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
 import { formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
+import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
@@ -146,6 +147,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
           log(`[plan] a signed-off spec was not marked as agreed`);
         }
       },
+      // The user's workflow files (shared, and this project's own), read when asked: an edit takes effect at once
+      workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath))).workflows.values()],
       knowledgeUpkeep: upkeepHost,
       // A suggestion the user accepted: a note is added to its topic's notes; a new topic gets its folder and front page
       applyProposal: async (proposal) => {

@@ -4,6 +4,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { JobStrip, NowStrip, StartForm } from './ChatView';
+import { Composer } from './Composer';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
@@ -179,6 +180,18 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<span class="job-join"><\/span><button type="button" class="job-step was" title="Coder: Built"><span class="tl-mark st-done" aria-hidden="true"><\/span>Coder<\/button>.*<button type="button" class="job-step was" title="Tests: Failed \(2\)"><span class="tl-mark st-failed"/);
     assert.match(html, /<span class="job-back" title="Sent back for another try">↩<\/span><button type="button" class="job-step" title="Coder: Fixed \(try 2\)">.*<button type="button" class="job-step" title="Reviewer: Reviewing \(try 2\)"><span class="tl-mark st-working" aria-hidden="true"><\/span>Reviewer<\/button><\/span><span class="job-tries">try 2 of 3<\/span>/);
     assert.equal(count(html, 'job-back'), 1);
+  });
+
+  test('the message box offers the workflows that can be started with a slash, and while an agent works, a way to interrupt it', () => {
+    const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
+    const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
+    const idle = box({ commands: [{ command: 'feature', name: 'Feature', description: 'Plan, build, review' }], onInterrupt: () => undefined });
+    assert.match(idle, /placeholder="Message the agent \(@ for agents, # for files, \/ for workflows\)"/);
+    assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
+    // While a reply is under way: stop it, interrupt it with this message, or have the message sent when it ends
+    const busy = box({ status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false }, onInterrupt: () => undefined });
+    assert.match(busy, />\s*Stop\s*<\/button><button type="button" class="secondary" disabled="" title="Stops the reply where it is and gives the agent this message now\. It keeps its work and carries on from there\.">Interrupt<\/button><button type="button" class="primary" disabled="" title="Sent when the reply under way ends">Send next<\/button>/);
+    assert.match(box({}), /placeholder="Message the agent \(@ for agents, # for files\)"/);
   });
 
   test('a notice Relay has no wording for is shown as it was written, never by its internal name', () => {

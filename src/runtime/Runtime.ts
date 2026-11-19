@@ -1,3 +1,4 @@
+import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
@@ -79,6 +80,8 @@ export interface RuntimeDeps {
   specApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
+  /** The workflows a chat in this folder can start: the user's shared ones and the project's own. */
+  workflowsFor?(cwd: string | null): WorkflowDef[];
   /** What the host knows and decides about keeping knowledge up to date. */
   knowledgeUpkeep?: UpkeepHost;
   /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
@@ -135,6 +138,7 @@ export class Runtime {
   readonly checks: Checks;
   readonly receipts: Receipts;
   readonly reviewLoop: ReviewLoop;
+  readonly workflows: Workflows;
   readonly upkeep: Upkeep;
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
@@ -344,6 +348,19 @@ export class Runtime {
       log,
       requiredReviewersFor: deps.requiredReviewersFor,
     });
+    this.workflows = new Workflows({
+      store: this.orchestration,
+      journal: this.journal,
+      orchestrator: this.orchestrator,
+      sessions: this.sessions,
+      reviewLoop: this.reviewLoop,
+      checks: this.checks,
+      log,
+      folderOf: (run) => {
+        const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+        return worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
+      },
+    });
     this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -495,6 +512,16 @@ export class Runtime {
         return journal.getSession(opened.value.id) as Session;
       },
       'session.send': (params) => sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images }),
+      'workflows.list': (params) => {
+        const session = journal.getSession(params.sessionId);
+        return session ? (deps.workflowsFor?.(session.cwd) ?? []).map((workflow) => ({ command: workflow.command, name: workflow.name, description: workflow.description ?? '', stages: workflow.stages.map((stage) => stage.name) })) : undefined;
+      },
+      'workflow.start': (params) => {
+        const session = journal.getSession(params.sessionId);
+        const workflow = session && (deps.workflowsFor?.(session.cwd) ?? []).find((candidate) => candidate.command.toLowerCase() === params.command.toLowerCase());
+        return !session ? undefined : workflow ? this.workflows.start(session.id, workflow, params.request.trim()) : refuse('not_found', `there is no workflow /${params.command}`);
+      },
+      'session.interrupt': (params) => sessions.interrupt(params.sessionId, { text: params.text, images: params.images }),
       'session.stop': async (params) => {
         const stopped = await sessions.stop(params.sessionId);
         return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
@@ -899,6 +926,8 @@ export class Runtime {
     }
     // Work that could not be continued has no runner any more
     this.orchestrator.recover(cut);
+    // (a workflow has nothing driving it after a restart: its chat is told, and it can be started again)
+    this.workflows.recover();
     this.orchestration.lastRecovery = { loops: [] };
     return report;
   }
@@ -979,10 +1008,12 @@ export class Runtime {
   async shutdown(): Promise<void> {
     this.toolServer.stop();
     this.checks.cancelWaiting();
+    this.workflows.cancelWaiting();
     await this.orchestrator.quiet();
     await this.sessions.closeAll();
     await this.orchestrator.quiet();
     await this.reviewLoop.quiet();
+    await this.workflows.quiet();
     await this.upkeep.quiet();
     await this.orchestrator.quiet();
     this.close();
