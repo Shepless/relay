@@ -234,7 +234,7 @@ class FakeAgent implements Agent {
       } else if (step.permission) {
         const response = await this.conn.requestPermission({
           sessionId,
-          toolCall: { toolCallId: step.permission.id, title: step.permission.title ?? 'Edit file' },
+          toolCall: { toolCallId: step.permission.id, title: step.permission.title ?? 'Edit file', ...(step.permission.kind ? { kind: step.permission.kind } : {}) },
           options: [
             { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
             { optionId: 'reject', name: 'Reject', kind: 'reject_once' },

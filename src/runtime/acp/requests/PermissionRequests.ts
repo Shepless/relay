@@ -26,6 +26,8 @@ export class PermissionRequests {
         options,
         state: 'open',
         ...(callId ? { callId } : {}),
+        // What kind of action it is (read, edit, execute, ...), when the runner says
+        ...(typeof params.toolCall?.kind === 'string' ? { toolKind: params.toolCall.kind } : {}),
       });
     });
   }

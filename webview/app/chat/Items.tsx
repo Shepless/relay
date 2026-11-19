@@ -384,7 +384,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
         </div>
       ) : (
         <div className="question-result">
-          {state === 'answered' ? (item.payload.inChat ? 'Answered in the chat' : `Answered: ${chosen?.label ?? String(item.payload.answer ?? '')}`) : item.payload.inChat ? 'Set aside: you replied in the chat instead' : 'No longer needed'}
+          {state === 'answered' && item.payload.refused === 'read_only' ? 'Refused by Relay: this agent is read only, so it may not change files.' : state === 'answered' && item.payload.automatic ? `Allowed by Relay: ${chosen?.label ?? 'allowed'}` : state === 'answered' ? (item.payload.inChat ? 'Answered in the chat' : `Answered: ${chosen?.label ?? String(item.payload.answer ?? '')}`) : item.payload.inChat ? 'Set aside: you replied in the chat instead' : 'No longer needed'}
         </div>
       )}
     </div>

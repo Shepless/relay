@@ -481,7 +481,7 @@ suite('Sessions on the fake runner', function () {
     assert.equal(runtime.consents.allowed('check:anything'), true);
   });
 
-  test('an agent that may only look: planning mode, permission requests refused at once, and any change it makes is flagged', async () => {
+  test('a read-only agent: never the planning mode, edits refused at once, everything else let through, and any change it makes is flagged', async () => {
     const repo = path.join(world.dir, 'ws');
     fs.mkdirSync(repo);
     for (const args of [['init', '-q'], ['config', 'user.email', 't@localhost'], ['config', 'user.name', 'T']]) {
@@ -493,8 +493,9 @@ suite('Sessions on the fake runner', function () {
     world.fakeArgs = ['--options', '--all-options'];
     world.settings = { Reviewer: { readOnly: true, mode: 'auto' } };
     const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: repo }));
-    // Its own "mode: auto" does not win over read-only
-    assert.equal(((runtime.journal.getSession(reviewer.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'plan');
+    // Its own "mode: auto" does not win over read-only; and it is not put in the planning mode, where
+    // an agent writes a plan and waits for approval instead of doing what it was asked
+    assert.equal(((runtime.journal.getSession(reviewer.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'default');
     assert.equal(runtime.journal.getSession(reviewer.id)?.runner?.readOnly, true);
 
     // Asking permission gets a refusal without the user being involved
@@ -505,6 +506,18 @@ suite('Sessions on the fake runner', function () {
     assert.equal(items(reviewer).at(-1)?.payload.text, 'permission: reject then looked only');
     assert.equal(world.events('question.asked').length, 0);
     assert.equal(items(reviewer).some((item) => item.payload.noticeKind === 'read_only_broken'), false);
+    // Running a command, reading, or reporting back is let through without the user, and recorded
+    for (const [id, title, kind] of [['x', 'git diff', 'execute'], ['r', 'report_done', 'other'], ['s', 'Search the code', undefined]] as const) {
+      send(reviewer, script({ permission: { id, title, ...(kind ? { kind } : {}) } }, { say: ' ok' }));
+      await runtime.sessions.settled(reviewer.id);
+      const allowed = items(reviewer).filter((item) => item.kind === 'question').at(-1);
+      assert.deepEqual([allowed?.payload.title, allowed?.payload.answer, allowed?.payload.automatic, allowed?.payload.refused], [title, 'allow', true, undefined]);
+    }
+    // An edit is refused whether the tool says its kind or only its title does
+    send(reviewer, script({ permission: { id: 'k', title: 'Change the file', kind: 'edit' } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.equal(items(reviewer).filter((item) => item.kind === 'question').at(-1)?.payload.refused, 'read_only');
+    assert.equal(world.events('question.asked').length, 0);
 
     // A runner that writes anyway (as real ones can) is caught by the files themselves
     const turn = send(reviewer, script({ write: { path: 'a.txt', text: 'changed by a reviewer\n' } }, { say: 'reviewed' }));

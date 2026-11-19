@@ -317,10 +317,15 @@ export class SessionManager {
     // The model first: what a runner offers for effort can depend on it
     await apply('model', wanted.model, 'model');
     await apply('effort', wanted.effort, 'effort');
-    const planning = options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^plan$/i.test(candidate.id));
+    // A read-only agent runs in the tool's own read-only mode when it has one, else in the mode that
+    // asks before acting, so Relay can refuse its edits and let everything else through. Never the
+    // tool's planning mode: there an agent writes a plan and waits for it to be approved instead of
+    // doing the review or research it was asked for.
+    const modes = options.find((candidate) => candidate.category === 'permission_mode')?.values ?? [];
+    const looking = modes.find((candidate) => /^read[-_ ]?only$/i.test(candidate.id)) ?? modes.find((candidate) => /^default$/i.test(candidate.id));
     // No mode named: the runner's automatic mode when it has one (never one that bypasses its own safety checks)
     const automatic = this.deps.permissions !== 'ask' ? options.find((candidate) => candidate.category === 'permission_mode')?.values.find((candidate) => /^auto$/i.test(candidate.id)) : undefined;
-    await apply('permission_mode', live.readOnly && planning ? planning.id : (wanted.mode ?? automatic?.id), 'mode');
+    await apply('permission_mode', live.readOnly ? (looking?.id ?? undefined) : (wanted.mode ?? automatic?.id), 'mode');
     this.recordOptions(session.id, options);
     const info = this.deps.journal.getSession(session.id)?.runner ?? {};
     this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly } });
@@ -688,8 +693,20 @@ export class SessionManager {
       },
       question: (payload: QuestionPayload) => {
         const asking = this.live.get(sessionId);
+        const changes = /^(edit|delete|move)$/i.test(String((payload as { toolKind?: unknown }).toolKind ?? '')) || (!(payload as { toolKind?: unknown }).toolKind && /^(edit|write|create|delete|remove|move|rename)\b/i.test(payload.title));
+        if (asking?.readOnly && payload.questionKind === 'permission' && !changes) {
+          // Reading, searching, running a command, reporting back: a read-only agent gets on with it.
+          // (A command that changes files anyway is caught by the check after its reply.)
+          const allow = payload.options.find((option) => option.kind === 'allow_once') ?? payload.options.find((option) => option.kind?.startsWith('allow'));
+          if (allow) {
+            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: allow.id, automatic: true } });
+            asking.adapter.answerQuestion(payload.questionId, { optionId: allow.id });
+            this.deps.log.info('question.allowed', { sessionId, questionId: payload.questionId, reason: 'read_only_safe' });
+            return;
+          }
+        }
         if (asking?.readOnly) {
-          // An agent that may only look is refused at once: nothing waits on the user
+          // A change to a file is refused at once: nothing waits on the user
           const reject = payload.options.find((option) => option.kind?.startsWith('reject'));
           journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: reject?.id ?? 'refused', refused: 'read_only' } });
           asking.adapter.answerQuestion(payload.questionId, reject ? { optionId: reject.id } : { cancel: true });
