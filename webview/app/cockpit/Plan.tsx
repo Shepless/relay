@@ -91,8 +91,8 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           </span>
         ) : null}
         {slice.noTests && finished ? (
-          <span className="work-pill" title="This project has no tests, so none ran. It was judged by its reviewers and its acceptance items.">
-            no tests
+          <span className="work-pill" title="No test run was recorded for the files as they ended up, so it was judged by its reviewers and its acceptance items.">
+            no test run
           </span>
         ) : null}
         {waiting ? null : slice.hasSpec ? (

@@ -2747,11 +2747,29 @@ button.tree-ref:hover {
 
 /* Plan tab */
 .plan-sum {
-  gap: 8px;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.plan-sum > b {
+  min-width: 0;
+}
+.plan-sum .hint,
+.plan-milestone > summary .hint,
+.plan-milestone > summary .pill {
+  white-space: nowrap;
+  flex: none;
 }
 .plan-bar {
   width: 72px;
-  flex: none;
+  flex: 0 1 72px;
+  min-width: 0;
+}
+.plan-milestone > summary .sub-name {
+  flex: 1 1 8ch;
+  min-width: 6ch;
+}
+.plan-milestone > summary .spacer {
+  flex: 0 0 0;
 }
 .plan-slice {
   padding: 6px 0;
@@ -2763,18 +2781,20 @@ button.tree-ref:hover {
 .plan-slice-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  /* In a narrow panel the status and buttons drop under the name; the name is never squeezed to a column of letters */
+  flex-wrap: wrap;
 }
 .plan-slice-line > :not(.plan-slice-title) {
   flex: none;
   white-space: nowrap;
 }
 .plan-slice-title {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 16ch;
+  min-width: min(16ch, 60%);
   text-align: left;
   color: var(--vscode-foreground);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .plan-planning {
   display: flex;

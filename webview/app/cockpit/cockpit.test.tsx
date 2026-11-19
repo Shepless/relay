@@ -341,7 +341,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(done, /3 of 3 checks met.*Built and checked.*title="Job report from 2026-11-19: approved, 2 tries".*Report<\/button>/);
     assert.equal(done.includes('Build</button>'), false);
     // A project with no tests says so on a finished slice
-    assert.deepEqual([done.includes('no tests'), row(slice({ status: 'verified', noTests: true })).includes('<span class="work-pill" title="This project has no tests'), row(slice({ noTests: true })).includes('no tests')], [false, true, false]);
+    assert.deepEqual([done.includes('no test run'), row(slice({ status: 'verified', noTests: true })).includes('<span class="work-pill" title="No test run was recorded'), row(slice({ noTests: true })).includes('no test run')], [false, true, false]);
     assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /<div class="plan-slice locked">.*<input type="checkbox"[^>]*disabled=""\/><span class="plan-lock" title="Locked until 2 slices are done: Set up, Add the lexer\.">.*codicon-lock/);
   });
 
