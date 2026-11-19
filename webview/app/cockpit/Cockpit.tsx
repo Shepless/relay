@@ -314,10 +314,6 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete }: { ses
     >
       <Icon name={helper ? 'arrow-small-right' : 'comment'} />
       {helper ? <span className="node-agent">{session.agentName}</span> : <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={onTitle} />}
-      <span className="spacer" />
-      {!helper ? <span className="hint">{session.agentName}</span> : null}
-      <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
-      <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
       {!helper && onDelete ? (
         <button
           type="button"
@@ -332,6 +328,10 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete }: { ses
           <Icon name="trash" />
         </button>
       ) : null}
+      <span className="spacer" />
+      {!helper ? <span className="hint">{session.agentName}</span> : null}
+      <span className={`pill tone-${state.tone}`}>{session.state === 'stopped' ? 'Closed' : state.word}</span>
+      <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
     </div>
   );
 }

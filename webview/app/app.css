@@ -1988,6 +1988,13 @@ button.tree-ref:hover {
 .row-delete:focus-visible {
   opacity: 1;
 }
-.row-delete:hover {
+.row-delete {
   color: var(--failed);
+  margin-left: -4px;
+}
+.row-delete .codicon {
+  font-size: 12px;
+}
+.row-delete:hover {
+  background: color-mix(in srgb, var(--failed) 18%, transparent);
 }
