@@ -31,6 +31,7 @@ export interface ToolContext {
   procedures: {
     reviewLoop(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
     specSignoff(caller: string, input: { specPath: string; reviewers: string[] }): Outcome<Record<string, unknown>>;
+    consult(caller: string, input: { agent: string; question: string }): Outcome<Record<string, unknown>>;
     check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
     roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
     writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
@@ -206,6 +207,13 @@ export const TOOLS: readonly Tool[] = [
       verdict: z.enum(['approved', 'changes_needed']).optional().describe('For a review task only: your verdict. Put what must change in the summary.'),
     }),
     run: (context, caller, args) => context.orchestrator.reportDone(caller, args),
+  }),
+  tool({
+    name: 'consult',
+    audience: 'any',
+    description: 'Ask another agent a quick question. It looks and answers; it does no work and changes no file. Returns at once: carry on or end your turn, and the answer arrives as a new message. For work to be done, give a task instead.',
+    input: z.object({ agent: z.string().min(1).describe('The agent to ask.'), question: z.string().min(1).describe('The question, with what they need to know to answer it.') }),
+    run: (context, caller, args) => context.procedures.consult(caller, args),
   }),
   tool({
     name: 'ask',

@@ -2,6 +2,8 @@ import * as assert from 'node:assert/strict';
 import type { Session } from '../../shared/contracts/journal';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
+import { callTool } from '../orchestration/tools';
+import { StoreCore } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import type { WorkflowDef } from './Workflows';
 
@@ -14,7 +16,7 @@ async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
 }
-const report = (summary: string) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary } } });
+const report = (summary: string, verdict?: 'approved' | 'changes_needed') => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary, ...(verdict ? { verdict } : {}) } } });
 
 suite('Workflows and steering', function () {
   this.timeout(60000);
@@ -106,18 +108,114 @@ suite('Workflows and steering', function () {
     assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Workflow stopped: Feature']);
   });
 
-  test('a workflow cut off by a restart says so in its chat and can be started again', async () => {
+  test('a workflow cut off by a restart is carried on from the stage it was in: the same agent finishes the same task, and the later stages follow', async () => {
+    const two: WorkflowDef = { ...feature, stages: [{ ...feature.stages[0], gate: { kind: 'none' } }, feature.stages[2]] };
+    world.workflows = [two];
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [report('planned after the restart')];
+    world.agents.Critic.onDispatch = [report('Fine.\nVERDICT: APPROVED')];
+    const first = await world.start();
+    runtime = first;
+    const lead = await open();
+    const { runId } = value(await first.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' }) as Outcome<{ runId: string }>);
+    await waitFor('the first stage to be under way', () => {
+      const [dispatch] = first.orchestration.listRunDispatches(runId);
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const [dispatch] = first.orchestration.listRunDispatches(runId);
+    const saved = first.journal.getSession(lead.id)?.runner?.workflow as { stage: string; waiting: { kind: string; id: string } };
+    assert.deepEqual([saved.stage, saved.waiting.kind, saved.waiting.id], ['Plan', 'task', dispatch.taskId]);
+    await first.shutdown();
+    // Closing the window does not end the workflow: where it was is still saved
+    const raw = new StoreCore({ path: world.storePath });
+    assert.match(String(raw.get<{ runner: string }>('SELECT runner_json AS runner FROM sessions WHERE id = ?', lead.id)?.runner), /"workflow":\{"command":"feature"/);
+    // The rows as a host that died mid-stage would have left them
+    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, dispatch.sessionId);
+    raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
+    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, dispatch.sessionId);
+    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL, last_error = NULL WHERE id = ?`, dispatch.id);
+    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, dispatch.taskId);
+    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+    raw.run(`DELETE FROM messages`);
+    raw.close();
+
+    world.continueAfterRestart = true;
+    runtime = await world.start();
+    await waitFor('the workflow to end', () => !runtime.journal.getSession(lead.id)?.runner?.workflow);
+    await settle(lead);
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'workflow').map((item) => item.payload.text), ['The workflow "Feature" was cut off when the window closed. Relay is carrying it on from the stage "Plan".']);
+    // The same attempt finished the first stage (nobody was given it twice), and the review followed
+    const attempts = runtime.orchestration.listRunDispatches(runId);
+    assert.deepEqual(attempts.map((attempt) => [attempt.agentName, attempt.state, attempt.id === dispatch.id]), [['Coder', 'succeeded', true], ['Critic', 'succeeded', false]]);
+    assert.match(runtime.orchestration.listTasks(runId)[1].spec, /What the earlier stages reported:\n\nPlan:\nplanned after the restart/);
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Workflow finished: Feature']);
+  });
+
+  test('with carrying on turned off, a workflow cut off by a restart says so in its chat and can be started again', async () => {
     world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
     const first = await world.start();
     runtime = first;
     const lead = await open();
     value(await first.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' }) as Outcome<unknown>);
     await waitFor('the first stage to be under way', () => first.orchestration.listRuns().some((run) => first.orchestration.listRunDispatches(run.id).length === 1));
-    assert.equal((first.journal.getSession(lead.id)?.runner?.workflow as { stage: string }).stage, 'Plan');
     await first.shutdown();
     runtime = await world.start();
     assert.equal(runtime.journal.getSession(lead.id)?.runner?.workflow, undefined);
     assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'workflow').map((item) => item.payload.text), ['The workflow "Feature" was cut off at the stage "Plan" when the window closed. Type /feature again to start it over; what was already done is still in the files.']);
+    assert.equal((await runtime.request('workflow.start', { sessionId: lead.id, command: 'feature', request: 'x' })).ok, true);
+  });
+
+  test('a sign-off stage has its agent draft a spec, a reviewer object once, one revision, and the user decide what is still open; then the spec is marked as agreed', async () => {
+    const spec: WorkflowDef = { name: 'Spec', command: 'spec', stages: [{ name: 'Agree the spec', agent: 'Coder', gate: { kind: 'none' }, maxRounds: 3, loop: 'signoff', critic: 'Critic', instructions: 'Write the spec for the request.' }] };
+    world.workflows = [spec];
+    world.agents.Coder.onDispatch = [report('Drafted it.\nSPEC: .relay/specs/dark-mode.md')];
+    world.agents.Critic.onDispatch = [report('Item 2 cannot be tested as written.', 'changes_needed')];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'spec', request: 'dark mode' }) as Outcome<{ runId: string }>);
+    // Drafted, objected to, revised once: what is still open is the user's to decide
+    await waitFor('the question', () => !!openCard(lead.id));
+    assert.match(String(openCard(lead.id)?.payload.title), /^Spec: the spec at \.relay\/specs\/dark-mode\.md was revised once after Critic asked for changes:\n\nItem 2 cannot be tested as written\.\n\nAgree it as it stands now\?$/);
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.title), ['Spec: Agree the spec', 'Sign off: .relay/specs/dark-mode.md', 'Spec: Agree the spec: revise']);
+    assert.deepEqual(world.agreed, []);
+    // The reviewer only looks: it is held to read only, whatever it is usually allowed
+    const reviewer = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId)[1].sessionId as string);
+    assert.deepEqual([reviewer?.agentName, reviewer?.runner?.lookOnly, reviewer?.runner?.access], ['Critic', true, 'read']);
+    await answer(lead.id, 'go');
+    await waitFor('the workflow to end', () => !runtime.journal.getSession(lead.id)?.runner?.workflow);
+    await settle(lead);
+    assert.deepEqual(world.agreed, ['.relay/specs/dark-mode.md']);
+    assert.match(runtime.orchestration.inbox(lead.id).at(-1)?.body ?? '', /The spec at \.relay\/specs\/dark-mode\.md is agreed, after one revision \(Critic had asked for changes\)\./);
+  });
+
+  test('a spec the reviewer approves as drafted is agreed without asking anyone', async () => {
+    world.workflows = [{ name: 'Spec', command: 'spec', stages: [{ name: 'Agree the spec', agent: 'Coder', gate: { kind: 'none' }, maxRounds: 3, loop: 'signoff', critic: 'Critic', instructions: 'Write the spec.' }] }];
+    world.agents.Coder.onDispatch = [report('SPEC: .relay/specs/a.md')];
+    world.agents.Critic.onDispatch = [report('Ready to build.', 'approved')];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = value(await runtime.request('workflow.start', { sessionId: lead.id, command: 'spec', request: '' }) as Outcome<{ runId: string }>);
+    await waitFor('the workflow to end', () => !runtime.journal.getSession(lead.id)?.runner?.workflow);
+    await settle(lead);
+    assert.deepEqual([world.agreed, runtime.orchestration.listTasks(runId).length, runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length], [['.relay/specs/a.md'], 2, 0]);
+  });
+
+  test('an agent can ask another a quick question: it returns at once, the other only looks, and the answer arrives as a message', async () => {
+    world.agents.Critic.onDispatch = [{ echoPrompt: true }, report('It is read in src/ingest.ts, line 40.')];
+    runtime = await world.start();
+    const lead = await open();
+    const asked = await callTool(runtime.tools, lead.id, 'consult', { agent: 'Critic', question: 'Where is the file size limit read?' });
+    assert.match(asked.text, /Critic is looking into it\. The answer arrives as a message/);
+    await runtime.orchestrator.quiet();
+    await waitFor('the answer', () => runtime.orchestration.inbox(lead.id).length === 1);
+    await runtime.sessions.settled(lead.id);
+    const [mail] = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual([mail.subject, mail.body], ['Critic answered your question', 'It is read in src/ingest.ts, line 40.']);
+    // The one asked was told to answer and do no work, and was held to read only
+    const run = runtime.orchestration.listRuns().at(-1);
+    const helper = runtime.journal.getSession(runtime.orchestration.listRunDispatches(run?.id as string)[0].sessionId as string);
+    assert.deepEqual([helper?.agentName, helper?.runner?.lookOnly, helper?.runner?.access], ['Critic', true, 'read']);
+    assert.match(String(runtime.journal.listItems(helper?.id as string).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /Lead asks you a question\. Look at whatever you need to answer it well\. Do not change any file and do not start any work: only answer\.\n\nWhere is the file size limit read\?/);
   });
 
   test('interrupting a working agent stops its reply where it is and gives it the message next; it is not treated as stopped', async () => {

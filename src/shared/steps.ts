@@ -3,6 +3,7 @@ import type { Item } from './contracts/journal';
 /** What Relay's own tools do, in plain words: a chat shows what happened, not a tool's name. */
 const RELAY_STEPS: Record<string, string> = {
   run_create: 'Started a job',
+  consult: 'Asked another agent a question',
   task_create: 'Wrote up a task',
   worker_start: 'Handed the task over',
   worker_stop: 'Stopped a helper',

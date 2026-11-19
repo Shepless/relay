@@ -74,6 +74,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     landing?: { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string };
     /** Its work is in the project (or there was nothing to add). */
     landed?: boolean;
+    /** It was handed back to its chat to be fixed, at this time: when that chat has had its say, adding is tried again. */
+    fixing?: number;
   }
   const setting = <T,>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay.plan').get<T>(key) ?? fallback;
   // Whether the project is in git: there each build has its own copy, so several can run at once
@@ -160,6 +162,14 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     if (changedNews) {
       saveFinished();
       changed();
+    }
+    // Work that was handed back to be fixed: once its chat has finished with it, adding is tried again, once
+    for (const entry of finished.filter((candidate) => candidate.fixing && candidate.landing && candidate.landing.state !== 'adding')) {
+      const session = runtime.journal.getSession(entry.sessionId);
+      if (session && !runtime.chatBusy(session.id) && hadLastWord(runtime.journal.listTurns(session.id).at(-1), entry.fixing as number)) {
+        entry.fixing = undefined;
+        void landNow(entry);
+      }
     }
     // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
     if (setting('addWhenChecked', true)) {
@@ -433,6 +443,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!sent.ok) {
         return sent.error.issues[0] ?? 'The chat could not be told.';
       }
+      // (when that chat has dealt with it, Relay tries adding again by itself)
+      entry.fixing = Date.now();
+      saveFinished();
       openChat(run.coordinatorSessionId);
       return null;
     },

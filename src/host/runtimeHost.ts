@@ -147,6 +147,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
           log(`[plan] a signed-off spec was not marked as agreed`);
         }
       },
+      agreeSpec: ({ root, specPath }) => agreeSpec(root, specPath),
       // The user's workflow files (shared, and this project's own), read when asked: an edit takes effect at once
       workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath))).workflows.values()],
       knowledgeUpkeep: upkeepHost,

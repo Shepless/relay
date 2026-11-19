@@ -94,7 +94,7 @@ export function Landing({ slice, actions }: { slice: PlanSlice; actions: PlanAct
         {landing.state === 'blocked' && landing.text ? ` ${landing.text}` : ''}
       </span>
       {(landing.state === 'clash' || landing.state === 'tests_failed') && actions.fixLanding ? (
-        <button type="button" className="btn sm primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy" onClick={() => actions.fixLanding?.(slice.specPath)}>
+        <button type="button" className="btn sm primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy. When that is done, Relay tries adding it again by itself." onClick={() => actions.fixLanding?.(slice.specPath)}>
           Have it fixed
         </button>
       ) : null}

@@ -80,6 +80,8 @@ export interface RuntimeDeps {
   specApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
+  /** Marks a spec inside a folder's .relay as agreed, as it stands. Returns what went wrong, if anything. */
+  agreeSpec?(input: { root: string; specPath: string }): string | undefined;
   /** The workflows a chat in this folder can start: the user's shared ones and the project's own. */
   workflowsFor?(cwd: string | null): WorkflowDef[];
   /** What the host knows and decides about keeping knowledge up to date. */
@@ -360,6 +362,8 @@ export class Runtime {
         const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
         return worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
       },
+      workflowsFor: (cwd) => deps.workflowsFor?.(cwd) ?? [],
+      agreeSpec: deps.agreeSpec,
     });
     this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
@@ -378,6 +382,48 @@ export class Runtime {
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
+        // A quick question to another agent: it looks and answers, held to read only; the answer comes back as mail
+        consult: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', `session ${caller} does not exist`);
+          }
+          const allowed = this.orchestrator.mayGive(caller, input.agent);
+          if (!allowed.ok) {
+            return allowed;
+          }
+          // In the job the asker is part of: its own when it is in charge of one, else the one it works in
+          const dispatch = this.orchestrator.currentDispatch(caller);
+          const working = dispatch ? this.orchestration.getTask(dispatch.taskId)?.runId : undefined;
+          const own = this.orchestration.listRuns().filter((run) => run.coordinatorSessionId === caller && run.state === 'active').at(-1)?.id;
+          let runId = own ?? working;
+          if (!runId) {
+            const created = this.orchestrator.runCreate(caller, { objective: `A question for ${input.agent}` });
+            if (!created.ok) {
+              return created;
+            }
+            runId = created.value.runId as string;
+          }
+          const run = this.orchestration.getRun(runId) as NonNullable<ReturnType<OrchestrationStore['getRun']>>;
+          const started = this.orchestrator.startTask(run, {
+            title: `Question from ${session.agentName}`,
+            spec: [`${session.agentName} asks you a question. Look at whatever you need to answer it well. Do not change any file and do not start any work: only answer.`, input.question, 'Put your answer in the summary of your report (report_done).'].join('\n\n'),
+            role: 'other',
+            agent: input.agent,
+            lookOnly: true,
+          });
+          if (!started.ok) {
+            return started;
+          }
+          void started.value.ended.then((event) => {
+            const current = this.orchestration.getRun(run.id);
+            if (current) {
+              this.orchestrator.notifyCoordinator(current, caller, { subject: `${input.agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${input.agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true, taskId: started.value.taskId } });
+            }
+          });
+          log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
+          return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
+        },
         specSignoff: (caller, input) => {
           const session = this.journal.getSession(caller);
           const root = session ? projectOf(session) : undefined;
@@ -921,13 +967,13 @@ export class Runtime {
     for (const loopId of cut) {
       this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
     }
+    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
+    this.workflows.resume(this.carryOn);
     if (this.carryOn) {
       await this.continueAfterRestart(cut);
     }
     // Work that could not be continued has no runner any more
     this.orchestrator.recover(cut);
-    // (a workflow has nothing driving it after a restart: its chat is told, and it can be started again)
-    this.workflows.recover();
     this.orchestration.lastRecovery = { loops: [] };
     return report;
   }
