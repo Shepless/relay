@@ -259,6 +259,12 @@ export function StartForm(props: {
   agent: string;
   folder: string;
   text: string;
+  /** For a plain chat with an AI tool: what that tool offers, and what was picked ('' is the tool's usual). */
+  offers?: { models: { id: string; label: string }[]; efforts: string[] };
+  model?: string;
+  effort?: string;
+  onModel?(model: string): void;
+  onEffort?(effort: string): void;
   starting: boolean;
   problem: string | undefined;
   now: number;
@@ -302,7 +308,28 @@ export function StartForm(props: {
               ))}
             </select>
           ) : null}
-          <span className="hint">{chosen ? `Starts with ${chosen.name}` : ''}</span>
+          {chosen?.plain ? (
+            <>
+              <select value={props.model ?? ''} aria-label="Model" title="Model" onChange={(event) => props.onModel?.(event.target.value)}>
+                <option value="">Its usual model</option>
+                {(props.offers?.models ?? []).map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.label}
+                  </option>
+                ))}
+              </select>
+              <select value={props.effort ?? ''} aria-label="How hard it thinks" title="How hard it thinks" onChange={(event) => props.onEffort?.(event.target.value)}>
+                <option value="">Its usual effort</option>
+                {(props.offers?.efforts ?? []).map((effort) => (
+                  <option key={effort} value={effort}>
+                    {effort}
+                  </option>
+                ))}
+              </select>
+            </>
+          ) : (
+            <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
+          )}
           <span className="spacer" />
           <button type="button" className="btn primary" disabled={!ready} onClick={props.onStart}>
             {props.starting ? 'Starting…' : props.text.trim() ? 'Start' : 'Start without a message'}
@@ -314,22 +341,33 @@ export function StartForm(props: {
           {props.problem}
         </div>
       ) : null}
-      <section>
-        <h2>Who starts</h2>
-        <div className="start-agents" role="radiogroup" aria-label="Who starts">
-          {props.agents.map((candidate) => (
-            <button type="button" key={candidate.name} role="radio" aria-checked={candidate.name === props.agent} className={`start-agent${candidate.name === props.agent ? ' selected' : ''}`} onClick={() => props.onAgent(candidate.name)}>
-              <span className="agent-face" aria-hidden="true">
-                <Icon name={candidate.icon ?? 'person'} />
-              </span>
-              <span className="start-agent-text">
-                <span className="node-agent">{candidate.name}</span>
-                <span className="start-agent-desc">{candidate.description ?? ''}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </section>
+      {(
+        [
+          ['Start with an agent', 'Each has its own job, instructions and model.', props.agents.filter((candidate) => !candidate.plain)],
+          ['Or chat with an AI tool directly', 'A plain chat on one of your subscriptions. You pick the model.', props.agents.filter((candidate) => candidate.plain)],
+        ] as const
+      ).map(([title, hint, group]) =>
+        group.length ? (
+          <section key={title}>
+            <h2>{title}</h2>
+            <p className="hint start-hint">{hint}</p>
+            <div className="start-agents" role="radiogroup" aria-label={title}>
+              {group.map((candidate) => (
+                <button type="button" key={candidate.name} role="radio" aria-checked={candidate.name === props.agent} className={`start-agent${candidate.name === props.agent ? ' selected' : ''}${candidate.plain ? ' plain' : ''}`} onClick={() => props.onAgent(candidate.name)}>
+                  <span className="agent-face" aria-hidden="true">
+                    <Icon name={candidate.icon ?? (candidate.plain ? 'plug' : 'person')} />
+                  </span>
+                  <span className="start-agent-text">
+                    <span className="node-agent">{candidate.name}</span>
+                    {candidate.description ? <span className="start-agent-desc">{candidate.description}</span> : null}
+                    {candidate.runsOn ? <span className="start-agent-on">{candidate.runsOn}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null,
+      )}
       {props.recent.length ? (
         <section>
           <h2>Or carry on with a recent chat</h2>
@@ -358,6 +396,9 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
   const [agent, setAgent] = useState('');
   const [folder, setFolder] = useState('');
   const [text, setText] = useState('');
+  const [catalog, setCatalog] = useState<Record<string, { models: { id: string; label: string }[]; efforts: string[] }>>({});
+  const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();
 
@@ -375,17 +416,23 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
         setFolder((current) => current || answer.value.folders[0]?.path || '');
       }
     });
+    // (what each AI tool offers, for a plain chat's model and effort)
+    const offers = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setCatalog(answer.value.catalog));
+    offers();
+    const off = bridge.onTeam(offers);
     void bridge.request('sessions.list', {}).then((answer) => {
       if (answer.ok) {
         setRecent(answer.value.filter((session) => !session.parentSessionId).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5));
       }
     });
+    return off;
   }, [bridge]);
 
   const start = async () => {
     setStarting(true);
     setProblem(undefined);
-    const answer = await bridge.request('session.open', { agentName: agent, cwd: folder });
+    const plain = agents.find((candidate) => candidate.name === agent)?.plain === true;
+    const answer = await bridge.request('session.open', { agentName: agent, cwd: folder, ...(plain && model ? { model } : {}), ...(plain && effort ? { effort } : {}) });
     if (!answer.ok) {
       setStarting(false);
       setProblem(answer.error.issues[0] || 'The agent could not be started.');
@@ -409,7 +456,17 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
       starting={starting}
       problem={problem}
       now={Date.now()}
-      onAgent={setAgent}
+      offers={catalog[agent]}
+      model={model}
+      effort={effort}
+      onModel={setModel}
+      onEffort={setEffort}
+      onAgent={(name) => {
+        // (another tool offers other models)
+        setAgent(name);
+        setModel('');
+        setEffort('');
+      }}
       onFolder={setFolder}
       onText={setText}
       onStart={() => void start()}

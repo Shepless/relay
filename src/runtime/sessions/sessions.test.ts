@@ -400,6 +400,16 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [keptAfterTrial.id]);
   });
 
+  test('a plain chat with an AI tool starts on the model and effort the user picked, when the tool offers them', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    const current = (session: Session) => Object.fromEntries(((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).map((option) => [option.category, option.current]));
+    const picked = value(await runtime.request('session.open', { agentName: 'Coder', cwd: world.dir, model: 'Fast', effort: 'high' }) as Outcome<Session>);
+    assert.deepEqual([current(picked).model, current(picked).effort], ['fake-fast', 'high']);
+    // Something the tool does not offer is left at the tool's own choice
+    const other = value(await runtime.request('session.open', { agentName: 'Coder', cwd: world.dir, model: 'nope' }) as Outcome<Session>);
+    assert.deepEqual([current(other).model, current(other).effort], ['fake-smart', 'medium']);
+  });
+
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
     const coder = await open('Coder');
     const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);

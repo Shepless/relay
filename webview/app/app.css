@@ -2043,3 +2043,26 @@ button.tree-ref:hover {
 .sub-note.spaced {
   margin-top: 6px;
 }
+
+/* New chat: agents, then AI tools */
+.start-hint {
+  margin: -4px 0 var(--s-2);
+  font-size: 12px;
+}
+.start-agent-on {
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.start-agent.plain {
+  align-items: center;
+}
+.start-agent.plain .agent-face {
+  color: var(--handing);
+  background: color-mix(in srgb, var(--handing) 14%, transparent);
+}
+.start-bar select {
+  max-width: 170px;
+}

@@ -65,6 +65,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
             runnerKind: runnerKindOfCommand(config.command, config.args ?? []),
             description: config.definition?.description,
             icon: config.definition?.icon,
+            plain: !config.definition,
+            runsOn: config.definition ? [config.definition.agent, config.definition.model, config.definition.effort].filter(Boolean).join(' · ') : undefined,
             isDefault: config.definition?.isDefault,
             handoffs: config.definition?.handoffs,
             maxRounds: config.definition?.maxRounds,

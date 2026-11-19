@@ -197,7 +197,7 @@ suite('Chat rendering from journal fixtures', () => {
     const draw = (more: Partial<Parameters<typeof StartForm>[0]> = {}) =>
       renderToStaticMarkup(
         <StartForm
-          agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }]}
+          agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true, runsOn: 'Claude Code · fable · medium' }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }, { name: 'Claude Code', runnerKind: 'claude', plain: true }]}
           folders={[{ name: 'app', path: '/work/app' }]}
           recent={[{ ...session('idle'), id: 'old', updatedAt: 0, runner: { autoTitle: 'Fix the parser' } }]}
           agent="Lead"
@@ -217,7 +217,14 @@ suite('Chat rendering from journal fixtures', () => {
     const html = draw();
     assert.match(html, /<h1>What do you want to do\?<\/h1>/);
     assert.match(html, /placeholder="Describe the work\. Lead plans it and brings in the right agents\."/);
-    assert.match(html, /<span class="hint">Starts with Lead<\/span>.*<button type="button" class="btn primary">Start without a message<\/button>/);
+    assert.match(html, /<span class="hint">Starts with Lead, on Claude Code · fable · medium<\/span>.*<button type="button" class="btn primary">Start without a message<\/button>/);
+    // Agents and AI tools are separate groups; an agent's card says what it runs on
+    assert.match(html, /<h2>Start with an agent<\/h2>.*Lead.*<span class="start-agent-on">Claude Code · fable · medium<\/span>.*Coder.*<h2>Or chat with an AI tool directly<\/h2>.*class="start-agent plain">.*codicon-plug.*Claude Code/);
+    // An agent brings its own model: nothing to pick. A plain chat with a tool lets the user pick model and effort
+    assert.equal(html.includes('aria-label="Model"'), false);
+    const plain = draw({ agent: 'Claude Code', offers: { models: [{ id: 'opus', label: 'Opus 5.5' }], efforts: ['low', 'high'] }, model: 'opus' });
+    assert.match(plain, /<select aria-label="Model" title="Model"><option value="">Its usual model<\/option><option value="opus" selected="">Opus 5\.5<\/option><\/select><select aria-label="How hard it thinks"[^>]*><option value="" selected="">Its usual effort<\/option><option value="low">low<\/option><option value="high">high<\/option><\/select>/);
+    assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
     assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);

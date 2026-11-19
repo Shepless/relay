@@ -380,9 +380,22 @@ export class Runtime {
         const session = journal.getSession(params.sessionId);
         return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal), draft: journal.getDraft(session.id) };
       },
-      'session.open': (params) => {
+      'session.open': async (params) => {
         const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
-        return sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
+        const opened = await sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
+        if (!opened.ok) {
+          return opened;
+        }
+        // What the user picked for a plain chat with an AI tool, when the tool offers it
+        for (const [category, wanted] of [['model', params.model], ['effort', params.effort]] as const) {
+          const options = (journal.getSession(opened.value.id)?.runner?.options ?? []) as { id: string; category: string; current: string | null; values: { id: string; label: string }[] }[];
+          const option = options.find((candidate) => candidate.category === category);
+          const value = wanted && option?.values.find((candidate) => candidate.id === wanted || candidate.id.toLowerCase() === wanted.toLowerCase() || candidate.label.toLowerCase() === wanted.toLowerCase());
+          if (option && value && option.current !== value.id) {
+            await sessions.setOption(opened.value.id, option.id, value.id);
+          }
+        }
+        return journal.getSession(opened.value.id) as Session;
       },
       'session.send': (params) => sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images }),
       'session.stop': async (params) => {

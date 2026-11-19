@@ -49,6 +49,10 @@ export const agentInfoSchema = z.object({
   runnerKind: z.string(),
   description: z.string().optional(),
   icon: z.string().optional(),
+  /** True for an AI tool itself (a subscription), with no agent file: a plain chat with that tool. */
+  plain: z.boolean().optional(),
+  /** What an agent runs on, in a few words: "Claude Code · fable · medium". */
+  runsOn: z.string().optional(),
   /** The agent new chats start with. */
   isDefault: z.boolean().optional(),
   /** The agents it may give work to. Left out for an agent with no file: it may ask anyone. */
@@ -76,7 +80,8 @@ export const runtimeRequests = {
   },
   /** Starts a chat with an agent in a folder. */
   'session.open': {
-    params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1) }),
+    /** `model` and `effort` are for a plain chat with an AI tool: an agent's chat takes them from its file. */
+    params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1), model: z.string().optional(), effort: z.string().optional() }),
     result: sessionSchema,
   },
   /** The user's message. Runs at once, or is queued behind the running turn. */
