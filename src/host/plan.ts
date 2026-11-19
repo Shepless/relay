@@ -1,4 +1,5 @@
 import { openToRead } from './openFile';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -6,7 +7,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, milestoneStanding, sliceSteps, loadWorkspaceRoadmap, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
@@ -29,9 +30,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
 
   // (set further down, once what settles a finished slice is defined)
   let settleLater: () => void = () => undefined;
+  let gitLater: () => Promise<void> = async () => undefined;
   // The roadmap, its specs and the job reports are files: when one changes, the tab reads again
   let timer: NodeJS.Timeout | undefined;
-  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater()), 400));
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater()), 400));
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     for (const pattern of ['.relay/roadmap.md', '.relay/milestones/**', '.relay/reports/**']) {
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern));
@@ -46,7 +48,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   let planning = context.workspaceState.get<Record<string, string>>(PLANNING) ?? {};
   const planningNow = (key: string): string | null => {
     const sessionId = planning[key.toLowerCase()];
-    if (sessionId && !runtime.chatBusy(sessionId)) {
+    const session = sessionId ? runtime.journal.getSession(sessionId) : undefined;
+    // Still planning while it works, or while it waits for the user to answer something it asked
+    const asking = !!session && (session.state === 'needs_user' || runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    if (sessionId && !asking && !runtime.chatBusy(sessionId)) {
       planning = Object.fromEntries(Object.entries(planning).filter(([, id]) => id !== sessionId));
       void context.workspaceState.update(PLANNING, planning);
       return null;
@@ -80,16 +85,18 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   const setting = <T,>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay.plan').get<T>(key) ?? fallback;
   // Whether the project is in git: there each build has its own copy, so several can run at once
   let inGit = false;
-  const lookForGit = () => {
+  const lookForGit = async (): Promise<void> => {
     const root = rootOf();
-    void (root && runtime.worktrees ? runtime.worktrees.repoRootOf(root) : Promise.resolve(undefined)).then((top) => {
-      if (inGit !== !!top) {
-        inGit = !!top;
-        changed();
-      }
-    });
+    const top = root && runtime.worktrees ? await runtime.worktrees.repoRootOf(root) : undefined;
+    // (a repository with no commit yet has nothing to make a copy from)
+    const has = !!top && (await new Promise<boolean>((resolve) => execFile('git', ['-C', top, 'rev-parse', '--verify', '--quiet', 'HEAD'], (error) => resolve(!error))));
+    if (inGit !== has) {
+      inGit = has;
+      changed();
+    }
   };
-  lookForGit();
+  gitLater = lookForGit;
+  void lookForGit();
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
   const holdsWork = (runId: string) => {
     const run = runtime.orchestration.getRun(runId);
@@ -112,7 +119,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   };
   const NEWS = 'relay.plan.finished';
   const FRESH_MS = 10 * 60_000;
-  let finished = context.workspaceState.get<Finished[]>(NEWS) ?? [];
+  const NEWS_MS = 24 * 60 * 60_000;
+  // (an "adding" that a reload cut off is not under way any more: it is tried again)
+  let finished = (context.workspaceState.get<Finished[]>(NEWS) ?? []).map((entry) => (entry.landing?.state === 'adding' ? { ...entry, landing: undefined } : entry));
   const saveFinished = () => void context.workspaceState.update(NEWS, (finished = finished.slice(-50)));
   const settle = (): void => {
     const root = rootOf();
@@ -132,13 +141,23 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const { roadmap } = load(root);
       for (const [specPath, run] of unseen) {
         const slice = findSlice(roadmap, specPath)?.slice;
-        if (!slice || !['verified', 'shipped'].includes(slice.status) || slice.receipt?.run !== run.id) {
+        // Only the job report counts: a tick by hand makes a slice done, it does not make a job's work checked
+        if (!slice || slice.receipt?.run !== run.id || !receiptVerified(slice.receipt, slice.spec)) {
           continue;
         }
         const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
         // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
         const old = Date.now() - ended > FRESH_MS;
-        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old });
+        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old && !holdsWork(run.id) });
+        changedNews = true;
+      }
+    }
+    // More work in a job already seen (a follow-up built in the same chat): it is new again, to be announced and added
+    for (const entry of finished) {
+      const loops = runtime.orchestration.listLoops(entry.runId);
+      const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
+      if (ended > entry.at && !loops.some((loop) => loop.state === 'running') && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
+        Object.assign(entry, { at: ended, landed: false, landing: undefined, chatDone: false, dismissed: false, fixing: undefined });
         changedNews = true;
       }
     }
@@ -153,15 +172,40 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const last = runtime.journal.listTurns(session.id).at(-1);
       const spoke = hadLastWord(last, entry.at);
       const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
-      if (spoke && !asking && !runtime.chatBusy(session.id)) {
-        void runtime.request('session.setDone', { sessionId: session.id, done: true });
+      // (a chat in charge of other work still under way is not done, whatever this one slice did)
+      const stillRunning = runtime.orchestration.listRuns().some((run) => run.coordinatorSessionId === session.id && runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
+      if (spoke && !asking && !stillRunning && !runtime.chatBusy(session.id)) {
         entry.chatDone = true;
         changedNews = true;
+        void runtime.request('session.setDone', { sessionId: session.id, done: true }).then((answer) => {
+          if (!answer.ok) {
+            // (refused because something in it started working again: looked at again later)
+            entry.chatDone = false;
+          }
+        });
       }
     }
     if (changedNews) {
       saveFinished();
       changed();
+    }
+    // A slice whose work is built, checked and in the project is ticked in its milestone's list, so
+    // the file says what the tab says (the setting can leave the ticks to the user)
+    if (setting('tickWhenDone', true)) {
+      const { roadmap } = load(root);
+      let ticked = false;
+      for (const milestone of roadmap.milestones) {
+        for (const slice of milestone.slices) {
+          const run = latest.get(slice.specPath);
+          if (!milestone.roadmapPath || slice.checked || slice.status !== 'verified' || !receiptVerified(slice.receipt, slice.spec) || (run && holdsWork(run.id))) {
+            continue;
+          }
+          ticked = tickSliceChecklistItem(path.join(root, milestone.roadmapPath), slice.specFile, true).changed || ticked;
+        }
+      }
+      if (ticked) {
+        changed();
+      }
     }
     // Work that was handed back to be fixed: once its chat has finished with it, adding is tried again, once
     for (const entry of finished.filter((candidate) => candidate.fixing && candidate.landing && candidate.landing.state !== 'adding')) {
@@ -223,37 +267,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     return null;
   };
 
-  return {
-    get(): Plan {
-      const root = rootOf();
-      if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], problems: [] };
-      }
-      const { active, roadmap } = load(root);
-      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
-      return {
-        title: roadmap.project?.title ?? 'Plan',
-        hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
-        hasProject: true,
-        planning: planningNow(''),
-        total: roadmap.totalSlices,
-        done: roadmap.shippedOrVerifiedCount,
-        parallel: inGit,
-        limit,
-        check: resolveProjectCheck(root).command ?? null,
-        news: finished
-          .filter((entry) => !entry.dismissed)
-          .sort((a, b) => b.at - a.at)
-          .slice(0, 3)
-          .map((entry) => {
-            const found = findSlice(roadmap, entry.specPath);
-            const next = found?.milestone.slices.find((slice) => !slice.checked && !['verified', 'shipped', 'building'].includes(slice.status) && !!slice.spec && slice.unblocked);
-            const report = found?.slice.receipt?.file;
-            return { specPath: entry.specPath, title: found?.slice.title ?? entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null };
-          }),
-        // (a slice listed before its spec is written is shown on its row, not as a fault)
-        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
-        milestones: roadmap.milestones.map((milestone) => {
+  type Loaded = ReturnType<typeof load>;
+  /** One milestone as the tab shows it. */
+  const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -263,7 +279,18 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
           // One at a time where builds share the folder; up to the limit where each has its own copy
           const room = inGit ? active.length < limit : active.length === 0 && !building;
-          const next = room ? buildable[0] : undefined;
+          // Slices are only built side by side when they say which files they change and those do not
+          // meet: otherwise their work would clash when it is added to the project
+          const underWay = milestone.slices.filter((slice) => slice.status === 'building' || active.some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
+          const apart = (slice: (typeof milestone.slices)[number], others: typeof milestone.slices) => others.every((other) => !lanesOverlap(slice.lanes, other.lanes));
+          const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
+          const ready: typeof milestone.slices = [];
+          const slots = inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
+          for (const slice of buildable.filter((candidate) => candidate.status === 'agreed')) {
+            if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
+              ready.push(slice);
+            }
+          }
           return {
             id: milestone.id,
             title: milestone.title,
@@ -277,7 +304,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
             planning: beingPlanned,
             next: next?.specPath ?? null,
-            ready: room ? buildable.filter((slice) => slice.status === 'agreed').map((slice) => slice.specPath) : [],
+            ready: ready.map((slice) => slice.specPath),
+            serial: inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -308,14 +336,62 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               };
             }),
           };
-        }),
+  };
+
+  let starting: Promise<unknown> = Promise.resolve();
+  return {
+    get(): Plan {
+      const root = rootOf();
+      if (!root) {
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], problems: [] };
+      }
+      const { active, roadmap } = load(root);
+      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      const milestones = roadmap.milestones.map((milestone) => milestoneView(root, milestone, active, limit));
+      // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
+      const lines = new Map<string, Plan['news'][number]>();
+      for (const entry of [...finished].sort((a, b) => a.at - b.at)) {
+        const found = findSlice(roadmap, entry.specPath);
+        if (entry.dismissed || !found || Date.now() - entry.at > NEWS_MS) {
+          continue;
+        }
+        const view = milestones.find((milestone) => milestone.id === found.milestone.id);
+        const next = view?.slices.find((slice) => slice.specPath === view.next);
+        const report = found.slice.receipt?.file;
+        lines.set(found.milestone.id, { specPath: entry.specPath, title: found.slice.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null });
+      }
+      const news = [...lines.values()].sort((a, b) => b.at - a.at).slice(0, 3);
+      return {
+        title: roadmap.project?.title ?? 'Plan',
+        hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
+        hasProject: true,
+        planning: planningNow(''),
+        total: roadmap.totalSlices,
+        done: roadmap.shippedOrVerifiedCount,
+        parallel: inGit,
+        limit,
+        check: resolveProjectCheck(root).command ?? null,
+        news,
+        // (a slice listed before its spec is written is shown on its row, not as a fault)
+        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
+        milestones,
       };
     },
     /**
      * Builds a slice. A spec that is not agreed, or was changed since it was agreed, is not built
      * straight away: the answer says so, and the tab offers to agree it, have it reviewed, or stop.
      */
-    async build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+    build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+      // One at a time: two clicks close together must not both pass the checks below before either build exists
+      const next = starting.then(() => this.buildOne(specPath, agree));
+      starting = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    },
+    async buildOne(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+      await lookForGit();
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.', needsAgreement: null };
@@ -341,6 +417,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       if (inGit && under >= limit) {
         return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null };
+      }
+      const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
+      if (clashing) {
+        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null };
       }
       if (slice.status === 'draft' || slice.status === 'drifted') {
         if (!agree) {
@@ -471,7 +551,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return ask(
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
-          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\`)", leaving the brackets out when it needs nothing first. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
+          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
           'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
         ].join('\n\n'),
         `Plan: ${title || id}`,

@@ -354,6 +354,8 @@ export function receiptVerified(r: RunReceipt | undefined, spec?: Pick<SliceSpec
   if (r.checkPassed === undefined && r.verdict !== 'approved') { return false; }
   const acc = r.acceptance;
   if (acc && spec && acc.spec === spec.bodyHash) { return acc.met === acc.total; }
+  // Results judged against an older body: an edit to the spec must not turn items that were not met into a pass
+  if (acc && spec && acc.met !== acc.total) { return false; }
   return true;
 }
 
@@ -484,6 +486,18 @@ export function sliceSteps(slices: readonly Pick<SliceState, 'specFile' | 'specP
     return step;
   };
   return new Map(slices.map(s => [s.specPath, { step: stepOf(s.specPath), needs: needs.get(s.specPath) ?? [], unlocks: slices.filter(o => needs.get(o.specPath)?.includes(s.specPath)).map(o => o.specPath) }]));
+}
+
+/**
+ * Whether two slices may change the same files, going by the paths each says it changes (`lanes:`).
+ * A slice that names none could change anything, so it overlaps with every other: two slices are
+ * only known to be apart when both say where they work and those places do not meet.
+ */
+export function lanesOverlap(a: readonly string[], b: readonly string[]): boolean {
+  if (!a.length || !b.length) { return true; }
+  // (a glob's fixed start: everything before its first wildcard)
+  const fixed = (lane: string) => posix(lane).replace(/^\.\//, '').split(/[*?[{]/)[0];
+  return a.some(x => b.some(y => { const p = fixed(x); const q = fixed(y); return p.startsWith(q) || q.startsWith(p); }));
 }
 
 /** The slice a spec path (relative to the root) belongs to, and its milestone. */

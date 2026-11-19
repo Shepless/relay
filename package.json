@@ -208,6 +208,11 @@
           "maximum": 8,
           "description": "How many slices of a plan may be built at the same time. Each is built in its own copy of the project, so this only applies to projects that are in git; elsewhere builds run one at a time."
         },
+        "relay.plan.tickWhenDone": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a slice is built, checked and in your project, tick it in its milestone's list (.relay/milestones/<id>/roadmap.md), so the file says what the Plan tab says. Turn this off to keep the ticks to yourself."
+        },
         "relay.plan.addWhenChecked": {
           "type": "boolean",
           "default": true,

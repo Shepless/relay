@@ -53,6 +53,8 @@ export const planMilestoneSchema = z.object({
   canPlan: z.boolean(),
   /** The slices that can be built right now: agreed, waiting on nothing, not built or being built. */
   ready: z.array(z.string()),
+  /** More than one slice could be built, but they may change the same files (or do not say which), so they go one at a time. */
+  serial: z.boolean(),
   /** The slice to build next: the first that is ready, has a spec and waits on nothing. Null while one is being built. */
   next: z.string().nullable(),
   /** The chat in which it is being planned right now. */

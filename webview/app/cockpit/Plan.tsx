@@ -118,7 +118,8 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
   return (
     <div className={`plan-slice${finished ? ' finished' : ''}${waiting ? ' locked' : ''}${link ? ` link-${link}` : ''}`} onMouseEnter={onFocus ? () => onFocus(slice.specPath) : undefined} onMouseLeave={onFocus ? () => onFocus(undefined) : undefined} onFocus={onFocus ? () => onFocus(slice.specPath) : undefined} onBlur={onFocus ? () => onFocus(undefined) : undefined}>
       <div className="plan-slice-line">
-        <input type="checkbox" checked={finished} aria-label={`${slice.title} is done`} title={waiting ? lockedWhy : slice.checked ? 'Ticked as done. Untick to reopen it.' : 'Tick to mark it as done yourself'} disabled={waiting || slice.status === 'building' || (finished && !slice.checked)} onChange={(event) => actions.tick(slice.specPath, event.target.checked)} />
+        {/* The box is the tick in the milestone's list, no more: Relay ticks it when the work is in the project, and it is the user's to change */}
+        <input type="checkbox" checked={slice.checked} aria-label={`${slice.title} is done`} title={waiting ? lockedWhy : slice.checked ? 'Ticked as done in the milestone\'s list. Untick to reopen it.' : 'Tick to mark it as done yourself'} disabled={waiting || slice.status === 'building'} onChange={(event) => actions.tick(slice.specPath, event.target.checked)} />
         {waiting ? (
           <span className="plan-lock" title={lockedWhy}>
             <Icon name="lock" />
@@ -249,6 +250,11 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
             <button type="button" className="btn sm primary" title="These slices do not need each other, so they are built at the same time, each in its own copy of the project" onClick={() => actions.buildReady?.(milestone.id)}>
               <Icon name="run-all" /> Build all {milestone.ready.length} that are ready
             </button>
+          ) : null}
+          {milestone.serial && milestone.ready.length < 2 ? (
+            <span className="hint" title='Slices are built side by side only when each says which files it changes ("lanes:" in the milestone&apos;s list) and those do not meet. Otherwise their work would clash when added to the project.'>
+              Built one at a time: these slices may change the same files.
+            </span>
           ) : null}
           {milestone.canPlan ? (
             <button type="button" className="btn sm primary" title="The agent in charge writes the slices and their specs with you, in a chat" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>

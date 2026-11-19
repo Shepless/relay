@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -138,6 +138,13 @@ suite('Roadmap', () => {
     const rm = loadWorkspaceRoadmap(root);
     assert.deepStrictEqual(rm.milestones.map(m => [m.title, m.totalSlices]), [['Scientific', 0], ['Graph plotting mode', 1], ['Unit conversion', 1], ['Spare ideas', 0]]);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('two slices are only known to be apart when both say which files they change and those do not meet', () => {
+    assert.deepStrictEqual([lanesOverlap(['src/parser/**'], ['src/ui/**']), lanesOverlap(['calculator/calculator.js'], ['calculator/app.js', 'calculator/styles.css'])], [false, false]);
+    assert.deepStrictEqual([lanesOverlap(['src/**'], ['src/ui/**']), lanesOverlap(['./calculator/calculator.js'], ['calculator/calculator.js']), lanesOverlap(['calculator/*.test.js'], ['calculator/'])], [true, true, true]);
+    // One that names no files could change anything
+    assert.deepStrictEqual([lanesOverlap([], ['src/ui/**']), lanesOverlap(['src/a.ts'], []), lanesOverlap([], [])], [true, true, true]);
   });
 
   test('slices are put into steps by what each needs first; a circle of needs does not hang', () => {
@@ -436,7 +443,9 @@ suite('Roadmap', () => {
     const approved = receipt({ checkPassed: true, verdict: 'approved' });
     assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), true, 'all met');
     assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 1, total: 2, spec: spec.bodyHash } }, spec), false, 'one unmet');
-    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 0, total: 2, spec: '9c#00000000' } }, spec), true, 'results for an older body are ignored');
+    // Results judged against an older body: an edit to the spec does not turn unmet items into a pass, nor undo a pass
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 0, total: 2, spec: '9c#00000000' } }, spec), false, 'unmet items stay unmet after the spec is edited');
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 2, total: 2, spec: '9c#00000000' } }, spec), true, 'all met before an edit still stands');
     assert.strictEqual(receiptVerified({ ...approved, verdict: 'unreviewed', acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false, 'unreviewed stays unverified');
     assert.strictEqual(receiptVerified(approved, spec), true, 'no results: as today');
     assert.strictEqual(receiptVerified({ ...approved, checkPassed: false, acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false);
