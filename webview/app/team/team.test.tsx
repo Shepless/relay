@@ -20,7 +20,10 @@ suite('Team tab and agent editor', () => {
     const html = renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { icon: 'eye', model: 'fable', effort: 'high', readOnly: true, source: 'builtin_changed', description: 'Reviews', checks: ['Runs on "Cursor", which is not set up.'] })} state="working" onOpen={() => undefined} />);
     assert.match(html, /<span class="agent-face" aria-hidden="true"><span class="codicon codicon-eye" aria-hidden="true"><\/span><\/span>/);
     assert.match(html, /<span class="node-agent">Reviewer<\/span><span class="read-only" title="Read only">/);
-    assert.match(html, /<span class="agent-card-desc">Reviews<\/span><span class="agent-card-meta">Claude Code · fable · high<span class="agent-source source-builtin_changed">Built-in, changed by you<\/span><\/span>/);
+    // Changed for every project is the baseline: no mark for it. Only what is particular to this project is marked.
+    assert.match(html, /<span class="agent-card-desc">Reviews<\/span><span class="agent-card-meta">Claude Code · fable · high<\/span>/);
+    const marked = (source: 'builtin' | 'builtin_changed' | 'yours' | 'project' | 'project_change') => renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { source })} state={undefined} onOpen={() => undefined} />).includes('agent-source');
+    assert.deepEqual([marked('builtin'), marked('builtin_changed'), marked('yours'), marked('project'), marked('project_change')], [false, false, false, true, true]);
     assert.match(html, /class="pill tone-working">.*Working<\/span>/);
     assert.match(html, /class="agent-card has-checks"/);
     assert.match(html, /<span class="team-check">.*Runs on &quot;Cursor&quot;, which is not set up\.<\/span>/);

@@ -73,7 +73,8 @@ export function AgentCard({ agent, state, onOpen }: { agent: TeamAgent; state: W
         {agent.description ? <span className="agent-card-desc">{agent.description}</span> : null}
         <span className="agent-card-meta">
           {runsOnLine(agent)}
-          {agent.source !== 'builtin' ? <span className={`agent-source source-${agent.source}`}>{SOURCE_LABEL[agent.source]}</span> : null}
+          {/* An agent as it is for every project is the baseline, however it came to be so: it carries no mark. Only what is particular to this project is said. */}
+          {agent.source === 'project' || agent.source === 'project_change' ? <span className={`agent-source source-${agent.source}`}>{SOURCE_LABEL[agent.source]}</span> : null}
         </span>
         {agent.checks.map((check) => (
           <span key={check} className="team-check">
