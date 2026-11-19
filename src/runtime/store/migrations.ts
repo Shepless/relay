@@ -175,4 +175,12 @@ CREATE TABLE knowledge_deliveries (
 );
 `,
   },
+  {
+    // Where a session runs and what its runner reported (capabilities, options): needed to resume it
+    version: 2,
+    sql: `
+ALTER TABLE sessions ADD COLUMN cwd TEXT;
+ALTER TABLE sessions ADD COLUMN runner_json TEXT;
+`,
+  },
 ];

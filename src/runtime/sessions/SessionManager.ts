@@ -1,0 +1,475 @@
+import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
+import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
+import type { ProcessRegistry } from '../processes/ProcessRegistry';
+import type { McpServerSpec, PromptPart, RunnerAdapter, RunnerOption, SessionSink, TurnEnd } from '../runners/RunnerAdapter';
+import type { JournalStore } from '../store/JournalStore';
+import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/StoreCore';
+
+export interface SessionManagerDeps {
+  journal: JournalStore;
+  registry: ProcessRegistry;
+  clock: Clock;
+  log: RuntimeLog;
+  /** Makes the adapter for a session's runner. */
+  adapterFor(session: Session, sink: SessionSink): RunnerAdapter;
+  /**
+   * What a session is told once, ahead of its first turn: role instructions, rules, the knowledge
+   * index (brief, sections 8.3 and 12). Asked again only when the runner starts without the earlier
+   * conversation.
+   */
+  preambleFor?(session: Session): string | undefined;
+  mcpServersFor?(session: Session): McpServerSpec[];
+  /** How long a stopped turn may take to return before its runner is closed. */
+  stopGraceMs?: number;
+}
+
+export interface TurnEnded {
+  session: Session;
+  turn: Turn;
+}
+
+interface Live {
+  adapter: RunnerAdapter;
+  /** The turn the adapter is working on. */
+  turnId: string | undefined;
+  stopRequested: boolean;
+  /** Set by a stop: queued turns wait until the user sends something or asks to continue. */
+  held: boolean;
+  /** The preamble has not reached this runner session yet. */
+  preambleDue: boolean;
+  pumping: Promise<void> | undefined;
+  closing: boolean;
+  /** The runner's process has ended. */
+  gone: boolean;
+  lastActivity: number;
+}
+
+const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
+
+/**
+ * The session layer (brief, section 8.3): opens sessions on runners, runs their turns one at a time,
+ * queues what arrives mid-turn, passes questions and answers, and closes what it opened. Everything
+ * it knows is in the journal; what it holds in memory is only the live connection to each runner.
+ */
+export class SessionManager {
+  private readonly live = new Map<string, Live>();
+  private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
+
+  constructor(private readonly deps: SessionManagerDeps) {}
+
+  /** Called after every turn reaches its terminal state. Returns the function that stops listening. */
+  onTurnEnded(listener: (ended: TurnEnded) => void): () => void {
+    this.turnListeners.add(listener);
+    return () => this.turnListeners.delete(listener);
+  }
+
+  isLive(sessionId: string): boolean {
+    return this.live.has(sessionId);
+  }
+
+  /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null }): Promise<Outcome<Session>> {
+    const session = this.deps.journal.createSession(input);
+    return this.start(session, undefined);
+  }
+
+  /**
+   * Starts a stopped, failed or interrupted session's runner again, continuing the runner's own
+   * session when the runner can. Never called without the user (brief, section 8.3).
+   */
+  async resume(sessionId: string): Promise<Outcome<Session>> {
+    if (this.live.has(sessionId)) {
+      return refuse('conflict', `session ${sessionId} is already running`);
+    }
+    const moved = this.deps.journal.setSessionState(sessionId, 'starting');
+    if (!moved.ok) {
+      return moved;
+    }
+    return this.start(moved.value, moved.value.runnerSessionId ?? undefined);
+  }
+
+  private async start(session: Session, earlierRunnerSessionId: string | undefined): Promise<Outcome<Session>> {
+    const { journal, log } = this.deps;
+    const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
+    try {
+      const adapter = this.deps.adapterFor(session, this.sinkFor(session.id));
+      const opened = await adapter.open({
+        cwd: session.cwd ?? process.cwd(),
+        resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
+        mcpServers: this.deps.mcpServersFor?.(session),
+      });
+      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { capabilities: opened.capabilities, options: opened.options } });
+      if (earlierRunnerSessionId && !opened.resumed) {
+        // Said in the transcript: the agent no longer remembers what came before
+        journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
+      }
+      const live: Live = {
+        adapter,
+        turnId: undefined,
+        stopRequested: false,
+        held: journal.queuedTurns(session.id).length > 0, // turns left queued by a restart wait for the user
+        preambleDue: !opened.resumed,
+        pumping: undefined,
+        closing: false,
+        gone: false,
+        lastActivity: this.deps.clock.now(),
+      };
+      this.live.set(session.id, live);
+      void adapter.exited.then(() => {
+        live.gone = true;
+        return this.runnerExited(session.id, live);
+      });
+      log.info('session.opened', { ...facts, resumed: opened.resumed });
+      return journal.setSessionState(session.id, 'idle');
+    } catch (error) {
+      log.warn('session.open_failed', facts);
+      journal.upsertItem({
+        sessionId: session.id,
+        kind: 'notice',
+        payload: { noticeKind: 'runner_start_failed', text: error instanceof Error ? error.message : String(error) },
+      });
+      await this.deps.registry.closeSession(session.id);
+      const failed = journal.setSessionState(session.id, 'failed');
+      return failed.ok ? refuse('conflict', `the runner for session ${session.id} could not be started`) : failed;
+    }
+  }
+
+  /**
+   * Records a turn and its opening message, whatever started it. It runs at once when the session
+   * is free; otherwise it is queued, visibly, and runs when the turn before it ends.
+   */
+  send(sessionId: string, input: { source: TurnSource; text: string; from?: string; images?: { mimeType: string; data: string }[] }): Outcome<Turn> {
+    const { journal } = this.deps;
+    const live = this.live.get(sessionId);
+    if (!live || live.closing) {
+      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    const created = journal.createTurn({ sessionId, source: input.source });
+    if (!created.ok) {
+      return created;
+    }
+    journal.upsertItem({
+      sessionId,
+      turnId: created.value.id,
+      kind: 'user_message',
+      payload: {
+        text: input.text,
+        ...(input.source === 'user' ? {} : { source: input.source }),
+        ...(input.from ? { from: input.from } : {}),
+        ...(input.images?.length ? { images: input.images } : {}),
+      },
+    });
+    if (input.source === 'user') {
+      live.held = false; // the user speaking again lets the queue move
+    }
+    this.pump(sessionId, live);
+    return ok(journal.getTurn(created.value.id) as Turn);
+  }
+
+  /** Lets turns that a stop or a restart left queued run. Returns how many were waiting. */
+  continueQueue(sessionId: string): Outcome<number> {
+    const live = this.live.get(sessionId);
+    if (!live) {
+      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
+    }
+    const waiting = this.deps.journal.queuedTurns(sessionId).length;
+    live.held = false;
+    this.pump(sessionId, live);
+    return ok(waiting);
+  }
+
+  /**
+   * Stops the running turn. It is recorded as `stopped`, which is not a failure. Turns queued behind
+   * it stay queued until the user sends something or asks to continue. A runner that does not
+   * return in time is closed, and the session with it.
+   */
+  async stop(sessionId: string): Promise<Outcome<Turn | undefined>> {
+    const live = this.live.get(sessionId);
+    if (!live) {
+      return refuse('not_found', `session ${sessionId} is not running`);
+    }
+    live.held = true;
+    const turnId = live.turnId;
+    if (!turnId || !live.pumping) {
+      return ok(undefined);
+    }
+    live.stopRequested = true;
+    this.deps.log.info('turn.stop_requested', { sessionId, turnId });
+    await live.adapter.stopTurn();
+    const finished = await Promise.race([live.pumping.then(() => 'done' as const), delay(this.deps.stopGraceMs ?? 10000)]);
+    if (finished === 'timeout') {
+      this.deps.log.warn('turn.stop_forced', { sessionId, turnId });
+      await this.close(sessionId);
+    }
+    return ok(this.deps.journal.getTurn(turnId));
+  }
+
+  /** Answers an open question from its card. */
+  answer(sessionId: string, questionId: string, answer: QuestionAnswer): Outcome<Item> {
+    const { journal } = this.deps;
+    const live = this.live.get(sessionId);
+    const item = journal.getItem(sessionId, questionId);
+    if (!live || !item || item.kind !== 'question') {
+      return refuse('not_found', `question ${questionId} of session ${sessionId} is not waiting`);
+    }
+    if (item.payload.state !== 'open') {
+      return refuse('illegal_transition', `question ${questionId} was already ${String(item.payload.state)}`);
+    }
+    if (!live.adapter.answerQuestion(questionId, answer)) {
+      return refuse('conflict', `the runner did not accept that answer to question ${questionId}`);
+    }
+    const cancelled = 'cancel' in answer;
+    const updated = journal.upsertItem({
+      sessionId,
+      itemId: questionId,
+      kind: 'question',
+      mode: 'merge',
+      payload: cancelled ? { state: 'cancelled' } : { state: 'answered', answer: 'optionId' in answer ? answer.optionId : answer.text },
+    });
+    this.settleNeedsUser(sessionId);
+    return updated;
+  }
+
+  async setOption(sessionId: string, optionId: string, value: string): Promise<Outcome<RunnerOption[]>> {
+    const live = this.live.get(sessionId);
+    if (!live) {
+      return refuse('not_found', `session ${sessionId} is not running`);
+    }
+    try {
+      const options = await live.adapter.setOption(optionId, value);
+      this.recordOptions(sessionId, options);
+      return ok(options);
+    } catch {
+      this.deps.log.warn('session.option_refused', { sessionId, optionId });
+      return refuse('conflict', `the runner did not accept ${optionId}`);
+    }
+  }
+
+  /**
+   * Closes a session: its running turn is stopped, its runner is asked to close, and every process
+   * recorded for it is closed. The journal stays; the session can be resumed.
+   */
+  async close(sessionId: string): Promise<Outcome<Session>> {
+    const { journal, registry } = this.deps;
+    const live = this.live.get(sessionId);
+    if (!live) {
+      const session = journal.getSession(sessionId);
+      return session ? ok(session) : refuse('not_found', `sessions ${sessionId} does not exist`);
+    }
+    live.closing = true;
+    live.held = true;
+    if (live.turnId) {
+      live.stopRequested = true;
+      await live.adapter.stopTurn();
+    }
+    await live.adapter.close();
+    const closed = await registry.closeSession(sessionId);
+    // The runner's exit ends the running turn; wait for that to be written
+    await Promise.race([live.pumping ?? Promise.resolve(), delay(2000)]);
+    this.live.delete(sessionId);
+    this.cancelOpenQuestions(sessionId);
+    const current = journal.getSession(sessionId) as Session;
+    this.deps.log.info('session.closed', { sessionId, processesClosed: closed.closed, processesUnknown: closed.unknown });
+    if (current.state === 'stopped' || current.state === 'failed') {
+      return ok(current);
+    }
+    return journal.setSessionState(sessionId, 'stopped');
+  }
+
+  /** Closes sessions that have been idle for longer than `maxIdleMs`. Their journals stay. */
+  async retireIdle(maxIdleMs: number): Promise<string[]> {
+    const now = this.deps.clock.now();
+    const retired: string[] = [];
+    for (const [sessionId, live] of [...this.live]) {
+      const session = this.deps.journal.getSession(sessionId);
+      if (session?.state === 'idle' && !live.turnId && this.deps.journal.queuedTurns(sessionId).length === 0 && now - live.lastActivity >= maxIdleMs) {
+        await this.close(sessionId);
+        retired.push(sessionId);
+      }
+    }
+    return retired;
+  }
+
+  /** Closes every live session. Called when the host shuts down. */
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.live.keys()].map((sessionId) => this.close(sessionId)));
+  }
+
+  /** Resolves when the session has no turn running and nothing it will run next. */
+  async settled(sessionId: string): Promise<void> {
+    for (;;) {
+      const pumping = this.live.get(sessionId)?.pumping;
+      if (!pumping) {
+        return;
+      }
+      await pumping;
+    }
+  }
+
+  // The queue
+
+  private pump(sessionId: string, live: Live): void {
+    if (live.pumping) {
+      return;
+    }
+    live.pumping = this.runQueue(sessionId, live).finally(() => {
+      live.pumping = undefined;
+    });
+  }
+
+  private async runQueue(sessionId: string, live: Live): Promise<void> {
+    const { journal, log } = this.deps;
+    // (a runner that has gone runs nothing more: what is queued stays queued for a resume)
+    while (!live.held && !live.closing && !live.gone && this.live.get(sessionId) === live) {
+      const [next] = journal.queuedTurns(sessionId);
+      if (!next) {
+        return;
+      }
+      const started = journal.setTurnState(next.id, 'running');
+      if (!started.ok) {
+        return;
+      }
+      live.turnId = next.id;
+      live.stopRequested = false;
+      journal.setSessionState(sessionId, 'working');
+      log.info('turn.started', { sessionId, turnId: next.id, source: next.source, ordinal: next.ordinal });
+
+      const end = await live.adapter.sendTurn({ turnId: next.id, parts: this.promptFor(sessionId, next, live) });
+      this.finishTurn(sessionId, live, next, end);
+    }
+  }
+
+  private promptFor(sessionId: string, turn: Turn, live: Live): PromptPart[] {
+    const parts: PromptPart[] = [];
+    const session = this.deps.journal.getSession(sessionId) as Session;
+    const preamble = live.preambleDue ? this.deps.preambleFor?.(session) : undefined;
+    for (const item of this.deps.journal.listTurnItems(turn.id)) {
+      if (item.kind !== 'user_message') {
+        continue;
+      }
+      const from = typeof item.payload.from === 'string' ? `[Message from ${item.payload.from}]\n` : '';
+      parts.push({ type: 'text', text: `${from}${String(item.payload.text ?? '')}` });
+      for (const image of Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : []) {
+        parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+      }
+    }
+    if (preamble) {
+      parts.unshift({ type: 'text', text: preamble });
+    }
+    return parts;
+  }
+
+  private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
+    const { journal, log } = this.deps;
+    // A stop the user asked for is a stop, whatever the runner did on its way out
+    const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : end;
+    if (final.state !== 'failed') {
+      live.preambleDue = false; // a prompt that carried it got through
+    }
+    this.cancelOpenQuestions(sessionId, turn.id);
+    if (final.state === 'failed') {
+      journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'turn_failed', reason: final.stopReason, text: final.error ?? '' } });
+    } else if (final.state === 'ended' && final.stopReason !== 'end_turn') {
+      journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'turn_limited', reason: final.stopReason } });
+    }
+    journal.setTurnState(turn.id, final.state, { stopReason: final.stopReason });
+    live.turnId = undefined;
+    live.stopRequested = false;
+    live.lastActivity = this.deps.clock.now();
+    if (final.state === 'stopped') {
+      live.held = true;
+    }
+    log.info('turn.ended', { sessionId, turnId: turn.id, state: final.state, stopReason: final.stopReason });
+
+    const session = journal.getSession(sessionId) as Session;
+    if (final.stopReason === 'runner_exited') {
+      if (session.state === 'working' || session.state === 'needs_user') {
+        journal.setSessionState(sessionId, live.closing ? 'stopped' : 'failed');
+      }
+    } else if (session.state === 'working' || session.state === 'needs_user') {
+      journal.setSessionState(sessionId, 'idle');
+    }
+    const ended = { session: journal.getSession(sessionId) as Session, turn: journal.getTurn(turn.id) as Turn };
+    for (const listener of [...this.turnListeners]) {
+      try {
+        listener(ended);
+      } catch {
+        log.warn('turn.listener_failed', { sessionId, turnId: turn.id });
+      }
+    }
+  }
+
+  /** The runner's process ended. Unless the session was being closed, that is a failure. */
+  private async runnerExited(sessionId: string, live: Live): Promise<void> {
+    if (this.live.get(sessionId) !== live) {
+      return;
+    }
+    // A running turn is ended by its own prompt returning; let that be written first
+    await live.pumping;
+    if (this.live.get(sessionId) !== live || live.closing) {
+      return;
+    }
+    this.live.delete(sessionId);
+    this.cancelOpenQuestions(sessionId);
+    const session = this.deps.journal.getSession(sessionId);
+    this.deps.log.warn('session.runner_exited', { sessionId });
+    if (session && session.state !== 'failed' && session.state !== 'stopped') {
+      this.deps.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'runner_exited' } });
+      this.deps.journal.setSessionState(sessionId, 'failed');
+    }
+    // Helpers the runner started may have outlived it
+    await this.deps.registry.closeSession(sessionId);
+  }
+
+  // Questions
+
+  private sinkFor(sessionId: string): SessionSink {
+    const { journal } = this.deps;
+    return {
+      item: (input) => {
+        journal.upsertItem({ sessionId, turnId: this.live.get(sessionId)?.turnId ?? null, ...input });
+      },
+      question: (payload: QuestionPayload) => {
+        journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });
+        if (journal.getSession(sessionId)?.state === 'working') {
+          journal.setSessionState(sessionId, 'needs_user');
+        }
+        this.deps.log.info('question.asked', { sessionId, turnId: this.live.get(sessionId)?.turnId ?? null, questionId: payload.questionId, kind: payload.questionKind });
+      },
+      questionCancelled: (questionId) => {
+        const item = journal.getItem(sessionId, questionId);
+        if (item?.kind === 'question' && item.payload.state === 'open') {
+          journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
+          this.settleNeedsUser(sessionId);
+        }
+      },
+      options: (options) => this.recordOptions(sessionId, options),
+    };
+  }
+
+  private openQuestions(sessionId: string, turnId?: string): Item[] {
+    const items = turnId ? this.deps.journal.listTurnItems(turnId) : this.deps.journal.listItems(sessionId);
+    return items.filter((item) => item.kind === 'question' && item.payload.state === 'open');
+  }
+
+  private cancelOpenQuestions(sessionId: string, turnId?: string): void {
+    for (const question of this.openQuestions(sessionId, turnId)) {
+      this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
+    }
+  }
+
+  /** Back to working once nothing waits on the user any more. */
+  private settleNeedsUser(sessionId: string): void {
+    const session = this.deps.journal.getSession(sessionId);
+    if (session?.state === 'needs_user' && this.openQuestions(sessionId).length === 0) {
+      this.deps.journal.setSessionState(sessionId, 'working');
+    }
+  }
+
+  private recordOptions(sessionId: string, options: RunnerOption[]): void {
+    const session = this.deps.journal.getSession(sessionId);
+    if (session) {
+      this.deps.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), options } });
+    }
+  }
+}

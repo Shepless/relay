@@ -39,6 +39,10 @@ export const sessionSchema = z.object({
   /** Set when the session is a worker. */
   dispatchId: z.string().nullable(),
   state: sessionStateSchema,
+  /** The folder the session's runner works in. */
+  cwd: z.string().nullable(),
+  /** What the runner reported about itself: capabilities and the options it offers. Kept as sent. */
+  runner: z.record(z.string(), z.unknown()).nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });

@@ -1,0 +1,149 @@
+import { createHash } from 'node:crypto';
+import type { ProcessRecord } from '../../shared/contracts/orchestration';
+import type { OrchestrationStore } from '../store/OrchestrationStore';
+import type { Clock, RuntimeLog } from '../store/StoreCore';
+import type { ChildHandle, ProcessInspector } from './ProcessSpawner';
+
+export interface ReconcileReport {
+  /** Recorded as running, found gone: closed in the record. */
+  gone: number;
+  /** Still alive and provably ours (pid, start time and command match): killed. */
+  orphansKilled: number;
+  /** Ours, signalled, but its exit was not observed. */
+  unknown: number;
+  /** The pid is alive but belongs to something else now: reported, not touched. */
+  reused: number;
+}
+
+const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Process ownership (brief, section 8.4). Every child process the runtime starts is recorded with
+ * its pid and start time before it is used, and marked closed when its exit is observed. Closing a
+ * session closes everything recorded for it. Silence never proves an exit: a process that was
+ * signalled and not seen to go is `exit_unknown`.
+ */
+export class ProcessRegistry {
+  constructor(
+    private readonly store: OrchestrationStore,
+    private readonly inspector: ProcessInspector,
+    private readonly clock: Clock,
+    private readonly log: RuntimeLog,
+    private readonly timing: { termGraceMs: number; killGraceMs: number; pollMs: number } = { termGraceMs: 3000, killGraceMs: 2000, pollMs: 50 },
+  ) {}
+
+  /** Records a process by pid for a session. Use `track` for a child the runtime spawned itself. */
+  record(pid: number, sessionId: string | null): ProcessRecord | undefined {
+    const seen = this.inspector.inspect(pid);
+    // (not inspectable: recorded all the same, with values that can never match a later look, so it is never killed as an orphan)
+    const recorded = this.store.recordProcess({
+      pid,
+      startedAt: seen?.startedAt ?? this.clock.now(),
+      commandHash: seen ? hash(seen.command) : 'unseen',
+      sessionId,
+    });
+    if (!recorded.ok) {
+      this.log.warn('process.record_refused', { pid, sessionId, reason: recorded.reason });
+      return undefined;
+    }
+    this.log.info('process.recorded', { processId: recorded.value.id, pid, sessionId });
+    return recorded.value;
+  }
+
+  /** Records a child the runtime spawned, before it is used, and closes the record when it exits. */
+  track(child: ChildHandle, sessionId: string | null): ProcessRecord | undefined {
+    const record = this.record(child.pid, sessionId);
+    if (record) {
+      void child.exited.then(({ code, signal }) => {
+        // Its group may hold helpers it started; the leader's exit does not prove theirs
+        if (this.gone(record)) {
+          this.markExited(record.id, { code, signal });
+        }
+      });
+    }
+    return record;
+  }
+
+  /** Signals everything recorded for the session and waits to see it go. Returns what could not be seen to exit. */
+  async closeSession(sessionId: string): Promise<{ closed: number; unknown: number }> {
+    const records = this.store.listProcesses({ sessionId }).filter((record) => record.state !== 'exited');
+    const results = await Promise.all(records.map((record) => this.close(record)));
+    return { closed: results.filter(Boolean).length, unknown: results.filter((closed) => !closed).length };
+  }
+
+  /**
+   * Run on activation. A recorded process that is still alive is an orphan only if pid, start time
+   * and command all match the record; only those are killed. Anything else is reported, not touched.
+   */
+  async reconcile(): Promise<ReconcileReport> {
+    const report: ReconcileReport = { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 };
+    for (const record of this.store.listProcesses().filter((candidate) => candidate.state !== 'exited')) {
+      const seen = this.inspector.inspect(record.pid);
+      if (seen && (seen.startedAt !== record.startedAt || hash(seen.command) !== record.commandHash)) {
+        // The pid was given to another process, so ours has exited. That other process is not ours to touch.
+        this.log.warn('process.pid_reused', { processId: record.id, pid: record.pid });
+        this.markExited(record.id, {});
+        report.reused++;
+      } else if (this.gone(record)) {
+        this.markExited(record.id, {});
+        report.gone++;
+      } else if (await this.close(record)) {
+        report.orphansKilled++;
+      } else {
+        report.unknown++;
+      }
+    }
+    if (report.gone + report.orphansKilled + report.unknown + report.reused > 0) {
+      this.log.info('process.reconciled', { ...report });
+    }
+    return report;
+  }
+
+  /**
+   * True when the recorded process and everything in its group have gone. A pid that now belongs to
+   * another process also means ours has gone: a pid is not reused while its old group still has members.
+   */
+  private gone(record: ProcessRecord): boolean {
+    const seen = this.inspector.inspect(record.pid);
+    if (seen) {
+      return seen.startedAt !== record.startedAt || hash(seen.command) !== record.commandHash;
+    }
+    return !this.inspector.groupAlive(record.pid);
+  }
+
+  private async close(record: ProcessRecord): Promise<boolean> {
+    for (const [signal, grace] of [
+      ['SIGTERM', this.timing.termGraceMs],
+      ['SIGKILL', this.timing.killGraceMs],
+    ] as const) {
+      // Checked before every signal: a pid that is no longer provably ours is never signalled
+      if (this.gone(record)) {
+        this.markExited(record.id, {});
+        return true;
+      }
+      this.inspector.kill(record.pid, signal);
+      const deadline = Date.now() + grace;
+      while (Date.now() < deadline) {
+        if (this.gone(record)) {
+          this.markExited(record.id, {});
+          return true;
+        }
+        await sleep(this.timing.pollMs);
+      }
+    }
+    if (this.store.getProcess(record.id)?.state === 'running') {
+      this.store.setProcessState(record.id, 'exit_unknown');
+    }
+    this.log.warn('process.exit_unknown', { processId: record.id, pid: record.pid, sessionId: record.sessionId });
+    return false;
+  }
+
+  private markExited(id: string, how: { code?: number | null; signal?: string | null }): void {
+    const current = this.store.getProcess(id);
+    if (current && current.state !== 'exited') {
+      this.store.setProcessState(id, 'exited');
+      this.log.info('process.exited', { processId: id, pid: current.pid, sessionId: current.sessionId, code: how.code ?? null, signal: how.signal ?? null });
+    }
+  }
+}

@@ -3,12 +3,19 @@ import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
 import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
 
 const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
-  worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state,
-  created_at AS createdAt, updated_at AS updatedAt`;
+  worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
+  runner_json AS runnerJson, created_at AS createdAt, updated_at AS updatedAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
   created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
   payload_json AS payloadJson, hidden, created_at AS createdAt, updated_at AS updatedAt`;
+
+type SessionRow = Omit<Session, 'runner'> & { runnerJson: string | null };
+
+function toSession(row: SessionRow): Session {
+  const { runnerJson, ...rest } = row;
+  return { ...rest, runner: runnerJson === null ? null : (JSON.parse(runnerJson) as Record<string, unknown>) };
+}
 
 type ItemRow = Omit<Item, 'payload' | 'hidden'> & { payloadJson: string; hidden: number };
 
@@ -32,6 +39,7 @@ export class JournalStore {
     id?: string;
     agentName: string;
     runnerKind: string;
+    cwd?: string | null;
     worktreeId?: string | null;
     parentSessionId?: string | null;
     dispatchId?: string | null;
@@ -40,11 +48,12 @@ export class JournalStore {
       const id = input.id ?? this.core.ids.next();
       const now = this.core.clock.now();
       this.core.run(
-        `INSERT INTO sessions (id, agent_name, runner_kind, worktree_id, parent_session_id, dispatch_id, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
+        `INSERT INTO sessions (id, agent_name, runner_kind, cwd, worktree_id, parent_session_id, dispatch_id, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
         id,
         input.agentName,
         input.runnerKind,
+        input.cwd ?? null,
         input.worktreeId ?? null,
         input.parentSessionId ?? null,
         input.dispatchId ?? null,
@@ -57,11 +66,12 @@ export class JournalStore {
   }
 
   getSession(id: string): Session | undefined {
-    return this.core.get<Session>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE id = ?`, id);
+    const row = this.core.get<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE id = ?`, id);
+    return row && toSession(row);
   }
 
   listSessions(): Session[] {
-    return this.core.all<Session>(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY created_at, rowid`);
+    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY created_at, rowid`).map(toSession);
   }
 
   setSessionState(id: string, to: SessionState): Outcome<Session> {
@@ -76,10 +86,16 @@ export class JournalStore {
     });
   }
 
-  /** Records the runner's own id for the session, which a later resume needs. */
-  setRunnerSessionId(id: string, runnerSessionId: string): Outcome<Session> {
+  /** Records the runner's own id for the session (which a later resume needs) and what the runner reported about itself. */
+  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }): Outcome<Session> {
     return this.core.transaction(() => {
-      const changed = this.core.run('UPDATE sessions SET runner_session_id = ?, updated_at = ? WHERE id = ?', runnerSessionId, this.core.clock.now(), id);
+      const changed = this.core.run(
+        'UPDATE sessions SET runner_session_id = COALESCE(?, runner_session_id), runner_json = COALESCE(?, runner_json), updated_at = ? WHERE id = ?',
+        info.runnerSessionId ?? null,
+        info.runner ? JSON.stringify(info.runner) : null,
+        this.core.clock.now(),
+        id,
+      );
       if (changed.changes === 0) {
         return refuse('not_found', `sessions ${id} does not exist`);
       }
@@ -212,6 +228,19 @@ export class JournalStore {
 
   listItems(sessionId: string, afterOrdinal = 0): Item[] {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal`, sessionId, afterOrdinal).map(toItem);
+  }
+
+  /** The session's queued turns, oldest first. */
+  queuedTurns(sessionId: string): Turn[] {
+    return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);
+  }
+
+  runningTurn(sessionId: string): Turn | undefined {
+    return this.core.get<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'running'`, sessionId);
+  }
+
+  listTurnItems(turnId: string): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE turn_id = ? ORDER BY ordinal`, turnId).map(toItem);
   }
 
   // Recovery

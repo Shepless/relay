@@ -2,7 +2,14 @@ import { runtimeRequests, type ChangeEvent, type RuntimeRequestName, type Runtim
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
-import { StoreCore, type Clock, type IdSource, type RuntimeLog } from './store/StoreCore';
+import { StoreCore, silentLog, type Clock, type IdSource, type RuntimeLog } from './store/StoreCore';
+import { AcpAdapter } from './acp/session/AcpAdapter';
+import { dialectFor } from './acp/dialects';
+import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
+import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
+import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
+import { SessionManager } from './sessions/SessionManager';
+import type { Session } from '../shared/contracts/journal';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -11,6 +18,15 @@ export interface RuntimeDeps {
   clock?: Clock;
   ids?: IdSource;
   log?: RuntimeLog;
+  spawner?: ProcessSpawner;
+  inspector?: ProcessInspector;
+  /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
+  launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
+  preambleFor?(session: Session): string | undefined;
+  mcpServersFor?(session: Session): McpServerSpec[];
+  clientInfo?: { name: string; version: string };
+  /** Waiting times, shortened in tests. */
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number };
 }
 
 export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
@@ -26,6 +42,8 @@ export class Runtime {
   readonly orchestration: OrchestrationStore;
   /** What opening the store found in flight from before a restart, and marked as such. */
   readonly recovery: RecoveryReport;
+  readonly processes: ProcessRegistry;
+  readonly sessions: SessionManager;
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
 
@@ -37,6 +55,41 @@ export class Runtime {
     if (Object.values(this.recovery).some((count) => count > 0)) {
       this.core.log.info('runtime.recovered', { ...this.recovery });
     }
+
+    const log = deps.log ?? silentLog;
+    const clock = this.core.clock;
+    const spawner = deps.spawner ?? new NodeProcessSpawner();
+    this.processes = new ProcessRegistry(this.orchestration, deps.inspector ?? new NodeProcessInspector(), clock, log, {
+      termGraceMs: deps.timing?.termGraceMs ?? 3000,
+      killGraceMs: deps.timing?.killGraceMs ?? 2000,
+      pollMs: deps.timing?.pollMs ?? 50,
+    });
+    this.sessions = new SessionManager({
+      journal: this.journal,
+      registry: this.processes,
+      clock,
+      log,
+      stopGraceMs: deps.timing?.stopGraceMs,
+      preambleFor: deps.preambleFor,
+      mcpServersFor: deps.mcpServersFor,
+      adapterFor: (session, sink) => {
+        const launch = deps.launchFor?.(session);
+        if (!launch) {
+          throw new Error(`No runner is configured for ${session.agentName}.`);
+        }
+        return new AcpAdapter({
+          sessionId: session.id,
+          launch,
+          nativeSubagents: launch.nativeSubagents,
+          dialect: dialectFor(session.runnerKind),
+          spawner,
+          registry: this.processes,
+          sink,
+          log,
+          clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
+        });
+      },
+    });
 
     const journal = this.journal;
     const orchestration = this.orchestration;
@@ -82,6 +135,20 @@ export class Runtime {
   /** Committed changes, in order. Returns the function that stops listening. */
   onChange(listener: (event: ChangeEvent) => void): () => void {
     return this.core.onChange(listener);
+  }
+
+  /**
+   * Run once after construction: closes what an earlier host left running and can prove is ours
+   * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
+   */
+  start(): Promise<ReconcileReport> {
+    return this.processes.reconcile();
+  }
+
+  /** Closes every live session and its processes, then the store. */
+  async shutdown(): Promise<void> {
+    await this.sessions.closeAll();
+    this.close();
   }
 
   get schemaVersion(): number {

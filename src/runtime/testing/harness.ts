@@ -20,15 +20,39 @@ export class TestWorld {
     warn: (event, facts = {}) => void this.logged.push({ level: 'warn', event, facts }),
   };
 
-  /** Opens a runtime on this world's database file; opening twice in a row is "a restart". */
+  /** Extra arguments for the fake runner (see fakeAcpAgent.ts), and what a session is told first. */
+  fakeArgs: string[] = [];
+  preamble: string | undefined;
+
+  /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
   open(): Runtime {
-    const runtime = new Runtime({ storePath: this.storePath, clock: this.clock, ids: this.ids, log: this.log });
+    const runtime = new Runtime({
+      storePath: this.storePath,
+      clock: this.clock,
+      ids: this.ids,
+      log: this.log,
+      launchFor: () => ({ command: process.execPath, args: [path.join(__dirname, 'fakeAcpAgent.js'), ...this.fakeArgs], shell: 'none' }),
+      preambleFor: () => this.preamble,
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20 },
+    });
     this.opened.push(runtime);
     return runtime;
   }
 
   warnings(event: string): LogFacts[] {
     return this.logged.filter((line) => line.level === 'warn' && line.event === event).map((line) => line.facts);
+  }
+
+  events(event: string): LogFacts[] {
+    return this.logged.filter((line) => line.event === event).map((line) => line.facts);
+  }
+
+  /** Closes every runtime this world opened, and the runners they started. */
+  async shutdown(): Promise<void> {
+    for (const runtime of this.opened.splice(0)) {
+      await runtime.shutdown().catch(() => undefined);
+    }
+    this.dispose();
   }
 
   dispose(): void {
