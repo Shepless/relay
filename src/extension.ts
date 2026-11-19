@@ -43,6 +43,11 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     status.tooltip = 'Open the Relay board';
     status.backgroundColor = needs ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   };
+  // Sessions that sit idle are closed to free their runner's memory; their chats stay, and mail or
+  // the user starts them again (brief, section 8.3)
+  const IDLE_MS = 15 * 60_000;
+  const retiring = setInterval(() => void runtime.sessions.retireIdle(IDLE_MS), 60_000);
+  context.subscriptions.push({ dispose: () => clearInterval(retiring) });
   let timer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     status,
