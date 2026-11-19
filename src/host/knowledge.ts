@@ -1,3 +1,4 @@
+import { openToEdit, openToRead } from './openFile';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -262,7 +263,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       const area = projectAreas().find((candidate) => candidate.name === name);
       const file = area && topicFileRows(area).find((row) => row.rel === rel);
       if (file) {
-        await vscode.window.showTextDocument(vscode.Uri.file(file.path), { preview: false });
+        await openToRead(file.path, { keep: true });
       }
     },
     async addFile(name: string): Promise<void> {
@@ -280,7 +281,8 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         return;
       }
       changed();
-      await vscode.window.showTextDocument(vscode.Uri.file(made.path), { preview: false });
+      // (just made, to be written: its source)
+      await openToEdit(made.path);
     },
     async remove(name: string): Promise<boolean> {
       const area = projectAreas().find((candidate) => candidate.name === name);
@@ -323,7 +325,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       }
       const area = createArea(path.join(root, '.relay', 'knowledge'), title.trim(), description.trim(), 'project', root);
       changed();
-      await vscode.window.showTextDocument(vscode.Uri.file(path.join(area.dir, 'README.md')), { preview: false });
+      await openToEdit(path.join(area.dir, 'README.md'));
     },
     everyone(name: string, on: boolean): void {
       const area = projectAreas().find((candidate) => candidate.name === name);
@@ -335,7 +337,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     async open(name: string): Promise<void> {
       const area = projectAreas().find((candidate) => candidate.name === name);
       if (area) {
-        await vscode.window.showTextDocument(vscode.Uri.file(path.join(area.dir, 'README.md')), { preview: true });
+        await openToRead(path.join(area.dir, 'README.md'));
       }
     },
   };

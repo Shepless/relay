@@ -12,6 +12,7 @@ import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWeb
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { knowledgeHost } from './knowledge';
+import { openToEdit, openToRead } from './openFile';
 import { planHost } from './plan';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
@@ -82,8 +83,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
-      const position = line ? new vscode.Position(Math.max(0, line - 1), 0) : undefined;
-      await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true, selection: position && new vscode.Range(position, position) });
+      await openToRead(file, { line });
       return {};
     },
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
@@ -200,7 +200,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
       const file = team.fileOf(name, scope);
       if (file) {
-        await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+        // ("Edit the file": the one way into an agent's source)
+        await openToEdit(file);
       }
       return {};
     },

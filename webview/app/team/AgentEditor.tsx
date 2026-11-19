@@ -456,7 +456,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
         </button>
         {!isNew && edit?.exists ? (
           <button type="button" className="btn" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
-            <Icon name="go-to-file" /> Open the file
+            <Icon name="edit" /> Edit the file
           </button>
         ) : null}
         <span className="spacer" />

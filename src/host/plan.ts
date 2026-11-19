@@ -1,3 +1,4 @@
+import { openToRead } from './openFile';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { getAgentConfigs } from '../config/AgentConfig';
@@ -237,14 +238,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const root = rootOf();
       const file = root ? path.resolve(root, relative) : undefined;
       if (root && file && file.startsWith(path.join(root, '.relay') + path.sep)) {
-        // A spec or a report is opened to be read: as the page it makes, not as its source. (The
-        // preview has its own button to show the source.) A milestone's list is opened to be edited.
-        const read = /\.md$/i.test(file) && path.basename(file).toLowerCase() !== 'roadmap.md';
-        try {
-          await (read ? vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.file(file)) : vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true }));
-        } catch {
-          await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
-        }
+        await openToRead(file);
       }
     },
   };
