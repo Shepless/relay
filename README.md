@@ -2,86 +2,134 @@
 
 # Relay
 
-Your own agent team in VS Code, with a chat of its own. Agents from different providers (Claude Code, Antigravity,
-Codex, or any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/)) give work to each
-other, each on your own subscription: no API keys.
+Relay is a team of AI agents that works inside VS Code, on the AI subscriptions you already have: Claude Code,
+Antigravity, Codex, or any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). You talk
+to one agent, it hands work to others, and you can see who is doing what, why, and how it went. No API keys, no
+cloud service of Relay's own, and no telemetry.
 
 ```
-You ──► Lead (Claude · Fable)            starts workers, ends its turn, is woken by their reports
-          ├─ task → Coder    (Claude · Opus)                   builds in the run's own git worktree
-          └─ task → Reviewer (Antigravity · Gemini 4 Carbon)   reviews what Relay's own check passed
+You ──► Lead               plans the work and decides who does what
+          ├─► Coder        builds it, in its own copy of your project
+          ├─► Tests        Relay runs your project's tests itself
+          └─► Reviewer     checks the work against what was asked
 ```
 
-Relay is an ordinary VS Code extension: no proposed APIs, no start-up flags, no daemon, no cloud service, no
-telemetry. Open the **Relay** side bar for the board, or run **Relay: New Chat**.
+## Getting started
+
+1. Install Relay (see [Install](#install)).
+2. Open the **Relay** icon in the activity bar. The Relay panel opens on the right.
+3. Open **Subscriptions** and check your AI tools are connected and signed in.
+4. Press **+** (New chat), pick an agent, and say what you need.
+
+Agents get on with the work without asking you to allow each step. Anything that really needs you (a question, a
+decision, a change to keep or undo) is pinned above the message box.
+
+## The Relay panel
+
+| Tab | What it is for |
+| --- | --- |
+| **Dashboard** | What needs you, what is being worked on now, and what was just finished. Each piece of work is shown as numbered steps with how long each took. |
+| **Plan** | Your project's roadmap: milestones, the slices in each, what each needs first, and a **Build** button. **Show map** shows the whole roadmap as a picture you can drag and zoom. |
+| **Changes** | Files agents changed that you have not kept or undone yet, by chat. |
+| **Team** | Your agents, who can give work to whom, and each agent's settings. Click an agent to change it. |
+| **Knowledge** | What your agents know about this project, what is out of date, and suggestions waiting for your yes or no. |
+| **History** | Every chat, newest first. |
+| **Subscriptions** | Your AI tools, their models, and how much of each allowance is used. |
+
+## Chats
+
+- What you send is on the right. What comes back runs down one line on the left: the agent speaking (a speech
+  bubble), and each thing that happened (a circle): green for done, blue while running, amber when it needs you,
+  red when it did not work. Lines with › open for the detail.
+- When an agent hands work to others, a strip under the title shows the job at a glance. Click a step, or
+  **Open … 's chat**, to see that agent's own chat beside yours.
+- **Send next** sends your message when the agent's reply ends. **Interrupt** stops the reply where it is and gives
+  it your message now; it carries on with its work from there.
+- Type `/` for your workflows, `@` for an agent, `#` for a file.
+- **Mark as done** when a chat is finished. A chat left alone for a few days with nothing asked of you is marked
+  done by itself; it stays in History, and a message opens it again.
+- A long chat shows its latest 150 replies; **Show earlier** at the top brings back more.
 
 ## Agents
 
-An agent is a Markdown file in `~/.relay/agents/` (every project) or `<project>/.relay/agents/` (that project; wins
-on equal names):
+Relay comes with a team: Lead, Architect, Coder, Reviewer, Tester, UIDesigner, Researcher, Writer and Security. Each
+is a Markdown file you can change in the **Team** tab, for every project or for one project only.
 
-```markdown
----
-name: Reviewer
-description: Reviews a change for bugs and rule breaks
-agent: Antigravity # an entry of the relay.agents setting
-model: gemini-4-carbon # a model that agent offers
-effort: high
-fallbacks: [gemini-4-argon] # tried in order when a hand-off hits a usage limit
-handoffs: [] # agents this one may hand work to
-native-subagents: false # optional: no subagents of its runner's own (Claude Code's Agent tool)
----
+An agent says which AI tool and model it runs on, what to switch to when that tool's allowance runs low
+(`fallbacks`), who it may hand work to, and how far it may go:
 
-You review diffs for bugs...
-```
+- **Auto** (the default): changes files without asking.
+- **Read only**: looks, runs commands and reports back. Relay checks after every reply that it changed nothing,
+  and puts back anything it did change.
+- **Asks**: each change is a card for you to keep or undo.
 
-Pick an agent when you start a chat. Any agent can coordinate others with Relay's tools, which never wait for
-another agent's work:
+Your own agents go in `~/.relay/agents/` (every project) or `<project>/.relay/agents/` (that project only).
 
-- `run_create`, `task_create`, `worker_start`: give self-contained tasks to other agents. The call returns at once,
-  the coordinator ends its turn, and each worker's report arrives as a message that starts the coordinator's next
-  turn. A worker reports exactly once (`report_done`); one that ends without reporting raises an escalation.
-- `ask`, `ask_user`, `gate_create`: questions and decisions. They return at once too; the answer arrives as a message.
-  Anything that needs you shows as a card in the chat and under **Needs you** on the board. There are no dialogs.
+## Planning and building
 
-A worker's activity appears in the coordinator's chat under the turn that started it, with its state, its last
-result and a link to its own chat. Set `native-subagents: false` to keep an agent off its runner's own subagents.
+A plan lives in your project's `.relay` folder, so it is yours to read and edit:
 
-The providers themselves are set in VS Code settings:
+- `.relay/roadmap.md`: the milestones.
+- `.relay/milestones/<id>/roadmap.md`: a milestone's slices, in order, each line like
+  `- [ ] `02-name.md` Title (depends: `01-other.md` | lanes: src/parser/**)`.
+- `.relay/milestones/<id>/<slice>.md`: a slice's spec, ending with an **Acceptance** list of what done means.
 
-```jsonc
-"relay.agents": {
-  "Claude Code": { "command": "npx", "args": ["@agentclientprotocol/claude-agent-acp@latest"] },
-  "Antigravity": { "command": "agy", "args": ["acp"] }
-}
-```
+From the **Plan** tab:
 
-## Knowledge Packs
+1. **Plan a roadmap with Lead**, or **Plan this milestone**: the agent in charge writes it with you.
+2. **Agree** a slice's spec: agents build exactly what an agreed spec says. A spec changed after it was agreed asks
+   to be agreed again.
+3. **Build** a slice. It is built, Relay runs your tests, reviewers check it item by item against the spec's
+   acceptance list, and a job report is written to `.relay/reports/`.
+4. When it is built and checked, its work is added to your project, and the slice is ticked in its milestone's list.
 
-A Knowledge Pack is a folder of Markdown notes about one subject, in `~/.relay/knowledge/<pack>/` or
-`<project>/.relay/knowledge/<pack>/`. Its `README.md` front matter can raise the effort for work in that subject
-(`min-effort: high`) or require a reviewer for changes under the paths it covers (`require-review: [Security]`
-with `include:`). A session is told about the packs that concern it once, as a short index in its first turn; an
-agent reads a pack in full with `knowledge_get` when its task touches it, and a pack's text is sent to a session at
-most once per content.
+A slice that needs another first is locked until that one is done. In a project that is in git, slices that do not
+change the same files (their `lanes` do not meet) can be built at the same time, each in its own copy of the
+project, with **Build all that are ready**. Their work is added to your project one at a time: each is combined with
+what came before and tested again first, and a clash stops with nothing lost.
 
-## Runs, checks and review
+Relay runs your tests itself. It finds the command from your project's files; if it cannot, the Plan tab says so,
+and **Set the test command** saves it in `.relay/rules.md` (`check-command: npm test`). Relay asks you before it
+first runs a command.
 
-- **A git worktree per run.** A run that changes code works in its own worktree and branch, so two runs never see
-  each other's files. `.relay/worktrees.json` says what makes a fresh worktree usable:
-  `{ "link": ["node_modules"], "copy": [".env"], "setup": "npm ci" }`. What a run changed is its worktree's diff;
-  from the run's view you merge it into your checkout or remove it. A folder outside git is worked in place, with a
-  warning.
-- **`review_loop_start`** builds, has Relay itself run the project check (`check-command:` in `.relay/rules.md`, else
-  detected from the project), then has the reviewers review in parallel. A failed check or a finding goes back to the
-  same builder. A fix round that changes nothing stops the loop instead of using up its rounds.
-- **Evidence is tied to the files.** A check result and a review verdict count only for the state of the files they
-  were made on. The loop's verdict, the board and the run's receipt in `.relay/reports/` all read the same rows.
-- **Your changes, your call.** A chat lists the files its agent changed; each opens in VS Code's diff editor against
-  where the chat started, with Keep and Undo per file. Leave line notes with the + in the gutter and send them to the
-  agent in one message (**Relay: Send Diff Notes to Agent**).
-- **Roadmap slices.** **Relay: Start a Roadmap Slice** opens a coordinator's chat with a run for the slice's spec. A
-  slice that was tried before is started with a pointer to what failed last time.
+## Workflows
+
+A workflow is a set of stages Relay runs in order, each by one agent, with a gate between them: you, a reviewer's
+verdict, a command that must pass, or a yes before a stage that costs money. Relay comes with `/feature`, `/bugfix`,
+`/research`, `/pr`, `/release` and others; yours go in `~/.relay/workflows/` or `<project>/.relay/workflows/`. Type
+`/` in a chat to start one. A workflow cut off by the window closing carries on when it is back.
+
+## Knowledge
+
+A knowledge topic is a folder of notes about one part of your project, in `<project>/.relay/knowledge/<topic>/`
+(or `~/.relay/knowledge/` for every project). Relay gives a topic to an agent when its task touches what the topic
+covers, and only once. It keeps topics up to date by itself: a quick check when something they point to changes,
+and deep research now and then when a lot has. Agents can suggest notes and new topics; they wait in the Knowledge
+tab for your yes or no.
+
+## Settings
+
+Search for **Relay** in VS Code's settings. The ones you are most likely to change:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `relay.agents` | Claude Code, Antigravity | The AI tools Relay runs agents on. Easier to change from the Subscriptions tab. |
+| `relay.permissions` | `auto` | Whether agents act without asking you first. |
+| `relay.continueAfterRestart` | on | After the window closes mid-work, carry on by itself when it is back. |
+| `relay.fallbacks.switchAtPercent` | 95 | Switch an agent to its next fallback when its allowance is this full. |
+| `relay.plan.buildAtOnce` | 3 | How many slices may be built at the same time. |
+| `relay.plan.addWhenChecked` | on | Add a slice's work to your project when it is built and checked. |
+| `relay.plan.tickWhenDone` | on | Tick a slice in its milestone's list when its work is in your project. |
+| `relay.chats.doneAfterDays` | 3 | Mark a quiet chat done after this many days. 0: never. |
+| `relay.knowledge.upkeep` | `automatic` | How far Relay goes by itself in keeping knowledge up to date. |
+
+## Your data
+
+- Chats, jobs and settings are kept in VS Code's storage for each workspace. Plans, specs, reports and knowledge
+  are plain files in your project's `.relay` folder.
+- Relay sends nothing anywhere of its own. Your AI tools talk to their own services, as they do without Relay.
+- Relay's log (the **Relay** output channel) holds ids, counts, states and file paths, never what you or an agent
+  wrote. If a Relay screen breaks, it says so and the log records where, without any of your text.
 
 ## Install
 
@@ -93,20 +141,18 @@ npx vsce package
 code --install-extension relay-*.vsix
 ```
 
-To work on Relay itself, open a development window (your other windows keep running, and it uses `~/.relay-dev`,
-not your real `~/.relay`):
+## Working on Relay
 
-```sh
-scripts/dev-window.sh [folder]
-```
+`scripts/dev-window.sh [folder]` opens a development window that uses `~/.relay-dev`, not your real `~/.relay`.
+After a rebuild (`npm run compile`), reload only that window.
 
-After a rebuild (`npm run compile`), reload only that window. `npm test` runs the engine's tests in plain Node and a
-small suite in a VS Code extension host. `npm run inspect` prints a read-only summary of a workspace's Relay store
-(ids, states and counts, never conversation content).
+- `npm test`: the full check (type checks, lint, the engine's tests in plain Node, and a small suite in VS Code).
+- `npm run test:soak`: a long run of 36 builds cut off by restarts at awkward moments, checked for anything stuck,
+  doubled or lost.
+- `npm run inspect`: a read-only summary of a workspace's Relay store (ids, states and counts, never content).
 
 ## Credits
 
 Relay grew from [Pannapat Chirathanyanon's chat extension](https://github.com/aminballoon/vscode-acp), itself a fork
 of [Jun Han's client extension](https://github.com/formulahendry/vscode-acp), both MIT; their licence is kept in
 `LICENSE`.
-Relay sends no telemetry.

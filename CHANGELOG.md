@@ -1,28 +1,43 @@
 # Changelog
 
-## Unreleased: the rewrite
+## 0.6.0 (not yet released)
 
-Relay's internals were rebuilt (design: `docs/design/relay-rewrite-brief.md`). Agent files, knowledge packs, rules,
-the roadmap, specs and reports are read as before.
+Relay is rebuilt on a new engine (design: `docs/design/relay-rewrite-brief.md` and
+`docs/design/relay-product-on-new-engine.md`). Agent files, knowledge, rules, workflows, the roadmap, specs and
+reports are read as before.
 
-- **Its own chat**, in an editor tab, drawn from a durable session journal: one row per tool call, question cards
-  instead of dialogs, queued messages, per-turn edits, and the Requested → Done summary always shown whole. The VS
-  Code chat participant and the five proposed APIs are gone; Relay needs no start-up flags.
-- **Non-blocking orchestration.** `handoff`, `handoff_wait`, `handoff_parallel`, `consult`, `review_loop`,
-  `signoff_spec` and `submit_result` are replaced by `run_create`, `task_create`, `worker_start`, `report_done`,
-  `ask`, `gate_create`, `review_loop_start`, `spec_signoff_start`, `check_start` and friends. No call waits for
-  another agent's work: a coordinator ends its turn and is woken by mail.
-- **A git worktree per run**, with linked folders, copied files and a setup command from `.relay/worktrees.json`.
-- **Evidence tied to the tree.** Relay runs the project check itself; checks and verdicts count only for the state
-  of the files they were made on; receipts are written from the same rows the board shows.
-- **Process ownership.** Every child process is recorded and closed with its session; orphans from an earlier
-  window are killed only when pid, start time and command all match.
-- **A board** (Needs you, Working, Done, Idle), a run view, settings with your standing answers, and notes on diffs.
-- **Knowledge once.** A session gets an index of the packs that concern it; pack text is sent at most once per
-  content.
-- Removed: telemetry code, the install script, the old webview panels, workflows, the side question pane, the
-  model and quota routing screens, proposals (`propose_*`), remote servers and chat import. Built-in agent files
-  were rewritten for the new tools; your own agent files are told what replaced each old tool.
+**The engine**
+
+- **No agent waits on another.** An agent in charge hands out tasks, ends its turn, and is woken by each report.
+  The old blocking hand-offs are replaced by `run_create`, `task_create`, `worker_start`, `report_done`, `ask`,
+  `consult`, `gate_create`, `review_loop_start`, `spec_signoff_start` and `check_start`.
+- **A durable record of every chat and job**, so nothing is lost when the window closes: work under way is carried
+  on when it is back, from where it was, without anything being done twice.
+- **A copy of the project per job** (a git worktree), merged back one job at a time, with the tests run again on
+  the combined work first. A clash or a failing test stops it with your project as it was.
+- **Relay runs your tests itself**, and a test result or a review counts only for the exact files it was made on.
+- **Every child process is recorded** and ended with its chat.
+
+**The product**
+
+- **The Relay panel**: Dashboard, Plan, Changes, Team, Knowledge, History and Subscriptions.
+- **A new chat**: input on the right, one timeline of what happened on the left, a pinned line for what matters
+  now, the job at a glance, and helpers' own chats beside yours. Interrupt an agent with a message; `/` starts a
+  workflow.
+- **Agents**: an editor for every agent, for all projects or one; access levels Read only, Auto and Asks; fallbacks
+  when an allowance runs low; how thoughtful a chat is (Quick, Balanced, Thoughtful).
+- **Planning**: roadmaps, milestones and slices with what each needs first; agreeing a spec; building a slice
+  through build, tests, review and an item-by-item check of its acceptance list; several slices at once where
+  their files do not meet; the whole roadmap as a map.
+- **Knowledge** given to an agent when its task touches it, once; kept up to date by quick checks and deep research;
+  suggestions from agents wait for your yes or no.
+- **Subscriptions**: your AI tools, their models (read from the tools themselves), pinned tool versions with a
+  tested Update, and usage.
+- **Workflows** run again (`/feature`, `/bugfix`, `/research`, `/pr`, `/release`, ...), carried on after a restart.
+- **Steadiness**: a soak test of builds cut off by restarts at awkward moments; budgets for a long history; a
+  broken screen says so and leaves a trace in the log, without any of your text.
+- Removed: the VS Code chat participant and its proposed APIs (Relay needs no start-up flags), telemetry code, the
+  install script, remote servers and chat import.
 
 ## 0.2.0 (2026-11-15)
 

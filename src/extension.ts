@@ -1,6 +1,6 @@
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
-import { getAgentConfigs, invalidateAgentConfigs } from './config/AgentConfig';
+import { invalidateAgentConfigs } from './config/AgentConfig';
 import { installBuiltins } from './config/Builtins';
 import { registerChatPanels } from './host/chatPanels';
 import { registerDiffNotes } from './host/diffNotes';
@@ -70,17 +70,9 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
       if (!spec) {
         return;
       }
-      const agents = Object.entries(getAgentConfigs()).filter(([, config]) => !config.definition?.variantOf);
-      const lead = agents.find(([, config]) => config.definition?.isDefault)?.[0] ?? agents.find(([name]) => name === 'Lead')?.[0] ?? agents[0]?.[0];
-      if (!lead) {
-        return void vscode.window.showErrorMessage('No agent is configured to coordinate the slice.');
-      }
-      const answer = await runtime.request('slice.start', { specPath: spec, cwd: folder, agentName: lead });
-      if (answer.ok) {
-        await vscode.commands.executeCommand('relay.chat.open', answer.value.sessionId);
-      } else {
-        void vscode.window.showErrorMessage(`The slice could not be started: ${answer.error.issues[0] ?? answer.error.code}`);
-      }
+      // Through the Plan tab's own way of building, so the same rules hold: an agreed spec, nothing it needs still
+      // undone, and no more builds at once than allowed
+      await vscode.commands.executeCommand('relay.plan.buildSlice', spec);
     }),
   );
   status.show();

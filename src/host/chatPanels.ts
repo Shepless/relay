@@ -383,6 +383,27 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
     vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
+    // A slice built from the command palette, by the same rules as the Plan tab's Build button
+    vscode.commands.registerCommand('relay.plan.buildSlice', async (specPath: string) => {
+      const built = await plan.build(specPath, false);
+      if (built.needsAgreement) {
+        const answer = await vscode.window.showInformationMessage(
+          built.needsAgreement === 'drifted' ? 'This spec was changed after it was agreed. Agents build exactly what it says: agree it as it stands now, then it is built.' : 'This spec has not been agreed yet. Agents build exactly what it says: agree it, then it is built.',
+          'Agree and build',
+          'Open the Plan tab',
+        );
+        if (answer === 'Agree and build') {
+          const again = await plan.build(specPath, true);
+          if (again.problem) {
+            void vscode.window.showWarningMessage(again.problem);
+          }
+        } else if (answer === 'Open the Plan tab') {
+          await vscode.commands.executeCommand('relay.cockpit.focus');
+        }
+      } else if (built.problem) {
+        void vscode.window.showWarningMessage(built.problem);
+      }
+    }),
     vscode.commands.registerCommand('relay.cockpit.popOut', () => openPage('cockpit', { popped: true }, 'Relay Cockpit')),
   );
 
