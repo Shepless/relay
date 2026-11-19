@@ -66,19 +66,29 @@ export interface NodeActions {
  * line on what it is doing now. Its result and reasons open on click; the agents helping it are
  * nested under it with a line down the left. Drawn the same in the chat and on the Dashboard.
  */
-export function AgentNode({ node, from, now, actions, open: startOpen = false }: { node: WorkNode; from: string | undefined; now: number; actions: NodeActions; open?: boolean }) {
+export function AgentNode({ node, from, now, actions, open: startOpen = false, loops = [] }: { node: WorkNode; from: string | undefined; now: number; actions: NodeActions; open?: boolean; loops?: LoopStory[] }) {
   const [open, setOpen] = useState(startOpen);
   const busy = node.state === 'working' || node.state === 'starting';
+  // An agent that has finished its own reply while agents it gave work to are still at it is not "idle":
+  // it is waiting for them, and that is what its row says
+  const waitingOn = busy || node.state === 'waiting' ? [] : activeUnder(node);
+  const pill = waitingOn.length ? { tone: 'working', word: `Waiting for ${waitingOn.length === 1 ? waitingOn[0] : `${waitingOn.length} agents`}` } : STATE[node.state];
   return (
     <div className={`node tone-${STATE[node.state].tone}`} data-session={node.sessionId}>
       <button type="button" className="node-row" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <StateMark state={node.state} />
+        {waitingOn.length ? (
+          <span className="node-status tone-working">
+            <Icon name="watch" />
+          </span>
+        ) : (
+          <StateMark state={node.state} />
+        )}
         <span className="node-agent">{from ? `${from} → ${node.agent}` : node.agent}</span>
         {node.headline ? <span className="node-headline">{node.headline}</span> : <span className="node-headline" />}
-        <span className={`pill tone-${STATE[node.state].tone}`}>{STATE[node.state].word}</span>
+        <span className={`pill tone-${pill.tone}`}>{pill.word}</span>
         {busy && node.since ? <span className="node-time">{elapsed(node.since, now)}</span> : null}
       </button>
-      <div className={`node-activity tone-${STATE[node.state].tone}`}>{node.activity}</div>
+      <div className={`node-activity tone-${STATE[node.state].tone}`}>{waitingOn.length ? `${node.agent} carries on when ${waitingOn.length === 1 ? `${waitingOn[0]} reports` : 'they report'} back.` : node.activity}</div>
       {open ? (
         <div className="node-detail">
           {node.reasons.length ? (
@@ -103,15 +113,67 @@ export function AgentNode({ node, from, now, actions, open: startOpen = false }:
           </div>
         </div>
       ) : null}
-      {node.children.length ? (
+      {node.children.length || loops.some((story) => story.state === 'running') ? (
         <div className="node-children">
-          {node.children.map((child) => (
-            <AgentNode key={child.sessionId} node={child} from={node.agent} now={now} actions={actions} />
-          ))}
+          {grouped(node.children, loops).map((part) =>
+            part.story ? (
+              // A build, check and review sits in the tree where its agents are, with them inside it
+              <LoopCard key={part.story.loopId} story={part.story}>
+                {part.nodes.map((child) => (
+                  <AgentNode key={child.sessionId} node={child} from={node.agent} now={now} actions={actions} />
+                ))}
+              </LoopCard>
+            ) : (
+              part.nodes.map((child) => <AgentNode key={child.sessionId} node={child} from={node.agent} now={now} actions={actions} />)
+            ),
+          )}
         </div>
       ) : null}
     </div>
   );
+}
+
+/** The agents under a node that are at work or need the user, each once. */
+export function activeUnder(node: WorkNode): string[] {
+  const names: string[] = [];
+  const walk = (child: WorkNode) => {
+    if ((child.state === 'working' || child.state === 'starting' || child.state === 'waiting') && !names.includes(child.agent)) {
+      names.push(child.agent);
+    }
+    child.children.forEach(walk);
+  };
+  node.children.forEach(walk);
+  return names;
+}
+
+/**
+ * An agent's helpers in the order they were started, with the helpers of each build, check and
+ * review gathered into it. One still starting, with no helper yet, is shown too; a finished one
+ * whose helpers are not here is not.
+ */
+export function grouped(children: WorkNode[], loops: LoopStory[]): { story: LoopStory | undefined; nodes: WorkNode[] }[] {
+  const parts: { story: LoopStory | undefined; nodes: WorkNode[] }[] = [];
+  const placed = new Set<string>();
+  for (const child of children) {
+    const story = child.dispatchId ? loops.find((candidate) => candidate.dispatchIds.includes(child.dispatchId as string)) : undefined;
+    if (!story) {
+      const last = parts.at(-1);
+      if (last && !last.story) {
+        last.nodes.push(child);
+      } else {
+        parts.push({ story: undefined, nodes: [child] });
+      }
+    } else if (placed.has(story.loopId)) {
+      parts.find((part) => part.story?.loopId === story.loopId)?.nodes.push(child);
+    } else {
+      placed.add(story.loopId);
+      parts.push({ story, nodes: [child] });
+    }
+  }
+  for (const story of loops.filter((candidate) => candidate.state === 'running' && !placed.has(candidate.loopId))) {
+    parts.push({ story, nodes: [] });
+  }
+  return parts;
 }
 
 /** True when anything in the tree is timing, so the clock should tick. */

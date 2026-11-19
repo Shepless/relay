@@ -11,7 +11,7 @@ import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
-import { AgentNode, Icon, LoopCard, STATE, TitleEdit, timing, useNow, type NodeActions } from '../ui';
+import { AgentNode, Icon, STATE, TitleEdit, timing, useNow, type NodeActions } from '../ui';
 
 type Tab = 'dashboard' | 'changes' | 'team' | 'knowledge' | 'history' | 'subs';
 const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -111,12 +111,7 @@ export function WorkCard({ work, now, actions, onOpenJob }: { work: Work; now: n
           </button>
         ) : null}
       </div>
-      {work.loops
-        .filter((story) => story.state === 'running')
-        .map((story) => (
-          <LoopCard key={story.loopId} story={story} />
-        ))}
-      <AgentNode node={work.root} from={undefined} now={now} actions={actions} />
+      <AgentNode node={work.root} from={undefined} now={now} actions={actions} loops={work.loops} />
     </div>
   );
 }

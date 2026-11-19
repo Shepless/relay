@@ -2481,3 +2481,11 @@ button.tree-ref:hover {
 .tags.spaced {
   margin-top: 6px;
 }
+
+/* A build, check and review inside the tree, with its agents in it */
+.node-children > .loop {
+  margin: 2px 0;
+}
+.node-children > .loop > .loop-body > .node {
+  margin-top: 2px;
+}

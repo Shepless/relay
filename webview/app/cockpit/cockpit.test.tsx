@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { TurnView, type ItemActions } from '../chat/Items';
-import { AgentNode, LoopCard, elapsed } from '../ui';
+import { AgentNode, LoopCard, activeUnder, elapsed, grouped } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
@@ -26,7 +26,7 @@ suite('Cockpit and agent cards', () => {
       ],
     });
     const html = renderToStaticMarkup(<AgentNode node={tree} from={undefined} now={66_000} actions={actions} />);
-    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ship the parser<\/span><span class="pill tone-idle">Idle<\/span>/);
+    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ship the parser<\/span><span class="pill tone-working">Waiting for 2 agents<\/span>/);
     assert.match(html, /<span class="node-agent">Lead → Coder<\/span><span class="node-headline">Add the parser<\/span><span class="pill tone-working">Working<\/span><span class="node-time">1m 05s<\/span>/);
     assert.match(html, /<div class="node-activity tone-working">Edit src\/parser\.ts<\/div>/);
     assert.match(html, /<span class="node-agent">Coder → Scout<\/span>.*<span class="pill tone-done">Done<\/span>/);
@@ -67,13 +67,26 @@ suite('Cockpit and agent cards', () => {
     assert.equal(/round|loop<|receipt|verdict/i.test(running.replace(/class="[^"]*"/g, '')), false);
   });
 
-  test('a piece of work on the Dashboard is its title, its running build, check and review, and its tree', () => {
-    const work: Work = { sessionId: 'lead', title: 'Ship the parser', runId: 'r1', active: true, root: node('Lead', { children: [node('Coder', { state: 'working', since: 0 })] }), loops: [story(), story({ loopId: 'l0', state: 'approved', title: 'Earlier' })], updatedAt: 0 };
+  test('a piece of work on the Dashboard is one tree: a build, check and review sits where its agents are, with them inside it', () => {
+    const coder = node('Coder', { headline: 'Build the calculator', state: 'working', activity: 'Thinking', since: 0, dispatchId: 'd2' });
+    const designer = node('UIDesigner', { headline: 'Mock-ups', state: 'done', activity: 'Finished its reply', dispatchId: 'd9' });
+    const work: Work = { sessionId: 'lead', title: 'Build the calculator', runId: 'r1', active: true, root: node('Lead', { headline: 'Ask the designer', activity: 'Finished its reply', children: [designer, coder] }), loops: [story(), story({ loopId: 'l0', state: 'approved', title: 'Earlier', dispatchIds: ['gone'] })], updatedAt: 0 };
     const html = renderToStaticMarkup(<WorkCard work={work} now={0} actions={actions} onOpenJob={() => undefined} />);
-    assert.match(html, /<button type="button" class="work-title" title="Open the chat">Ship the parser<\/button>/);
+    assert.match(html, /<button type="button" class="work-title" title="Open the chat">Build the calculator<\/button>/);
     assert.match(html, /title="Open the job: every task, test and review"/);
+    // The agent in charge is not "idle" while its helpers work: it is waiting for them, and says so
+    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ask the designer<\/span><span class="pill tone-working">Waiting for Coder<\/span><\/button><div class="node-activity tone-idle">Lead carries on when Coder reports back\.<\/div>/);
+    // The helper outside the build, check and review, then the build, check and review with its builder inside
+    assert.match(html, /<div class="node-children"><div class="node tone-done" data-session="uidesigner">.*<\/div><details class="loop tone-working" open=""><summary>.*try 2 of 3<\/span><\/summary><div class="loop-body">.*<div class="node tone-working" data-session="coder">.*Lead → Coder.*<\/div><\/div><\/details><\/div>/);
+    // Each agent appears once, and there is no separate card above the tree
+    assert.equal(html.split('Lead → Coder').length - 1, 1);
+    assert.equal(html.indexOf('<details class="loop') > html.indexOf('data-session="lead"'), true);
+    // A finished one whose agents are not here is not drawn
     assert.equal(html.includes('Earlier'), false);
-    assert.match(html, /Lead → Coder/);
+    assert.deepEqual(grouped([designer, coder], [story()]).map((part) => [part.story?.loopId ?? null, part.nodes.map((entry) => entry.agent)]), [[null, ['UIDesigner']], ['l1', ['Coder']]]);
+    // One that has only just started, with no helper yet, still shows
+    assert.deepEqual(grouped([designer], [story()]).map((part) => [part.story?.loopId ?? null, part.nodes.length]), [[null, 1], ['l1', 0]]);
+    assert.deepEqual(activeUnder(work.root), ['Coder']);
   });
 
   test('a subscription is one line until it is opened: its name, open chats, and the limit closest to running out', () => {
