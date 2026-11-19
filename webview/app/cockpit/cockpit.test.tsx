@@ -324,7 +324,7 @@ suite('Cockpit and agent cards', () => {
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
-    assert.match(row(slice()), /Add the parser<\/button>.*3 checks<\/span><span class="pill tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="btn sm"[^>]*>.*Build<\/button>/);
+    assert.match(row(slice()), /Add the parser<\/button><span class="pill tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="btn sm"[^>]*>.*Build<\/button>/);
     assert.match(row(slice({ status: 'draft' })), /Not agreed.*Build<\/button>/);
     assert.match(row(slice({ status: 'drifted' })), /Changed since agreed/);
     const building = row(slice({ status: 'building', sessionId: 's1' }));
@@ -333,7 +333,7 @@ suite('Cockpit and agent cards', () => {
     const done = row(slice({ status: 'verified', acceptance: { total: 3, met: 3 }, report: { path: '.relay/reports/r.md', date: '2026-11-19', verdict: 'approved', tries: 2 } }));
     assert.match(done, /3 of 3 checks met.*Built and checked.*title="Job report from 2026-11-19: approved, 2 tries".*Report<\/button>/);
     assert.equal(done.includes('Build</button>'), false);
-    assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /<div class="plan-slice locked">.*<input type="checkbox"[^>]*disabled=""\/><span class="plan-lock" title="Locked until 2 slices are done: Set up, Add the lexer\.">.*codicon-lock.*Needs 2<\/span>.*1 check<\/span>/);
+    assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /<div class="plan-slice locked">.*<input type="checkbox"[^>]*disabled=""\/><span class="plan-lock" title="Locked until 2 slices are done: Set up, Add the lexer\.">.*codicon-lock/);
   });
 
   test('a spec that is not agreed is not built without a yes: agree it, have it reviewed, read it, or cancel', () => {
@@ -345,11 +345,11 @@ suite('Cockpit and agent cards', () => {
 
   test('a milestone shows how far along it is; one with no slices can be planned; a project with no plan is offered one', () => {
     const card = renderToStaticMarkup(<MilestoneCard milestone={milestone()} actions={planActions} />);
-    assert.match(card, /<details class="sub plan-milestone" open="">.*First release.*width:50%.*1 of 2 done.*In progress/);
+    assert.match(card, /<details class="sub plan-milestone">.*First release.*width:50%.*1 of 2 done.*In progress/);
     const finished = renderToStaticMarkup(<MilestoneCard milestone={milestone({ done: 2, status: 'Done', tone: 'done' })} actions={planActions} />);
     assert.match(finished, /<details class="sub plan-milestone">.*<span class="pill tone-done"[^>]*> Done<\/span>/);
     const empty = renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [], total: 0, done: 0, canPlan: true, status: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet. Plan it to get slices that can be built.' })} actions={planActions} />);
-    assert.match(empty, /<details class="sub plan-milestone" open="">.*Needs planning.*has not been broken into slices yet.*Plan this milestone/);
+    assert.match(empty, /<details class="sub plan-milestone">.*Needs planning.*has not been broken into slices yet.*Plan this milestone/);
     const view = renderToStaticMarkup(<PlanView plan={plan({ problems: ['m2: no roadmap.md'] })} actions={planActions} />);
     assert.match(view, /<b>Parser project<\/b>.*1 of 2 slices done.*One thing in the plan files could not be read:.*m2: no roadmap\.md/);
     const none = renderToStaticMarkup(<PlanView plan={plan({ hasRoadmap: false, milestones: [] })} actions={planActions} />);
@@ -366,18 +366,18 @@ suite('Cockpit and agent cards', () => {
     const stepped = milestone({ slices: [a, b, c, d], total: 4, done: 1, next: 'b.md' });
     assert.deepEqual(stepsIn(stepped.slices).map((step) => [step.n, step.slices.length, step.done, step.open]), [[1, 2, false, true], [2, 1, false, false], [3, 1, false, false]]);
     const card = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} />);
-    assert.match(card, /Build next<\/button><span class="hint">Window<\/span>.*Step 1<\/span><span class="hint">Nothing needed first\. Build in any order\.<\/span>.*Step 2<\/span><span class="hint">After step 1<\/span>.*Needs 1<\/span>.*Unlocks 1<\/span>.*Step 3<\/span><span class="hint">After step 2<\/span>/);
+    assert.match(card, /<span>Step 1<\/span><\/div>.*<span>Step 2<\/span><\/div>.*<span>Step 3<\/span><\/div>/);
+    // Kept short: no sentence per step, no chips, no second button for the same slice, and closed until opened
+    assert.deepEqual(['Build next', 'Nothing needed first', 'After step', 'Needs 1', 'Unlocks 1', 'Point at a slice', 'Show as map', ' open=""'].filter((text) => card.includes(text)), []);
     // Only the next slice's own button is the strong one
-    assert.equal(card.split('class="btn sm primary"').length - 1, 2);
+    assert.equal(card.split('class="btn sm primary"').length - 1, 1);
     assert.equal(card.split('Build</button>').length - 1, 1);
     // Pointing at a slice lights up what it needs and what it unlocks, and dims the rest
     const pointed = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="c.md" />);
-    assert.match(pointed, /<div class="plan-legend" aria-live="polite"><b>Graph screen<\/b><span> needs <i class="plan-key needed"><\/i> 2 first<\/span>,<span> unlocks <i class="plan-key unlocked"><\/i> 1<\/span><\/div>/);
     assert.match(pointed, /plan-slice finished link-needed.*plan-slice link-needed.*plan-slice locked link-this.*plan-slice locked link-unlocked/);
     // Pointing adds nothing inside a row (a row that grew under the pointer would flicker)
     const rows = (html: string) => html.slice(html.indexOf('plan-step')).replace(/ link-(this|needed|unlocked|other)/g, '');
     assert.equal(rows(pointed), rows(card));
-    assert.match(card, /Point at a slice to see what it needs first and what it unlocks\./);
     assert.equal(renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} focused="a.md" />).split('link-other').length - 1, 2);
     // Slices that need nothing of each other are a plain list, with no step headings
     assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone()} actions={planActions} />).includes('Step 1'), false);

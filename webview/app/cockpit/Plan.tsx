@@ -78,22 +78,12 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
         ) : (
           <span className="plan-slice-title">{slice.title}</span>
         )}
-        {waiting ? (
-          <span className="work-pill" title={lockedWhy}>
-            Needs {slice.blockedOn.length}
-          </span>
-        ) : null}
-        {slice.unlocks.length && !finished ? (
-          <span className="work-pill" title={`${slice.unlocks.length === 1 ? 'One slice needs' : `${slice.unlocks.length} slices need`} this first. Point at this row to see which.`}>
-            Unlocks {slice.unlocks.length}
-          </span>
-        ) : null}
-        {checks.total ? (
+        {checks.total && checks.met !== null ? (
           <span className="hint" title="The spec's acceptance checks, and how many the last build was shown to meet">
-            {checks.met === null ? `${checks.total} check${checks.total === 1 ? '' : 's'}` : `${checks.met} of ${checks.total} checks met`}
+            {checks.met} of {checks.total} checks met
           </span>
         ) : null}
-        {slice.hasSpec ? (
+        {waiting ? null : slice.hasSpec ? (
           <span className={`pill tone-${words.tone}`} title={words.title}>
             {slice.status === 'building' ? <RelayMark /> : null} {words.label}
           </span>
@@ -139,12 +129,10 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
   const focus = milestone.slices.find((slice) => slice.specPath === pointed && (slice.needs.length || slice.unlocks.length));
   const linkOf = (slice: PlanSlice) => (!focus ? undefined : slice.specPath === focus.specPath ? 'this' : focus.needs.includes(slice.specPath) ? 'needed' : focus.unlocks.includes(slice.specPath) ? 'unlocked' : 'other');
   const steps = stepsIn(milestone.slices);
-  const next = milestone.slices.find((slice) => slice.specPath === milestone.next);
-  const building = milestone.tone === 'working';
-  const done = milestone.total > 0 && milestone.done >= milestone.total;
   const share = milestone.total ? Math.round((milestone.done / milestone.total) * 100) : 0;
+  // Closed until the user opens it: the tab starts as a short list of milestones
   return (
-    <details className="sub plan-milestone" open={open ?? (building || milestone.tone === 'waiting' || (!done && milestone.total > 0))}>
+    <details className="sub plan-milestone" open={open || undefined}>
       <summary>
         <Icon name="milestone" />
         <span className="sub-name">{milestone.title}</span>
@@ -173,46 +161,12 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
             </button>
           </div>
         ) : null}
-        {next ? (
-          <div className="plan-next">
-            <button type="button" className="btn sm primary" title="Builds the next slice that is ready and waits on nothing" onClick={() => actions.build(next.specPath, false)}>
-              <Icon name="play" /> Build next
-            </button>
-            <span className="hint">{next.title}</span>
-          </div>
-        ) : null}
-        {/* One line of fixed height says what the pointed-at slice is linked to, so pointing never moves anything */}
-        {steps.length > 1 ? (
-          <div className="plan-legend" aria-live="polite">
-            {focus ? (
-              <>
-                <b>{focus.title}</b>
-                {focus.needs.length ? (
-                  <span>
-                    {' '}
-                    needs <i className="plan-key needed" /> {focus.needs.length} first
-                  </span>
-                ) : null}
-                {focus.needs.length && focus.unlocks.length ? ',' : null}
-                {focus.unlocks.length ? (
-                  <span>
-                    {' '}
-                    unlocks <i className="plan-key unlocked" /> {focus.unlocks.length}
-                  </span>
-                ) : null}
-              </>
-            ) : (
-              'Point at a slice to see what it needs first and what it unlocks.'
-            )}
-          </div>
-        ) : null}
         {steps.map((step) => (
           <div key={step.n} className={`plan-step${step.done ? ' done' : ''}`}>
             {steps.length > 1 ? (
               <div className="plan-step-head">
                 <span className={`plan-step-n${step.done ? ' done' : step.open ? ' open' : ''}`}>{step.done ? <Icon name="check" /> : step.n}</span>
                 <span>Step {step.n}</span>
-                <span className="hint">{step.done ? 'Done' : step.n === 1 ? (step.slices.length > 1 ? 'Nothing needed first. Build in any order.' : 'Nothing needed first.') : step.open ? (step.slices.length > 1 ? 'Ready. Build in any order.' : 'Ready.') : `After step ${step.n - 1}`}</span>
               </div>
             ) : null}
             {step.slices.map((slice) => (
@@ -231,14 +185,9 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
               <Icon name="list-ordered" /> Plan this milestone
             </button>
           ) : null}
-          {milestone.slices.length > 1 && actions.map ? (
-            <button type="button" className="btn sm" title="Opens this milestone as a picture: its slices as boxes, with arrows from each to the ones that need it" onClick={() => actions.map?.(milestone.id, milestone.title)}>
-              <Icon name="type-hierarchy" /> Show as map
-            </button>
-          ) : null}
           {milestone.roadmapPath ? (
-            <button type="button" className="btn sm" onClick={() => actions.open(milestone.roadmapPath as string)}>
-              <Icon name="go-to-file" /> Open its list
+            <button type="button" className="link" title="Opens the file that lists this milestone's slices" onClick={() => actions.open(milestone.roadmapPath as string)}>
+              Open its list
             </button>
           ) : null}
         </div>

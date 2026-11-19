@@ -2787,12 +2787,6 @@ button.tree-ref:hover {
 .plan-slice.finished .plan-slice-title {
   color: var(--vscode-descriptionForeground);
 }
-.plan-next {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
 .plan-step + .plan-step {
   margin-top: 10px;
 }
@@ -2876,28 +2870,6 @@ button.tree-ref:hover {
 .plan-slice.link-unlocked {
   box-shadow: inset 3px 0 0 var(--vscode-charts-green, #89d185);
   background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 10%, transparent);
-}
-.plan-legend {
-  height: 20px;
-  line-height: 20px;
-  margin-bottom: 4px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--vscode-descriptionForeground);
-}
-.plan-key {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  vertical-align: baseline;
-}
-.plan-key.needed {
-  background: var(--vscode-charts-blue, #3794ff);
-}
-.plan-key.unlocked {
-  background: var(--vscode-charts-green, #89d185);
 }
 .plan-signoff {
   margin: 6px 0 2px 24px;
