@@ -249,7 +249,7 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
         <span className="spacer" />
         {actions.map && plan.milestones.length > 1 ? (
           <button type="button" className="btn sm" title="Opens the whole roadmap as a picture: its milestones in order, each with how far along it is" onClick={() => actions.map?.('', '')}>
-            <Icon name="type-hierarchy" /> Show as map
+            <Icon name="type-hierarchy" /> Show map
           </button>
         ) : null}
       </div>

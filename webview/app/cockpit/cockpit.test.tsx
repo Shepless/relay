@@ -368,7 +368,7 @@ suite('Cockpit and agent cards', () => {
     const card = renderToStaticMarkup(<MilestoneCard milestone={stepped} actions={planActions} />);
     assert.match(card, /<span>Step 1<\/span><\/div>.*<span>Step 2<\/span><\/div>.*<span>Step 3<\/span><\/div>/);
     // Kept short: no sentence per step, no chips, no second button for the same slice, and closed until opened
-    assert.deepEqual(['Build next', 'Nothing needed first', 'After step', 'Needs 1', 'Unlocks 1', 'Point at a slice', 'Show as map', ' open=""'].filter((text) => card.includes(text)), []);
+    assert.deepEqual(['Build next', 'Nothing needed first', 'After step', 'Needs 1', 'Unlocks 1', 'Point at a slice', 'Show map', ' open=""'].filter((text) => card.includes(text)), []);
     // Only the next slice's own button is the strong one
     assert.equal(card.split('class="btn sm primary"').length - 1, 1);
     assert.equal(card.split('Build</button>').length - 1, 1);
@@ -486,6 +486,6 @@ suite('Cockpit and agent cards', () => {
     assert.deepEqual([inside('m1/a.md', 'm1'), inside('a.md', 'm2'), inside('c.md', 'm2')], [true, true, true]);
     assert.ok(placed.edges.every((edge) => /^M-?\d+ -?\d+( L-?\d+ -?\d+)+$/.test(edge.path)));
     // The map is offered from the Plan tab
-    assert.equal(renderToStaticMarkup(<PlanView plan={all} actions={{ ...planActions, map: () => undefined }} />).includes('Show as map'), true);
+    assert.equal(renderToStaticMarkup(<PlanView plan={all} actions={{ ...planActions, map: () => undefined }} />).includes('Show map'), true);
   });
 });
