@@ -33,6 +33,8 @@ export const hostRequests = {
   'host.subs.get': { params: z.object({}), result: z.array(subscriptionSchema) },
   /** Asks every AI tool again what models it offers. Costs none of their allowance. */
   'host.subs.readModels': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
+  /** Moves an AI tool to another version (the listed one when none is given; "latest" for always the newest). The version is tried first; the setting changes only if it starts. */
+  'host.subs.update': { params: z.object({ name: z.string().min(1), version: z.string().optional() }), result: z.object({}) },
   /** Adds an AI tool: asks which (from the public list of tools, or a command of the user's own) in VS Code's own pickers. */
   'host.subs.add': { params: z.object({}), result: z.object({}) },
   /** Removes an AI tool, after asking. */

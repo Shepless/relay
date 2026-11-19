@@ -20,6 +20,18 @@ export const subscriptionSchema = z.object({
   models: z.array(z.object({ id: z.string(), label: z.string() })),
   /** Where reading its models stands: read, being read now, could not be read (often: not signed in), or not tried yet. */
   modelsState: z.enum(['read', 'reading', 'failed', 'unknown']),
+  /** Which version of the tool Relay starts, and whether a newer tested one is there to move to. */
+  version: z.object({
+    /** fixed: stays on one version until the user updates. newest: takes every release as it comes. own: the tool looks after its own version. */
+    kind: z.enum(['fixed', 'newest', 'own']),
+    current: z.string().nullable(),
+    /** The version the public list of tools names, when that is not the one in use. */
+    available: z.string().nullable(),
+    /** A version being tried right now. */
+    trying: z.string().nullable(),
+    /** What the last update did, in plain words, and the version to go back to if it can be undone. */
+    note: z.object({ text: z.string(), bad: z.boolean(), undo: z.string().nullable() }).nullable(),
+  }),
   /** The agents that run on it, or fall back to it. */
   agents: z.array(z.string()),
 });

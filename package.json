@@ -153,12 +153,12 @@
       "properties": {
         "relay.agents": {
           "type": "object",
-          "description": "Agent configurations. Each key is the agent name, value has command, args, and env.",
+          "description": "The AI tools Relay runs agents on (your subscriptions). Each key is the tool's name; its value has the command, args and env that start it. A version in the command is kept until you update it from the Subscriptions tab.",
           "default": {
             "Claude Code": {
               "command": "npx",
               "args": [
-                "@agentclientprotocol/claude-agent-acp@latest"
+                "@agentclientprotocol/claude-agent-acp@0.108.1"
               ],
               "env": {}
             },

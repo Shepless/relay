@@ -167,7 +167,16 @@ export const runtimeRequests = {
    * again, in a chat of Relay's own that no list shows. No message is sent, so it uses none of the
    * tool's allowance. `name` is the tool as the host starts it.
    */
-  'runners.probe': { params: z.object({ name: z.string().min(1), runnerKind: z.string().min(1), cwd: z.string().min(1) }), result: z.object({ read: z.boolean() }) },
+  'runners.probe': {
+    params: z.object({
+      name: z.string().min(1),
+      runnerKind: z.string().min(1),
+      cwd: z.string().min(1),
+      /** Try this start command instead of the tool's usual one: how a new version is tested before it is switched to. */
+      launch: z.object({ command: z.string().min(1), args: z.array(z.string()), env: z.record(z.string(), z.string()).optional() }).optional(),
+    }),
+    result: z.object({ read: z.boolean() }),
+  },
   'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
   /** Reads the limits again now, for one runner or for all. Costs no model call. */
   'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },

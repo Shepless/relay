@@ -7,6 +7,7 @@ import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard } from './Cockpit';
+import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { SubscriptionCard, tightest } from './Subscriptions';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, children: [], ...more });
@@ -75,8 +76,8 @@ suite('Cockpit and agent cards', () => {
 
   test('a subscription is one line until it is opened: its name, open chats, and the limit closest to running out', () => {
     const row = (label: string, usedPercent: number, resetsAt: number | null = null) => ({ runnerKind: 'claude', label, usedPercent, resetsAt, status: null, updatedAt: 0 });
-    const sub = { name: 'Claude Code', kind: 'claude', command: 'npx @agentclientprotocol/claude-agent-acp@latest', open: 2, usageSupported: true, limits: [row('Current session', 12), row('Current week (all models)', 91.4, 86_400_000)], models: [{ id: 'opus', label: 'Opus 5.5' }], modelsState: 'read' as const, agents: ['Lead', 'Coder'] };
-    const none = { refresh: () => undefined, readModels: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
+    const sub = { name: 'Claude Code', kind: 'claude', command: 'npx @agentclientprotocol/claude-agent-acp@latest', open: 2, usageSupported: true, limits: [row('Current session', 12), row('Current week (all models)', 91.4, 86_400_000)], models: [{ id: 'opus', label: 'Opus 5.5' }], modelsState: 'read' as const, version: { kind: 'fixed' as const, current: '0.108.1', available: null, trying: null, note: null } as Subscription['version'], agents: ['Lead', 'Coder'] };
+    const none = { update: () => undefined, refresh: () => undefined, readModels: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
     assert.equal(tightest(sub.limits)?.label, 'Current week (all models)');
     const html = renderToStaticMarkup(<SubscriptionCard sub={sub} reading={false} actions={none} />);
     // Collapsed by default, with the summary line carrying the essentials
@@ -89,13 +90,39 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<code class="command">npx @agentclientprotocol\/claude-agent-acp@latest<\/code>/);
     assert.match(html, /Sign in<\/button>.*Edit<\/button><button type="button" class="btn sm danger">.*Remove<\/button>/);
     // A tool that reports nothing says so, and offers no refresh
-    const quiet = renderToStaticMarkup(<SubscriptionCard sub={{ ...sub, name: 'Other', kind: 'generic', usageSupported: false, limits: [], models: [], modelsState: 'failed', agents: [], open: 0 }} reading={false} actions={none} />);
+    const quiet = renderToStaticMarkup(<SubscriptionCard sub={{ ...sub, name: 'Other', kind: 'generic', usageSupported: false, limits: [], models: [], modelsState: 'failed', version: { kind: 'own', current: null, available: null, trying: null, note: null }, agents: [], open: 0 }} reading={false} actions={none} />);
     // Its models could not be read: said, with what to do about it
     assert.match(quiet, /It could not be asked what models it offers\. It may need signing in/);
     assert.match(renderToStaticMarkup(<SubscriptionCard sub={{ ...sub, models: [], modelsState: 'reading' }} reading={false} actions={none} />), /Asking it what models it offers…/);
     assert.match(quiet, /<span class="hint">usage not reported<\/span>/);
     assert.match(quiet, /Other does not tell Relay how much is used\./);
     assert.equal(quiet.includes('Read usage again'), false);
+  });
+
+  test('a subscription\'s version is said plainly, with the one thing to do about it', () => {
+    const base = { name: 'Claude Code', kind: 'claude', command: 'npx x', open: 0, usageSupported: true, limits: [], models: [], modelsState: 'read' as const, agents: [] };
+    const none = { update: () => undefined, refresh: () => undefined, readModels: () => undefined, signIn: () => undefined, edit: () => undefined, remove: () => undefined };
+    const draw = (version: Partial<Subscription['version']>) => renderToStaticMarkup(<SubscriptionCard sub={{ ...base, version: { kind: 'fixed', current: '0.108.1', available: null, trying: null, note: null, ...version } }} reading={false} actions={none} />);
+    // Up to date: nothing to do, and no badge on the closed card
+    const current = draw({});
+    assert.match(current, /<div class="version-line good">.*Version <b>0\.108\.1<\/b>\. Up to date\. It stays on this version until you choose to update\./);
+    assert.equal(/Update available|Update to/.test(current), false);
+    // A newer tested version: a badge on the closed card, and one button
+    const newer = draw({ available: '0.109.0' });
+    assert.match(newer, /<summary>.*<span class="pill tone-waiting">Update available<\/span>/);
+    assert.match(newer, /You are on <b>0\.108\.1<\/b>\. Version <b>0\.109\.0<\/b> is available\..*<button type="button" class="btn sm primary">.*Update to 0\.109\.0<\/button>.*only switches if it starts/);
+    // While it is tried, nothing else is offered
+    const trying = draw({ available: '0.109.0', trying: '0.109.0', note: { text: 'old', bad: false, undo: null } });
+    assert.match(trying, /<span class="pill tone-working">Updating…<\/span>.*Trying 0\.109\.0….*keeps working on its current version meanwhile/);
+    assert.equal(/Update to|old/.test(trying), false);
+    // What the update did, and a way back when it worked
+    assert.match(draw({ current: '0.109.0', note: { text: 'Claude Code is now on 0.109.0. It was tried first and it started.', bad: false, undo: '0.108.1' } }), /<div class="version-note" role="status">.*now on 0\.109\.0.*<button type="button" class="link">Go back to 0\.108\.1<\/button>/);
+    assert.match(draw({ available: '0.109.0', note: { text: '0.109.0 did not start, so Claude Code stays on 0.108.1. Nothing was changed.', bad: true, undo: null } }), /<div class="version-note bad" role="status">.*Nothing was changed\./);
+    // Taking every release: the risk is said, and the safe choice is one button
+    const floating = draw({ kind: 'newest', current: null, available: '0.108.1' });
+    assert.match(floating, /<div class="version-line warn">.*Always the newest version.*stops working until it is fixed.*Stay on 0\.108\.1, the tested version<\/button>/);
+    assert.equal(floating.includes('Update available'), false);
+    assert.match(draw({ kind: 'own', current: null }), /Claude Code looks after its own updates\. There is nothing to do here\./);
   });
 
   test('the Dashboard\'s footer shows the limit closest to running out for each AI tool', () => {

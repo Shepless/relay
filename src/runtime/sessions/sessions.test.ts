@@ -385,11 +385,19 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(runtime.journal.listSessions(), []);
     const [kept] = runtime.journal.listInternalSessions();
     assert.deepEqual([kept.state, runtime.sessions.isLive(kept.id), runtime.journal.listTurns(kept.id).length], ['stopped', false, 0]);
+    // Another start command can be tried for the tool without changing how its chats start
+    world.fakeArgs = ['--fail-start'];
+    const good = [path.join(__dirname, '..', 'testing', 'fakeAcpAgent.js'), '--options'];
+    assert.deepEqual(value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir, launch: { command: process.execPath, args: good } }) as Outcome<{ read: boolean }>), { read: true });
+    const tried = runtime.journal.listInternalSessions();
+    assert.equal(tried.length, 1);
+    assert.equal((await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir })).ok, false);
+    const keptAfterTrial = tried[0];
     // A tool that cannot be started now keeps what it said before, and the failed try leaves nothing behind
     world.fakeArgs = ['--fail-start'];
     assert.deepEqual(await probe(), { read: false });
     assert.deepEqual(runtime.offered().map((entry) => entry.name), ['Coder']);
-    assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [kept.id]);
+    assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [keptAfterTrial.id]);
   });
 
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {

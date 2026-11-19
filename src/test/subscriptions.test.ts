@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { buildSubscriptions, commandOfListed, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
+import { buildSubscriptions, commandOfListed, laterThan, listedVersions, packageOf, runnerCatalogs, versionOf, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 suite('Subscriptions: the AI tools that are set up, and what each offers', () => {
   const facts: SubscriptionFacts = {
@@ -44,12 +44,30 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     assert.deepStrictEqual(runnerCatalogs(asked).Mine.models, [{ id: 'm1', label: 'Mine One' }]);
   });
 
-  test('a tool from the public list is started with its package runner, on its newest version; one that is only a download has no command', () => {
-    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: '@agentclientprotocol/codex-acp@2.8.0' } } }), { command: 'npx', args: ['@agentclientprotocol/codex-acp@latest'], env: {} });
-    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: 'some-agent', args: ['--acp'], env: { A: '1' } } } }), { command: 'npx', args: ['some-agent@latest', '--acp'], env: { A: '1' } });
+  test('a tool from the public list is started with its package runner, on the version the list names; one that is only a download has no command', () => {
+    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: '@agentclientprotocol/codex-acp@2.8.0' } } }), { command: 'npx', args: ['@agentclientprotocol/codex-acp@2.8.0'], env: {} });
+    assert.deepStrictEqual(commandOfListed({ distribution: { npx: { package: 'some-agent@1.0.0', args: ['--acp'], env: { A: '1' } } } }), { command: 'npx', args: ['some-agent@1.0.0', '--acp'], env: { A: '1' } });
     assert.deepStrictEqual(commandOfListed({ distribution: { uvx: { package: 'py-agent==1.0', args: ['acp'] } } }), { command: 'uvx', args: ['py-agent==1.0', 'acp'], env: {} });
     assert.strictEqual(commandOfListed({ distribution: {} }), undefined);
     assert.strictEqual(commandOfListed({}), undefined);
+  });
+
+  test('a start command\'s version is read, compared with the listed one, and changed without touching the rest', () => {
+    const claude = { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp@0.108.1', '--flag'], env: { A: '1' } };
+    assert.deepStrictEqual(packageOf(claude), { package: '@agentclientprotocol/claude-agent-acp', version: '0.108.1', index: 1, runner: 'npx' });
+    assert.deepStrictEqual([packageOf({ command: 'npx', args: ['cline@latest'] })?.version, packageOf({ command: '/usr/local/bin/npx', args: ['cline'] })?.version, packageOf({ command: 'uvx', args: ['fast-agent-acp==0.10.1', '-x'] })?.version, packageOf({ command: 'agy', args: ['acp'] })], [null, null, '0.10.1', undefined]);
+    assert.deepStrictEqual(withVersion(claude, '0.109.0'), { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp@0.109.0', '--flag'], env: { A: '1' } });
+    assert.deepStrictEqual([withVersion(claude, 'latest').args[1], withVersion({ command: 'uvx', args: ['fast-agent-acp==0.10.1'] }, '0.11.0').args, withVersion({ command: 'agy', args: ['acp'] }, '2').args], ['@agentclientprotocol/claude-agent-acp@latest', ['fast-agent-acp==0.11.0'], ['acp']]);
+    assert.deepStrictEqual([laterThan('0.109.0', '0.108.1'), laterThan('0.108.1', '0.109.0'), laterThan('1.10.0', '1.9.9'), laterThan('2.0.0', '2.0.0'), laterThan('1.0.1', '1.0')], [true, false, true, false, true]);
+    const listed = listedVersions([{ distribution: { npx: { package: '@agentclientprotocol/claude-agent-acp@0.109.0' } } }, { distribution: { uvx: { package: 'fast-agent-acp==0.10.1' } } }, { distribution: {} }]);
+    assert.deepStrictEqual(listed, { '@agentclientprotocol/claude-agent-acp': '0.109.0', 'fast-agent-acp': '0.10.1' });
+    assert.deepStrictEqual(versionOf(claude, listed), { kind: 'fixed', current: '0.108.1', available: '0.109.0' });
+    // On the listed version, or ahead of it: nothing to move to
+    assert.deepStrictEqual([versionOf(withVersion(claude, '0.109.0'), listed).available, versionOf(withVersion(claude, '0.110.0'), listed).available], [null, null]);
+    assert.deepStrictEqual(versionOf(withVersion(claude, 'latest'), listed), { kind: 'newest', current: null, available: '0.109.0' });
+    assert.deepStrictEqual(versionOf({ command: 'agy', args: ['acp'] }, listed), { kind: 'own', current: null, available: null });
+    // The list could not be read: the version is still shown, with nothing offered
+    assert.deepStrictEqual(versionOf(claude, {}), { kind: 'fixed', current: '0.108.1', available: null });
   });
 
   test('the editor\'s choices are what the tool last offered, plus the models the team already names', () => {

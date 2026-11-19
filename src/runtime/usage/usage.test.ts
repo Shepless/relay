@@ -61,6 +61,10 @@ suite('Usage, sign-in and what a job costs', function () {
       ['codex', 'Weekly limit', 12, 1_795_000_000_000, null],
     ]);
     assert.deepEqual(commands.calls.map((call) => call.command), ["'agy' -p /usage"]);
+    // The Dashboard shows usage only for tools that are set up; this team's agents run on none of these three,
+    // so figures kept from a tool that was removed are not shown
+    const dashboard = await runtime.request('dashboard.get', {});
+    assert.deepEqual(dashboard.ok && dashboard.value.usage, []);
 
     // Not read again within the minute, however many replies follow; read at once when the user asks
     world.codexUsage = [{ label: 'Weekly limit', usedPercent: 50 }];

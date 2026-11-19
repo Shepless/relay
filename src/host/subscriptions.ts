@@ -5,7 +5,7 @@ import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { Runtime } from '../runtime/Runtime';
-import { buildSubscriptions, commandOfListed, runnerCatalogs, type SubscriptionFacts } from '../team/Subscriptions';
+import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
 const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
@@ -14,6 +14,9 @@ const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
 export function subscriptionsHost(runtime: Runtime, changed: () => void) {
   const asking = new Set<string>();
   const failed = new Set<string>();
+  const trying = new Map<string, string>();
+  const notes = new Map<string, { text: string; bad: boolean; undo: string | null }>();
+  let listed: Record<string, string> = {};
   const runners = () => ({ ...vscode.workspace.getConfiguration('relay').get<Record<string, RunnerConfig>>('agents', {}) });
   const facts = (): SubscriptionFacts => {
     const set = runners();
@@ -30,6 +33,9 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
       asked: Object.fromEntries(runtime.offered().map((entry) => [entry.name, entry.options as SubscriptionFacts['sessions'][number]['options']])),
       asking,
       failed,
+      listed,
+      trying,
+      notes,
     };
   };
   const save = (set: Record<string, RunnerConfig>) => vscode.workspace.getConfiguration('relay').update('agents', set, vscode.ConfigurationTarget.Global);
@@ -63,9 +69,61 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
     inFlight.set(name, work);
     return work;
   };
+  /** The versions the public list of tools names. A failed read keeps the last one. */
+  const readVersions = async (): Promise<void> => {
+    const entries = await fetchRegistry();
+    if (entries.length) {
+      listed = listedVersions(entries);
+      changed();
+    }
+  };
+  const cwdNow = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+
+  /**
+   * Moves a tool to another version, safely: the version is started and asked for its models first,
+   * and the setting is changed only if that works. A version that does not start changes nothing.
+   */
+  const update = async (name: string, wanted?: string): Promise<void> => {
+    const config = runners()[name];
+    const spec = config && packageOf(config);
+    const target = wanted ?? (spec ? listed[spec.package] : undefined);
+    if (!config || !spec || !target || trying.has(name)) {
+      return;
+    }
+    const before = spec.version ?? 'latest';
+    const say = (version: string) => (version === 'latest' ? 'the newest version' : version);
+    trying.set(name, target);
+    notes.delete(name);
+    changed();
+    await inFlight.get(name);
+    const candidate = withVersion(config, target);
+    let worked = false;
+    try {
+      const answer = await runtime.request('runners.probe', { name, runnerKind: runnerKindOfCommand(candidate.command, candidate.args ?? []), cwd: cwdNow(), launch: { command: candidate.command, args: candidate.args ?? [], env: candidate.env } });
+      worked = answer.ok && answer.value.read;
+      if (worked) {
+        await save({ ...runners(), [name]: candidate });
+        failed.delete(name);
+      }
+    } catch {
+      worked = false;
+    }
+    trying.delete(name);
+    notes.set(
+      name,
+      worked
+        ? { text: target === 'latest' ? `${name} now takes the newest version as soon as it is released.` : `${name} is now on ${target}. It was tried first and it started.`, bad: false, undo: before === target ? null : before }
+        : failed.has(name)
+          ? { text: `${say(target)} could not be tried, because ${name} is not starting at all at the moment. It may need signing in. Nothing was changed.`, bad: true, undo: null }
+          : { text: `${say(target)} did not start, so ${name} stays on ${say(before)}. Nothing was changed.`, bad: true, undo: null },
+    );
+    changed();
+  };
+
   const readModels = async (only?: string): Promise<void> => {
-    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+    const cwd = cwdNow();
     const set = runners();
+    void readVersions();
     const all = Object.keys(set)
       .filter((candidate) => !only || candidate === only)
       .map((name) => readOne(name, set[name], cwd));
@@ -75,6 +133,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
 
   return {
     readModels,
+    update,
     get: () => buildSubscriptions(facts()),
     catalogs: () => runnerCatalogs(facts()),
     async add(): Promise<void> {

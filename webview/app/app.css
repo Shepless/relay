@@ -1998,3 +1998,48 @@ button.tree-ref:hover {
 .row-delete:hover {
   background: color-mix(in srgb, var(--failed) 18%, transparent);
 }
+
+/* A subscription's version, said plainly */
+.version-line,
+.version-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.version-line > .codicon,
+.version-note > .codicon {
+  position: relative;
+  top: 2px;
+  color: var(--muted);
+}
+.version-line > .relay-mark {
+  position: relative;
+  top: 3px;
+}
+.version-line.good > .codicon {
+  color: var(--done);
+}
+.version-line.warn > .codicon {
+  color: var(--waiting);
+}
+.version-note {
+  margin: 6px 0 0;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--done) 45%, transparent);
+  flex-wrap: wrap;
+}
+.version-note > .codicon {
+  color: var(--done);
+}
+.version-note.bad {
+  border-color: color-mix(in srgb, var(--failed) 50%, transparent);
+}
+.version-note.bad > .codicon {
+  color: var(--failed);
+}
+.sub-note.spaced {
+  margin-top: 6px;
+}

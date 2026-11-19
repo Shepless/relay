@@ -120,6 +120,7 @@ export class Runtime {
   readonly tools: ToolContext;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
+  private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
   private readonly handlers: Handlers;
 
@@ -169,7 +170,11 @@ export class Runtime {
           : []),
       ],
       adapterFor: (session, sink) => {
-        const launch = deps.launchFor?.(session);
+        // (a start command being tried for a tool is used for Relay's own chat on it, and for nothing else)
+        const trial = this.journal.isInternal(session.id) ? this.trials.get(session.agentName) : undefined;
+        const usual = deps.launchFor?.(session);
+        // (started the same way as the tool's usual command: through the same kind of shell)
+        const launch = trial ? { ...trial, shell: usual?.shell ?? ('login' as const), nativeSubagents: true } : usual;
         if (!launch) {
           throw new Error(`No runner is configured for ${session.agentName}.`);
         }
@@ -394,7 +399,10 @@ export class Runtime {
         return set.ok ? journal.getSession(params.sessionId) : set;
       },
       'runners.probe': async (params) => {
-        const opened = await sessions.open({ agentName: params.name, runnerKind: params.runnerKind, cwd: params.cwd, internal: true });
+        if (params.launch) {
+          this.trials.set(params.name, params.launch);
+        }
+        const opened = await sessions.open({ agentName: params.name, runnerKind: params.runnerKind, cwd: params.cwd, internal: true }).finally(() => this.trials.delete(params.name));
         const id = opened.ok ? opened.value.id : journal.listInternalSessions().filter((session) => session.agentName === params.name).at(-1)?.id;
         if (opened.ok) {
           await sessions.close(opened.value.id);
@@ -526,7 +534,11 @@ export class Runtime {
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
-      'dashboard.get': () => buildDashboard(journal, orchestration, this.usage.list()),
+      'dashboard.get': () => {
+        // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
+        const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)));
+      },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down)
         const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER });

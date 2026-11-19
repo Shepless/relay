@@ -18,6 +18,11 @@ export interface SubscriptionFacts {
   /** Tools being asked right now, and tools that could not be asked. */
   asking?: Set<string>;
   failed?: Set<string>;
+  /** The versions the public list of tools names, by package. */
+  listed?: Record<string, string>;
+  /** A version being tried for a tool, and what the last update of a tool did. */
+  trying?: Map<string, string>;
+  notes?: Map<string, { text: string; bad: boolean; undo: string | null }>;
   usage: UsageRow[];
 }
 
@@ -62,6 +67,7 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       usageSupported: USAGE_KINDS.has(kind),
       models: offered(facts, kind, 'model', name),
       modelsState: facts.asking?.has(name) ? 'reading' : offered(facts, kind, 'model', name).length ? 'read' : facts.failed?.has(name) ? 'failed' : 'unknown',
+      version: { ...versionOf(config, facts.listed ?? {}), trying: facts.trying?.get(name) ?? null, note: facts.notes?.get(name) ?? null },
       agents: facts.agents.filter((agent) => agent.agent === name || agent.fallbacks.some((entry) => entry.startsWith(`${name}/`))).map((agent) => agent.name),
     };
   });
@@ -92,16 +98,89 @@ export function runnerCatalogs(facts: SubscriptionFacts): Record<string, RunnerC
   );
 }
 
+/** The package a tool is started from, and the version asked for: none, or a tag such as "latest", means the newest. */
+export interface PackageSpec {
+  package: string;
+  /** A fixed version, or null when the command takes whatever is newest. */
+  version: string | null;
+  /** Where in the arguments the package is named. */
+  index: number;
+  runner: 'npx' | 'uvx';
+}
+
+const FIXED = /^\d+(\.\d+)*([-+.][0-9A-Za-z.-]+)?$/;
+
+/** Reads the package and version out of a start command, when the tool is started with a package runner. */
+export function packageOf(config: { command: string; args?: string[] }): PackageSpec | undefined {
+  const runner = /(^|[\\/])npx(\.cmd)?$/.test(config.command) ? 'npx' : /(^|[\\/])uvx(\.exe)?$/.test(config.command) ? 'uvx' : undefined;
+  const args = config.args ?? [];
+  const index = args.findIndex((arg) => !arg.startsWith('-'));
+  if (!runner || index < 0) {
+    return undefined;
+  }
+  const match = runner === 'npx' ? /^((?:@[^@/\s]+\/)?[^@/\s]+)(?:@(.+))?$/.exec(args[index]) : /^([^=@\s]+)(?:(?:==|@)(.+))?$/.exec(args[index]);
+  return match ? { package: match[1], version: match[2] && FIXED.test(match[2]) ? match[2] : null, index, runner } : undefined;
+}
+
+/** The same start command on another version; "latest" means whatever is newest. */
+export function withVersion<T extends { command: string; args?: string[] }>(config: T, version: string): T {
+  const spec = packageOf(config);
+  if (!spec) {
+    return config;
+  }
+  const args = [...(config.args ?? [])];
+  args[spec.index] = spec.runner === 'npx' ? `${spec.package}@${version}` : version === 'latest' ? spec.package : `${spec.package}==${version}`;
+  return { ...config, args };
+}
+
+/** Whether version `a` is later than `b`, comparing their numbers part by part. */
+export function laterThan(a: string, b: string): boolean {
+  const parts = (version: string) => version.split(/[.+-]/).map((part) => (/^\d+$/.test(part) ? Number(part) : -1));
+  const [x, y] = [parts(a), parts(b)];
+  for (let at = 0; at < Math.max(x.length, y.length); at++) {
+    if ((x[at] ?? 0) !== (y[at] ?? 0)) {
+      return (x[at] ?? 0) > (y[at] ?? 0);
+    }
+  }
+  return false;
+}
+
+/** The versions the public list of tools names, by package. */
+export function listedVersions(entries: { distribution?: { npx?: { package: string }; uvx?: { package: string } } }[]): Record<string, string> {
+  const versions: Record<string, string> = {};
+  for (const entry of entries) {
+    for (const [runner, start] of [['npx', entry.distribution?.npx], ['uvx', entry.distribution?.uvx]] as const) {
+      const spec = start?.package ? packageOf({ command: runner, args: [start.package] }) : undefined;
+      if (spec?.version) {
+        versions[spec.package] = spec.version;
+      }
+    }
+  }
+  return versions;
+}
+
+/** Where a tool stands on versions: fixed or taking the newest, and whether the listed version is one to move to. */
+export function versionOf(config: { command: string; args?: string[] }, listed: Record<string, string>): { kind: 'fixed' | 'newest' | 'own'; current: string | null; available: string | null } {
+  const spec = packageOf(config);
+  if (!spec) {
+    return { kind: 'own', current: null, available: null };
+  }
+  const known = listed[spec.package] ?? null;
+  if (!spec.version) {
+    return { kind: 'newest', current: null, available: known };
+  }
+  return { kind: 'fixed', current: spec.version, available: known && laterThan(known, spec.version) ? known : null };
+}
+
 /**
- * The command that starts a tool from the public list. A tool published as a package is run with
- * the package runner (always its newest version, as Relay's own defaults are); one published only
- * as a download has no command Relay can make up, so the user gives its command themselves.
+ * The command that starts a tool from the public list, on the version the list names: Relay stays
+ * on that version until the user updates. A tool published only as a download has no command Relay
+ * can make up, so the user gives its command themselves.
  */
 export function commandOfListed(entry: { distribution?: { npx?: { package: string; args?: string[]; env?: Record<string, string> }; uvx?: { package: string; args?: string[]; env?: Record<string, string> } } }): { command: string; args: string[]; env: Record<string, string> } | undefined {
   const { npx, uvx } = entry.distribution ?? {};
   if (npx?.package) {
-    // ("@scope/name@1.2.3" → "@scope/name@latest")
-    return { command: 'npx', args: [`${npx.package.replace(/(?<=.)@[^@/]+$/, '')}@latest`, ...(npx.args ?? [])], env: npx.env ?? {} };
+    return { command: 'npx', args: [npx.package, ...(npx.args ?? [])], env: npx.env ?? {} };
   }
   if (uvx?.package) {
     return { command: 'uvx', args: [uvx.package, ...(uvx.args ?? [])], env: uvx.env ?? {} };

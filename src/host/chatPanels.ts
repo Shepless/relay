@@ -135,6 +135,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.subs.get': async () => subs.get(),
     'host.subs.add': async () => (await subs.add(), {}),
+    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
     'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
     'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
     'host.subs.edit': async () => (await subs.edit(), {}),
