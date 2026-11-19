@@ -118,11 +118,28 @@ suite('Chat rendering from journal fixtures', () => {
   test('an open question shows its options; an answered one shows the answer and no buttons', () => {
     const question = { questionId: 'q1', questionKind: 'permission', title: 'Run npm test', options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }, { id: 'reject', label: 'Reject', kind: 'reject_once' }] };
     const open = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'open' })])[0]} actions={actions} />);
-    assert.match(open, /<div class="question question-open" role="alert"><div class="label">Permission needed<\/div><div class="question-title">Run npm test<\/div>/);
+    assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
     assert.match(open, /<button type="button" class="primary">Allow<\/button><button type="button" class="secondary">Reject<\/button>/);
     const answered = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'answered', answer: 'reject' })])[0]} actions={actions} />);
     assert.match(answered, /<div class="question-result">Answered: Reject<\/div>/);
     assert.equal(count(answered, '<button'), 0);
+    // A card that guards something has no dismiss and no "reply in the chat" hint
+    assert.equal(/Dismiss|reply in the chat/.test(open), false);
+  });
+
+  test('an agent\'s own question can be answered on the card, in the chat, or dismissed; one with no choices has a box to type in', () => {
+    const draw = (payload: Record<string, unknown>) => renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { questionId: 'q1', questionKind: 'text', origin: 'runtime', title: 'Which port?', options: [], state: 'open', ...payload })])[0]} actions={actions} />);
+    const free = draw({});
+    assert.match(free, /title="Dismiss this question"/);
+    assert.match(free, /<textarea class="question-input" rows="2" placeholder="Type your answer" aria-label="Your answer"><\/textarea><button type="button" class="primary" disabled="">Answer<\/button><span class="hint">Or just reply in the chat below\.<\/span>/);
+    const choice = draw({ questionKind: 'choice', options: [{ id: 'a', label: 'A' }] });
+    assert.match(choice, /<button type="button" class="primary">A<\/button><span class="hint">Or reply in the chat below to set this aside\.<\/span>/);
+    assert.equal(choice.includes('<textarea'), false);
+    // A decision on a job is not the agent's to drop: no dismiss
+    assert.equal(draw({ questionKind: 'choice', gateId: 'g1', options: [{ id: 'yes', label: 'yes' }] }).includes('Dismiss'), false);
+    assert.match(draw({ state: 'answered', answer: 'use 8080', inChat: true }), /<div class="question-result">Answered in the chat<\/div>/);
+    assert.match(draw({ state: 'answered', answer: '8080' }), /Answered: 8080/);
+    assert.match(draw({ state: 'cancelled', inChat: true }), /Set aside: you replied in the chat instead/);
   });
 
   test('the summary is drawn whole, outside any fold, and edits list their counts', () => {

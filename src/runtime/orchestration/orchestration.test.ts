@@ -397,6 +397,60 @@ suite('Orchestration', function () {
     assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
   });
 
+  test('an agent\'s own question is settled by a reply in the chat, by its card, or by dismissing it; a decision on a job is not', async () => {
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { journal, sessions, orchestrator } = runtime;
+    const stateOf = () => journal.getSession(lead.id)?.state;
+    const card = (id: string) => journal.getItem(lead.id, id)?.payload;
+    const ask = (question: string, options?: string[]) => (value(orchestrator.askUser(lead.id, { question, options })) as { questionId: string }).questionId;
+    const turns = () => journal.listTurns(lead.id).length;
+    const quiet = async () => {
+      await orchestrator.quiet();
+      await sessions.settled(lead.id);
+    };
+
+    // Free text and a choice both open: one typed message answers the first and sets the second aside
+    const free = ask('Which port?');
+    const choice = ask('Tabs or spaces?', ['tabs', 'spaces']);
+    const { taskId } = runWithTask(lead);
+    const { gateId } = value(orchestrator.gateCreate(lead.id, { taskId, question: 'Release now?', options: ['yes', 'no'] })) as { gateId: string };
+    const gateCard = journal.listItems(lead.id).find((item) => item.payload.gateId === gateId)?.itemId as string;
+    assert.equal(stateOf(), 'needs_user');
+    const before = turns();
+    value(sessions.send(lead.id, { source: 'user', text: 'Use 8080, and you choose the style.' }));
+    await quiet();
+    assert.deepEqual([card(free)?.state, card(free)?.answer, card(free)?.inChat], ['answered', 'Use 8080, and you choose the style.', true]);
+    assert.deepEqual([card(choice)?.state, card(choice)?.inChat], ['cancelled', true]);
+    // (the message is the turn: no second "the user answered" message follows it)
+    assert.equal(turns(), before + 1);
+    // The decision still waits on its own buttons, so the chat still says it is waiting
+    assert.deepEqual([card(gateCard)?.state, stateOf(), runtime.orchestration.getGate(gateId)?.state], ['open', 'needs_user', 'open']);
+    value(sessions.answer(lead.id, gateCard, { optionId: 'yes' }));
+    await quiet();
+    assert.equal(stateOf(), 'idle');
+
+    // Dismissed from the card: nothing is sent to the agent
+    const dropped = ask('Anything else?');
+    assert.equal(stateOf(), 'needs_user');
+    const quietTurns = turns();
+    value(sessions.answer(lead.id, dropped, { cancel: true }));
+    await quiet();
+    assert.deepEqual([card(dropped)?.state, stateOf(), turns()], ['cancelled', 'idle', quietTurns]);
+
+    // Typed into the card: the agent hears the answer as a new message
+    const typed = ask('What name?');
+    value(sessions.answer(lead.id, typed, { text: 'Relay' }));
+    await quiet();
+    assert.deepEqual([card(typed)?.state, card(typed)?.answer, stateOf()], ['answered', 'Relay', 'idle']);
+    assert.match(String(journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /The user answered "What name\?":\n\nRelay$/);
+    // Mail from another agent answers nothing
+    const kept = ask('Still there?');
+    value(sessions.send(lead.id, { source: 'mail', text: 'fyi', from: 'Coder' }));
+    await quiet();
+    assert.deepEqual([card(kept)?.state, stateOf()], ['open', 'needs_user']);
+  });
+
   test('mail starts a coordinator that was closed for sitting idle; one the user closed gets its mail on resume', async () => {
     runtime = await world.start();
     const retired = await open('Lead');

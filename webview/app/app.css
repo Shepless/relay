@@ -1414,3 +1414,21 @@ button.work-title:hover {
   padding-left: 22px;
   font-size: 12px;
 }
+
+.question-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.question-actions {
+  align-items: center;
+}
+.question-input {
+  flex: 1 1 100%;
+  resize: vertical;
+  padding: var(--s-1) var(--s-2);
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--line));
+  border-radius: 4px;
+}

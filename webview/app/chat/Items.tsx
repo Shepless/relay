@@ -13,7 +13,7 @@ export interface ItemActions {
   openLink(href: string): void;
   openFile(path: string, line?: number): void;
   openDiff(path: string): void;
-  answer(questionId: string, answer: { optionId: string } | { cancel: true }): void;
+  answer(questionId: string, answer: { optionId: string } | { text: string } | { cancel: true }): void;
   /** Signs in to the chat's AI tool with one of the methods it offers. */
   signIn?(methodId: string): void;
   /** The workers this session started, by dispatch id. */
@@ -203,25 +203,56 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   const state = String(item.payload.state ?? 'open');
   const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string; kind?: string }[]) : [];
   const chosen = options.find((option) => option.id === item.payload.answer);
+  const questionId = String(item.payload.questionId);
+  // An agent's own question can be set aside; a card that guards something is settled by its buttons only
+  const own = item.payload.origin === 'runtime' && !item.payload.consent && typeof item.payload.gateId !== 'string';
+  const [typed, setTyped] = useState('');
+  const send = () => typed.trim() && actions.answer(questionId, { text: typed.trim() });
   return (
     <div className={`question question-${state}`} role={state === 'open' ? 'alert' : undefined}>
-      <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
+      <div className="question-head">
+        <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
+        {state === 'open' && own ? (
+          <button type="button" className="icon-btn" title="Dismiss this question" aria-label="Dismiss this question" onClick={() => actions.answer(questionId, { cancel: true })}>
+            <span className="codicon codicon-close" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
       <div className="question-title">{String(item.payload.title ?? '')}</div>
       {state === 'open' ? (
         <div className="question-actions">
           {options.map((option) => (
-            <button
-              type="button"
-              key={option.id}
-              className={option.kind?.startsWith('reject') ? 'secondary' : 'primary'}
-              onClick={() => actions.answer(String(item.payload.questionId), { optionId: option.id })}
-            >
+            <button type="button" key={option.id} className={option.kind?.startsWith('reject') ? 'secondary' : 'primary'} onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
             </button>
           ))}
+          {!options.length ? (
+            <>
+              <textarea
+                className="question-input"
+                rows={2}
+                placeholder="Type your answer"
+                aria-label="Your answer"
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    send();
+                  }
+                }}
+              />
+              <button type="button" className="primary" disabled={!typed.trim()} onClick={send}>
+                Answer
+              </button>
+            </>
+          ) : null}
+          {own ? <span className="hint">{options.length ? 'Or reply in the chat below to set this aside.' : 'Or just reply in the chat below.'}</span> : null}
         </div>
       ) : (
-        <div className="question-result">{state === 'answered' ? `Answered: ${chosen?.label ?? String(item.payload.answer ?? '')}` : 'No longer needed'}</div>
+        <div className="question-result">
+          {state === 'answered' ? (item.payload.inChat ? 'Answered in the chat' : `Answered: ${chosen?.label ?? String(item.payload.answer ?? '')}`) : item.payload.inChat ? 'Set aside: you replied in the chat instead' : 'No longer needed'}
+        </div>
       )}
     </div>
   );

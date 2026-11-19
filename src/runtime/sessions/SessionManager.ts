@@ -323,6 +323,7 @@ export class SessionManager {
     });
     if (input.source === 'user') {
       live.held = false; // the user speaking again lets the queue move
+      this.answeredInChat(sessionId, input.text);
     }
     this.pump(sessionId, live);
     return ok(journal.getTurn(created.value.id) as Turn);
@@ -702,6 +703,24 @@ export class SessionManager {
     // (a question Relay asked through a tool outlives its turn: only the runner's own are withdrawn)
     for (const question of this.openQuestions(sessionId, turnId).filter((item) => item.payload.origin !== 'runtime')) {
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
+    }
+  }
+
+  /**
+   * The user typed in the chat while an agent's own question was open. The message is the answer to
+   * a free-text question, and it sets a choice question aside: either way the agent reads the
+   * message itself, so nothing else is sent. Cards that guard something (a permission, a decision
+   * on a job, consent to run a command) stay open: only their own buttons settle them.
+   */
+  private answeredInChat(sessionId: string, text: string): void {
+    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && typeof item.payload.gateId !== 'string');
+    for (const question of mine) {
+      const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
+      this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });
+    }
+    if (mine.length) {
+      this.deps.log.info('question.answered_in_chat', { sessionId, count: mine.length });
+      this.settleNeedsUser(sessionId);
     }
   }
 
