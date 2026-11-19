@@ -344,9 +344,14 @@ export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | str
  * needed review); and, when it holds acceptance results judged against the spec's current
  * body, every item met. Results judged against an older body are ignored. Acceptance results
  * only add a condition: they never stand in for the critics' approval.
+ *
+ * A project with no tests is not held to a passing run of them: when no check ran at all, the
+ * reviewers' approval (and the acceptance items) is what proves it. A check that ran and failed
+ * never counts, and nor does work that nobody reviewed.
  */
 export function receiptVerified(r: RunReceipt | undefined, spec?: Pick<SliceSpec, 'bodyHash'>): boolean {
-  if (!r || r.checkPassed !== true || (r.verdict !== 'approved' && r.verdict !== 'clean')) { return false; }
+  if (!r || r.checkPassed === false || (r.verdict !== 'approved' && r.verdict !== 'clean')) { return false; }
+  if (r.checkPassed === undefined && r.verdict !== 'approved') { return false; }
   const acc = r.acceptance;
   if (acc && spec && acc.spec === spec.bodyHash) { return acc.met === acc.total; }
   return true;

@@ -318,7 +318,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /Open the job/);
   });
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
-  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, runId: null, sessionId: null, ...more });
+  const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, runId: null, sessionId: null, ...more });
   const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
   const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
@@ -335,6 +335,8 @@ suite('Cockpit and agent cards', () => {
     const done = row(slice({ status: 'verified', acceptance: { total: 3, met: 3 }, report: { path: '.relay/reports/r.md', date: '2026-11-19', verdict: 'approved', tries: 2 } }));
     assert.match(done, /3 of 3 checks met.*Built and checked.*title="Job report from 2026-11-19: approved, 2 tries".*Report<\/button>/);
     assert.equal(done.includes('Build</button>'), false);
+    // A project with no tests says so on a finished slice
+    assert.deepEqual([done.includes('no tests'), row(slice({ status: 'verified', noTests: true })).includes('<span class="work-pill" title="This project has no tests'), row(slice({ noTests: true })).includes('no tests')], [false, true, false]);
     assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /<div class="plan-slice locked">.*<input type="checkbox"[^>]*disabled=""\/><span class="plan-lock" title="Locked until 2 slices are done: Set up, Add the lexer\.">.*codicon-lock/);
   });
 

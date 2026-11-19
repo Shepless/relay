@@ -90,6 +90,11 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
             {checks.met} of {checks.total} checks met
           </span>
         ) : null}
+        {slice.noTests && finished ? (
+          <span className="work-pill" title="This project has no tests, so none ran. It was judged by its reviewers and its acceptance items.">
+            no tests
+          </span>
+        ) : null}
         {waiting ? null : slice.hasSpec ? (
           <span className={`pill tone-${words.tone}`} title={words.title}>
             {slice.status === 'building' ? <RelayMark /> : null} {words.label}

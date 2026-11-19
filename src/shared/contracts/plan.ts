@@ -28,6 +28,8 @@ export const planSliceSchema = z.object({
   acceptance: z.object({ total: z.number(), met: z.number().nullable() }),
   /** Its last job report, when it has one. */
   report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
+  /** Its last job ran no tests (the project has none): reviewers and the acceptance items are what it was judged by. */
+  noTests: z.boolean(),
   /** The job and the chat building it now. */
   runId: z.string().nullable(),
   sessionId: z.string().nullable(),

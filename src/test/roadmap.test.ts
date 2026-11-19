@@ -440,6 +440,11 @@ suite('Roadmap', () => {
     assert.strictEqual(receiptVerified({ ...approved, verdict: 'unreviewed', acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false, 'unreviewed stays unverified');
     assert.strictEqual(receiptVerified(approved, spec), true, 'no results: as today');
     assert.strictEqual(receiptVerified({ ...approved, checkPassed: false, acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false);
+    // A project with no tests: reviewers' approval is enough, and acceptance still holds; unreviewed work never is
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined }, spec), true, 'no check ran, reviewers approved');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, acceptance: { met: 1, total: 2, spec: spec.bodyHash } }, spec), false, 'no check, one item unmet');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, verdict: 'clean' }, spec), false, 'no check and nobody reviewed');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, verdict: 'unreviewed' }, spec), false);
   });
 
   test('the newest evidence receipt counts: a later turn that only talked keeps verified, one that changed files does not', () => {
