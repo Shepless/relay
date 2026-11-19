@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Bridge } from '../bridge';
 import { Graph } from '../graph/Graph';
+import { layoutGroups } from '../graph/layout';
 import { Icon, RelayMark } from '../ui';
 import { SLICE_WORDS, SliceRow, usePlan, type Asking, type PlanActions } from './Plan';
 
@@ -34,77 +35,66 @@ export function MapNode({ slice, next }: { slice: PlanSlice; next: boolean }) {
   );
 }
 
-/** A milestone's slices as boxes, with an arrow from each to the ones that need it. Pick one to act on it. */
-export function MilestoneMap({ milestone, asking, actions, initial }: { milestone: PlanMilestone; asking?: { specPath: string; why: Asking }; actions: PlanActions; initial?: string }) {
-  const [picked, setPicked] = useState<string | undefined>(initial);
-  // (asked about a slice: it is the one shown, so the question is seen)
-  const shown = milestone.slices.find((slice) => slice.specPath === (asking?.specPath ?? picked)) ?? milestone.slices.find((slice) => slice.specPath === picked);
-  const edges = milestone.slices.flatMap((slice) => slice.needs.map((from) => ({ from, to: slice.specPath, kind: 'then' })));
-  return (
-    <div className="plan-map">
-      <div className="job-legend hint">
-        <span>
-          <i className="job-key kind-then" /> is needed by
-        </span>
-        <span>Work runs left to right. Drag to move around, scroll to zoom. Click a slice to build it or open its spec.</span>
-      </div>
-      <Graph label={`${milestone.title}: its slices and what each needs`} nodes={milestone.slices.map((slice) => ({ id: slice.specPath, data: slice }))} edges={edges} direction="LR" size={SIZE} picked={shown?.specPath} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(slice) => <MapNode slice={slice} next={slice.specPath === milestone.next} />} />
-      {shown ? (
-        <div className="plan-map-picked">
-          <SliceRow slice={shown} asking={asking?.specPath === shown.specPath ? asking.why : undefined} actions={actions} planning={!!milestone.planning} next={shown.specPath === milestone.next} />
-          {shown.needs.length || shown.unlocks.length ? (
-            <div className="hint">
-              {shown.needs.length ? `Needs first: ${shown.needs.map((path) => milestone.slices.find((slice) => slice.specPath === path)?.title ?? path).join(', ')}. ` : ''}
-              {shown.unlocks.length ? `Unlocks: ${shown.unlocks.map((path) => milestone.slices.find((slice) => slice.specPath === path)?.title ?? path).join(', ')}.` : ''}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <p className="hint">Nothing picked.</p>
-      )}
-    </div>
-  );
-}
-
-/** One milestone as a box: its name, where it stands, and how far along it is. */
-export function RoadmapNode({ milestone, n }: { milestone: PlanMilestone; n: number }) {
+/** A milestone as the frame round its slices: its number, name, where it stands and how far along it is. */
+export function MilestoneFrame({ milestone, n }: { milestone: PlanMilestone; n: number }) {
   const share = milestone.total ? Math.round((milestone.done / milestone.total) * 100) : 0;
   return (
-    <span className={`map-node roadmap-node tone-edge-${milestone.tone}`}>
+    <span className={`map-frame tone-edge-${milestone.tone}`}>
       <span className="job-node-top">
         <span className="hint">Milestone {n}</span>
+        <span className="map-node-title">{milestone.title}</span>
         <span className="spacer" />
+        <span className={`pill tone-${milestone.tone}`}>
+          {milestone.planning ? <RelayMark /> : null} {milestone.status}
+        </span>
+      </span>
+      <span className="job-node-top">
+        <span className="bar" aria-hidden="true">
+          <i style={{ width: `${share}%` }} />
+        </span>
         <span className="hint">{milestone.total ? `${milestone.done} of ${milestone.total} done` : 'No slices yet'}</span>
-      </span>
-      <span className="map-node-title">{milestone.title}</span>
-      <span className="bar" aria-hidden="true">
-        <i style={{ width: `${share}%` }} />
-      </span>
-      <span className={`pill tone-${milestone.tone}`}>
-        {milestone.planning ? <RelayMark /> : null} {milestone.status}
       </span>
     </span>
   );
 }
 
-const ROADMAP_SIZE = { width: 240, height: 100 };
+const FRAME = { header: 66, pad: 16, gap: 64, minWidth: 300 };
 
-/** The whole roadmap: its milestones in order. Pick one to see its slices as a map underneath. */
+/**
+ * The whole roadmap as one map: every milestone in order, each a frame holding its slices, with an
+ * arrow from each slice to the ones that need it. Pick a milestone or a slice to act on it.
+ */
 export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; asking?: { specPath: string; why: Asking }; actions: PlanActions; initial?: string }) {
   // Opens on the milestone asked for, else the first that is not finished
   const [picked, setPicked] = useState<string | undefined>(initial ?? (plan.milestones.find((milestone) => milestone.tone !== 'done') ?? plan.milestones[0])?.id);
-  const milestone = plan.milestones.find((candidate) => candidate.id === picked);
-  const next = milestone?.slices.find((slice) => slice.specPath === milestone.next);
+  const placed = layoutGroups(
+    plan.milestones.map((milestone, index) => ({
+      id: milestone.id,
+      data: { milestone, n: index + 1 },
+      nodes: milestone.slices.map((slice) => ({ id: slice.specPath, data: { slice, next: slice.specPath === milestone.next } })),
+      edges: milestone.slices.flatMap((slice) => slice.needs.map((from) => ({ from, to: slice.specPath, kind: 'then' }))),
+    })),
+    { ...SIZE, ...FRAME },
+  );
+  // (asked about a slice: it is the one shown, so the question is seen)
+  const wanted = asking?.specPath ?? picked;
+  const milestone = plan.milestones.find((candidate) => candidate.id === wanted) ?? plan.milestones.find((candidate) => candidate.slices.some((slice) => slice.specPath === wanted));
+  const slice = milestone?.slices.find((candidate) => candidate.specPath === wanted);
+  const next = milestone?.slices.find((candidate) => candidate.specPath === milestone.next);
+  const titleOf = (path: string) => milestone?.slices.find((candidate) => candidate.specPath === path)?.title ?? path;
   return (
     <>
       <div className="job-legend hint">
-        <span>The roadmap runs left to right. Drag to move around, scroll to zoom. Click a milestone to see its slices.</span>
+        <span>
+          <i className="job-key kind-then" /> is needed by
+        </span>
+        <span>The roadmap runs left to right. Drag to move around, scroll to zoom. Click a milestone or a slice.</span>
       </div>
-      <Graph label="The roadmap, milestone by milestone" nodes={plan.milestones.map((entry, index) => ({ id: entry.id, data: { entry, n: index + 1 } }))} edges={plan.milestones.slice(1).map((entry, index) => ({ from: plan.milestones[index].id, to: entry.id, kind: 'then' }))} direction="LR" size={ROADMAP_SIZE} picked={picked} onPick={setPicked} render={(data) => <RoadmapNode milestone={data.entry} n={data.n} />} />
+      <Graph label="The roadmap: every milestone and its slices" placed={placed} groups={placed.groups} picked={wanted} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <MapNode slice={data.slice} next={data.next} />} renderGroup={(data) => <MilestoneFrame milestone={data.milestone} n={data.n} />} />
       {milestone ? (
-        <>
+        <div className="plan-map-picked">
           <div className="plan-map-milestone">
-            <h2>{milestone.title}</h2>
+            <b>{milestone.title}</b>
             <span className={`pill tone-${milestone.tone}`} title={milestone.hint}>
               {milestone.status}
             </span>
@@ -125,10 +115,23 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
               </button>
             ) : null}
           </div>
-          {milestone.summary.length ? <div className="sub-note spaced">{milestone.summary.join(' ')}</div> : null}
-          {milestone.slices.length ? <MilestoneMap key={milestone.id} milestone={milestone} asking={asking} actions={actions} /> : <p className="hint">{milestone.hint}</p>}
-        </>
-      ) : null}
+          {slice ? (
+            <>
+              <SliceRow slice={slice} asking={asking?.specPath === slice.specPath ? asking.why : undefined} actions={actions} planning={!!milestone.planning} next={slice.specPath === milestone.next} />
+              {slice.needs.length || slice.unlocks.length ? (
+                <div className="hint">
+                  {slice.needs.length ? `Needs first: ${slice.needs.map(titleOf).join(', ')}. ` : ''}
+                  {slice.unlocks.length ? `Unlocks: ${slice.unlocks.map(titleOf).join(', ')}.` : ''}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="hint">{milestone.summary.length ? milestone.summary.join(' ') : milestone.hint}</div>
+          )}
+        </div>
+      ) : (
+        <p className="hint">Nothing picked.</p>
+      )}
     </>
   );
 }

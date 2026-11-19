@@ -15,10 +15,10 @@ import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { MilestoneCard, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
-import { MilestoneMap, RoadmapMap } from './PlanMap';
+import { RoadmapMap } from './PlanMap';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
-import { fitTo, layoutGraph, zoomAt } from '../graph/layout';
+import { fitTo, layoutGraph, layoutGroups, zoomAt } from '../graph/layout';
 
 const node = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: null, state: 'idle', activity: 'Ready', since: null, reasons: [], result: null, dispatchId: null, startedAt: null, endedAt: null, verdict: null, children: [], ...more });
 const actions = { openChat: () => undefined, stop: () => undefined };
@@ -455,35 +455,35 @@ suite('Cockpit and agent cards', () => {
     assert.equal(tests.includes('Open its chat'), false);
   });
 
-  test('the whole roadmap as a map: every milestone in order with how far along it is; the picked one shows its slices', () => {
-    const first = milestone({ id: 'm1', title: 'Scientific', status: 'Done', tone: 'done', done: 2, total: 2 });
-    const second = milestone({ id: 'm2', title: 'Graph mode', slices: [slice({ specPath: 'a.md', title: 'Parser' }), slice({ specPath: 'b.md', title: 'Window', step: 2, needs: ['a.md'], blockedOn: ['Parser'] })], next: 'a.md' });
-    const third = milestone({ id: 'm3', title: 'Units', status: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet.', slices: [], total: 0, done: 0, canPlan: true });
-    const html = renderToStaticMarkup(<RoadmapMap plan={plan({ milestones: [first, second, third] })} actions={planActions} />);
-    assert.match(html, /Milestone 1<\/span>.*2 of 2 done.*Scientific.*Milestone 2<\/span>.*1 of 2 done.*Graph mode.*Milestone 3<\/span>.*No slices yet.*Units.*Needs planning/);
-    assert.equal(html.split('graph-line kind-then').length - 1, 2 + 1);
-    // It opens on the first milestone that is not finished, with its slices and the next thing to build
-    assert.match(html, /<h2>Graph mode<\/h2>.*Build next<\/button>.*<span class="map-node-title">Parser<\/span>.*<span class="map-node-title">Window<\/span>/);
-    const planned = renderToStaticMarkup(<RoadmapMap plan={plan({ milestones: [first, second, third] })} actions={planActions} initial="m3" />);
-    assert.match(planned, /<h2>Units<\/h2>.*Plan this milestone<\/button>.*It has not been broken into slices yet\./);
-    assert.equal(renderToStaticMarkup(<PlanView plan={plan({ milestones: [first, second] })} actions={{ ...planActions, map: () => undefined }} />).split('Show as map').length - 1 >= 1, true);
-  });
-
-  test('a milestone as a map: its slices as boxes with an arrow to each slice that needs them; a picked slice can be built from there', () => {
-    const a = slice({ specPath: 'a.md', title: 'Parser', status: 'verified', unlocks: ['c.md'] });
+  test('the whole roadmap is one map: every milestone in order as a frame, with its slices inside and an arrow to each slice that needs another', () => {
+    const first = milestone({ id: 'm1', title: 'Scientific', status: 'Done', tone: 'done', done: 2, total: 2, slices: [slice({ specPath: 'm1/a.md', title: 'Keys', status: 'shipped' })] });
+    const a = slice({ specPath: 'a.md', title: 'Parser', unlocks: ['c.md'] });
     const b = slice({ specPath: 'b.md', title: 'Window', unlocks: ['c.md'] });
-    const c = slice({ specPath: 'c.md', title: 'Graph screen', step: 2, needs: ['a.md', 'b.md'], blockedOn: ['Window'] });
-    const mapped = milestone({ slices: [a, b, c], total: 3, done: 1, next: 'b.md' });
-    const html = renderToStaticMarkup(<MilestoneMap milestone={mapped} actions={planActions} initial="c.md" />);
-    assert.equal(html.split('class="graph-line kind-then').length - 1, 2);
-    assert.match(html, /Step 1<\/span>.*<span class="map-node-title">Parser<\/span><span class="pill tone-done"> Built and checked<\/span>/);
-    assert.match(html, /<span class="work-pill">next<\/span>.*<span class="map-node-title">Window<\/span>/);
-    assert.match(html, /Step 2<\/span>.*Needs 1.*<span class="map-node-title">Graph screen<\/span>/);
-    assert.match(html, /<span class="map-node tone-edge-idle locked">.*codicon-lock.*Needs 1/);
-    assert.match(html, /<div class="plan-map-picked"><div class="plan-slice locked">.*Graph screen.*Needs first: Parser, Window\./);
-    // The map is offered from the Plan tab for a milestone with more than one slice
-    const offered = { ...planActions, map: () => undefined };
-    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={mapped} actions={offered} />).includes('Show as map'), true);
-    assert.equal(renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [a] })} actions={offered} />).includes('Show as map'), false);
+    const c = slice({ specPath: 'c.md', title: 'Graph screen', step: 2, needs: ['a.md', 'b.md'], blockedOn: ['Parser', 'Window'] });
+    const second = milestone({ id: 'm2', title: 'Graph mode', slices: [a, b, c], total: 3, done: 0, next: 'a.md' });
+    const third = milestone({ id: 'm3', title: 'Units', status: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet.', slices: [], total: 0, done: 0, canPlan: true });
+    const all = plan({ milestones: [first, second, third] });
+    const html = renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} />);
+    // One canvas holds everything
+    assert.equal(html.split('class="graph-canvas').length - 1, 1);
+    assert.match(html, /Milestone 1<\/span><span class="map-node-title">Scientific<\/span>.*Milestone 2<\/span><span class="map-node-title">Graph mode<\/span>.*Milestone 3<\/span><span class="map-node-title">Units<\/span>.*Needs planning.*No slices yet/);
+    assert.match(html, /<span class="map-node-title">Keys<\/span>.*<span class="work-pill">next<\/span>.*<span class="map-node-title">Parser<\/span>.*<span class="map-node-title">Window<\/span>.*<span class="map-node tone-edge-idle locked">.*Needs 2.*<span class="map-node-title">Graph screen<\/span>/);
+    assert.deepEqual([html.split('graph-line kind-then').length - 1, html.split('graph-line kind-next').length - 1], [2, 2]);
+    // It opens on the first milestone that is not finished, with the next thing to build
+    assert.match(html, /<div class="plan-map-picked"><div class="plan-map-milestone"><b>Graph mode<\/b>.*Build next<\/button>/);
+    // A picked slice can be acted on from there; a locked one cannot be built
+    const picked = renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="c.md" />);
+    assert.match(picked, /<b>Graph mode<\/b>.*<div class="plan-slice locked">.*Graph screen.*Needs first: Parser, Window\./);
+    assert.match(renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="a.md" />), /<div class="plan-slice">.*Parser.*Build<\/button>.*Unlocks: Graph screen\./);
+    assert.match(renderToStaticMarkup(<RoadmapMap plan={all} actions={planActions} initial="m3" />), /<b>Units<\/b>.*Plan this milestone<\/button>.*It has not been broken into slices yet\./);
+    // Frames sit side by side in roadmap order, and every slice sits inside its own frame
+    const placed = layoutGroups(all.milestones.map((entry) => ({ id: entry.id, data: entry, nodes: entry.slices.map((item) => ({ id: item.specPath, data: item })), edges: entry.slices.flatMap((item) => item.needs.map((from) => ({ from, to: item.specPath, kind: 'then' }))) })), { width: 230, height: 74, header: 66, pad: 16, gap: 64, minWidth: 300 });
+    assert.deepEqual(placed.groups.map((group, index) => index === 0 || group.x >= placed.groups[index - 1].x + placed.groups[index - 1].width + 64), [true, true, true]);
+    const frame = (id: string) => placed.groups.find((group) => group.id === id) as (typeof placed.groups)[number];
+    const inside = (id: string, group: string) => { const node = placed.nodes.find((entry) => entry.id === id) as (typeof placed.nodes)[number]; const box = frame(group); return node.x >= box.x && node.x + node.width <= box.x + box.width && node.y >= box.y + 66 && node.y + node.height <= box.y + box.height; };
+    assert.deepEqual([inside('m1/a.md', 'm1'), inside('a.md', 'm2'), inside('c.md', 'm2')], [true, true, true]);
+    assert.ok(placed.edges.every((edge) => /^M-?\d+ -?\d+( L-?\d+ -?\d+)+$/.test(edge.path)));
+    // The map is offered from the Plan tab
+    assert.equal(renderToStaticMarkup(<PlanView plan={all} actions={{ ...planActions, map: () => undefined }} />).includes('Show as map'), true);
   });
 });

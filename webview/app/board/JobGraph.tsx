@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Graph } from '../graph/Graph';
+import { layoutGraph } from '../graph/layout';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, elapsed, useNow } from '../ui';
 
@@ -180,7 +181,7 @@ export function JobGraph({ view, onOpenChat, wide: fixed, initial }: { view: Job
           </span>
           <span>Drag to move around, scroll to zoom. Click a box to see more.</span>
         </div>
-        <Graph label="The job, step by step" nodes={view.nodes.map((entry) => ({ id: entry.id, data: entry }))} edges={view.edges} direction={wide ? 'LR' : 'TB'} size={NODE_SIZE} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <JobNodeCard node={data} now={now} />} />
+        <Graph label="The job, step by step" placed={layoutGraph({ nodes: view.nodes.map((entry) => ({ id: entry.id, data: entry })), edges: view.edges }, { direction: wide ? 'LR' : 'TB', ...NODE_SIZE })} picked={picked} onPick={(id) => setPicked(id === picked ? undefined : id)} render={(data) => <JobNodeCard node={data} now={now} />} />
         <h2>What happened</h2>
         <Timeline view={view} picked={picked} onPick={setPicked} />
       </div>

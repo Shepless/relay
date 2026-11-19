@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { fitTo, layoutGraph, zoomAt, type Look } from './layout';
+import { fitTo, zoomAt, type Look, type Placed, type PlacedGroup } from './layout';
 import { Icon } from '../ui';
 
 /**
- * A canvas of boxes and arrows, laid out by itself. Drag the background to move around, scroll or
+ * A canvas of boxes and arrows, placed by `layoutGraph` or `layoutGroups`. Drag the background to move around, scroll or
  * pinch to zoom, and use the buttons to zoom or to fit the whole picture. Each box is drawn by the
  * caller; clicking one picks it. Boxes are not moved by hand: where they sit says what follows what.
  */
-export function Graph<N>({ nodes, edges, direction, size, picked, onPick, render, label }: { nodes: { id: string; data: N }[]; edges: { from: string; to: string; kind: string }[]; direction: 'TB' | 'LR'; size: { width: number; height: number }; picked?: string; onPick(id: string): void; render(data: N): ReactNode; label: string }) {
-  const placed = layoutGraph({ nodes, edges }, { direction, ...size });
+export function Graph<N, G = never>({ placed, groups = [], picked, onPick, render, renderGroup, label }: { placed: Placed<N>; groups?: PlacedGroup<G>[]; picked?: string; onPick(id: string): void; render(data: N): ReactNode; renderGroup?(data: G): ReactNode; label: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look>({ x: 0, y: 0, k: 1 });
   const [dragging, setDragging] = useState(false);
@@ -74,16 +73,22 @@ export function Graph<N>({ nodes, edges, direction, size, picked, onPick, render
     <div className="graph-frame">
       <div ref={box} className={`graph-canvas${dragging ? ' dragging' : ''}`} role="group" aria-label={label} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
         <div className="graph" style={{ width: placed.width, height: placed.height, transform: `translate(${look.x}px, ${look.y}px) scale(${look.k})` }}>
+          {/* frames first, so the arrows are drawn over them */}
+          {groups.map((group) => (
+            <button type="button" key={group.id} className={`graph-group${picked === group.id ? ' picked' : ''}`} aria-pressed={picked === group.id} style={{ left: group.x, top: group.y, width: group.width, height: group.height }} onClick={() => (dragged.current ? (dragged.current = false) : onPick(group.id))}>
+              {renderGroup?.(group.data)}
+            </button>
+          ))}
           <svg className="graph-lines" width={placed.width} height={placed.height} aria-hidden="true">
             <defs>
-              {['gave', 'then', 'back'].map((kind) => (
+              {['gave', 'then', 'back', 'next'].map((kind) => (
                 <marker key={kind} id={`graph-arrow-${kind}`} className={`graph-arrow kind-${kind}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
                   <path d="M0 0 L8 4 L0 8 z" />
                 </marker>
               ))}
             </defs>
             {placed.edges.map((edge) => (
-              <path key={`${edge.from}>${edge.to}`} className={`graph-line kind-${edge.kind}${picked && (edge.from === picked || edge.to === picked) ? ' picked' : ''}`} d={edge.path} markerEnd={`url(#graph-arrow-${['gave', 'then', 'back'].includes(edge.kind) ? edge.kind : 'then'})`} />
+              <path key={`${edge.from}>${edge.to}`} className={`graph-line kind-${edge.kind}${picked && (edge.from === picked || edge.to === picked) ? ' picked' : ''}`} d={edge.path} markerEnd={`url(#graph-arrow-${['gave', 'then', 'back', 'next'].includes(edge.kind) ? edge.kind : 'then'})`} />
             ))}
           </svg>
           {placed.nodes.map((node) => (

@@ -3171,3 +3171,53 @@ button.tree-ref:hover {
   border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
   border-radius: 6px;
 }
+.graph-group {
+  position: absolute;
+  padding: 0;
+  border: 1px dashed var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-sideBar-background, #000) 55%, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+}
+.graph-group.picked {
+  border-style: solid;
+  border-color: var(--vscode-focusBorder);
+}
+.map-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border-top: 3px solid transparent;
+  border-radius: 8px 8px 0 0;
+}
+.map-frame.tone-edge-done {
+  border-top-color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.map-frame.tone-edge-working {
+  border-top-color: var(--vscode-focusBorder);
+}
+.map-frame.tone-edge-waiting {
+  border-top-color: var(--vscode-editorWarning-foreground);
+}
+.map-frame .bar {
+  flex: 1;
+}
+.map-frame .map-node-title {
+  font-size: 1.05em;
+}
+.graph-line.kind-next {
+  stroke: var(--vscode-foreground);
+  stroke-width: 2;
+  opacity: 0.6;
+}
+.graph-arrow.kind-next path {
+  fill: var(--vscode-foreground);
+}
