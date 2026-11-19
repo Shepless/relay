@@ -17,7 +17,9 @@ export const codexDialect: AcpDialect = {
 };
 
 /** Antigravity (`agy acp`). No session `_meta`; it ignores the folder filter when listing sessions. */
-export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['default'], auto: ['auto'], ask: ['default'] } };
+// Measured on 2026-11-19: in "default" Antigravity wrote a file without asking Relay; in "plan" it did not
+// write, still ran a command, and replied normally (it does not wait for a plan to be approved).
+export const antigravityDialect: AcpDialect = { kind: 'antigravity', modes: { read: ['plan', 'default'], auto: ['auto'], ask: ['default'] } };
 
 /** Any other runner that speaks the protocol. */
 export const genericDialect: AcpDialect = { kind: 'generic' };

@@ -106,6 +106,12 @@ const waitFor = async (what, check, ms = 150_000) => {
   }
 };
 
+// LIVE_READ_MODE=<mode id>: try another of the tool's modes for a read-only agent, before changing its table
+if (process.env.LIVE_READ_MODE) {
+  const { dialectFor } = await import(new URL("../out/runtime/acp/dialects/index.js", import.meta.url).href);
+  const dialect = dialectFor(runner.kind);
+  dialect.modes = { ...(dialect.modes ?? {}), read: [process.env.LIVE_READ_MODE] };
+}
 let runtime = open();
 await runtime.start();
 let sessionId;

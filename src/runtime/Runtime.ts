@@ -253,6 +253,28 @@ export class Runtime {
         void this.worktrees?.runSetup(consent.worktreeId);
       }
     });
+    // "Keep the changes?" for an agent that asks first: keep moves the chat's baseline; undo puts the files back and tells the agent
+    this.sessions.onRuntimeAnswer((sessionId, question, answer) => {
+      const review = question.payload.changeReview as { files?: unknown } | undefined;
+      if (!review || !('optionId' in answer)) {
+        return;
+      }
+      const files = Array.isArray(review.files) ? (review.files as string[]) : [];
+      void (async () => {
+        if (answer.optionId === 'undo') {
+          for (const file of files) {
+            await this.request('session.undo', { sessionId, path: file });
+          }
+          if (this.sessions.isLive(sessionId)) {
+            this.sessions.send(sessionId, { source: 'system', from: 'Relay', text: `The user undid the changes you made to: ${files.join(', ')}. The files are as they were before. Ask before changing files.` });
+          }
+        } else {
+          for (const file of files) {
+            await this.request('session.keep', { sessionId, path: file });
+          }
+        }
+      })();
+    });
     this.orchestrator = new Orchestrator({
       journal: this.journal,
       store: this.orchestration,

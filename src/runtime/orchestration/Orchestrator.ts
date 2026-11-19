@@ -545,8 +545,8 @@ export class Orchestrator {
     if (answer === undefined) {
       return;
     }
-    if (question.payload.consent) {
-      return; // a consent card: whoever put it up acts on the answer; no agent is waiting on it
+    if (question.payload.consent || question.payload.changeReview) {
+      return; // a consent card, or "keep these changes?": whoever put it up acts on the answer; no agent is waiting on it
     }
     if (typeof question.payload.gateId === 'string') {
       this.gateResolve('user', { gateId: question.payload.gateId, resolution: answer });

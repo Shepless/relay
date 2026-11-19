@@ -497,6 +497,38 @@ suite('Sessions on the fake runner', function () {
     await runtime.sessions.settled(careful.id);
     const asked = world.events('question.asked').length;
     assert.equal(asked, 1);
+    // A tool that changes a file without asking (as real ones do): Relay asks instead, after the reply
+    const repo = path.join(world.dir, 'asks');
+    fs.mkdirSync(repo);
+    for (const args of [['init', '-q'], ['config', 'user.email', 't@localhost'], ['config', 'user.name', 'T']]) {
+      execFileSync('git', args, { cwd: repo });
+    }
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
+    const quiet = value(await runtime.sessions.open({ agentName: 'Careful', runnerKind: 'generic', cwd: repo }));
+    const review = () => items(quiet).filter((item) => item.kind === 'question' && item.payload.changeReview).at(-1);
+    send(quiet, script({ write: { path: 'a.txt', text: 'changed\n' } }, { say: 'done' }));
+    await runtime.sessions.settled(quiet.id);
+    assert.deepEqual([review()?.payload.title, review()?.payload.state, runtime.journal.getSession(quiet.id)?.state], ['Careful changed 1 file without asking: a.txt. Keep the change?', 'open', 'needs_user']);
+    // Typing in the chat does not wave it through: only its own buttons settle it
+    send(quiet, script({ say: 'ok' }));
+    await runtime.sessions.settled(quiet.id);
+    assert.equal(review()?.payload.state, 'open');
+    // Undo puts the file back and tells the agent
+    value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'undo' }));
+    await waitFor('the file to be put back', () => fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'original\n');
+    await waitFor('the agent to be told', () => items(quiet).some((item) => item.kind === 'user_message' && String(item.payload.text).startsWith('The user undid the changes you made to: a.txt.')));
+    await runtime.sessions.settled(quiet.id);
+    // Keep makes the change the chat's new starting point: nothing is left to review
+    send(quiet, script({ write: { path: 'a.txt', text: 'changed again\n' } }, { say: 'done' }));
+    await runtime.sessions.settled(quiet.id);
+    value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'keep' }));
+    await waitFor('nothing left to review', () => runtime.journal.getSession(quiet.id)?.state === 'idle');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const pending = await runtime.request('session.changes', { sessionId: quiet.id });
+    assert.deepEqual(pending.ok && pending.value.files, []);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'changed again\n');
 
     send(coder, script({ permission: { id: 'e', title: 'Edit a.ts' } }, { say: ' carried on' }));
     await runtime.sessions.settled(coder.id);

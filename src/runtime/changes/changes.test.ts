@@ -164,6 +164,7 @@ suite('Changes from git', function () {
   });
 
   test('a turn records the files it changed; a file changed outside the folder is not among them', async () => {
+    world.permissions = 'auto';
     const runtime = world.open();
     const outside = path.join(world.dir, 'elsewhere', 'notes.txt');
     const opened = await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: repo });

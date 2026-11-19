@@ -21,7 +21,8 @@ suite('What an agent may do', () => {
     const codex = ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
     const pick = (kind: string, offered: string[]) => (['read', 'auto', 'ask'] as const).map((access) => modeFor(access, dialectFor(kind), offered));
     assert.deepEqual(pick('claude', claude), ['default', 'auto', 'default']);
-    assert.deepEqual(pick('antigravity', antigravity), ['default', 'auto', 'default']);
+    // (Antigravity's planning mode does not wait for approval, and is the one of its modes that holds read only)
+    assert.deepEqual(pick('antigravity', antigravity), ['plan', 'auto', 'default']);
     assert.deepEqual(pick('codex', codex), ['read-only', 'agent', 'read-only']);
     // A tool Relay has no table for: its own read-only mode if it has one, else the mode that asks
     assert.deepEqual(pick('generic', ['Plan', 'Default', 'Auto', 'Read-Only']), ['Read-Only', 'Auto', 'Default']);

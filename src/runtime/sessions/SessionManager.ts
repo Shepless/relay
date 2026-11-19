@@ -587,6 +587,19 @@ export class SessionManager {
             if (live.readOnly) {
               journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
               log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length });
+            } else if (live.access === 'ask' && !journal.getSession(sessionId)?.worktreeId && !journal.listTurnItems(next.id).some((item) => item.kind === 'question' && item.payload.questionKind === 'permission' && item.payload.state === 'answered' && !item.payload.automatic)) {
+              // An agent that asks first, on a tool that changed files without asking (measured: Claude Code
+              // and Antigravity do): Relay asks instead, once the reply is in. Keep, or put everything back.
+              // (Not in a job's own copy of the project: nothing there reaches the user's files until they add it.)
+              const names = files.map((file) => file.path);
+              this.askUser(sessionId, {
+                title: `${journal.getSession(sessionId)?.agentName ?? 'This agent'} changed ${names.length} file${names.length === 1 ? '' : 's'} without asking: ${names.slice(0, 6).join(', ')}${names.length > 6 ? `, and ${names.length - 6} more` : ''}. Keep the change${names.length === 1 ? '' : 's'}?`,
+                options: [
+                  { id: 'keep', label: 'Keep' },
+                  { id: 'undo', label: 'Undo' },
+                ],
+                context: { changeReview: { turnId: next.id, files: names } },
+              });
             }
           }
         }
@@ -766,7 +779,7 @@ export class SessionManager {
    * on a job, consent to run a command) stay open: only their own buttons settle them.
    */
   private answeredInChat(sessionId: string, text: string): void {
-    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && typeof item.payload.gateId !== 'string');
+    const mine = this.openQuestions(sessionId).filter((item) => item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && typeof item.payload.gateId !== 'string');
     for (const question of mine) {
       const free = !Array.isArray(question.payload.options) || question.payload.options.length === 0;
       this.deps.journal.upsertItem({ sessionId, itemId: question.itemId, kind: 'question', mode: 'merge', payload: free ? { state: 'answered', answer: text, inChat: true } : { state: 'cancelled', inChat: true } });
