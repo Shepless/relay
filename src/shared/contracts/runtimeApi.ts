@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { boardSchema, measuresSchema } from './board';
 import { fileChangeSchema } from './changes';
+import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
@@ -127,6 +128,10 @@ export const runtimeRequests = {
   'run.measures': { params: z.object({ runId: z.string().min(1) }), result: measuresSchema },
   /** Stops a run and every worker in it. */
   'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
+  /** The Dashboard: what needs the user, what is happening now as trees of agents, what finished lately, and usage. */
+  'dashboard.get': { params: z.object({}), result: dashboardSchema },
+  /** One chat's own tree: the agents helping it, and its build, check and review stories. For the chat's cards. */
+  'session.work': { params: z.object({ sessionId: z.string().min(1) }), result: workSchema },
   /** Every session as a card in its column, and every run with its counters. */
   'board.get': { params: z.object({}), result: boardSchema },
   /** The user's answer to a decision gate, from the run view. */

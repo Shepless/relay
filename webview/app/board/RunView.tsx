@@ -10,14 +10,19 @@ type RunData = RuntimeResult<'run.get'>;
 const DISPATCH_LABEL: Record<string, string> = {
   starting: 'starting',
   ready: 'working',
-  succeeded: 'succeeded',
+  succeeded: 'done',
   failed: 'failed',
   stopping: 'stopping',
   stopped: 'stopped',
-  abandoned: 'abandoned',
-  start_unknown: 'unknown: was starting when the window closed',
-  stop_unknown: 'unknown: could not be seen to stop',
+  abandoned: 'cut off',
+  start_unknown: 'lost track: was starting when the window closed',
+  stop_unknown: 'lost track: could not be seen to stop',
 };
+
+const TASK_STATE: Record<string, string> = { pending: 'not started', ready: 'ready', running: 'under way', in_progress: 'under way', done: 'done', succeeded: 'done', failed: 'failed', cancelled: 'cancelled', blocked: 'waiting on another task' };
+const TASK_KIND: Record<string, string> = { build: 'build', review: 'review', check: 'tests', research: 'research', plan: 'plan' };
+const JOB_STATE: Record<string, string> = { active: 'under way', finished: 'finished', done: 'finished', stopped: 'stopped', failed: 'failed', interrupted: 'cut off' };
+const CHECK_STATE: Record<string, string> = { running: 'running', passed: 'passed', failed: 'failed', errored: 'could not run', stale: 'out of date', cancelled: 'cancelled' };
 
 /** The tasks of a run with their attempts, as rows: each row says exactly what the store says. */
 export function RunTasks({ data, onOpen }: { data: RunData; onOpen(sessionId: string): void }) {
@@ -28,21 +33,21 @@ export function RunTasks({ data, onOpen }: { data: RunData; onOpen(sessionId: st
           <th>Task</th>
           <th>Kind</th>
           <th>State</th>
-          <th>Attempts</th>
+          <th>Who worked on it</th>
         </tr>
       </thead>
       <tbody>
         {data.tasks.map((task) => (
           <tr key={task.id} className={`task-${task.state}`}>
             <td>{task.title}</td>
-            <td>{task.role}</td>
-            <td className="state">{task.state}</td>
+            <td>{TASK_KIND[task.role] ?? task.role}</td>
+            <td className="state">{TASK_STATE[task.state] ?? task.state}</td>
             <td>
               {data.dispatches
                 .filter((dispatch) => dispatch.taskId === task.id)
                 .map((dispatch) => (
                   <button type="button" key={dispatch.id} className="link attempt" disabled={!dispatch.sessionId} onClick={() => dispatch.sessionId && onOpen(dispatch.sessionId)}>
-                    #{dispatch.attempt} {dispatch.agentName}: {DISPATCH_LABEL[dispatch.state] ?? dispatch.state}
+                    {dispatch.agentName}{dispatch.attempt > 1 ? ` (attempt ${dispatch.attempt})` : ''}: {DISPATCH_LABEL[dispatch.state] ?? dispatch.state}
                     {dispatch.lastError ? ` (${dispatch.lastError})` : ''}
                   </button>
                 ))}
@@ -127,16 +132,16 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     <div className="run">
       <header className="run-head">
         <h1>{run.objective}</h1>
-        <span className={`run-state run-state-${run.state}`}>{run.state}</span>
+        <span className={`run-state run-state-${run.state}`}>{JOB_STATE[run.state] ?? run.state}</span>
         {run.state === 'active' ? (
-          <button type="button" className="secondary" onClick={() => void bridge.request('run.stop', { runId }).then((answer) => say(answer, 'The run was stopped.'))}>
-            Stop the run
+          <button type="button" className="secondary" onClick={() => void bridge.request('run.stop', { runId }).then((answer) => say(answer, 'The job was stopped.'))}>
+            Stop the job
           </button>
         ) : null}
       </header>
       {run.specPath ? (
         <p className="hint">
-          Spec:{' '}
+          Built from:{' '}
           <button type="button" className="file-ref" onClick={() => void bridge.host('host.openFile', { path: run.specPath as string })}>
             {run.specPath}
           </button>
@@ -169,14 +174,14 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
 
       {data.loops.length ? (
         <>
-          <h2>Review loops</h2>
+          <h2>Build, check and review</h2>
           <table className="run-table">
             <thead>
               <tr>
-                <th>Loop</th>
+                <th>What</th>
                 <th>State</th>
-                <th>Round</th>
-                <th>Receipt</th>
+                <th>Try</th>
+                <th>Job report</th>
               </tr>
             </thead>
             <tbody>
@@ -208,7 +213,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
 
       {data.checks.length ? (
         <>
-          <h2>Project checks</h2>
+          <h2>Tests</h2>
           <table className="run-table">
             <thead>
               <tr>
@@ -216,7 +221,6 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
                 <th>Result</th>
                 <th>Passed</th>
                 <th>Failed</th>
-                <th>Tree</th>
               </tr>
             </thead>
             <tbody>
@@ -225,12 +229,9 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
                   <td>
                     <code>{check.command}</code>
                   </td>
-                  <td className="state">{check.state}</td>
+                  <td className="state">{CHECK_STATE[check.state] ?? check.state}</td>
                   <td>{check.passCount ?? '—'}</td>
                   <td>{check.failCount ?? '—'}</td>
-                  <td>
-                    <code>{check.treeStamp.slice(0, 10)}</code>
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -246,8 +247,8 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
               <tr>
                 <th>Reviewer</th>
                 <th>Part</th>
-                <th>Round</th>
-                <th>Verdict</th>
+                <th>Try</th>
+                <th>Said</th>
                 <th>Asked because</th>
               </tr>
             </thead>
@@ -270,13 +271,13 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
         <>
           <h2>Changes</h2>
           <p className="hint">
-            This run works in its own git worktree on branch <code>{data.worktree.branch}</code> ({data.worktree.state}
-            {data.worktree.state === 'creating' ? `: ${data.worktree.step}` : ''}).
+            This job works in a separate copy of your project, so your own files are untouched until you add its changes.
+            {data.worktree.state === 'creating' ? ` Setting the copy up: ${data.worktree.step}.` : data.worktree.state === 'ready' ? '' : ` (${data.worktree.state})`}
           </p>
           {files?.length ? (
             <div className="edits">
               {files.map((file) => (
-                <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => void bridge.host('host.openFile', { path: file.path, cwd: data.worktree?.path })} title="Open the file in the worktree">
+                <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => void bridge.host('host.openFile', { path: file.path, cwd: data.worktree?.path })} title="Open the file in the job's copy">
                   <span className="edit-path">{file.path}</span>
                   <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
                   <span className="edit-counts">{changeCounts(file)}</span>
@@ -288,13 +289,13 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           )}
           {data.worktree.state === 'ready' ? (
             <div className="question-actions">
-              <button type="button" className="primary" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => say(answer, 'Merged into your checkout.'))}>
-                Merge into my checkout
+              <button type="button" className="primary" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => say(answer, 'Added to your project.'))}>
+                Add to my project
               </button>
               {confirmDiscard ? (
                 <>
-                  <span className="hint">This throws the run's changes away.</span>
-                  <button type="button" className="secondary" onClick={() => void bridge.request('worktree.remove', { worktreeId: data.worktree!.id, discard: true }).then((answer) => (setConfirmDiscard(false), say(answer, 'The worktree was removed.')))}>
+                  <span className="hint">This throws the job's changes away.</span>
+                  <button type="button" className="secondary" onClick={() => void bridge.request('worktree.remove', { worktreeId: data.worktree!.id, discard: true }).then((answer) => (setConfirmDiscard(false), say(answer, 'Discarded.')))}>
                     Yes, discard
                   </button>
                   <button type="button" className="link" onClick={() => setConfirmDiscard(false)}>
@@ -309,14 +310,14 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
                     void bridge.request('worktree.remove', { worktreeId: data.worktree!.id }).then((answer) => {
                       // Refused because it holds unmerged work: ask before throwing work away
                       if (answer.ok) {
-                        say(answer, 'The worktree was removed.');
+                        say(answer, 'The copy was removed.');
                       } else {
                         setConfirmDiscard(true);
                       }
                     })
                   }
                 >
-                  Remove the worktree
+                  Discard this job's changes
                 </button>
               )}
             </div>

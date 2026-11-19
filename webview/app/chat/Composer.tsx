@@ -189,7 +189,7 @@ export function Composer(props: {
         ref={input}
         rows={1}
         value={value}
-        placeholder={status.busy ? 'Type to queue a message…' : 'Message the agent (@ for agents, # for files)'}
+        placeholder={status.busy ? 'Type your next message: it is sent when this reply ends…' : 'Message the agent (@ for agents, # for files)'}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
         onKeyDown={onKeyDown}
@@ -213,7 +213,7 @@ export function Composer(props: {
           </button>
         ) : null}
         <button type="button" className="primary" onClick={send} disabled={!value.trim() && !images.length}>
-          {status.busy ? 'Queue' : 'Send'}
+          {status.busy ? 'Send next' : 'Send'}
         </button>
       </div>
     </div>

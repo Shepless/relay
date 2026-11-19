@@ -14,6 +14,8 @@ import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
 import { buildBoard } from './board/board';
+import { buildDashboard, loopStory } from './board/dashboard';
+import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
@@ -472,6 +474,24 @@ export class Runtime {
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
+      'dashboard.get': () => buildDashboard(journal, orchestration, this.usage.list()),
+      'session.work': (params) => {
+        // (a helper's own tree is found from its top-level chat down)
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER });
+        const works = [...all.now, ...all.recent];
+        const own = works.find((work) => work.sessionId === params.sessionId);
+        if (own) {
+          return own;
+        }
+        const find = (node: WorkNode): WorkNode | undefined => (node.sessionId === params.sessionId ? node : node.children.map(find).find(Boolean));
+        for (const work of works) {
+          const node = find(work.root);
+          if (node) {
+            return { ...work, sessionId: node.sessionId, title: node.headline ?? work.title, root: node, loops: orchestration.listRuns().filter((run) => run.coordinatorSessionId === node.sessionId).flatMap((run) => orchestration.listLoops(run.id).map((loop) => loopStory(loop, orchestration, orchestration.listTasks(run.id)))) };
+          }
+        }
+        return undefined;
+      },
       'board.get': () => buildBoard(journal, orchestration),
       'gate.resolve': (params) => {
         const resolved = this.orchestrator.gateResolve('user', params);

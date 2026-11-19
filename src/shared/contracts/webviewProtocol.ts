@@ -18,6 +18,8 @@ export const hostRequests = {
   'host.openRun': { params: z.object({ runId: z.string().min(1) }), result: z.object({}) },
   'host.openSettings': { params: z.object({}), result: z.object({}) },
   'host.newChat': { params: z.object({}), result: z.object({}) },
+  /** Opens the Cockpit in an editor tab, for when the side bar is too narrow. */
+  'host.popOut': { params: z.object({}), result: z.object({}) },
   'host.openExternal': { params: z.object({ url: z.string().min(1) }), result: z.object({}) },
   /** File names in the workspace matching what was typed after `#`. */
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },

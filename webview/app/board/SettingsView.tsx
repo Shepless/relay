@@ -43,7 +43,7 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
         Read usage again now
       </button>
 
-      <h2>Standing answers</h2>
+      <h2>Things you have allowed</h2>
       <p className="hint">Things you allowed once for this workspace. Remove one and Relay asks again next time.</p>
       {data.answers.length ? (
         <table className="run-table">
@@ -70,7 +70,7 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
         <thead>
           <tr>
             <th>Agent</th>
-            <th>Runner</th>
+            <th>Runs on</th>
             <th>What it is for</th>
           </tr>
         </thead>
@@ -86,12 +86,12 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
       </table>
       <p className="hint">Agents are files in .relay/agents. Edit them there.</p>
 
-      <h2>Knowledge packs</h2>
+      <h2>Knowledge</h2>
       {data.packs.length ? (
         <table className="run-table">
           <thead>
             <tr>
-              <th>Pack</th>
+              <th>Topic</th>
               <th>Indexed as</th>
               <th>Size</th>
             </tr>
@@ -110,7 +110,7 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
         <p className="hint">This project has no knowledge packs, or no chat has been started yet.</p>
       )}
 
-      <h2>Worktrees</h2>
+      <h2>Separate copies of your project</h2>
       {data.worktrees.filter((worktree) => worktree.state !== 'removed').length ? (
         <table className="run-table">
           <thead>

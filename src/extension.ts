@@ -30,17 +30,18 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
     return { runtime: undefined, ready: Promise.resolve() };
   }
   const { runtime, ready } = started;
-  registerChatPanels(context, runtime);
+  const panels = registerChatPanels(context, runtime);
   registerDiffNotes(context, runtime);
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
-  status.command = 'relay.board.focus';
+  status.command = 'relay.cockpit.open';
   const refresh = async () => {
     const board = await runtime.request('board.get', {});
     const needs = board.ok ? board.value.cards.filter((card) => card.column === 'needs_you').length : 0;
     const working = board.ok ? board.value.cards.filter((card) => card.column === 'working').length : 0;
     status.text = needs ? `$(bell-dot) Relay: ${needs} need${needs === 1 ? 's' : ''} you` : working ? `$(sync~spin) Relay: ${working} working` : '$(comment-discussion) Relay';
-    status.tooltip = 'Open the Relay board';
+    status.tooltip = 'Open the Relay Cockpit';
+    panels.needsYou(needs);
     status.backgroundColor = needs ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   };
   // Sessions that sit idle are closed to free their runner's memory; their chats stay, and mail or

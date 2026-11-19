@@ -3,10 +3,10 @@ import { BOARD_COLUMNS, type Board, type BoardCard, type BoardColumn, type Board
 import type { Bridge } from '../bridge';
 
 const COLUMN_TITLE: Record<BoardColumn, string> = { needs_you: 'Needs you', working: 'Working', done: 'Done', idle: 'Idle' };
-const STATE_LABEL: Record<string, string> = { starting: 'Starting', idle: 'Idle', working: 'Working', needs_user: 'Needs you', stopped: 'Closed', failed: 'Failed', interrupted: 'Interrupted' };
+const STATE_LABEL: Record<string, string> = { starting: 'Starting', idle: 'Idle', working: 'Working', needs_user: 'Needs you', stopped: 'Closed', failed: 'Failed', interrupted: 'Cut off' };
 
 /** Loads a query and loads it again whenever anything in the store changes (at most once per frame). */
-export function useLive<T>(bridge: Bridge, load: () => Promise<T | undefined>): T | undefined {
+export function useLive<T>(bridge: Bridge, load: () => Promise<T | undefined>, everyMs = 0): T | undefined {
   const [value, setValue] = useState<T | undefined>();
   const reload = useCallback(async () => {
     const next = await load();
@@ -17,13 +17,25 @@ export function useLive<T>(bridge: Bridge, load: () => Promise<T | undefined>): 
   useEffect(() => {
     void reload();
     let frame = 0;
-    return bridge.onChanges(() => {
+    let waiting = 0;
+    const ask = () => {
       frame ||= requestAnimationFrame(() => {
         frame = 0;
         void reload();
       });
+    };
+    return bridge.onChanges(() => {
+      // A wide query (the whole Dashboard) is asked a few times a second at most, however fast replies stream
+      if (!everyMs) {
+        ask();
+      } else {
+        waiting ||= window.setTimeout(() => {
+          waiting = 0;
+          ask();
+        }, everyMs);
+      }
     });
-  }, [bridge, reload]);
+  }, [bridge, reload, everyMs]);
   return value;
 }
 
@@ -55,10 +67,10 @@ export function BoardColumns({ board, onOpen, onRun }: { board: Board; onOpen(se
             {groupCards(cards, board.runs).map((group, index) => (
               <div key={group.run?.runId ?? index} className="board-group">
                 {group.run ? (
-                  <button type="button" className="board-run" onClick={() => onRun(group.run!.runId)} title="Open the run">
+                  <button type="button" className="board-run" onClick={() => onRun(group.run!.runId)} title="Open the job">
                     <span className="board-run-title">{group.run.objective}</span>
                     <span className="board-run-counts">
-                      {group.run.tasksDone}/{group.run.tasks} tasks{group.run.tasksFailed ? `, ${group.run.tasksFailed} failed` : ''} · {group.run.dispatches} attempts · {group.run.turns} turns
+                      {group.run.tasksDone}/{group.run.tasks} tasks{group.run.tasksFailed ? `, ${group.run.tasksFailed} failed` : ''} · {group.run.turns} replies
                       {group.run.openGates ? ` · ${group.run.openGates} decision${group.run.openGates === 1 ? '' : 's'} waiting` : ''}
                     </span>
                   </button>

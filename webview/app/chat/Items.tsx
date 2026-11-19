@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import { relativeInside } from '../../../src/shared/contracts/changes';
+import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
+import { AgentNode, LoopCard, timing, useNow } from '../ui';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -17,6 +19,14 @@ export interface ItemActions {
   /** The workers this session started, by dispatch id. */
   workers?: Map<string, WorkerView>;
   openChat?(sessionId: string): void;
+  /** This chat's agent, and the live picture of everyone helping it: by attempt, and each build, check and review. */
+  agent?: string;
+  nodes?: Map<string, WorkNode>;
+  loops?: Map<string, LoopStory>;
+  /** Attempts drawn inside a build, check and review card, so not drawn again on their own. */
+  inLoop?: Set<string>;
+  stop?(sessionId: string): void;
+  openJob?(runId: string): void;
 }
 
 export interface WorkerView {
@@ -56,8 +66,8 @@ function Opening({ item, queued }: { item: Item; queued: boolean }) {
   const images = Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : [];
   return (
     <div className={`opening opening-${source}`}>
-      {source !== 'user' ? <div className="label">{from ? `Message from ${from}` : source === 'mail' ? 'Mail' : source === 'dispatch' ? 'Task' : 'Relay'}</div> : null}
-      {queued ? <div className="label">Queued</div> : null}
+      {source !== 'user' ? <div className="label">{from ? `Message from ${from}` : source === 'mail' ? 'Message from another agent' : source === 'dispatch' ? 'Task it was given' : 'Relay'}</div> : null}
+      {queued ? <div className="label">Waiting to send</div> : null}
       <div className="opening-text">{text(item)}</div>
       {images.map((image, index) => (
         <img key={index} className="attachment" alt="Attached image" src={`data:${image.mimeType};base64,${image.data}`} />
@@ -103,7 +113,19 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
           </div>
         );
       }
-      return item.payload.noticeKind === 'worker' ? <WorkerCard item={item} actions={actions} /> : <Notice item={item} />;
+      if (item.payload.noticeKind === 'loop') {
+        const story = actions.loops?.get(String(item.payload.loopId));
+        return story ? <LoopInChat story={story} actions={actions} /> : null;
+      }
+      if (item.payload.noticeKind === 'worker') {
+        const dispatchId = String(item.payload.dispatchId);
+        if (actions.inLoop?.has(dispatchId)) {
+          return null;
+        }
+        const node = actions.nodes?.get(dispatchId);
+        return node ? <HelperCard node={node} actions={actions} /> : <WorkerCard item={item} actions={actions} />;
+      }
+      return <Notice item={item} />;
     case 'user_message':
       // A message that arrived after the turn had begun
       return <Opening item={item} queued={false} />;
@@ -206,19 +228,19 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
 }
 
 const NOTICES: Record<string, string> = {
-  turn_failed: 'The turn failed',
-  turn_limited: 'The turn ended early',
-  runner_exited: 'The agent\'s runner stopped',
-  runner_start_failed: 'The agent\'s runner could not be started',
+  turn_failed: 'This reply failed',
+  turn_limited: 'This reply ended early',
+  runner_exited: 'The agent\'s AI tool stopped',
+  runner_start_failed: 'The agent\'s AI tool could not be started',
   resume_busy: 'This chat could not be continued yet',
   continued_after_restart: 'Cut off when the window closed. Relay continued this chat by itself',
-  context_not_restored: 'The runner started a new session: the agent does not remember the conversation above',
+  context_not_restored: 'The AI tool started afresh: the agent does not remember the conversation above',
 };
 const REASONS: Record<string, string> = {
   max_tokens: 'it reached the output limit',
-  max_turn_requests: 'it reached the limit of steps for one turn',
+  max_turn_requests: 'it reached the limit of steps for one reply',
   refusal: 'the model refused',
-  runner_exited: 'its runner\'s process ended',
+  runner_exited: 'its AI tool closed',
 };
 
 const WORKER_STATE: Record<string, string> = {
@@ -228,9 +250,9 @@ const WORKER_STATE: Record<string, string> = {
   failed: 'Failed',
   stopping: 'Stopping',
   stopped: 'Stopped',
-  abandoned: 'Abandoned',
-  start_unknown: 'Unknown: was starting when the window closed',
-  stop_unknown: 'Unknown: could not be seen to stop',
+  abandoned: 'Cut off',
+  start_unknown: 'Lost track: was starting when the window closed',
+  stop_unknown: 'Lost track: could not be seen to stop',
 };
 
 /**
@@ -259,6 +281,30 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
         ) : null}
       </div>
     </details>
+  );
+}
+
+/** A helper as it is now: "Lead → Coder", what it is on, its state in words, and what it is doing. */
+function HelperCard({ node, actions }: { node: WorkNode; actions: ItemActions }) {
+  const now = useNow(timing(node));
+  return (
+    <div className="chat-node">
+      <AgentNode node={node} from={actions.agent} now={now} actions={{ openChat: (id) => actions.openChat?.(id), stop: actions.stop, openLink: actions.openLink }} />
+    </div>
+  );
+}
+
+/** A whole build, check and review in the chat that asked for it: one card, with the agents on it inside. */
+function LoopInChat({ story, actions }: { story: LoopStory; actions: ItemActions }) {
+  // One row per agent: an agent given a second try is the same chat, on its latest attempt
+  const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
+  const now = useNow(nodes.some(timing));
+  return (
+    <LoopCard story={story} onOpenJob={actions.openJob ? () => actions.openJob?.(story.runId) : undefined}>
+      {nodes.map((node) => (
+        <AgentNode key={node.sessionId} node={node} from={actions.agent} now={now} actions={{ openChat: (id) => actions.openChat?.(id), stop: actions.stop, openLink: actions.openLink }} />
+      ))}
+    </LoopCard>
   );
 }
 

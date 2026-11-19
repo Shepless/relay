@@ -40,14 +40,29 @@
           "title": "Relay",
           "icon": "resources/icon.svg"
         }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "relay-cockpit-bar",
+          "title": "Relay",
+          "icon": "resources/icon.svg"
+        }
       ]
     },
     "views": {
       "relay-client": [
         {
           "id": "relay.board",
-          "name": "Board",
+          "name": "Chats",
           "type": "webview"
+        }
+      ],
+      "relay-cockpit-bar": [
+        {
+          "id": "relay.cockpit",
+          "name": "Cockpit",
+          "type": "webview",
+          "icon": "resources/icon.svg"
         }
       ]
     },
@@ -64,6 +79,16 @@
       {
         "command": "relay.slice.start",
         "title": "Relay: Start a Roadmap Slice"
+      },
+      {
+        "command": "relay.cockpit.open",
+        "title": "Relay: Open the Cockpit",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "relay.cockpit.popOut",
+        "title": "Relay: Open the Cockpit in a Tab",
+        "icon": "$(link-external)"
       },
       {
         "command": "relay.settings.open",
@@ -87,6 +112,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "relay.cockpit.open",
+          "when": "view == relay.board",
+          "group": "navigation@0"
+        },
         {
           "command": "relay.chat.new",
           "when": "view == relay.board",

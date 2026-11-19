@@ -184,7 +184,7 @@ suite('Chat rendering from journal fixtures', () => {
     ]);
     const html = renderToStaticMarkup(<BoardColumns board={board} onOpen={() => undefined} onRun={() => undefined} />);
     assert.match(html, /<h2>Needs you <span class="count">1<\/span><\/h2>/);
-    assert.match(html, /<span class="board-run-counts">1\/3 tasks, 1 failed · 4 attempts · 9 turns · 1 decision waiting<\/span>/);
+    assert.match(html, /<span class="board-run-counts">1\/3 tasks, 1 failed · 9 replies · 1 decision waiting<\/span>/);
     assert.match(html, /<button type="button" class="board-card board-card-worker"><span class="board-card-head"><span class="board-agent">Coder<\/span><span class="board-state">Working<\/span><\/span><span class="board-task">Add the parser<\/span><\/button>/);
     assert.match(html, /<span class="board-needs">Run npm test\?<\/span>/);
     assert.match(html, /<span class="board-result">Update README → done · Add changelog → done<\/span>/);
@@ -201,8 +201,8 @@ suite('Chat rendering from journal fixtures', () => {
     } as unknown as Parameters<typeof RunTasks>[0]['data'];
     const html = renderToStaticMarkup(<RunTasks data={data} onOpen={() => undefined} />);
     assert.match(html, /<tr class="task-failed"><td>Add the parser<\/td><td>build<\/td><td class="state">failed<\/td>/);
-    assert.match(html, /#1 Coder: failed \(no_report\)/);
-    assert.match(html, /#2 Coder: unknown: could not be seen to stop/);
+    assert.match(html, /Coder: failed \(no_report\)/);
+    assert.match(html, /Coder \(attempt 2\): lost track: could not be seen to stop/);
     assert.equal(/succeeded|completed/.test(html), false);
   });
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
+import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
@@ -21,6 +22,7 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
   const [missing, setMissing] = useState(false);
   const [pending, setPending] = useState<{ tracked: boolean; files: FileChange[] }>({ tracked: true, files: [] });
   const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
+  const [work, setWork] = useState<Work | undefined>();
   const [problem, setProblem] = useState<string | undefined>();
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -52,6 +54,10 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
       if (answer.ok) {
         setWorkers(new Map(answer.value.map((worker) => [worker.dispatchId, worker])));
       }
+      const tree = await bridge.request('session.work', { sessionId });
+      if (tree.ok) {
+        setWork(tree.value);
+      }
     }
   }, [bridge, sessionId]);
 
@@ -70,10 +76,11 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     return bridge.onChanges((events) => {
       // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
       if (events.some((event) => event.table === 'dispatches' || event.table === 'tasks' || (event.table === 'sessions' && event.sessionId !== sessionId) || (event.table === 'items' && event.sessionId !== sessionId))) {
-        workerFrame ||= requestAnimationFrame(() => {
+        // (helpers stream as they work; a few reads a second is plenty for a one-line activity)
+        workerFrame ||= window.setTimeout(() => {
           workerFrame = 0;
           void loadWorkers();
-        });
+        }, 300);
       }
       const mine = events.filter((event) => event.sessionId === sessionId);
       if (!mine.length) {
@@ -101,6 +108,21 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
 
   const blocks = useMemo(() => (data ? buildTranscript(data.turns, data.items) : []), [data]);
   const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
+  const helping = useMemo(() => {
+    const nodes = new Map<string, WorkNode>();
+    const walk = (node: WorkNode) => {
+      if (node.dispatchId) {
+        nodes.set(node.dispatchId, node);
+      }
+      node.children.forEach(walk);
+    };
+    work?.root.children.forEach(walk);
+    const loops = new Map((work?.loops ?? []).map((story) => [story.loopId, story]));
+    // Only attempts whose card exists in this chat are folded into it
+    const shown = new Set((data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => String(item.payload.loopId)));
+    const inLoop = new Set((work?.loops ?? []).filter((story) => shown.has(story.loopId)).flatMap((story) => story.dispatchIds));
+    return { nodes, loops, inLoop };
+  }, [work, data]);
 
   const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }) => setProblem(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
 
@@ -133,6 +155,10 @@ export function ChatView({ bridge, sessionId: initial }: { bridge: Bridge; sessi
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     openChat: (id) => void bridge.host('host.openChat', { sessionId: id }),
+    agent: session.agentName,
+    ...helping,
+    stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
+    openJob: (runId) => void bridge.host('host.openRun', { runId }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
 
@@ -208,10 +234,10 @@ const STATE_LABEL: Record<string, string> = {
   starting: 'Starting',
   idle: 'Idle',
   working: 'Working',
-  needs_user: 'Needs you',
+  needs_user: 'Waiting for you',
   stopped: 'Closed',
-  failed: 'Failed',
-  interrupted: 'Interrupted',
+  failed: 'Problem',
+  interrupted: 'Cut off',
 };
 
 /** A new chat: pick the agent and the folder, then it opens. */

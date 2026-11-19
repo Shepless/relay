@@ -112,6 +112,13 @@ suite('Review loop, checks and receipts', function () {
     assert.match(receipt, /\| Critic \| all \| approved \| 1 \| yes \| named by the coordinator \|/);
     assert.match(receipt, /\| `\.\/run-checks` \| passed \| 0 \| 12 \| 0 \|/);
     assert.equal(mail[0].body.includes(loop?.receiptPath as string), true);
+    // The chat that asked has one card for the whole thing, and its story reads try by try
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => [item.itemId, item.payload.loopId, item.payload.title]), [[`loop:${loopId}`, loopId, 'Add the parser']]);
+    const work = value(await runtime.request('session.work', { sessionId: lead.id }) as Outcome<{ loops: { loopId: string; state: string; tries: number; lines: { attempt: number; text: string }[]; dispatchIds: string[] }[]; root: { children: { agent: string; state: string; headline: string | null }[] } }>);
+    const story = work.loops.find((entry) => entry.loopId === loopId);
+    assert.deepEqual([story?.state, story?.tries, story?.lines], ['approved', 1, [{ attempt: 1, text: 'Coder built it · tests passed (12) · Critic approved' }]]);
+    assert.deepEqual(story?.dispatchIds.sort(), runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id).sort());
+    assert.deepEqual(work.root.children.map((child) => [child.agent, child.state]).sort(), [['Coder', 'done'], ['Critic', 'done']]);
     // The standing answer holds for the next run of this project: no second card
     const second = start(lead);
     await ended(second.loopId);

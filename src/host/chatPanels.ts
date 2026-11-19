@@ -18,7 +18,7 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
  * with its session id. The panel keeps no state: everything it shows comes from the runtime, so a
  * hidden, reloaded or restored panel rebuilds from a query.
  */
-export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime): void {
+export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime): { needsYou(count: number): void } {
   const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined }>();
 
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
@@ -72,7 +72,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.openRun': async ({ runId }: { runId: string }) => {
-      openPage('run', { runId }, 'Run');
+      openPage('run', { runId }, 'Job');
       return {};
     },
     'host.openSettings': async () => {
@@ -81,6 +81,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.newChat': async () => {
       open(undefined);
+      return {};
+    },
+    'host.popOut': async () => {
+      openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
     'host.openExternal': async ({ url }: { url: string }) => {
@@ -118,14 +122,15 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   }
 
   const media = vscode.Uri.joinPath(context.extensionUri, 'dist', 'app');
+  const icons = vscode.Uri.joinPath(context.extensionUri, 'resources', 'codicons');
   /** Every webview that shows the app, so change events reach all of them. */
   const views = new Set<vscode.Webview>();
 
   /** Boots the app in a webview and answers its requests. */
   function wire(webview: vscode.Webview, boot: AppBoot, onSession?: (sessionId: string) => void): vscode.Disposable {
     views.add(webview);
-    webview.options = { enableScripts: true, localResourceRoots: [media] };
-    webview.html = html(webview, media, boot);
+    webview.options = { enableScripts: true, localResourceRoots: [media, icons] };
+    webview.html = html(webview, media, icons, boot);
     const listening = webview.onDidReceiveMessage(async (raw: unknown) => {
       const message = validate(webviewToHostSchema, raw);
       if (!message.ok) {
@@ -169,7 +174,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings', boot: { runId?: string }, title: string): void {
+  function openPage(route: 'run' | 'settings' | 'cockpit', boot: { runId?: string; popped?: boolean }, title: string): void {
     const key = `${route}:${boot.runId ?? ''}`;
     const existing = pages.get(key);
     if (existing) {
@@ -182,7 +187,36 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     panel.onDidDispose(() => (pages.delete(key), wired.dispose()));
   }
 
-  // The board, in the side bar: every session as a card, and the way into everything else
+  // The Cockpit, in the right-hand side bar: the Dashboard and the other tabs. It keeps its page
+  // while hidden so the tab the user was on is still there when they come back.
+  let cockpit: vscode.WebviewView | undefined;
+  let needs = 0;
+  const badge = () => {
+    if (cockpit) {
+      cockpit.badge = needs ? { value: needs, tooltip: `${needs} thing${needs === 1 ? '' : 's'} need${needs === 1 ? 's' : ''} you` } : undefined;
+    }
+  };
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      'relay.cockpit',
+      {
+        resolveWebviewView(view) {
+          cockpit = view;
+          badge();
+          const wired = wire(view.webview, { route: 'cockpit' });
+          view.onDidDispose(() => {
+            cockpit = undefined;
+            wired.dispose();
+          });
+        },
+      },
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+    vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
+    vscode.commands.registerCommand('relay.cockpit.popOut', () => openPage('cockpit', { popped: true }, 'Relay Cockpit')),
+  );
+
+  // The launcher, in the activity bar: every chat as a card, and the way into everything else
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('relay.board', {
       resolveWebviewView(view) {
@@ -216,13 +250,20 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       },
     }),
   );
+  return {
+    needsYou(count) {
+      needs = count;
+      badge();
+    },
+  };
 }
 
 /** The page: one script, one stylesheet, both from the extension, under a policy that allows nothing else. */
-function html(webview: vscode.Webview, media: vscode.Uri, boot: AppBoot): string {
+function html(webview: vscode.Webview, media: vscode.Uri, icons: vscode.Uri, boot: AppBoot): string {
   const nonce = randomBytes(16).toString('base64');
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'app.js'));
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'app.css'));
+  const codicons = webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
   const csp = [`default-src 'none'`, `img-src ${webview.cspSource} data:`, `style-src ${webview.cspSource}`, `font-src ${webview.cspSource}`, `script-src 'nonce-${nonce}'`].join('; ');
   const escaped = JSON.stringify(boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   return `<!DOCTYPE html>
@@ -231,6 +272,7 @@ function html(webview: vscode.Webview, media: vscode.Uri, boot: AppBoot): string
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${codicons}">
 <link rel="stylesheet" href="${style}">
 </head>
 <body>

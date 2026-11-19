@@ -99,6 +99,8 @@ export class ReviewLoop {
       config: { builder: input.builder, reviewers, lanes: input.lanes ?? [], specPath: input.specPath ?? run.specPath ?? '', checkRequired: false },
     });
     this.deps.log.info('loop.started', { loopId: loop.id, runId: run.id, reviewers: reviewers.length, maxRounds: loop.maxRounds });
+    // Shown in the chat of the agent in charge, as one card for the whole of it
+    this.deps.journal.upsertItem({ sessionId: caller, itemId: `loop:${loop.id}`, kind: 'notice', payload: { noticeKind: 'loop', loopId: loop.id, runId: run.id, title: input.title } });
     const driving = this.drive(loop.id, run, input)
       .catch(() => this.finish(loop.id, 'failed', 'internal_error'))
       .finally(() => this.running.delete(driving));
@@ -213,6 +215,8 @@ export class ReviewLoop {
     };
     let waitingBuild = resumed?.phase === 'build' && resumed.builderTaskId ? again(resumed.builderTaskId) : undefined;
     let waitingReviews = resumed?.phase === 'review' ? resumed.reviewTasks : undefined;
+    /** The tasks that belong to this loop, so every view can draw them inside it. */
+    const own = (taskId: string) => store.setLoopConfigFlag(loopId, 'tasks', [...(((store.getLoop(loopId) as Loop).config.tasks as string[] | undefined) ?? []), taskId]);
     /** Saved at every step, so a restart can pick the loop up where it was. Ids, counts and the task as given: nothing an agent said. */
     const save = (more: Partial<LoopProgress> = {}) =>
       store.setLoopConfigFlag(loopId, 'progress', { phase, round, input, builderSession, builderTaskId: builderTask, reviewedStamp, criticSessions: Object.fromEntries(criticSessions), ...more } satisfies LoopProgress);
@@ -230,6 +234,7 @@ export class ReviewLoop {
           }
           builderTask = build.value.taskId;
           ended = build.value.ended;
+          own(builderTask);
         }
         save();
         const built = await ended;
@@ -292,6 +297,9 @@ export class ReviewLoop {
           agent: reviewer.agent,
           sessionId: criticSessions.get(key),
         });
+        if (started.ok) {
+          own(started.value.taskId);
+        }
         return { reviewer, key, taskId: started.ok ? started.value.taskId : undefined, ended: started.ok ? started.value.ended : Promise.resolve<TaskEvent>({ kind: 'ended', reason: 'not_started' }) };
       };
       if (waitingReviews) {

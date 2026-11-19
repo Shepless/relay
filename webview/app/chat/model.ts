@@ -87,9 +87,9 @@ export function turnEndLabel(turn: Turn | undefined): string | undefined {
     case 'failed':
       return 'Failed';
     case 'interrupted':
-      return 'Interrupted when the window closed';
+      return 'Cut off when the window closed';
     case 'queued':
-      return 'Queued';
+      return 'Waiting to send';
     default:
       return undefined;
   }

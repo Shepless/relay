@@ -6,6 +6,7 @@ import { BoardView } from './board/BoardView';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
+import { Cockpit } from './cockpit/Cockpit';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
 const container = document.getElementById('root');
@@ -22,9 +23,11 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    const { route, sessionId, runId } = checked.value;
+    const { route, sessionId, runId, popped } = checked.value;
     root.render(
-      route === 'board' ? (
+      route === 'cockpit' ? (
+        <Cockpit bridge={bridge} popped={popped === true} />
+      ) : route === 'board' ? (
         <BoardView bridge={bridge} />
       ) : route === 'run' && runId ? (
         <RunView bridge={bridge} runId={runId} />
