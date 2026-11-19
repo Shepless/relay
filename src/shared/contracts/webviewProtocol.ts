@@ -124,6 +124,12 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('request'), id: z.number().int(), name: z.string().min(1), params: z.unknown() }),
   /** A chat view moved to another session (it was started from the view): the host retitles its tab. */
   z.object({ type: z.literal('session'), sessionId: z.string().min(1) }),
+  /**
+   * Something on a Relay screen broke. For the log only, and never content: where it happened (the
+   * screen and the file and line of the code), what kind of error it was, and a fingerprint of its
+   * message so repeats can be told apart.
+   */
+  z.object({ type: z.literal('failed'), route: z.string().max(40), kind: z.string().max(80), where: z.string().max(200), fingerprint: z.string().max(40), fatal: z.boolean() }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 

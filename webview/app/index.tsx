@@ -8,6 +8,7 @@ import { ChatView } from './chat/ChatView';
 import { Cockpit } from './cockpit/Cockpit';
 import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
+import { ScreenGuard, factsOf, type FailureFacts } from './failures';
 import { PlanMap } from './cockpit/PlanMap';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
@@ -26,8 +27,22 @@ if (container) {
   } else {
     const bridge = connect();
     const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId } = checked.value;
+    // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The
+    // same failure is noted once, not on every repeat.
+    const noted = new Set<string>();
+    const report = (facts: FailureFacts, fatal: boolean) => {
+      const key = `${facts.where}:${facts.fingerprint}:${fatal}`;
+      if (noted.has(key) || noted.size > 50) {
+        return;
+      }
+      noted.add(key);
+      bridge.failed({ route, fatal, ...facts });
+    };
+    window.addEventListener('error', (event) => report(factsOf(event.error ?? event.message), false));
+    window.addEventListener('unhandledrejection', (event) => report(factsOf(event.reason), false));
     root.render(
-      route === 'cockpit' ? (
+      <ScreenGuard report={report}>
+      {route === 'cockpit' ? (
         <Cockpit bridge={bridge} popped={popped === true} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
@@ -42,7 +57,8 @@ if (container) {
       ) : (
         // A tab that is shown again goes back to the chat it had, not to "New chat"
         <ChatView bridge={bridge} sessionId={sessionId ?? bridge.remembered} />
-      ),
+      )}
+      </ScreenGuard>,
     );
   }
 }

@@ -11,6 +11,7 @@ import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
+import { log } from '../utils/Logger';
 import { knowledgeHost } from './knowledge';
 import { openToEdit, openToRead } from './openFile';
 import { planHost } from './plan';
@@ -264,6 +265,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         void webview.postMessage({ type: 'response', id: message.value.id, response });
       } else if (message.value.type === 'session') {
         onSession?.(message.value.sessionId);
+      } else if (message.value.type === 'failed') {
+        const failed = message.value;
+        log(`[webview] ${failed.fatal ? 'screen_broke' : 'error'} ${JSON.stringify({ route: failed.route, kind: failed.kind, where: failed.where, fingerprint: failed.fingerprint })}`);
       }
     });
     return { dispose: () => (views.delete(webview), listening.dispose()) };

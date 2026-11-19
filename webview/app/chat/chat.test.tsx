@@ -1,9 +1,11 @@
+import { performance } from 'node:perf_hooks';
 import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
-import { JobStrip, NowStrip, StartForm } from './ChatView';
+import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
+import { factsOf, fingerprintOf } from '../failures';
 import { Composer } from './Composer';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
@@ -343,5 +345,40 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /\[logo\]/);
     assert.match(html, /<a href="#" title="https:\/\/example\.com">site<\/a>/);
     assert.match(html, /<pre data-lang="ts"><code>const a = 1 &lt; 2;<\/code><\/pre>/);
+  });
+  test('a chat of 5,000 entries is grouped and drawn in under 1.5 s; the chat itself draws only its latest replies', () => {
+    assert.deepEqual([latest([1, 2, 3, 4], 2), latest([1, 2], 5), SHOWN], [[3, 4], [1, 2], 150]);
+    let ordinal = 0;
+    const turns: Turn[] = [];
+    const items: Item[] = [];
+    for (let index = 0; index < 1000; index++) {
+      const id = `t${index}`;
+      turns.push(turn(id, index + 1, 'user', 'ended'));
+      items.push(item('user_message', id, { text: `Please do part ${index}.` }));
+      for (let step = 0; step < 3; step++) {
+        items.push(item('tool_call', id, { callId: `${id}-${step}`, title: `Read src/part-${index}-${step}.ts`, state: 'completed' }));
+      }
+      items.push(item('assistant_message', id, { text: `Part ${index} is **done**. ${'It reads well. '.repeat(20)}` }));
+      ordinal += 5;
+    }
+    assert.equal(items.length, 5000);
+    const from = performance.now();
+    const blocks = buildTranscript(turns, items);
+    const html = renderToStaticMarkup(<>{blocks.map((block) => <TurnView key={block.turn?.id} block={block} actions={{ ...actions, agent: 'Lead' }} />)}</>);
+    const ms = performance.now() - from;
+    assert.equal(blocks.length, 1000);
+    assert.ok(html.length > 0 && ordinal === 5000);
+    assert.ok(ms < 1500, `drawing the chat took ${Math.round(ms)} ms`);
+  });
+  test('a screen that breaks leaves only facts that hold no content: the kind of error, where in Relay\'s code, and a fingerprint', () => {
+    const error = new TypeError('cannot read the file /Users/someone/secret-plans.md');
+    error.stack = 'TypeError: cannot read the file /Users/someone/secret-plans.md\n    at TurnView (webview://abc/media/app.js:2:31337)\n    at renderWithHooks (webview://abc/media/app.js:1:900)';
+    const facts = factsOf(error);
+    assert.deepEqual([facts.kind, facts.where, /^[0-9a-f]{8}$/.test(facts.fingerprint)], ['TypeError', 'app.js:2', true]);
+    assert.equal(JSON.stringify(facts).includes('secret'), false);
+    // The same message gives the same mark, a different one another
+    assert.equal(factsOf(new TypeError('cannot read the file /Users/someone/secret-plans.md')).fingerprint, facts.fingerprint);
+    assert.notEqual(fingerprintOf('a'), fingerprintOf('b'));
+    assert.deepEqual([factsOf('a string').kind, factsOf(undefined).where], ['Error', 'unknown']);
   });
 });

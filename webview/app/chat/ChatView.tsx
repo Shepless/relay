@@ -47,6 +47,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
+  // A long chat draws its latest replies only, so each streamed word does not redraw thousands of entries
+  const [shown, setShown] = useState(SHOWN);
+  useEffect(() => setShown(SHOWN), [sessionId]);
   // The chats helping in this one, for telling their events from everyone else's
   const helperIds = useRef(new Set<string>());
   // Questions already answered from here: a second click on the same answer is not sent again
@@ -272,7 +275,18 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
           stick.current = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
         }}
       >
-        {blocks.length ? blocks.map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
+        {blocks.length > shown ? (
+          <div className="earlier">
+            <button type="button" className="link" onClick={() => setShown((count) => count + SHOWN)}>
+              Show {Math.min(SHOWN, blocks.length - shown)} earlier {Math.min(SHOWN, blocks.length - shown) === 1 ? 'reply' : 'replies'}
+            </button>
+            <span className="hint">
+              {' '}
+              ({blocks.length - shown} not shown)
+            </span>
+          </div>
+        ) : null}
+        {blocks.length ? latest(blocks, shown).map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
       </div>
       {!pending.tracked ? <div className="pending-note">This folder has too many files for Relay to keep track of, and it is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
       {pending.files.length ? (
@@ -513,6 +527,10 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
 }
 
 const CAREFUL = 'relay:careful';
+/** How many replies a chat draws at first, and how many more each "Show earlier" adds. */
+export const SHOWN = 150;
+/** The latest `count` replies of a chat, in order. */
+export const latest = <T,>(blocks: T[], count: number): T[] => (blocks.length > count ? blocks.slice(blocks.length - count) : blocks);
 const HEAD_TONE: Record<string, string> = { starting: 'working', working: 'working', needs_user: 'waiting', failed: 'failed', interrupted: 'failed' };
 
 const STATE_LABEL: Record<string, string> = {

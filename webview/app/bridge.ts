@@ -20,6 +20,8 @@ export interface Bridge {
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
   showing(sessionId: string): void;
+  /** Notes in Relay's log that something on this screen broke (no content: see failures.tsx). */
+  failed(facts: { route: string; kind: string; where: string; fingerprint: string; fatal: boolean }): void;
 }
 
 export function connect(): Bridge {
@@ -69,6 +71,9 @@ export function connect(): Bridge {
     onTeam(listener) {
       teamListeners.add(listener);
       return () => teamListeners.delete(listener);
+    },
+    failed(facts) {
+      post({ type: 'failed', ...facts });
     },
     showing(sessionId) {
       vscode.setState({ sessionId });
