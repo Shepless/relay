@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { clean, findPage, sealedPage, type PageFinder } from '../host/previewPage';
+import { clean, findPage, inlineAssets, sealedPage, type PageFinder } from '../host/previewPage';
 
 /** A pretend disk: file paths and when each last changed. */
 const disk = (files: Record<string, number>): PageFinder => ({
@@ -49,5 +49,23 @@ suite('Preview finds the page a chat names', () => {
     assert.equal(sealedPage('<html><head lang="en"><title>x</title></head><body>hi</body></html>', '<R>'), '<html><head lang="en"><R><title>x</title></head><body>hi</body></html>');
     assert.equal(sealedPage('<header>Top</header><p>hi</p>', '<R>'), '<!doctype html><html><head><R></head><body><header>Top</header><p>hi</p></body></html>');
     assert.equal(sealedPage('<head><meta http-equiv="refresh" content="0;url=https://x.test"></head>', '<R>'), '<head><R></head>');
+  });
+
+  test('a page shown sealed off carries its own files: stylesheets and scripts inline, pictures and fonts as data; the web and missing files are left as they are', () => {
+    const files: Record<string, string> = {
+      '/w/app/styles.css': 'body{background:url(img/bg.png)} @font-face{src:url("../fonts/a.woff2")}',
+      '/w/app/img/bg.png': 'PNG',
+      '/w/fonts/a.woff2': 'FONT',
+      '/w/app/app.js': 'if (a</script>b) go();',
+      '/w/app/logo.svg': '<svg/>',
+    };
+    const read = (file: string) => (file in files ? Buffer.from(files[file]) : undefined);
+    const page = '<head><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="https://cdn.test/x.css"><link rel="icon" href="logo.svg"></head><body><img src="logo.svg" alt="l"><img src="gone.png"><script src="app.js"></script><script src="https://cdn.test/x.js"></script></body>';
+    const out = inlineAssets(page, '/w/app', read);
+    assert.match(out, /<style>body\{background:url\("data:image\/png;base64,UE5H"\)\} @font-face\{src:url\("data:font\/woff2;base64,Rk9OVA=="\)\}<\/style>/);
+    assert.match(out, /<link rel="stylesheet" href="https:\/\/cdn\.test\/x\.css">/);
+    assert.match(out, /<link rel="icon" href="logo\.svg">/);
+    assert.match(out, /<img src="data:image\/svg\+xml;base64,PHN2Zy8\+" alt="l"><img src="gone\.png">/);
+    assert.match(out, /<script>if \(a<\\\/script>b\) go\(\);<\/script><script src="https:\/\/cdn\.test\/x\.js"><\/script>/);
   });
 });

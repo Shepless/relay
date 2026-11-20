@@ -91,3 +91,66 @@ export function sealedPage(page: string, rules: string): string {
   const opening = /<head(\s[^>]*)?>/i;
   return opening.test(own) ? own.replace(opening, (found) => `${found}${rules}`) : `<!doctype html><html><head>${rules}</head><body>${own}</body></html>`;
 }
+
+const MIME: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.avif': 'image/avif',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+};
+/** A file the page uses is put inside it up to this size; a larger one is left out (the page still shows). */
+const INLINE_MAX = 8 * 1024 * 1024;
+
+/** A link to one of the page's own files (not the web, not data, not an anchor). */
+const local = (ref: string) => !!ref && !/^([a-z][\w+.-]*:|\/\/|#)/i.test(ref);
+
+/**
+ * An agent's web page with its own files put inside it: stylesheets and scripts inline, pictures, fonts
+ * and media as data. A page shown sealed off can load nothing from outside itself, so what it needs of
+ * its own goes in with it. `read` gives a file's bytes (or nothing), from a path relative to the page.
+ */
+export function inlineAssets(page: string, dir: string, read: (file: string) => Buffer | undefined): string {
+  const fetch = (ref: string, from: string) => {
+    const clean = ref.replace(/[?#].*$/, '');
+    let decoded = clean;
+    try {
+      decoded = decodeURIComponent(clean);
+    } catch {
+      // (kept as written)
+    }
+    const file = path.resolve(from, decoded);
+    const bytes = read(file);
+    return bytes && bytes.length <= INLINE_MAX ? { file, bytes } : undefined;
+  };
+  const dataOf = (ref: string, from: string) => {
+    const found = local(ref) ? fetch(ref, from) : undefined;
+    const mime = found && MIME[path.extname(found.file).toLowerCase()];
+    return found && mime ? `data:${mime};base64,${found.bytes.toString('base64')}` : undefined;
+  };
+  // (url(...) in a stylesheet is relative to the stylesheet)
+  const css = (text: string, from: string) => text.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole, _q: string, ref: string) => {
+    const data = dataOf(ref.trim(), from);
+    return data ? `url("${data}")` : whole;
+  });
+  let out = page;
+  out = out.replace(/<link\b[^>]*>/gi, (tag) => {
+    const rel = /\brel\s*=\s*["']?([^"'\s>]+)/i.exec(tag)?.[1] ?? '';
+    const href = /\bhref\s*=\s*["']([^"']+)["']|\bhref\s*=\s*([^\s>]+)/i.exec(tag);
+    const ref = href?.[1] ?? href?.[2] ?? '';
+    if (!/stylesheet/i.test(rel) || !local(ref)) {
+      return tag;
+    }
+    const found = fetch(ref, dir);
+    return found ? `<style>${css(found.bytes.toString('utf8'), path.dirname(found.file)).replace(/<\/style/gi, '<\\/style')}</style>` : tag;
+  });
+  out = out.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi, (tag, before: string, ref: string, after: string) => {
+    const found = local(ref) ? fetch(ref, dir) : undefined;
+    const attributes = `${before} ${after}`.replace(/\s+/g, ' ').trim();
+    return found ? `<script${attributes ? ` ${attributes}` : ''}>${found.bytes.toString('utf8').replace(/<\/script/gi, '<\\/script')}</script>` : tag;
+  });
+  out = out.replace(/(<(?:img|source|video|audio|input)\b[^>]*?\b(?:src|poster)\s*=\s*)(["'])([^"']+)\2/gi, (tag, start: string, quote: string, ref: string) => {
+    const data = dataOf(ref, dir);
+    return data ? `${start}${quote}${data}${quote}` : tag;
+  });
+  out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_tag, open: string, text: string, close: string) => `${open}${css(text, dir)}${close}`);
+  return out;
+}

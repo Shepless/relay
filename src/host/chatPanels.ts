@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { attach as attachFiles } from './attachments';
-import { clean, findPage, sealedPage } from './previewPage';
+import { clean, findPage, inlineAssets, sealedPage } from './previewPage';
 import { describe, kindOf } from './viewer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -572,7 +572,17 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const head = `<meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
       // Nothing leaves it: no web links followed, no windows opened, no page reloading itself somewhere else
       const guard = `<script>document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')||'')){e.preventDefault();}},true);window.open=function(){return null;};</script>`;
-      const inner = sealedPage(page, `${head}${guard}`);
+      // (its own files go in with it: a sealed frame can load nothing from outside itself)
+      const inner = sealedPage(
+        inlineAssets(page, path.dirname(file), (asset) => {
+          try {
+            return fs.statSync(asset).isFile() ? fs.readFileSync(asset) : undefined;
+          } catch {
+            return undefined;
+          }
+        }),
+        `${head}${guard}`,
+      );
       const where = whereOf(file);
       const changed = sessionId ? await changedIn(sessionId, file) : false;
       const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
@@ -610,7 +620,8 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     let watcher: fs.FSWatcher | undefined;
     try {
       watcher = fs.watch(path.dirname(file), (_event, name) => {
-        if (!name || name === path.basename(file)) {
+        // (the page, or one of its own files beside it: its styles, scripts, pictures)
+        if (!name || name === path.basename(file) || /\.(css|m?js|png|jpe?g|gif|svg|webp|woff2?)$/i.test(name)) {
           timer ??= setTimeout(() => ((timer = undefined), void draw()), 150);
         }
       });
