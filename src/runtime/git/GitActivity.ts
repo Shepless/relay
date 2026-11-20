@@ -24,7 +24,7 @@ export class GitActivity {
   constructor(private readonly deps: GitActivityDeps) {}
 
   record(entry: { repoRoot: string; place: GitAction['place']; kind: string; outcome?: GitAction['outcome']; text: string; detail?: string | null; ref?: string | null; runId?: string | null; worktreeId?: string | null }): void {
-    this.deps.core.run(
+    const inserted = this.deps.core.run(
       'INSERT INTO git_actions (at, repo_root, place, kind, outcome, text, detail, ref, run_id, worktree_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       this.deps.core.clock.now(),
       entry.repoRoot,
@@ -37,6 +37,8 @@ export class GitActivity {
       entry.runId ?? null,
       entry.worktreeId ?? null,
     );
+    // (screens showing git are told at once: a row the user just acted on goes away straight away)
+    this.deps.core.emit({ table: 'git_actions', op: 'insert', id: String(inserted.lastInsertRowid), ...(entry.runId ? { runId: entry.runId } : {}) });
   }
 
   /** What Relay did with git for one job, oldest first. */
@@ -126,7 +128,9 @@ export class GitActivity {
   async drop(repoRoot: string, sha: string, byItself = false): Promise<string | null> {
     const stash = (await this.stashes(repoRoot)).find((candidate) => candidate.sha === sha);
     if (!stash) {
-      return 'That is not one of the stashes Relay made, or it is gone already.';
+      // (gone already, by an earlier click or by itself: what was asked for is done)
+      const gone = this.deps.core.get<{ id: number }>("SELECT id FROM git_actions WHERE repo_root = ? AND kind = 'dropped' AND ref = ? LIMIT 1", repoRoot, sha);
+      return gone ? null : 'That is not one of the stashes Relay made, or it is gone already.';
     }
     const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', stash.ref]);
     if (dropped.code !== 0) {

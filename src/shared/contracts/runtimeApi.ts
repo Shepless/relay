@@ -34,6 +34,7 @@ export const STORE_TABLES = [
   'standing_answers',
   'loops',
   'usage_limits',
+  'git_actions',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */

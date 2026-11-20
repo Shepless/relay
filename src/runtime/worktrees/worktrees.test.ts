@@ -303,8 +303,14 @@ suite('Worktrees', function () {
     ]);
     // The one that differs goes only when asked, and only if it is Relay's
     assert.equal(await runtime.git.drop(fs.realpathSync(repo), 'not-a-stash'), 'That is not one of the stashes Relay made, or it is gone already.');
+    const told: string[] = [];
+    const listening = runtime.onChange((event) => event.table === 'git_actions' && told.push(event.op));
     assert.equal(await runtime.git.drop(fs.realpathSync(repo), view.leftovers[0].id), null);
     assert.deepEqual([git(repo, 'stash', 'list').trim().split('\n').length, runtime.git.list(fs.realpathSync(repo))[0].kind], [1, 'dropped']);
+    // Screens are told at once; and a second click on the same row (before it went) is not an error
+    assert.deepEqual(told, ['insert']);
+    listening();
+    assert.equal(await runtime.git.drop(fs.realpathSync(repo), view.leftovers[0].id), null);
   });
 
   test('a dry run says, before adding, which of your uncommitted edits combine with a job\'s work and which overlap it, touching nothing', async () => {
