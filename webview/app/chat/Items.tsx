@@ -659,6 +659,9 @@ export function Notice({ item }: { item: Item }) {
   );
 }
 
+/** A markdown file an agent wrote or changed is read as the page it makes; code opens as its diff. (Keeping or undoing a change still shows the diff.) */
+export const opensAsPage = (file: Pick<FileChange, 'path' | 'status'>): boolean => file.status !== 'deleted' && /\.(md|markdown)$/i.test(file.path);
+
 export function Edits({ files, actions }: { files: FileChange[]; actions: ItemActions }) {
   return (
     <div className="edits">
@@ -666,7 +669,7 @@ export function Edits({ files, actions }: { files: FileChange[]; actions: ItemAc
         {files.length} file{files.length === 1 ? '' : 's'} changed
       </div>
       {files.map((file) => (
-        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => actions.openDiff(file.path)} title="Open the diff">
+        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => (opensAsPage(file) ? actions.openFile(file.path) : actions.openDiff(file.path))} title={opensAsPage(file) ? 'Read it' : 'Open the diff'}>
           <span className="edit-path">{file.path}</span>
           <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
           <span className="edit-counts">{changeCounts(file)}</span>

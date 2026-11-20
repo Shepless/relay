@@ -7,8 +7,8 @@ import * as vscode from 'vscode';
  */
 export async function openToRead(file: string, options: { line?: number; keep?: boolean } = {}): Promise<void> {
   const uri = vscode.Uri.file(file);
-  // (a link to a line is a link into the source)
-  if (/\.(md|markdown)$/i.test(file) && !options.line) {
+  // (a line in a markdown file is still read as the page: a step that read a note named its line, not a wish to edit it)
+  if (isMarkdown(file)) {
     try {
       await vscode.commands.executeCommand('markdown.showPreview', uri);
       return;
@@ -19,6 +19,9 @@ export async function openToRead(file: string, options: { line?: number; keep?: 
   const position = options.line ? new vscode.Position(Math.max(0, options.line - 1), 0) : undefined;
   await vscode.window.showTextDocument(uri, { preview: !options.keep, selection: position && new vscode.Range(position, position) });
 }
+
+/** A markdown file: opened as the page it makes. */
+export const isMarkdown = (file: string): boolean => /\.(md|markdown)$/i.test(file);
 
 /** Opens a file's source, to be edited. */
 export async function openToEdit(file: string): Promise<void> {

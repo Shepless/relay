@@ -9,7 +9,7 @@ import { factsOf, fingerprintOf } from '../failures';
 import { Composer, droppedPaths } from './Composer';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
+import { Previews, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -92,6 +92,13 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
     // A closed agent (the chat marked done, or idle a while) needs no Resume: a message starts it again
     assert.deepEqual([chatStatus(session('stopped'), [turns[0]], items).needsResume, chatStatus(session('stopped'), [turns[0]], items).closed], [false, true]);
+  });
+
+  test('a markdown file an agent changed opens as the page it makes; code, and a deleted note, open as the diff', () => {
+    assert.deepEqual(
+      [opensAsPage({ path: '.relay/knowledge/maths/notes.md', status: 'modified' }), opensAsPage({ path: 'README.markdown', status: 'added' }), opensAsPage({ path: 'src/a.ts', status: 'modified' }), opensAsPage({ path: 'old.md', status: 'deleted' })],
+      [true, true, false, false],
+    );
   });
 
   test('attaching: a button on the message box, the files on the message that carried them, and paths read from a drop', () => {

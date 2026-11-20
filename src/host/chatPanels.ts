@@ -91,7 +91,19 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   context.subscriptions.push({ dispose: () => clearInterval(reading) });
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line }: { path: string; cwd?: string; line?: number }) => {
-      const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
+      const direct = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
+      // (written in a job's copy that is gone now, or named from another folder: found where it is, as Preview does)
+      const file = fs.existsSync(direct)
+        ? direct
+        : await findPage(target, [cwd, ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)].filter((folder): folder is string => !!folder), runtime.worktrees?.list().map((copy) => ({ path: copy.path, repoRoot: copy.repoRoot })) ?? [], {
+            exists: (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+            modified: (candidate) => fs.statSync(candidate).mtimeMs,
+            search: async (folder, tail) => (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${tail}`), '**/{node_modules,.git,dist,out,build,.venv,venv,__pycache__}/**', 50)).map((uri) => uri.fsPath),
+          });
+      if (!file) {
+        void vscode.window.showWarningMessage(`${path.basename(target)} is not there any more.`);
+        return {};
+      }
       await openToRead(file, { line });
       return {};
     },
