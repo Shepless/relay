@@ -24,7 +24,8 @@ import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceAct
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
-export const SECTIONS: [Section, string][] = [['slices', 'Slices'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Usage'], ['knowledge', 'Knowledge'], ['git', 'Git']];
+/** (the first is Home: what needs the owner, what is being worked on, what is next) */
+export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Usage'], ['knowledge', 'Knowledge'], ['git', 'Git']];
 /** The sections with a list beside what is selected; the rest take the width. */
 export const LISTED: Section[] = ['slices', 'chats', 'agents', 'knowledge'];
 
@@ -36,8 +37,9 @@ export const SIDE_PX = 1180;
 const ICONS: Record<Section | 'plus' | 'collapse', ReactNode> = {
   slices: (
     <>
-      <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
-      <path d="M4 7.5l8 4.5 8-4.5M12 12v9" />
+      <path d="M4 11l8-7 8 7" />
+      <path d="M6 10v10h12V10" />
+      <path d="M10 20v-6h4v6" />
     </>
   ),
   roadmap: (
@@ -117,12 +119,12 @@ function useWidth(): number {
 /** What the shell shows: which section, and what is selected in each. Kept apart from how it is drawn, so going somewhere is one change. */
 export interface Place {
   section: Section;
-  /** The slice shown under Slices (none: the first that needs the owner). */
+  /** The slice shown under Home (none: the first that needs the owner). */
   slice?: string;
   tab: SliceTab;
-  /** Under Slices: something else that needs the owner is shown in the slice's place, by its key. */
+  /** Under Home: something else that needs the owner is shown in the slice's place, by its key. */
   need?: string;
-  /** Under Slices: the slice's chat is shown in its place. */
+  /** Under Home: the slice's chat is shown in its place. */
   sliceChat: boolean;
   /** The chat shown under Chats: a session, or 'new'. */
   chat?: string;
@@ -309,6 +311,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         onPick={(specPath) => setPlace((current) => go.slice(current, specPath))}
         showDone={showDone}
         onShowDone={setShowDone}
+        onNewChat={narrow ? undefined : () => setPlace(go.newChat)}
         top={<RunControl view={product} actions={runActions(bridge, feedback.tell)} />}
         others={others}
         need={openNeed?.key}

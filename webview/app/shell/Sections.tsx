@@ -42,7 +42,7 @@ export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; ic
   );
 }
 
-/** The Roadmap: every milestone with its branch and how far it is, and one row per slice. A slice opens on its own page, under Slices. */
+/** The Roadmap: every milestone with its branch and how far it is, and one row per slice. A slice opens on its own page, under Home. */
 export function RoadmapSection({ plan, actions, more, onSlice }: { plan: Plan | undefined; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void }) {
   return (
     <>

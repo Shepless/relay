@@ -78,11 +78,11 @@ function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' |
 }
 
 /**
- * The list of slices: Run the product, then what needs the owner, what is being worked on, what can be
+ * Home: Run the product, then what needs the owner, what is being worked on, what can be
  * started and, when asked for, what is done. Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, need, onNeed, now, empty }: { entries: SliceEntry[]; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
@@ -91,7 +91,12 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
   return (
     <>
       <div className="rl-lh">
-        <h2>Slices</h2>
+        <h2>Home</h2>
+        {onNewChat ? (
+          <Button variant="primary" onClick={onNewChat}>
+            New chat
+          </Button>
+        ) : null}
       </div>
       {top}
       {empty}

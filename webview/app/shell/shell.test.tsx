@@ -98,7 +98,7 @@ suite('The full layout: the Slices list and the slice page', () => {
   test('the list: Run the product first, then Needs you, Active, Up next, and Done only when asked for', () => {
     const others = [milestoneRow(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }), { retryMilestone: noop, commitFirst: noop })];
     const html = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} showDone={false} onShowDone={noop} top={<div id="run" />} others={others} now={NOW} />);
-    assert.match(html, /^<div class="rl-lh"><h2>Slices<\/h2><\/div><div id="run"><\/div><div class="rl-sec">.*?Needs you<\/span><span class="rl-c">3<\/span>/);
+    assert.match(html, /^<div class="rl-lh"><h2>Home<\/h2><\/div><div id="run"><\/div><div class="rl-sec">.*?Needs you<\/span><span class="rl-c">3<\/span>/);
     const items = [...html.matchAll(/<button type="button" class="rl-item"( aria-current="true")?><span class="rl-ico( rl-bad)?">(\d+)<\/span><b>(.*?)<\/b><span class="rl-ago">(.*?)<\/span><span class="rl-sub(?: [\w-]+)?">(.*?)<\/span>/g)].map((m) => [m[3], m[4], m[5], m[6], !!m[1], !!m[2]]);
     assert.deepEqual(items, [
       ['03', 'Scrapbook grid', '12m ago', 'Failed · the tests still fail after 3 tries (npm test)', true, true],
@@ -125,7 +125,9 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(withDone, /Done<\/span><span class="rl-c">1<\/span><\/div><button type="button" class="rl-item"><span class="rl-ico">01<\/span><b>Core backend<\/b><span class="rl-ago">2h ago<\/span>.*>Hide done<\/button>$/);
     const quiet = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} showDone={false} onShowDone={noop} others={[]} now={NOW} />);
     assert.match(quiet, /Nothing needs you\..*Nothing is being built\./);
-    assert.doesNotMatch(quiet, /Show done|Up next/);
+    assert.doesNotMatch(quiet, /Show done|Up next|New chat/);
+    // New chat is in Home's heading when the layout has room for it there
+    assert.match(renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} showDone={false} onShowDone={noop} others={[]} onNewChat={noop} now={NOW} />), /^<div class="rl-lh"><h2>Home<\/h2><button type="button" class="rb rb-primary rb-sm">New chat<\/button><\/div>/);
   });
 
   const page = (n: string, tab: Parameters<typeof SlicePage>[0]['tab'] = 'overview', events: SliceEvent[] = [], view: JobView | undefined = undefined) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={entry(n)} tab={tab} onTab={noop} act={sliceAct} history={events} job={view} now={NOW} />);
@@ -250,7 +252,7 @@ suite('The plan: outcome, checks and tasks', () => {
 
 suite('The full layout: getting around', () => {
   test('the rail has New chat, then seven sections, with Settings last; four of them have a list', () => {
-    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Slices', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git']);
+    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git']);
     assert.deepEqual(LISTED, ['slices', 'chats', 'agents', 'knowledge']);
     assert.deepEqual([START.section, START.tab, START.opened], ['slices', 'overview', false]);
   });
@@ -277,7 +279,7 @@ suite('The full layout: getting around', () => {
   test('the command bar: New chat, the slices under way, chats, every section, and the window', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(START))), newChat: noop, full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Slices', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();

@@ -132,6 +132,12 @@ the click-through, until the later stages exist:
 - **Not yet tried in a real window:** filling the window by itself when Relay opens. The commands it uses
   exist in VS Code 1.146; the screens were checked in a browser with the real bundle and sample data.
 
+### Names changed after trying it (2026-11-20)
+
+- The first section is **Home**, not "Slices" (the owner: "this is more like Home"). Its heading has New
+  chat, as well as the rail.
+- The phases are Plan, Build, **Test**, **Code Review**, Merging, Done.
+
 ### What needs the owner (agreed 2026-11-20, after trying stage A)
 
 Kept simple, on the owner's word: "Needs you" holds slices and questions, and nothing else.
