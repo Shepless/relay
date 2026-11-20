@@ -50,7 +50,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
     <div className="cockpit">
       <header className="ck-header">
         <div className="ck-tabs" role="tablist">
-          {TABS.map((entry) => (
+          {TABS.filter((entry) => entry.id !== 'changes' || showsChanges(pending, tab === 'changes')).map((entry) => (
             <button type="button" key={entry.id} role="tab" aria-selected={tab === entry.id} className={`ck-tab${tab === entry.id ? ' active' : ''}`} title={entry.id === 'changes' && badge.changes ? `${badge.changes} changed file${badge.changes === 1 ? '' : 's'} to keep or undo` : entry.label} onClick={() => setTab(entry.id)}>
               <Icon name={entry.icon} />
               <span>{entry.label}</span>
@@ -357,6 +357,12 @@ interface Pending {
   /** Reads the lists again, after something was kept or undone. */
   refresh(): void;
 }
+
+/**
+ * Whether the Changes tab is shown: only while something waits there (a chat's changes to keep or undo,
+ * or a build whose work could not be added), and while the user is on it, so it does not vanish under them.
+ */
+export const showsChanges = (pending: { chats: { files: unknown[] }[]; copies: { files: unknown[] }[] }, onIt: boolean): boolean => onIt || pendingCount(pending.chats) > 0 || pending.copies.some((copy) => copy.files.length > 0);
 
 /** How many changed files wait for a keep or an undo: what the Changes tab's badge counts. */
 export const pendingCount = (chats: { files: unknown[] }[]): number => chats.reduce((total, chat) => total + chat.files.length, 0);

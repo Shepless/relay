@@ -30,7 +30,7 @@ decision, a change to keep or undo) is pinned above the message box.
 | --- | --- |
 | **Dashboard** | What needs you, what is in progress (as numbered steps, with how long each took), the slices you can build next, and the last five things completed. |
 | **Plan** | Your project's roadmap: milestones, the slices in each, what each needs first, and a **Build** button. **Show map** shows the whole roadmap as a picture you can drag and zoom. |
-| **Changes** | Files agents changed that you have not kept or undone yet, by chat. |
+| **Changes** | Shown only when something waits for you: files a chat changed that you have not kept or undone yet, or a build whose work could not be added. Slices built from the Plan are added by themselves. |
 | **Team** | Your agents, who can give work to whom, and each agent's settings. Click an agent to change it. |
 | **Knowledge** | What your agents know about this project, what is out of date, and suggestions waiting for your yes or no. |
 | **History** | Every chat, newest first. |

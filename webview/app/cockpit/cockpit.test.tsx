@@ -6,7 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
-import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, pendingCount, stepStatus, stepsOf } from './Cockpit';
+import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, pendingCount, showsChanges, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
@@ -499,6 +499,13 @@ suite('Cockpit and agent cards', () => {
   });
   test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
     assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
+  });
+  test('the Changes tab shows only while something waits there, or while the user is on it', () => {
+    const none = { chats: [{ files: [] }], copies: [{ files: [] }] };
+    assert.deepEqual(
+      [showsChanges(none, false), showsChanges(none, true), showsChanges({ ...none, chats: [{ files: ['a'] }] }, false), showsChanges({ ...none, copies: [{ files: ['b'] }] }, false)],
+      [false, true, true, true],
+    );
   });
   test('the Dashboard\'s Next lists what can be built now, then specs waiting to be agreed; locked, built and running slices are left out', () => {
     const a = slice({ specPath: 'm1/a.md', title: 'Convert' });
