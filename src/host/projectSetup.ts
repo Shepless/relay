@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { git, gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveProjectCheck } from '../runtime/checks/projectCheck';
@@ -10,11 +10,11 @@ import type { SetupItem } from '../shared/contracts/projectSetup';
  * whether it has a roadmap, and what about its git state is worth knowing before building. It only
  * looks; every change is made by `fix…` functions, from a click.
  */
-export function inspectProject(root: string, facts: { agentErrors: string[]; buildAtOnce: number }): SetupItem[] {
-  const git = isGit(root);
+export async function inspectProject(root: string, facts: { agentErrors: string[]; buildAtOnce: number }): Promise<SetupItem[]> {
+  const git = await isGit(root);
   const items: SetupItem[] = [checkItem(root)];
   if (git) {
-    items.push(copiesItem(root));
+    items.push(await copiesItem(root));
   }
   if (facts.agentErrors.length) {
     items.push({ id: 'agents', state: 'todo', title: `${facts.agentErrors.length === 1 ? 'An agent file' : `${facts.agentErrors.length} agent files`} could not be read`, detail: facts.agentErrors.join(' '), actions: [{ id: 'team', label: 'Open the Team tab' }] });
@@ -28,11 +28,11 @@ export function inspectProject(root: string, facts: { agentErrors: string[]; bui
       : { id: 'parallel', state: 'note', title: 'Not in git', detail: 'Slices are built one at a time, in the project folder itself. In git, Relay builds each in its own copy and several at once.', actions: [] },
   );
   if (git) {
-    const dirty = changedFiles(root);
+    const dirty = await changedFiles(root);
     if (dirty) {
       items.push({ id: 'changes', state: 'note', title: `${dirty} uncommitted change${dirty === 1 ? '' : 's'}`, detail: 'Commit or put them aside before building: adding a build\'s work to the project stops if your own changes are in the way. Relay never commits your work for you.', actions: [{ id: 'scm', label: 'Open Source Control' }] });
     }
-    const branch = currentBranch(root);
+    const branch = await currentBranch(root);
     if (branch && /^(main|master|trunk|develop)$/.test(branch) && wantsBranches(root)) {
       items.push({ id: 'branch', state: 'note', title: `On ${branch}`, detail: `This project's rules ask for a branch per change, and Relay adds finished work to the branch that is checked out. Make a branch first if you do not want it on ${branch}.`, actions: [{ id: 'branch', label: 'Make a branch' }] });
     }
@@ -100,9 +100,9 @@ export function suggestCheck(root: string): string | undefined {
 // ---- What a job's own copy needs ----------------------------------------------------------------
 
 /** Folders a copy of the project borrows from it (installed packages), and files it is given (settings git does not keep). */
-export function copiesNeeded(root: string): { link: string[]; copy: string[] } {
-  const listed = spawnSync('git', ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], { cwd: root, encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
-  const entries = listed.status === 0 ? listed.stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+export async function copiesNeeded(root: string): Promise<{ link: string[]; copy: string[] }> {
+  const listed = await gitText(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory']);
+  const entries = (listed ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
   const link = new Set<string>();
   const copy = new Set<string>();
   for (const entry of entries) {
@@ -127,8 +127,8 @@ function readCopies(root: string): { link: string[]; copy: string[]; rest: Recor
   }
 }
 
-function copiesItem(root: string): SetupItem {
-  const needed = copiesNeeded(root);
+async function copiesItem(root: string): Promise<SetupItem> {
+  const needed = await copiesNeeded(root);
   const have = readCopies(root);
   const missing = [...needed.link.filter((item) => !have.link.includes(item)), ...needed.copy.filter((item) => !have.copy.includes(item))];
   const all = [...needed.link, ...needed.copy];
@@ -142,8 +142,8 @@ function copiesItem(root: string): SetupItem {
 }
 
 /** Writes what a copy needs into `.relay/worktrees.json`, keeping what is there already. */
-export function fixCopies(root: string): void {
-  const needed = copiesNeeded(root);
+export async function fixCopies(root: string): Promise<void> {
+  const needed = await copiesNeeded(root);
   const have = readCopies(root);
   const next = { ...have.rest, link: [...new Set([...have.link, ...needed.link])], copy: [...new Set([...have.copy, ...needed.copy])] };
   fs.mkdirSync(path.join(root, '.relay'), { recursive: true });
@@ -171,21 +171,20 @@ function roadmapItem(root: string): SetupItem {
 
 // ---- Git ----------------------------------------------------------------------------------------
 
-function gitOut(root: string, args: string[]): string | undefined {
-  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
-  return result.status === 0 ? result.stdout : undefined;
+function gitOut(root: string, args: string[]): Promise<string | undefined> {
+  return gitText(root, args);
 }
 
-function isGit(root: string): boolean {
-  return gitOut(root, ['rev-parse', '--verify', 'HEAD']) !== undefined;
+async function isGit(root: string): Promise<boolean> {
+  return (await gitOut(root, ['rev-parse', '--verify', 'HEAD'])) !== undefined;
 }
 
-function changedFiles(root: string): number {
-  return (gitOut(root, ['status', '--porcelain']) ?? '').split('\n').filter((line) => line.trim()).length;
+async function changedFiles(root: string): Promise<number> {
+  return ((await gitOut(root, ['status', '--porcelain'])) ?? '').split('\n').filter((line) => line.trim()).length;
 }
 
-function currentBranch(root: string): string | undefined {
-  return gitOut(root, ['branch', '--show-current'])?.trim() || undefined;
+async function currentBranch(root: string): Promise<string | undefined> {
+  return (await gitOut(root, ['branch', '--show-current']))?.trim() || undefined;
 }
 
 /** The project's rules ask for each change on a branch of its own. */
@@ -194,9 +193,9 @@ function wantsBranches(root: string): boolean {
 }
 
 /** Makes a branch from where the project is, and checks it out (the user's own changes come along). */
-export function makeBranch(root: string, name: string): string | null {
-  const result = spawnSync('git', ['checkout', '-b', name], { cwd: root, encoding: 'utf8', timeout: 10_000 });
-  return result.status === 0 ? null : (result.stderr.trim().split('\n').at(-1) ?? 'The branch could not be made.');
+export async function makeBranch(root: string, name: string): Promise<string | null> {
+  const result = await git.run(root, ['checkout', '-b', name], { timeoutMs: 10_000 });
+  return result.code === 0 ? null : (result.stderr.trim().split('\n').at(-1) || 'The branch could not be made.');
 }
 
 // ---- Helpers ------------------------------------------------------------------------------------

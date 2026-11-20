@@ -97,14 +97,14 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
    * seconds (it runs git), and at once after anything done from the card.
    */
   let setupCache: { root: string; at: number; items: SetupItem[]; left: string } | undefined;
-  const setupOf = (root: string): { items: SetupItem[]; left: string } => {
+  const setupOf = async (root: string): Promise<{ items: SetupItem[]; left: string }> => {
     if (setupCache && setupCache.root === root && Date.now() - setupCache.at < 20_000) {
       return setupCache;
     }
     // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
     const own = path.join(root, '.relay', 'agents');
     const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
-    const items = inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
+    const items = await inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
     setupCache = { root, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(',') };
     return setupCache;
   };
@@ -219,7 +219,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       if (!root) {
         return { root, items: [], open: setupOpen, openedAt: setupOpenedAt, hidden: false };
       }
-      const { items, left } = setupOf(root);
+      const { items, left } = await setupOf(root);
       return { root, items, open: setupOpen, openedAt: setupOpenedAt, hidden: !!left && context.workspaceState.get<string>(SETUP_HIDDEN) === left };
     },
     'host.setup.fix': async ({ id }: { id: string }) => {
@@ -238,7 +238,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       } else if (id === 'setCheck') {
         problem = await plan.setCheck();
       } else if (id === 'writeCopies') {
-        fixCopies(root);
+        await fixCopies(root);
       } else if (id === 'roadmapFrom') {
         const file = planDocument(root);
         problem = file ? await plan.planRoadmapFrom(file) : 'The plan document is no longer there.';
@@ -248,7 +248,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         await vscode.commands.executeCommand('workbench.view.scm');
       } else if (id === 'branch') {
         const name = await vscode.window.showInputBox({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup', ignoreFocusOut: true, validateInput: (value) => (/^[\w./-]+$/.test(value.trim()) ? undefined : 'Letters, numbers, / . - and _ only') });
-        problem = name ? makeBranch(root, name.trim()) : null;
+        problem = name ? await makeBranch(root, name.trim()) : null;
       } else if (id === 'done') {
         setupOpen = false;
       }
@@ -259,7 +259,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.setup.hide': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       // (the same reading the card was shown from, so "Not now" matches it)
-      const left = root ? setupOf(root).left : '';
+      const left = root ? (await setupOf(root)).left : '';
       setupOpen = false;
       await context.workspaceState.update(SETUP_HIDDEN, left);
       tell('setup');

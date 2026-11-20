@@ -1,13 +1,11 @@
 import * as fs from 'node:fs';
+import { gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 
 import { areaSlug, type KnowledgeArea } from './Knowledge';
 import { codeRefs } from './KnowledgeHealth';
 import { anchorFilesOf, parseRenamedFiles } from './KnowledgeResolver';
 
-const run = promisify(execFile);
 
 /**
  * The Librarian: after a turn, what its changes mean for the knowledge, found without a
@@ -43,7 +41,7 @@ const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
 async function git(root: string, args: string[]): Promise<string | undefined> {
-  try { return (await run('git', ['-C', root, ...args], { timeout: 4000, maxBuffer: 8 << 20 })).stdout; } catch { return undefined; }
+  return gitText(root, args, 4000);
 }
 
 /** The module a file belongs to (`src/<m>`, `crates/<m>`, else its top folder), or undefined for tests, docs, build output and dot folders. */

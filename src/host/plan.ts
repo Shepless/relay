@@ -1,5 +1,5 @@
 import { openToRead } from './openFile';
-import { execFile } from 'node:child_process';
+import { gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -25,7 +25,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   };
   const load = (root: string) => {
     const active = runtime.activeSpecs();
-    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root) }) };
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()) }) };
   };
 
   // (set further down, once what settles a finished slice is defined)
@@ -87,7 +87,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     const root = rootOf();
     const top = root && runtime.worktrees ? await runtime.worktrees.repoRootOf(root) : undefined;
     // (a repository with no commit yet has nothing to make a copy from)
-    const has = !!top && (await new Promise<boolean>((resolve) => execFile('git', ['-C', top, 'rev-parse', '--verify', '--quiet', 'HEAD'], (error) => resolve(!error))));
+    const has = !!top && (await gitText(top, ['rev-parse', '--verify', '--quiet', 'HEAD'])) !== undefined;
     if (inGit !== has) {
       inGit = has;
       changed();

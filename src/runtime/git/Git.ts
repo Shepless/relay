@@ -35,3 +35,12 @@ export class NodeGitRunner implements GitRunner {
     });
   }
 }
+
+/** The one git Relay runs everywhere: never blocking, with a time limit, and without taking git's optional locks. */
+export const git: GitRunner = new NodeGitRunner();
+
+/** What a git command printed, or undefined when it failed or took too long. */
+export async function gitText(cwd: string, args: string[], timeoutMs = 10_000): Promise<string | undefined> {
+  const result = await git.run(cwd, args, { timeoutMs });
+  return result.code === 0 ? result.stdout : undefined;
+}

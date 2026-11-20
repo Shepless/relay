@@ -141,15 +141,21 @@ suite('Roadmap', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test('a slice\'s work counts as in the project on the branch checked out, whatever that branch is called', () => {
+  test('a slice\'s work counts as in the project on the branch checked out, whatever that branch is called', async () => {
     const root = tmp();
     const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8' });
     git('init', '-q', '-b', 'trunk');
     write(root, 'a.txt', 'a\n');
     git('add', '-A');
     git('commit', '-q', '-m', 'one');
-    const on = gitIsAncestorOfMain(root);
-    assert.deepStrictEqual([on(git('rev-parse', 'HEAD').trim()), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [true, false, false]);
+    // (git is asked in the background: not known on the first look, and the screen is told when it is)
+    let learned: () => void = () => undefined;
+    const told = new Promise<void>((resolve) => (learned = resolve));
+    const on = gitIsAncestorOfMain(root, () => learned());
+    const head = git('rev-parse', 'HEAD').trim();
+    assert.deepStrictEqual([on(head), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [false, false, false]);
+    await told;
+    assert.deepStrictEqual([on(head), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [true, false, false]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
+import { git, gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
 
 import { parseFrontMatter } from '../utils/FrontMatter';
 import { fingerprint } from '../utils/Logger';
@@ -547,31 +547,47 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
   return { ok: true, changed };
 }
 
-/** Whether `sha` is an ancestor of `main` (or `master`) in the repo at `root`; false on any doubt. */
-export function gitIsAncestorOfMain(root: string): (sha: string) => boolean {
-  const cache = new Map<string, boolean>();
+/** What git has said about whether a commit is in the branch checked out (or main, or master), by repository and commit. */
+const ancestors = new Map<string, { yes: boolean; at: number } | 'asking'>();
+/** A "not yet" is asked again after this long: adding work moves the branch. A "yes" stays yes. */
+const ASK_AGAIN_MS = 30_000;
+
+/**
+ * Whether `sha` is in the branch checked out (or `main`, or `master`) in the repo at `root`; false on
+ * any doubt. Never waits on git: an answer not known yet is asked for in the background and is false
+ * until it comes (a slice shows as built and checked, then as in the project, at the next look).
+ */
+export function gitIsAncestorOfMain(root: string, onLearned?: () => void): (sha: string) => boolean {
   return sha => {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) { return false; }
-    let hit = cache.get(sha);
-    if (hit === undefined) {
-      // (the branch checked out is where Relay adds a job's work, whatever it is called; main and master as well)
-      hit = ['HEAD', 'main', 'master'].some(branch => {
-        try { execFileSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, branch], { timeout: 2000, stdio: 'ignore' }); return true; } catch { return false; }
-      });
-      cache.set(sha, hit);
+    const key = `${root}\0${sha}`;
+    const known = ancestors.get(key);
+    if (known === undefined || (known !== 'asking' && !known.yes && Date.now() - known.at > ASK_AGAIN_MS)) {
+      ancestors.set(key, 'asking');
+      void (async () => {
+        let yes = false;
+        for (const branch of ['HEAD', 'main', 'master']) {
+          if ((await git.run(root, ['merge-base', '--is-ancestor', sha, branch], { timeoutMs: 5000 })).code === 0) {
+            yes = true;
+            break;
+          }
+        }
+        ancestors.set(key, { yes, at: Date.now() });
+        // (a slice that turns out to be in the project is shown so at once)
+        if (yes) {
+          onLearned?.();
+        }
+      })();
     }
-    return hit;
+    const now = ancestors.get(key);
+    return now !== undefined && now !== 'asking' && now.yes;
   };
 }
 
 /** The commit checked out at `root`, or undefined (not a repo, no commits, git missing). */
-export function gitHead(root: string): Promise<string | undefined> {
-  return new Promise(resolve => {
-    execFile('git', ['-C', root, 'rev-parse', 'HEAD'], { timeout: 3000 }, (err, stdout) => {
-      const sha = String(stdout ?? '').trim();
-      resolve(!err && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined);
-    });
-  });
+export async function gitHead(root: string): Promise<string | undefined> {
+  const sha = (await gitText(root, ['rev-parse', 'HEAD'], 3000))?.trim();
+  return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined;
 }
 
 const ICON: Record<SliceStatus, string> = { draft: '○', agreed: '◐', drifted: '△', building: '▶', verified: '✓', shipped: '●' };

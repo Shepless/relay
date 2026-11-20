@@ -31,17 +31,17 @@ suite('Setting up a project for Relay', () => {
   const made: string[] = [];
   teardown(() => made.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true })));
 
-  test('a project used with an older Relay: what is left to do, what is worth knowing, and nothing changed by looking', () => {
+  test('a project used with an older Relay: what is left to do, what is worth knowing, and nothing changed by looking', async () => {
     const root = oldProject();
     made.push(root);
-    const items = inspectProject(root, { agentErrors: [], buildAtOnce: 3 });
+    const items = await inspectProject(root, { agentErrors: [], buildAtOnce: 3 });
     const by = Object.fromEntries(items.map((item) => [item.id, item]));
     assert.deepStrictEqual(items.map((item) => [item.id, item.state]), [['check', 'todo'], ['copies', 'todo'], ['agents', 'ok'], ['roadmap', 'todo'], ['parallel', 'ok'], ['changes', 'note'], ['branch', 'note']]);
     // Its own check script is offered as the test command
     assert.equal(suggestCheck(root), 'scripts/dev/ship-checks.sh');
     assert.deepStrictEqual(by.check.actions.map((action) => action.id), ['useCheck', 'setCheck']);
     // A build's copy would lack the installed packages and the settings file
-    assert.deepStrictEqual(copiesNeeded(root), { link: ['backend/node_modules', 'frontend/node_modules'], copy: ['.env'] });
+    assert.deepStrictEqual(await copiesNeeded(root), { link: ['backend/node_modules', 'frontend/node_modules'], copy: ['.env'] });
     assert.match(by.copies.detail, /missing backend\/node_modules, frontend\/node_modules and \.env/);
     assert.equal(planDocument(root), 'IMPLEMENTATION_PLAN.md');
     assert.equal(by.changes.title, '1 uncommitted change');
@@ -50,34 +50,34 @@ suite('Setting up a project for Relay', () => {
     assert.equal(fs.existsSync(path.join(root, '.relay', 'worktrees.json')), false);
   });
 
-  test('each fix does its one thing; done ones are then shown as set up', () => {
+  test('each fix does its one thing; done ones are then shown as set up', async () => {
     const root = oldProject();
     made.push(root);
     fs.writeFileSync(path.join(root, '.relay', 'worktrees.json'), JSON.stringify({ link: ['shared/cache'], setup: 'npm ci' }));
-    fixCopies(root);
+    await fixCopies(root);
     // (what was there is kept)
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(root, '.relay', 'worktrees.json'), 'utf8')), { link: ['shared/cache', 'backend/node_modules', 'frontend/node_modules'], setup: 'npm ci', copy: ['.env'] });
     const rules = path.join(root, '.relay', 'rules.md');
     fs.writeFileSync(rules, withCheckCommand(fs.readFileSync(rules, 'utf8'), suggestCheck(root) as string));
-    assert.equal(makeBranch(root, 'chore/relay-setup'), null);
-    const items = inspectProject(root, { agentErrors: ['/p/.relay/agents/Old.agent.md: bad'], buildAtOnce: 3 });
+    assert.equal(await makeBranch(root, 'chore/relay-setup'), null);
+    const items = await inspectProject(root, { agentErrors: ['/p/.relay/agents/Old.agent.md: bad'], buildAtOnce: 3 });
     const by = Object.fromEntries(items.map((item) => [item.id, item]));
     assert.deepStrictEqual([by.check.state, by.copies.state, by.agents.state, by.branch], ['ok', 'ok', 'todo', undefined]);
     assert.match(by.check.detail, /`scripts\/dev\/ship-checks\.sh` \(from \.relay\/rules\.md\)/);
     assert.deepStrictEqual(by.agents.actions, [{ id: 'team', label: 'Open the Team tab' }]);
-    assert.equal(makeBranch(root, 'chore/relay-setup')?.length ? 'refused' : 'made', 'refused');
+    assert.equal((await makeBranch(root, 'chore/relay-setup'))?.length ? 'refused' : 'made', 'refused');
   });
 
-  test('a folder not in git: built one at a time, and no copies to set up', () => {
+  test('a folder not in git: built one at a time, and no copies to set up', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-setup-plain-'));
     made.push(root);
     fs.writeFileSync(path.join(root, 'Makefile'), 'build:\n\tcc x.c\ntest:\n\t./run\n');
-    const items = inspectProject(root, { agentErrors: [], buildAtOnce: 3 });
+    const items = await inspectProject(root, { agentErrors: [], buildAtOnce: 3 });
     assert.deepStrictEqual(items.map((item) => [item.id, item.state]), [['check', 'todo'], ['agents', 'ok'], ['roadmap', 'note'], ['parallel', 'note']]);
     assert.equal(suggestCheck(root), 'make test');
   });
 
-  test('parts whose folder names would need quoting are not put into a suggested command', () => {
+  test('parts whose folder names would need quoting are not put into a suggested command', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-setup-parts-'));
     made.push(root);
     for (const name of ['web app', 'api', 'x;rm']) {
