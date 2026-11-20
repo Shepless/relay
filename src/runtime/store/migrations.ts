@@ -368,4 +368,31 @@ INSERT OR IGNORE INTO slices (id, project, spec_path, state, run_id, merged_at, 
   ORDER BY r.landed_at DESC;
 `,
   },
+  {
+    // The branch model of the slice workflow: main → milestone/<name> → slice/<name>. A worktree knows
+    // what it is (a job's, or a milestone's own) and which worktree its work is merged into (none: the
+    // user's own checkout). A milestone has one record: its branch, the branch it is merged into when all
+    // its slices are done, and how that went.
+    version: 15,
+    sql: `
+ALTER TABLE worktrees ADD COLUMN kind TEXT NOT NULL DEFAULT 'job';
+ALTER TABLE worktrees ADD COLUMN target_id TEXT;
+CREATE TABLE milestones (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base_branch TEXT,
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  reason TEXT,
+  merge_commit TEXT,
+  merged_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (project, key)
+);
+`,
+  },
 ];

@@ -37,6 +37,7 @@ export const STORE_TABLES = [
   'usage_limits',
   'git_actions',
   'slices',
+  'milestones',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -221,6 +222,15 @@ export const runtimeRequests = {
   'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
   /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */
   'slice.retry': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ did: z.enum(['merge', 'build']).nullable() }) },
+  /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */
+  'milestones.list': {
+    params: z.object({ project: z.string().min(1) }),
+    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), path: z.string().nullable() })),
+  },
+  /** Tries again to merge a milestone that could not be merged. */
+  'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
+  /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */
+  'project.commitFirst': { params: z.object({ project: z.string().min(1), message: z.string() }), result: z.object({ problem: z.string().nullable() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },

@@ -33,6 +33,7 @@ import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
+import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
@@ -69,6 +70,8 @@ export interface RuntimeDeps {
   continueAfterRestart?: boolean;
   /** Approved work of a slice is merged by itself (the default when not given). */
   autoMerge?(): boolean;
+  /** A project's roadmap as its files say it now: each milestone and the specs of its slices. Without it, slices merge into the user's checkout as jobs do. */
+  roadmapFor?(project: string): RoadmapMilestone[] | undefined;
   /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
@@ -167,6 +170,8 @@ export class Runtime {
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
+  /** Milestones as branches: where slices are merged, and merged into the project when all are done. */
+  readonly milestones: Milestones;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
   /** Everything Relay does with git, and what it left behind (Library › Git). */
@@ -320,7 +325,18 @@ export class Runtime {
     if (this.worktrees) {
       this.worktrees.activity = this.git;
     }
-    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log });
+    this.milestones = new Milestones({
+      core: this.core,
+      git: deps.git ?? new NodeGitRunner(),
+      log,
+      worktrees: () => this.worktrees,
+      slices: () => this.sliceRecords,
+      activity: () => this.git,
+      roadmap: (project) => deps.roadmapFor?.(project),
+      check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
+      autoMerge: () => deps.autoMerge?.() ?? true,
+    });
+    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
       const consent = question.payload.consent as { key?: unknown; label?: unknown; worktreeId?: unknown } | undefined;
@@ -904,6 +920,20 @@ export class Runtime {
       },
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
       'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
+      'milestones.list': (params) =>
+        this.milestones.list(params.project).map((record) => ({
+          key: record.key,
+          title: record.title,
+          branch: record.branch,
+          baseBranch: record.baseBranch,
+          state: record.state,
+          reason: record.reason,
+          mergeCommit: record.mergeCommit,
+          mergedAt: record.mergedAt,
+          path: (record.worktreeId && this.worktrees?.get(record.worktreeId)?.path) || null,
+        })),
+      'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
+      'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
         return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
@@ -1254,6 +1284,7 @@ export class Runtime {
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
     // merged (the window closed first) is merged now
     this.sliceRecords.start();
+    this.milestones.start();
     return report;
   }
 
@@ -1339,6 +1370,7 @@ export class Runtime {
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
     this.sliceRecords.stop();
+    this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
     // driving, the runners are ended without a word written, and the next start carries everything

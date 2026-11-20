@@ -6,6 +6,7 @@ import { Consents } from '../store/Consents';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog } from '../store/StoreCore';
+import type { Milestones } from '../slices/Milestones';
 import type { Worktrees } from './Worktrees';
 
 export type WorktreeChoice = 'run' | 'current' | 'new';
@@ -28,6 +29,8 @@ export class RunFolders {
       sessions: SessionManager;
       consents: Consents;
       log: RuntimeLog;
+      /** The milestones of the slice workflow: a job for a slice works on `slice/<name>`, cut from and merged into its milestone's own worktree. */
+      milestones?: () => Milestones | undefined;
     },
   ) {}
 
@@ -64,7 +67,16 @@ export class RunFolders {
       this.deps.log.info('worktree.in_place', { runId: run.id });
       return here;
     }
-    const made = await worktrees.create({ folder: here.cwd, label, runId: run.id });
+    // A job for a roadmap slice: on the slice's own branch, cut from its milestone's branch and merged back
+    // into it (never into the user's checkout). Anything else works on a branch from the project as it is.
+    const milestones = runId && run.specPath ? this.deps.milestones?.() : undefined;
+    const milestone = milestones && run.specPath ? milestones.forSpec(here.cwd, run.specPath) : undefined;
+    const home = milestones && milestone ? await milestones.ensure(here.cwd, milestone) : undefined;
+    if (home && !home.ok) {
+      throw new Error(home.detail);
+    }
+    const slice = run.specPath ? path.posix.basename(run.specPath.replace(/\\/g, '/')).replace(/\.md$/i, '') : '';
+    const made = await worktrees.create(home?.ok ? { folder: here.cwd, label, runId: run.id, branch: `slice/${slice}`, targetId: home.value.worktree.id } : { folder: here.cwd, label, runId: run.id });
     if (!made.ok) {
       throw new Error(made.detail);
     }

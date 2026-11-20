@@ -210,6 +210,15 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       permissions: settings.permissions(),
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)
       autoMerge: () => settings.addWhenChecked(),
+      // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
+      roadmapFor: (project) => {
+        try {
+          const { milestones } = loadWorkspaceRoadmap(project);
+          return milestones.map((milestone) => ({ key: milestone.id, title: milestone.title, slices: milestone.slices.map((slice) => slice.specPath) }));
+        } catch {
+          return undefined;
+        }
+      },
       // Antigravity prints its usage for `<its command> -p /usage`
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // The agent file decides what a chat runs on, and whether its agent may only look

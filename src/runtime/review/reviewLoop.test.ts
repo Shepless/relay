@@ -480,6 +480,10 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), [
       'This task may only change knowledge files. While it worked, a.txt also changed. Relay cannot tell whether it or you changed it, so it is left as it is; undo it from this chat\'s changes if the task did it.',
     ]);
+    // What it wrote in the topic is committed by Relay, on its own: it is not left as a change of the user's
+    assert.equal(git('status', '--porcelain', '--', '.relay/knowledge').trim(), '');
+    assert.equal(git('log', '--format=%s', '-1').trim(), 'Relay: knowledge update: Knowledge: quick check of Ingest');
+    assert.equal(git('status', '--porcelain', '--', 'a.txt').trim(), 'M a.txt');
     // And writing the topic is not a read-only agent breaking its rule
     assert.equal(docs.runner?.mayChange, true);
     assert.equal(world.warnings('session.read_only_broken').length, 0);
@@ -575,6 +579,63 @@ suite('Review loop, checks and receipts', function () {
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
     assert.match(read('a.txt'), /^built by /);
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+  });
+
+  test('main → milestone/<name> → slice/<name>: slices are merged into their milestone\'s branch, never the user\'s folder; the finished milestone is merged into main, after "commit first" when the user\'s changes are in the way', async () => {
+    const lines = (...changed: [number, string][]) => ['1', '2', '3', '4', '5', '6', '7'].map((line, at) => changed.find(([index]) => index === at)?.[1] ?? line).join('\n') + '\n';
+    fs.writeFileSync(path.join(repo, 'notes.txt'), lines());
+    git('add', '-A');
+    git('commit', '-q', '-m', 'notes');
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const [one, two] = ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-notes.md'];
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [one, two] }];
+    world.agents.Second = { onDispatch: [{ write: { path: 'notes.txt', text: lines([1, 'the slice']) } }, report({ files: ['notes.txt'] })] };
+    runtime = await world.start();
+    const lead = await open();
+    const done = (spec: string) => waitFor(`${spec} to be done`, () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    const milestone = () => runtime.milestones.get(repo, 'v1');
+
+    // The first slice: built on slice/01-parser, cut from milestone/v1, and merged back into it
+    const first = start(lead, { specPath: one });
+    await waitFor('its worktree', () => !!runtime.orchestration.getRun(first.runId)?.worktreeId);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(first.runId)?.worktreeId as string);
+    const home = runtime.worktrees?.get(milestone()?.worktreeId as string);
+    assert.deepEqual([copy?.branch, copy?.targetId, home?.branch, home?.kind, milestone()?.baseBranch], ['slice/01-parser', home?.id, 'milestone/v1', 'milestone', 'main']);
+    await done(one);
+    assert.equal(runtime.sliceRecords.get(repo, one)?.mergedInto, 'milestone/v1');
+    // In the milestone's own worktree, and not in the user's folder
+    assert.match(fs.readFileSync(path.join(home?.path as string, 'a.txt'), 'utf8'), /^built by /);
+    assert.equal(read('a.txt'), 'original\n');
+    assert.equal(git('branch', '--list', 'slice/*').trim(), '');
+    assert.equal(milestone()?.state, 'open');
+
+    // The user changes a file the second slice also changes, and does not commit it
+    fs.writeFileSync(path.join(repo, 'notes.txt'), lines([5, 'yours']));
+    const second = start(lead, { title: 'Notes', builder: 'Second', specPath: two });
+    await done(two);
+    // Every slice is done: the milestone is merged into main by itself, but stops, touching nothing
+    await waitFor('the milestone to stop', () => milestone()?.state === 'failed', 20000);
+    assert.equal(milestone()?.reason, 'commit first: your uncommitted changes to notes.txt are in the way');
+    assert.deepEqual([read('notes.txt'), read('a.txt'), git('stash', 'list').trim()], [lines([5, 'yours']), 'original\n', '']);
+
+    // "Commit and carry on": the user's changes are committed with their message, and the merge carries on by itself
+    assert.deepEqual(value((await runtime.request('project.commitFirst', { project: repo, message: 'My notes' })) as Outcome<{ problem: string | null }>), { problem: null });
+    await waitFor('the milestone to be merged', () => milestone()?.state === 'done', 20000);
+    assert.match(read('a.txt'), /^built by /);
+    assert.equal(read('notes.txt'), lines([1, 'the slice'], [5, 'yours']));
+    const log = git('log', '--format=%s', '-12');
+    assert.match(log, /^Milestone: Version one$/m);
+    assert.match(log, /^My notes$/m);
+    assert.match(milestone()?.mergeCommit ?? '', /^[0-9a-f]{7,}$/);
+    // Nothing is left behind: no milestone or slice branch, no worktree, nothing uncommitted of the work
+    assert.equal(git('branch', '--list', 'milestone/*', 'slice/*').trim(), '');
+    assert.deepEqual(runtime.worktrees?.list().filter((worktree) => worktree.state === 'ready'), []);
+    assert.equal(git('status', '--porcelain', '--', 'a.txt', 'notes.txt').trim(), '');
+    assert.equal(runtime.orchestration.landedAt(second.runId) !== null, true);
+    const listed = value((await runtime.request('milestones.list', { project: repo })) as Outcome<{ key: string; state: string; branch: string }[]>);
+    assert.deepEqual(listed.map((entry) => [entry.key, entry.state, entry.branch]), [['v1', 'done', 'milestone/v1']]);
   });
 
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
