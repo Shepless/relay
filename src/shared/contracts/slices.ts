@@ -71,7 +71,7 @@ export const sliceCheckSchema = z.object({
 export type SliceCheck = z.infer<typeof sliceCheckSchema>;
 
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
-export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test & review', merging: 'Merging', done: 'Done', failed: 'Failed' };
 
 /** The one status line of a slice, the same wherever it is shown: "Failed · the tests still fail after 3 tries". */
 export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> | null | undefined): string {

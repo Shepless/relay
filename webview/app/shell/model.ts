@@ -11,7 +11,7 @@ import { chatTitle } from '../../../src/shared/title';
  */
 export type Phase = 'plan' | 'build' | 'test' | 'merging' | 'done' | 'failed';
 export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'merging', 'done'];
-export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test & review', merging: 'Merging', done: 'Done', failed: 'Failed' };
 export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
