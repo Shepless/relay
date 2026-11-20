@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (not yet released)
+## 0.6.0 (2026-11-20)
 
 Relay is rebuilt on a new engine (design: `docs/design/relay-rewrite-brief.md` and
 `docs/design/relay-product-on-new-engine.md`). Agent files, knowledge, rules, workflows, the roadmap, specs and
@@ -20,12 +20,22 @@ reports are read as before.
 
 **The product**
 
-- **The Relay panel**: Dashboard, Plan, Changes, Team, Knowledge, History and Subscriptions.
+- **The Relay panel, redesigned** around three places: **Home** (an inbox: what needs you, what is working, what
+  is up next, what was done today), **Plan** (the roadmap at a glance, then a board per milestone: Up next,
+  Building, Checking, In project) and **Library** (agents, knowledge, AI tools and past chats in one searchable
+  list). Anything opens in one side panel; ⌘K does anything; one status language everywhere (needs you, working,
+  done, problem, not started).
+- **Your subscriptions at a glance** in the panel's footer, each AI tool with its fullest limit; a click opens a
+  drawer with every limit, when it starts again, and who runs on it.
 - **A new chat**: input on the right, one timeline of what happened on the left, a pinned line for what matters
-  now, the job at a glance, and helpers' own chats beside yours. Interrupt an agent with a message; `/` starts a
-  workflow.
+  now, each job as one card that updates in place, "Requested → Done" as a checklist, and helpers' own chats
+  beside yours. Interrupt an agent with a message; `/` starts a workflow. Attach files and pictures by dragging
+  them in or with the paperclip.
+- **One viewer for files**: Markdown, PDFs, pictures, web pages and code open in Relay's own viewer from every
+  Preview and file link.
 - **Agents**: an editor for every agent, for all projects or one; access levels Read only, Auto and Asks; fallbacks
-  when an allowance runs low; how thoughtful a chat is (Quick, Balanced, Thoughtful).
+  when an allowance runs low; how thoughtful a chat is (Quick, Balanced, Thoughtful). The **team map** shows who
+  hands work to whom, and points out hand-offs to agents that do not exist, loops, and agents nothing reaches.
 - **Planning**: roadmaps, milestones and slices with what each needs first; agreeing a spec; building a slice
   through build, tests, review and an item-by-item check of its acceptance list; several slices at once where
   their files do not meet; the whole roadmap as a map.
@@ -34,8 +44,13 @@ reports are read as before.
 - **Subscriptions**: your AI tools, their models (read from the tools themselves), pinned tool versions with a
   tested Update, and usage.
 - **Workflows** run again (`/feature`, `/bugfix`, `/research`, `/pr`, `/release`, ...), carried on after a restart.
-- **Steadiness**: a soak test of builds cut off by restarts at awkward moments; budgets for a long history; a
-  broken screen says so and leaves a trace in the log, without any of your text.
+- **Adding a job's work** says what happened: a clash, failing tests or a file of yours in the way are named, with
+  what to do. Its report goes into your project's history with it.
+- **Past chats** can be deleted several at a time, or all those older than a week.
+- **Steadiness**: a soak test of builds cut off by restarts at awkward moments; live runs of easy, medium and hard
+  builds in parallel, with Relay restarted part-way; budgets for a long history; a broken screen says so and
+  leaves a trace in the log, without any of your text. Relay watches itself for stuck work, lost replies and
+  leftover copies, on your machine only.
 - Removed: the VS Code chat participant and its proposed APIs (Relay needs no start-up flags), telemetry code, the
   install script, remote servers and chat import.
 
