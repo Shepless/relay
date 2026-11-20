@@ -5038,3 +5038,57 @@ button.composer-file {
   flex: 1;
   margin: 0;
 }
+
+/* The subscriptions drawer: every AI tool, its limits in full, who runs on it */
+.sd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd-sub {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sd-account,
+.sd-read {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.sd-read {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.sd-warn {
+  color: var(--failed);
+  font-size: var(--t-small);
+}
+.sd-limits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-agents {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sd-more > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.sd-more[open] > summary {
+  margin-bottom: 6px;
+}

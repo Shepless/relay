@@ -6,7 +6,8 @@ import { checklistOf } from '../chat/Items';
 import { PlanBoard, cardNote, columnOf } from './PlanBoard';
 import { filterLibrary, libraryItems } from './Library';
 import { matchCommands } from './CommandBar';
-import { addedNot, commandsOf } from './Relay';
+import { Meters, addedNot, commandsOf } from './Relay';
+import { subStatus, subsSubject } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -208,5 +209,43 @@ suite('The redesign: adding a job\'s work', () => {
     );
     assert.equal(addedNot({ state: 'clash', files: ['calculator/app.js'] }), 'It was not added: it clashes with newer work in calculator/app.js.');
     assert.equal(addedNot({ state: 'blocked', files: [], text: 'Your project has a merge of its own under way.' }), 'It was not added. Your project has a merge of its own under way.');
+  });
+});
+
+suite('The redesign: the subscriptions drawer', () => {
+  const sub = (name: string, limits: { label: string; usedPercent: number; status?: string }[], more: Record<string, unknown> = {}) =>
+    ({ name, kind: 'claude', command: name.toLowerCase(), account: { label: null, email: null, plan: 'Max' }, working: 0, limits: limits.map((row) => ({ runnerKind: 'claude', resetsAt: null, status: null, updatedAt: 1_000, ...row })), usageSupported: true, models: [], modelsState: 'unknown', version: { kind: 'own', current: null, available: null, trying: null, note: null }, agents: ['Lead'], ...more }) as never;
+  const actions = new Proxy({}, { get: () => () => undefined }) as never;
+  const noop = () => undefined;
+
+  test('the meters open it; it lists every AI tool, closest to its limit first, each with all its limits, who is signed in and who runs on it', () => {
+    let opened = 0;
+    const meters = renderToStaticMarkup(<Meters dashboard={{ usage: [] } as never} onOpen={() => (opened += 1)} />);
+    assert.match(meters, /aria-label="Subscriptions: usage in detail"/);
+    assert.match(meters, /Subscriptions/, 'with no usage read yet, it still says what it opens');
+    const subject = subsSubject({ subs: [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })], now: 61_000, reading: false, actions, add: noop, readAll: noop });
+    assert.equal(subject.kind, 'Subscriptions');
+    assert.equal(subject.title, '2 AI tools · 2 agents at work');
+    assert.equal(subject.status, 'needs', 'one is near its limit');
+    assert.deepEqual(subject.actions.map((action) => action.label), ['Read usage again', 'Add an AI tool']);
+    const html = renderToStaticMarkup(<SidePanel subject={subject} onClose={noop} />);
+    assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
+    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
+    assert.match(html, /Max plan/);
+    assert.match(html, /2 working/);
+    assert.match(html, /Read 1 min ago/);
+    assert.match(html, /<span class="tag">Lead<\/span>/);
+    assert.match(html, /Version, models and sign-in/);
+    assert.equal(opened, 0);
+  });
+
+  test('a limit used up is a problem, and said; no AI tools says what one is', () => {
+    const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
+    assert.equal(subStatus(used), 'prob');
+    const html = renderToStaticMarkup(<SidePanel subject={subsSubject({ subs: [used], now: 0, reading: false, actions, add: noop, readAll: noop })} onClose={noop} />);
+    assert.match(html, /Weekly used up\./);
+    const none = subsSubject({ subs: [], now: 0, reading: false, actions, add: noop, readAll: noop });
+    assert.equal(none.title, 'No AI tools yet');
+    assert.match(renderToStaticMarkup(<>{none.body}</>), /A subscription is an AI tool/);
   });
 });

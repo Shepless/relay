@@ -37,6 +37,18 @@ export interface SubscriptionActions {
   remove(name: string): void;
 }
 
+/** What can be done with a subscription, through the host: the same wherever its card is shown. */
+export function subActions(bridge: Pick<Bridge, 'host' | 'request'>, refresh?: (kind?: string) => void): SubscriptionActions {
+  return {
+    update: (name, version) => void bridge.host('host.subs.update', { name, ...(version ? { version } : {}) }),
+    refresh: refresh ?? ((kind) => void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {})),
+    readModels: (name) => void bridge.host('host.subs.readModels', { name }),
+    signIn: (name) => void bridge.host('host.subs.signIn', { name }),
+    edit: () => void bridge.host('host.subs.edit', {}),
+    remove: (name) => void bridge.host('host.subs.remove', { name }),
+  };
+}
+
 /**
  * Which version of the tool is in use, said plainly, with the one thing to do about it: nothing
  * when it is up to date, "Update" when a newer tested version is there, or "stay on a tested
@@ -217,14 +229,7 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
     setReading(true);
     void bridge.request('usage.refresh', runnerKind ? { runnerKind } : {}).finally(() => setReading(false));
   };
-  const actions: SubscriptionActions = {
-    update: (name, version) => void bridge.host('host.subs.update', { name, ...(version ? { version } : {}) }),
-    refresh,
-    readModels: (name) => void bridge.host('host.subs.readModels', { name }),
-    signIn: (name) => void bridge.host('host.subs.signIn', { name }),
-    edit: () => void bridge.host('host.subs.edit', {}),
-    remove: (name) => void bridge.host('host.subs.remove', { name }),
-  };
+  const actions = subActions(bridge, refresh);
   return (
     <>
       <div className="top-actions">

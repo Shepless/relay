@@ -4,7 +4,9 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { Bridge } from '../bridge';
 import { useLive } from '../board/BoardView';
 import { Cockpit, stepStatus, stepsOf, usePending } from '../cockpit/Cockpit';
-import { tightest } from '../cockpit/Subscriptions';
+import { subActions, tightest } from '../cockpit/Subscriptions';
+import { useQuery } from '../query';
+import { subsSubject } from './SubsDrawer';
 import { useHealth } from '../cockpit/Health';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
@@ -77,7 +79,20 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
   const setup = useSetup(bridge);
   const health = useHealth(bridge);
   // What the side panel shows: which thing, not a copy of it, so it is drawn from the latest data and follows the work
-  const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | undefined>();
+  const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | { kind: 'subs' } | undefined>();
+  // (the subscriptions drawer: read only while it is open)
+  const [reading, setReading] = useState(false);
+  const subs = useQuery(bridge, async () => {
+    if (opened?.kind !== 'subs') {
+      return undefined;
+    }
+    const answer = await bridge.host('host.subs.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['subs', 'team'], tables: ['usage_limits', 'sessions'], everyMs: 1000, key: [opened?.kind ?? ''] }).value;
+  const readUsage = (kind?: string) => {
+    setReading(true);
+    void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {}).finally(() => setReading(false));
+  };
   const feedback = useFeedback();
   const now = useNow(!!dashboard?.now.length);
   const minute = useNow(true, 60_000);
@@ -128,7 +143,14 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
   const works = [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])];
   const openSlice = opened?.kind === 'slice' ? findSlice(plan.plan, opened.specPath) : undefined;
   const openWork = opened?.kind === 'job' ? works.find((work) => work.sessionId === opened.sessionId) : undefined;
-  const subject = openSlice ? sliceSubject(openSlice.slice, openSlice.milestone, act, bridge) : openWork ? jobSubject(openWork, now, bridge) : undefined;
+  const subject =
+    opened?.kind === 'subs'
+      ? { ...subsSubject({ subs, now: Math.max(now, minute), reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), said: feedback.said }
+      : openSlice
+        ? sliceSubject(openSlice.slice, openSlice.milestone, act, bridge)
+        : openWork
+          ? jobSubject(openWork, now, bridge)
+          : undefined;
   const closePanel = () => setOpened(undefined);
   const needs = needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act);
   return (
@@ -136,7 +158,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
       <header className="rn-head">
         <span className="rn-brand">Relay</span>
         <span className="spacer" />
-        <Meters dashboard={dashboard} onOpen={() => setPlace('library')} />
+        <Meters dashboard={dashboard} onOpen={() => setOpened(opened?.kind === 'subs' ? undefined : { kind: 'subs' })} />
         <button type="button" className="rn-cmd" title="Do anything in Relay (⌘K)" onClick={() => setCommanding(true)}>
           <Icon name="search" /> ⌘K
         </button>
@@ -187,17 +209,22 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
         </button>
       </footer>
       <SidePanel subject={subject} onClose={closePanel} />
-      <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commandsOf({ plan: plan.plan, works, act, go: (to) => (setPlace(to), closePanel()), bridge, onClassic })} />
+      <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commandsOf({ plan: plan.plan, works, act, go: (to) => (setPlace(to), closePanel()), bridge, onClassic, subs: () => setOpened({ kind: 'subs' }) })} />
     </div>
   );
 }
 
-/** How full each AI tool's allowance is, as a small meter (amber near the limit); a click opens the AI tools. */
-function Meters({ dashboard, onOpen }: { dashboard: Dashboard | undefined; onOpen(): void }) {
+/** How full each AI tool's allowance is, as a small meter (amber near the limit); a click opens the subscriptions drawer. */
+export function Meters({ dashboard, onOpen }: { dashboard: Dashboard | undefined; onOpen(): void }) {
   const usage = dashboard?.usage ?? [];
   const kinds = [...new Set(usage.map((row) => row.runnerKind))];
   return (
-    <button type="button" className="rn-meters" title="How much of each AI tool's allowance is used" onClick={onOpen}>
+    <button type="button" className="rn-meters" title="How much of each AI tool's allowance is used: open for the detail" aria-label="Subscriptions: usage in detail" onClick={onOpen}>
+      {!kinds.length ? (
+        <span className="rn-meter">
+          <Icon name="plug" /> Subscriptions
+        </span>
+      ) : null}
       {kinds.map((kind) => {
         const top = tightest(usage.filter((row) => row.runnerKind === kind));
         const used = Math.round(top?.usedPercent ?? 0);
@@ -306,7 +333,7 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
 }
 
 /** What the command bar offers: what can be done now (build, agree, fix, open), then where to go. */
-export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: InboxActions; go(place: Place): void; bridge: Pick<Bridge, 'host'>; onClassic(): void }): Command[] {
+export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: InboxActions; go(place: Place): void; bridge: Pick<Bridge, 'host'>; onClassic(): void; subs?(): void }): Command[] {
   const { plan, act } = input;
   const next = plan ? nextSlices(plan, 50) : [];
   return [
@@ -317,6 +344,7 @@ export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: 
     { label: 'Home', hint: 'Go to', icon: 'home', run: () => input.go('home') },
     { label: 'Plan', hint: 'Go to', icon: 'milestone', run: () => input.go('plan') },
     { label: 'Library: agents, knowledge, AI tools, past chats', hint: 'Go to', icon: 'library', run: () => input.go('library') },
+    ...(input.subs ? [{ label: 'Subscriptions: usage in detail', hint: 'AI tools', icon: 'plug', run: input.subs }] : []),
     { label: 'New agent', hint: 'Library', icon: 'person-add', run: () => void input.bridge.host('host.openAgent', {}) },
     { label: 'Settings', hint: 'Relay', icon: 'gear', run: () => void input.bridge.host('host.openSettings', {}) },
     { label: 'Classic view', hint: 'Relay', icon: 'history', run: input.onClassic },

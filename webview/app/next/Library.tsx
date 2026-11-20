@@ -5,7 +5,7 @@ import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
-import { SubscriptionCard, tightest } from '../cockpit/Subscriptions';
+import { SubscriptionCard, subActions, tightest } from '../cockpit/Subscriptions';
 import { useFeedback } from '../feedback';
 import { useQuery } from '../query';
 import { liveStates, useTeam } from '../team/TeamTab';
@@ -181,19 +181,7 @@ function subjectOf(key: string, data: { bridge: Bridge; agents: TeamAgent[]; top
           status: sub.working ? 'work' : 'done',
           actions: [{ label: 'Read usage again', icon: 'refresh', run: () => void bridge.request('usage.refresh', {}).then((answer) => data.tell(answer)) }],
           body: (
-            <SubscriptionCard
-              sub={sub}
-              reading={false}
-              open
-              actions={{
-                update: (name, version) => void bridge.host('host.subs.update', { name, version }),
-                refresh: () => void bridge.request('usage.refresh', {}),
-                readModels: (name) => void bridge.host('host.subs.readModels', { name }),
-                signIn: (name) => void bridge.host('host.subs.signIn', { name }),
-                edit: () => void bridge.host('host.subs.edit', {}),
-                remove: (name) => void bridge.host('host.subs.remove', { name }),
-              }}
-            />
+            <SubscriptionCard sub={sub} reading={false} open actions={subActions(bridge)} />
           ),
         }
       : undefined;
