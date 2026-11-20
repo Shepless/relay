@@ -3,23 +3,22 @@ import type { Dashboard, Work } from '../../../src/shared/contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Bridge } from '../bridge';
 import { useLive } from '../board/BoardView';
-import { ChangesTab, Cockpit, HistoryTab, stepStatus, stepsOf, usePending } from '../cockpit/Cockpit';
+import { Cockpit, stepStatus, stepsOf, usePending } from '../cockpit/Cockpit';
 import { tightest } from '../cockpit/Subscriptions';
 import { useHealth } from '../cockpit/Health';
-import { KnowledgeTab } from '../cockpit/Knowledge';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
-import { SubscriptionsTab } from '../cockpit/Subscriptions';
 import { useFeedback, Feedback } from '../feedback';
-import { TeamTab } from '../team/TeamTab';
 import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
 import { PlanBoard, SpecText } from './PlanBoard';
+import { Library } from './Library';
+import { CommandBar, type Command } from './CommandBar';
+import { nextSlices } from '../cockpit/Plan';
 import { Mark, Pip, SLICE_STEPS, slicePip, sliceStatus, statusOfWork, type Status } from './status';
 
 type Place = 'home' | 'plan' | 'library';
-type Shelf = 'team' | 'knowledge' | 'subs' | 'history' | 'changes';
 
 /** Which view of Relay the user chose: the new one, or the classic tabs (kept until each new screen has been seen). */
 const VIEW_KEY = 'relay.view';
@@ -52,7 +51,18 @@ export function RelayRoot({ bridge, popped }: { bridge: Bridge; popped?: boolean
  */
 export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void }) {
   const [place, setPlace] = useState<Place>('home');
-  const [shelf, setShelf] = useState<Shelf>('team');
+  const [commanding, setCommanding] = useState(false);
+  // (⌘K or Ctrl+K anywhere in Relay's side bar opens the command bar)
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommanding(true);
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
   const dashboard = useLive(bridge, async () => {
     const answer = await bridge.request('dashboard.get', {});
     return answer.ok ? answer.value : undefined;
@@ -114,7 +124,10 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
       <header className="rn-head">
         <span className="rn-brand">Relay</span>
         <span className="spacer" />
-        <Meters dashboard={dashboard} onOpen={() => (setPlace('library'), setShelf('subs'))} />
+        <Meters dashboard={dashboard} onOpen={() => setPlace('library')} />
+        <button type="button" className="rn-cmd" title="Do anything in Relay (⌘K)" onClick={() => setCommanding(true)}>
+          <Icon name="search" /> ⌘K
+        </button>
         <button type="button" className="icon-btn" title="New chat" aria-label="New chat" onClick={() => void bridge.host('host.newChat', {})}>
           <Icon name="add" />
         </button>
@@ -147,22 +160,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
           </div>
         ) : null}
         {place === 'plan' ? plan.plan ? <PlanBoard plan={plan.plan} actions={plan.actions} onSlice={(slice) => setOpened({ kind: 'slice', specPath: slice.specPath })} /> : <p className="empty">Loading…</p> : null}
-        {place === 'library' ? (
-          <div className="rn-library">
-            <div className="rn-shelves" role="tablist">
-              {(['team', 'knowledge', 'subs', 'history', 'changes'] as Shelf[]).map((id) => (
-                <button type="button" key={id} role="tab" aria-selected={shelf === id} onClick={() => setShelf(id)}>
-                  {{ team: 'Agents', knowledge: 'Knowledge', subs: 'AI tools', history: 'Past chats', changes: 'Changes' }[id]}
-                </button>
-              ))}
-            </div>
-            {shelf === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
-            {shelf === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}
-            {shelf === 'subs' ? <SubscriptionsTab bridge={bridge} /> : null}
-            {shelf === 'history' ? <HistoryTab bridge={bridge} /> : null}
-            {shelf === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
-          </div>
-        ) : null}
+        {place === 'library' ? <Library bridge={bridge} dashboard={dashboard} now={Math.max(now, minute)} /> : null}
       </div>
       <footer className="rn-foot">
         <button type="button" className="link" title="The tabs Relay had before (kept until the new view has been seen working)" onClick={onClassic}>
@@ -170,6 +168,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
         </button>
       </footer>
       <SidePanel subject={subject} onClose={closePanel} />
+      <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commandsOf({ plan: plan.plan, works, act, go: (to) => (setPlace(to), closePanel()), bridge, onClassic })} />
     </div>
   );
 }
@@ -285,4 +284,22 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
       </>
     ),
   };
+}
+
+/** What the command bar offers: what can be done now (build, agree, fix, open), then where to go. */
+export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: InboxActions; go(place: Place): void; bridge: Pick<Bridge, 'host'>; onClassic(): void }): Command[] {
+  const { plan, act } = input;
+  const next = plan ? nextSlices(plan, 50) : [];
+  return [
+    { label: 'New chat', hint: 'Chat', icon: 'add', run: () => void input.bridge.host('host.newChat', {}) },
+    ...next.filter((entry) => entry.state !== 'agree').map((entry) => ({ label: `Build: ${entry.slice.title}`, hint: entry.milestone.title, icon: 'play', run: () => act.build(entry.slice.specPath) })),
+    ...next.filter((entry) => entry.state === 'agree').map((entry) => ({ label: `Agree the spec: ${entry.slice.title}`, hint: entry.milestone.title, icon: 'check', run: () => (input.go('plan'), act.openSlice(entry.slice.specPath)) })),
+    ...input.works.filter((work) => work.stage !== 'done').map((work) => ({ label: `Open chat: ${work.title}`, hint: work.stage === 'working' ? 'Working' : 'Your turn', icon: 'comment', run: () => act.openChat(work.sessionId) })),
+    { label: 'Home', hint: 'Go to', icon: 'home', run: () => input.go('home') },
+    { label: 'Plan', hint: 'Go to', icon: 'milestone', run: () => input.go('plan') },
+    { label: 'Library: agents, knowledge, AI tools, past chats', hint: 'Go to', icon: 'library', run: () => input.go('library') },
+    { label: 'New agent', hint: 'Library', icon: 'person-add', run: () => void input.bridge.host('host.openAgent', {}) },
+    { label: 'Settings', hint: 'Relay', icon: 'gear', run: () => void input.bridge.host('host.openSettings', {}) },
+    { label: 'Classic view', hint: 'Relay', icon: 'history', run: input.onClassic },
+  ];
 }

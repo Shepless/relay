@@ -4,6 +4,9 @@ import { Mark, Pip, slicePip, sliceStatus, statusOfLoop, statusOfWork } from './
 import { SidePanel, Timeline } from './SidePanel';
 import { checklistOf } from '../chat/Items';
 import { PlanBoard, cardNote, columnOf } from './PlanBoard';
+import { filterLibrary, libraryItems } from './Library';
+import { matchCommands } from './CommandBar';
+import { commandsOf } from './Relay';
 import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -159,5 +162,40 @@ suite('The redesign: the Plan board', () => {
     assert.match(html, /aria-expanded="false">.*M2 · Graphs/);
     assert.equal((html.match(/pb-columns/g) ?? []).length, 1);
     assert.match(renderToStaticMarkup(<PlanBoard plan={{ ...plan, hasRoadmap: false, milestones: [] }} actions={actions} onSlice={noop} />), /no roadmap yet.*Plan a roadmap with Lead/);
+  });
+});
+
+suite('The redesign: Library and the command bar', () => {
+  test('the Library lists agents, knowledge, AI tools and past chats in one list, each with its status; search and kind narrow it', () => {
+    const items = libraryItems({
+      agents: [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'Gemini 4 Carbon', access: 'auto' } as never, { name: 'Reviewer', description: null, runsOn: 'Antigravity', model: null, access: 'read' } as never],
+      topics: [{ name: 'maths', title: 'Basic Mathematics', toCheck: [{ kind: 'changed-ref', text: 'calculator/app.js changed.', file: null }], upkeep: { state: 'none' }, owners: [], verified: null } as never],
+      subs: [{ name: 'Claude Code', working: 0, limits: [{ label: 'Current week', usedPercent: 92, resetsAt: null }] } as never],
+      chats: [{ id: 's1', agentName: 'Lead', parentSessionId: null, doneAt: 5, state: 'stopped', updatedAt: 0, runner: { title: 'Make a features PDF' } } as never, { id: 's2', parentSessionId: 's1' } as never],
+      now: 120_000,
+    });
+    assert.deepEqual(items.map((item) => [item.kind, item.status, item.title]), [
+      ['Agent', 'idle', 'Lead'],
+      ['Agent', 'idle', 'Reviewer'],
+      ['Knowledge', 'needs', 'Basic Mathematics'],
+      ['AI tool', 'needs', 'Claude Code'],
+      ['Past chat', 'done', 'Make a features PDF'],
+    ]);
+    assert.equal(items[1].meta, 'Antigravity · read only');
+    assert.equal(items[3].meta, '92% of current week used');
+    assert.deepEqual(filterLibrary(items, 'gemini', 'All').map((item) => item.title), ['Lead']);
+    assert.deepEqual(filterLibrary(items, '', 'Knowledge').map((item) => item.title), ['Basic Mathematics']);
+    assert.deepEqual(filterLibrary(items, 'pdf lead', 'All').map((item) => item.title), ['Make a features PDF']);
+  });
+
+  test('the command bar offers what can be done now, then where to go; typing narrows it', () => {
+    const noop = () => undefined;
+    const act = new Proxy({}, { get: () => noop }) as never;
+    const slice = (specPath: string, title: string, status: 'agreed' | 'draft') => ({ specPath, specFile: 'x.md', title, hasSpec: true, step: 1, needs: [], unlocks: [], status, checked: false, blockedOn: [], acceptance: { total: 1, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null });
+    const plan = { title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: null, news: [], recent: [], problems: [], total: 2, done: 0, milestones: [{ id: 'M1', title: 'Full scientific', status: '', tone: 'working', hint: '', summary: [], roadmapPath: 'r', total: 2, done: 0, canPlan: false, next: null, ready: ['m/mem.md'], serial: false, planning: null, slices: [slice('m/mem.md', 'Memory keys', 'agreed'), slice('m/ee.md', 'EE entry', 'draft')] }] } as never;
+    const commands = commandsOf({ plan, works: [{ sessionId: 's1', title: 'Features PDF', stage: 'working' } as never], act, go: noop, bridge: { host: noop } as never, onClassic: noop });
+    assert.deepEqual(commands.slice(0, 4).map((command) => command.label), ['New chat', 'Build: Memory keys', 'Agree the spec: EE entry', 'Open chat: Features PDF']);
+    assert.deepEqual(matchCommands(commands, 'build mem').map((command) => command.label), ['Build: Memory keys']);
+    assert.deepEqual(matchCommands(commands, 'classic').map((command) => command.label), ['Classic view']);
   });
 });

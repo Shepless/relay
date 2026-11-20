@@ -31,21 +31,30 @@ decision, a change to keep or undo) is pinned above the message box.
 
 ## The Relay panel
 
-| Tab | What it is for |
+Three places, and one side panel that anything opens in:
+
+| Place | What it is for |
 | --- | --- |
-| **Dashboard** | What needs you, what is in progress (as numbered steps, with how long each took), the slices you can build next, and the last five things completed. |
-| **Plan** | Your project's roadmap: milestones, the slices in each, what each needs first, and a **Build** button. **Show map** shows the whole roadmap as a picture you can drag and zoom. |
-| **Changes** | Shown only when something waits for you: files a chat changed that you have not kept or undone yet, or a build whose work could not be added. Slices built from the Plan are added by themselves. |
-| **Team** | Your agents, who can give work to whom, and each agent's settings. Click an agent to change it. |
-| **Knowledge** | What your agents know about this project, what is out of date, and suggestions waiting for your yes or no. |
-| **History** | Every chat, newest first. |
-| **Subscriptions** | Your AI tools, their models, and how much of each allowance is used. |
+| **Home** | One inbox. **Needs you**: every question, decision, change to keep, job's work to add, spec to agree, clash, setup step, knowledge suggestion and anything Relay noticed about itself, each with its buttons right there (one badge counts them). Then **Working now**, **Up next** and **Done**. |
+| **Plan** | The whole roadmap as status dots, then each milestone as a board: Up next · Building · Checking · In project. A slice's spec is read and agreed in the side panel. **Show map** opens the roadmap to drag and zoom. |
+| **Library** | Agents, knowledge, AI tools and past chats in one searchable list, with buttons to add each. |
+
+Everything uses one status language: **needs you** (amber bell), **working** (blue, moving), **done** (green tick), **problem**
+(red), **not started** (grey ring). A slice shows its four steps as a pip: Agreed · Built · Checked · In project.
+
+The header shows how much of each AI tool's allowance is used (amber near the limit). **⌘K** (Ctrl+K) opens the command
+bar: build the next slice, agree a spec, open a chat, start a new one. **Classic view**, at the bottom, brings back the
+earlier tabs while they are kept.
 
 ## Chats
 
 - What you send is on the right. What comes back runs down one line on the left: the agent speaking (a speech
   bubble), and each thing that happened (a circle): green for done, blue while running, amber when it needs you,
   red when it did not work. Lines with › open for the detail.
+- Each piece of work an agent hands off is one card that updates in place: its status, who is on it, which try,
+  and a pip of its steps. A reply's "Requested → Done" is a checklist. **Outline** jumps through a long chat.
+- One chip by the message box says who answers, on which model, how hard it thinks and how careful it is; click it
+  to change any of them.
 - When an agent hands work to others, a strip under the title shows the job at a glance. Click a step, or
   **Open … 's chat**, to see that agent's own chat beside yours.
 - **Send next** sends your message when the agent's reply ends. **Interrupt** stops the reply where it is and gives

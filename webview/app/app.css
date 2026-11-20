@@ -4860,3 +4860,166 @@ button.composer-file {
   max-height: 50vh;
   overflow-y: auto;
 }
+
+/* ---- The redesign: the Library ---- */
+.library-next {
+  display: grid;
+  gap: 8px;
+}
+.lib-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lib-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--vscode-input-border, var(--line-strong));
+  background: var(--vscode-input-background);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+}
+.lib-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--vscode-input-foreground, inherit);
+  font: inherit;
+}
+.lib-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lib-kinds button {
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lib-kinds button[aria-pressed="true"] {
+  border-color: var(--working);
+  color: var(--vscode-foreground);
+}
+.lib-list {
+  display: grid;
+  gap: 5px;
+}
+.lib-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 9px;
+  align-items: center;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  color: inherit;
+  cursor: pointer;
+}
+.lib-row:hover {
+  border-color: var(--line-strong);
+}
+.lib-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.lib-kind {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.lib-meta {
+  grid-column: 2 / 4;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* ---- The redesign: the command bar ---- */
+.rn-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.cmd-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  padding-top: 48px;
+  background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 50%, transparent);
+}
+.cmd-box {
+  width: min(520px, 94%);
+  align-self: flex-start;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.cmd-box input {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.cmd-box ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.cmd-box li button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-box li button.hl {
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground, rgba(128, 128, 128, 0.2)));
+}
+.cmd-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmd-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+.cmd-none {
+  padding: 8px;
+  color: var(--muted);
+}
