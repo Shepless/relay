@@ -242,6 +242,10 @@ export class Runtime {
             if (this.journal.getSession(session.id)?.runner?.lookOnly) {
               return true;
             }
+            // (nor is one given work that changes files, whatever its agent usually may do)
+            if (this.journal.getSession(session.id)?.runner?.mayChange) {
+              return false;
+            }
             const wanted = deps.settingsFor?.(session);
             return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
           })(),

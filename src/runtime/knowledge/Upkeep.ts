@@ -165,7 +165,7 @@ export class Upkeep {
       }
       const before = await this.deps.changes.snapshot(folder, { runId });
       this.deps.host?.started?.({ task });
-      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route });
+      const started = orchestrator.startTask(run, { title: task.title, spec: task.spec, role: 'other', agent: task.agent, route: task.route, mayChange: true });
       if (!started.ok) {
         await this.finish(folder, task, 'failed');
         continue;
@@ -177,7 +177,7 @@ export class Upkeep {
       }
       const reply = event.kind === 'reported' ? event.summary : '';
       const said = sessionId ? this.lastReply(sessionId) : '';
-      await this.guard(folder, task, before, sessionId ?? run.coordinatorSessionId);
+      await this.guard(folder, task, before, sessionId ?? run.coordinatorSessionId, !!run.worktreeId && this.deps.worktrees?.get(run.worktreeId)?.path === folder);
       await this.finish(folder, task, event.kind === 'reported' && event.outcome === 'succeeded' ? (this.deps.host?.resultOf(`${reply}\n${said}`) ?? 'updated') : 'failed');
       void journal;
     }
@@ -190,7 +190,7 @@ export class Upkeep {
   async startAlone(task: UpkeepTask, cwd: string): Promise<Session | undefined> {
     const { sessions, journal, log } = this.deps;
     const agent = this.deps.agents().find((candidate) => candidate.name === task.agent);
-    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route });
+    const opened = await sessions.open({ agentName: task.agent, runnerKind: task.route?.runnerKind ?? agent?.runnerKind ?? 'generic', cwd, route: task.route, mayChange: true });
     if (!opened.ok) {
       log.warn('upkeep.not_started', { topic: task.topic });
       await this.finish(cwd, task, 'failed');
@@ -209,7 +209,7 @@ export class Upkeep {
       (async () => {
         await sessions.settled(session.id);
         const turn = journal.getTurn(sent.value.id);
-        await this.guard(cwd, task, before, session.id);
+        await this.guard(cwd, task, before, session.id, false);
         await this.finish(cwd, task, turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed');
       })().catch(() => this.deps.log.warn('upkeep.failed', { topic: task.topic })),
     );
@@ -224,20 +224,32 @@ export class Upkeep {
       .join('\n');
   }
 
-  /** Holds an upkeep agent to the knowledge folder: any other file it changed is put back as it was, and that is said in its chat. */
-  private async guard(folder: string, task: UpkeepTask, before: string | undefined, sessionId: string): Promise<void> {
+  /**
+   * Holds an upkeep agent to the knowledge folder. In a job's own copy of the project nobody else works
+   * during its reply, so any other file that changed is put back as it was. In the user's own folder
+   * Relay cannot tell the agent's change from one the user (or another chat) made meanwhile, so the
+   * files are named in its chat and left alone: its edits can be undone there with one click.
+   */
+  private async guard(folder: string, task: UpkeepTask, before: string | undefined, sessionId: string, ownCopy: boolean): Promise<void> {
     if (!before) {
       return;
     }
     const after = await this.deps.changes.snapshot(folder, { sessionId });
     const inside = `${task.dir.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
     const outside = after ? (await this.deps.changes.diff(folder, before, after)).filter((file) => !file.path.startsWith(inside)) : [];
-    for (const file of outside) {
-      await this.deps.changes.restoreFile(folder, before, file.path);
+    if (ownCopy) {
+      for (const file of outside) {
+        await this.deps.changes.restoreFile(folder, before, file.path);
+      }
     }
     if (outside.length) {
-      this.deps.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'knowledge_outside', text: `This task may only change knowledge files. It also changed ${outside.map((file) => file.path).join(', ')}; Relay put ${outside.length === 1 ? 'that file' : 'those files'} back.` } });
-      this.deps.log.warn('upkeep.outside_knowledge', { sessionId, files: outside.length });
+      const named = outside.map((file) => file.path).join(', ');
+      const one = outside.length === 1;
+      const text = ownCopy
+        ? `This task may only change knowledge files. It also changed ${named}; Relay put ${one ? 'that file' : 'those files'} back.`
+        : `This task may only change knowledge files. While it worked, ${named} also changed. Relay cannot tell whether it or you changed ${one ? 'it' : 'them'}, so ${one ? 'it is' : 'they are'} left as ${one ? 'it is' : 'they are'}; undo ${one ? 'it' : 'them'} from this chat's changes if the task did it.`;
+      this.deps.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'knowledge_outside', text } });
+      this.deps.log.warn('upkeep.outside_knowledge', { sessionId, files: outside.length, putBack: ownCopy });
     }
   }
 

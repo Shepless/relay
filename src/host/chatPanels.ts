@@ -375,8 +375,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return await answerNow(name, params);
     } finally {
       const took = Date.now() - began;
-      // (a request that waits on the user, such as a file dialog or a question, is not slow)
-      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove)|subs\.|team\.|health\.copy|openFile|preview)/.test(name)) {
+      // (a request that waits on the user, such as a file dialog or a question, or on an agent being started, is not slow)
+      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|health\.copy|openFile|preview)/.test(name)) {
         health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
       }
     }

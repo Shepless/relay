@@ -410,6 +410,8 @@ suite('Review loop, checks and receipts', function () {
     };
     // The upkeep agent edits the topic, and also a file it has no business touching
     world.agents.Docs = { onDispatch: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'the librarian was here\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
+    // (an agent that otherwise only looks, as Researcher does: upkeep is the one job it may change files for)
+    world.settings.Docs = { access: 'read' };
     runtime = await world.start();
     const lead = await open();
     const { loopId, runId } = start(lead);
@@ -426,6 +428,9 @@ suite('Review loop, checks and receipts', function () {
     const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
     assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), ['This task may only change knowledge files. It also changed a.txt; Relay put that file back.']);
     assert.deepEqual(done, [['ingest', 'quick', 'updated']]);
+    // Writing the topic is its job, not a read-only agent breaking its rule
+    assert.equal(runtime.journal.listItems(docs.id).some((item) => item.payload.noticeKind === 'read_only_broken' || item.payload.readOnlyBroken), false);
+    assert.equal(world.warnings('session.read_only_broken').length, 0);
     // It ran on what the task asked for, and says why
     assert.equal((docs.runner?.route as { tag: string }).tag, 'quick knowledge check');
     // The project's own files are untouched until the job is added
@@ -448,6 +453,35 @@ suite('Review loop, checks and receipts', function () {
     await ended(third.loopId);
     await runtime.upkeep.quiet();
     assert.equal(done.length, 2);
+  });
+
+  test('a knowledge check started by itself works in the user\'s folder: a read-only agent may write the topic, and another file that changed meanwhile is named, not put back', async () => {
+    const done: unknown[] = [];
+    world.upkeepHost = {
+      afterJob: async () => ({ mode: 'off', fixed: [], tasks: [] }),
+      finished: async ({ task, result }) => void done.push([task.topic, result]),
+      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
+    };
+    world.agents.Docs = {};
+    world.settings.Docs = { access: 'read' };
+    runtime = await world.start();
+    // The agent writes the topic, and a.txt changes while it works (by it, or by the user: Relay cannot tell)
+    const spec = JSON.stringify({ steps: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'changed meanwhile\n' } }, { say: 'Corrected.\nRESULT: updated' }] });
+    const answer = await runtime.request('knowledge.upkeep', { cwd: repo, task: { topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec, dir: '.relay/knowledge' } });
+    assert.equal(answer.ok, true);
+    await waitFor('the check to end', () => done.length === 1);
+    await runtime.upkeep.quiet();
+    const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
+    assert.deepEqual(done, [['ingest', 'updated']]);
+    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    // Not put back: it may be the user's own edit. Its chat names it, and it can be undone there
+    assert.equal(read('a.txt'), 'changed meanwhile\n');
+    assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), [
+      'This task may only change knowledge files. While it worked, a.txt also changed. Relay cannot tell whether it or you changed it, so it is left as it is; undo it from this chat\'s changes if the task did it.',
+    ]);
+    // And writing the topic is not a read-only agent breaking its rule
+    assert.equal(docs.runner?.mayChange, true);
+    assert.equal(world.warnings('session.read_only_broken').length, 0);
   });
 
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {

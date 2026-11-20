@@ -184,11 +184,11 @@ export class SessionManager {
   }
 
   /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
-  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean }): Promise<Outcome<Session>> {
+  async open(input: { id?: string; agentName: string; runnerKind: string; cwd: string; worktreeId?: string | null; parentSessionId?: string | null; dispatchId?: string | null; internal?: boolean; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean }): Promise<Outcome<Session>> {
     // Decided once, when the chat is made: a chat that is continued later stays where it started
     // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
     const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion }));
-    const { differFromSession: _unused, secondOpinion: _second, route: _route, lookOnly, ...row } = input;
+    const { differFromSession: _unused, secondOpinion: _second, route: _route, lookOnly, mayChange, ...row } = input;
     const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
     if (route) {
       this.deps.journal.setRunnerInfo(session.id, { runner: { route } });
@@ -198,6 +198,9 @@ export class SessionManager {
     if (lookOnly) {
       // Asked only to look and answer: held to read only for as long as this chat lives
       this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), lookOnly: true } });
+    } else if (mayChange) {
+      // Given work that changes files, such as knowledge upkeep by an agent that otherwise only looks: not read only in this chat
+      this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), mayChange: true } });
     }
     return this.start(this.deps.journal.getSession(session.id) as Session, undefined);
   }
@@ -358,7 +361,9 @@ export class SessionManager {
       wanted.model = route.model;
       wanted.effort = route.effort;
     }
-    live.access = this.deps.journal.getSession(session.id)?.runner?.lookOnly ? 'read' : (wanted.access ?? (wanted.readOnly ? 'read' : this.deps.permissions === 'ask' ? 'ask' : 'auto'));
+    const runner = this.deps.journal.getSession(session.id)?.runner;
+    const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
+    live.access = runner?.lookOnly ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions === 'ask' ? 'ask' : 'auto';
     live.readOnly = live.access === 'read';
     let options = reported;
     const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
