@@ -57,6 +57,19 @@ decision, a change to keep or undo) is pinned above the message box.
   done by itself; it stays in History, and a message opens it again.
 - A long chat shows its latest 150 replies; **Show earlier** at the top brings back more.
 
+## The Viewer
+
+Every file Relay shows you opens in the Relay Viewer, one tab per file: a reply's **Preview** buttons and file
+links, a reply's changed files, specs and job reports in the Plan, knowledge files, and job copies in Changes.
+
+- Markdown as a page (with its own pictures), web pages live (their scripts run, with no network), pictures
+  (click for actual size), PDFs, video and sound, CSV and TSV as tables, JSON as a tree you can fold, and code
+  and text with line numbers. Anything else is described, with **Open in VS Code**.
+- The bar: **Edit** opens the source in an editor (the one way to change it from Relay), the folder button
+  shows it in the file list, and **Show changes** shows what the chat changed in it.
+- It follows the file as it changes. A file a job wrote in its own copy says so; one added to your project
+  since is found there. A file that is nowhere says so, and where Relay looked.
+
 ## Agents
 
 Relay comes with a team: Lead, Architect, Coder, Reviewer, Tester, UIDesigner, Researcher, Writer and Security. Each

@@ -196,11 +196,11 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       } else {
         const [, file, line] = /^(?:file:\/\/)?([^#]+?)(?:[#:]L?(\d+))?$/.exec(href) ?? [];
         if (file) {
-          void bridge.host('host.openFile', { path: safeDecode(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined });
+          void bridge.host('host.openFile', { path: safeDecode(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined, sessionId });
         }
       }
     },
-    openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line }),
+    openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }),
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
     answer: (questionId, answer) => {
       // (the same question has buttons in two places, and a double click is easy: one answer is sent)

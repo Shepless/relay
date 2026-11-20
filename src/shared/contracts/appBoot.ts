@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The surfaces the one webview application can show (brief, section 11.1). */
-export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic', 'map']);
+export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic', 'map', 'viewer']);
 export type AppRoute = z.infer<typeof appRouteSchema>;
 
 /**
@@ -21,5 +21,11 @@ export const appBootSchema = z.looseObject({
   topicName: z.string().optional(),
   /** The milestone a plan map is for. */
   milestoneId: z.string().optional(),
+  /** The Viewer: the file it shows, the address the page loads it from, and a line to go to. */
+  file: z.string().optional(),
+  src: z.string().optional(),
+  line: z.number().optional(),
+  /** Where the Viewer loads its PDF reader from. */
+  pdfWorker: z.string().optional(),
 });
 export type AppBoot = z.infer<typeof appBootSchema>;

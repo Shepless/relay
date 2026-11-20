@@ -10,6 +10,7 @@ import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';
 import { PlanMap } from './cockpit/PlanMap';
+import { Viewer } from './viewer/Viewer';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
 const container = document.getElementById('root');
@@ -26,7 +27,7 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId } = checked.value;
+    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId, file, src, line, pdfWorker } = checked.value;
     // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The
     // same failure is noted once, not on every repeat.
     const noted = new Set<string>();
@@ -42,7 +43,9 @@ if (container) {
     window.addEventListener('unhandledrejection', (event) => report(factsOf(event.reason), false));
     root.render(
       <ScreenGuard report={report}>
-      {route === 'cockpit' ? (
+      {route === 'viewer' && file && src ? (
+        <Viewer bridge={bridge} file={file} src={src} line={line} sessionId={sessionId} pdfWorker={pdfWorker} />
+      ) : route === 'cockpit' ? (
         <Cockpit bridge={bridge} popped={popped === true} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />

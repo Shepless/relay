@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import type { ReactNode } from 'react';
 
@@ -5,8 +6,12 @@ import type { ReactNode } from 'react';
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export function Markdown({ text, onLink }: { text: string; onLink?: (href: string) => void }) {
-  return <div className="md">{blocks(marked.lexer(text), onLink)}</div>;
+export function Markdown({ text, onLink, imagesFrom }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string }) {
+  return (
+    <ImagesFrom.Provider value={imagesFrom}>
+      <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+    </ImagesFrom.Provider>
+  );
 }
 
 type LinkHandler = ((href: string) => void) | undefined;
@@ -125,8 +130,7 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
         );
       }
       case 'image':
-        // Remote content is never loaded: an image is its description
-        return <span key={key}>[{(token as Tokens.Image).text || 'image'}]</span>;
+        return <MarkdownImage key={key} image={token as Tokens.Image} />;
       default:
         return token.raw;
     }
@@ -136,4 +140,20 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
 /** marked escapes a few characters in text tokens for HTML output; React escapes by itself. */
 function unescape(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[name] as string);
+}
+
+/** Where a markdown file's own pictures are, when they may be shown (the Viewer). */
+const ImagesFrom = createContext<string | undefined>(undefined);
+
+/**
+ * A picture in markdown. Remote content is never loaded: a picture on the web is its description.
+ * In the Viewer, a picture the file keeps beside it (a relative path) is shown.
+ */
+function MarkdownImage({ image }: { image: Tokens.Image }) {
+  const base = useContext(ImagesFrom);
+  const relative = !/^[a-z][\w+.-]*:/i.test(image.href) && !image.href.startsWith('//') && !image.href.startsWith('/');
+  if (base && relative && image.href) {
+    return <img className="md-image" alt={image.text} src={`${base.replace(/\/+$/, '')}/${image.href.replace(/^\.\//, '').split('/').map(encodeURIComponent).join('/')}`} />;
+  }
+  return <span>[{image.text || 'image'}]</span>;
 }

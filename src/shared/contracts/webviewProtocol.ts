@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
+import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
@@ -15,7 +16,7 @@ import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './tea
 
 export const hostRequests = {
   /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
-  'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional() }), result: z.object({}) },
+  'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional(), sessionId: z.string().optional() }), result: z.object({}) },
   /** Shows an HTML file an agent made (a mock-up) as a page, in a tab. Looked for in the chat's folder and in its jobs' own copies of the project. */
   /**
    * Files to attach to a message: picked in a dialog, dropped from VS Code's file list (paths), or dropped
@@ -45,6 +46,10 @@ export const hostRequests = {
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
   /** The project's roadmap: its milestones and slices, with where each slice stands. */
   'host.plan.get': { params: z.object({}), result: planSchema },
+  /** The Relay Viewer: a file to show, read and described. */
+  'host.viewer.read': { params: z.object({ file: z.string().min(1), sessionId: z.string().optional() }), result: viewerFileSchema },
+  /** The Viewer's bar: edit the source, show it in the file list, open a page in the browser, show what the chat changed. */
+  'host.viewer.act': { params: z.object({ file: z.string().min(1), action: z.enum(['edit', 'open', 'reveal', 'browser', 'changes']), sessionId: z.string().optional(), line: z.number().optional() }), result: z.object({}) },
   /** What Relay noticed about itself that looks like a bug (kept on this machine only). */
   'host.health.get': { params: z.object({}), result: healthReportSchema },
   /** Looks now rather than at the next turn. */
@@ -162,5 +167,7 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('changes'), events: z.array(changeEventSchema) }),
   /** The agent files changed: whoever shows the team reads it again. */
   z.object({ type: z.literal('team') }),
+  /** The file a Viewer shows changed on disk: it reads it again. */
+  z.object({ type: z.literal('refresh') }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

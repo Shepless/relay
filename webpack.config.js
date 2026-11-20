@@ -70,6 +70,9 @@ const appConfig = {
           compilation.fileDependencies.add(source);
           compilation.hooks.processAssets.tap({ name: "RelayAppCss", stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
             compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(require("fs").readFileSync(source)));
+            // (the Viewer's PDF reader does its work in this file, loaded beside the bundle)
+            const worker = path.resolve(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs");
+            compilation.emitAsset("pdf.worker.min.mjs", new compiler.webpack.sources.RawSource(require("fs").readFileSync(worker)));
           });
         });
       },

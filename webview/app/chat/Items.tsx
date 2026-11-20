@@ -60,15 +60,19 @@ export function Mark({ tone }: { tone: string }) {
   return <span className={`tl-mark st-${tone}`} aria-hidden="true" />;
 }
 
-/** The HTML files a piece of text names, each once: what an agent made that can be looked at, not only read. */
+/** What can be looked at, not only read: web pages, PDFs, pictures and videos. */
+const VIEWABLE = 'html?|pdf|png|jpe?g|gif|webp|svg|mp4|webm|mov';
+const viewable = new RegExp(`\\.(${VIEWABLE})$`, 'i');
+
+/** The viewable files a piece of text names, each once: what an agent made that can be looked at, not only read. */
 export function pagesIn(text: string): string[] {
-  // Where a link says where the page is ("[index.html](file:///…/calculator/index.html)"), that is the page,
+  // Where a link says where the file is ("[index.html](file:///…/calculator/index.html)"), that is the file,
   // not the short name shown for it
-  const linked = [...text.matchAll(/\]\(\s*(?:file:\/\/)?([^)\s]+?\.html?)(?:#[^)\s]*)?\s*\)/g)].map((match) => safeDecode(match[1]));
+  const linked = [...text.matchAll(new RegExp(`\\]\\(\\s*(?:file:\\/\\/)?([^)\\s]+?\\.(?:${VIEWABLE}))(?:#[^)\\s]*)?\\s*\\)`, 'gi'))].map((match) => safeDecode(match[1]));
   // (names inside a link's address are already counted above)
-  const named = [...text.replace(/\]\([^)]*\)/g, ']()').matchAll(/(?<![\w/:.@-])(?:~?\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.html?(?![\w.-])/g)].map((match) => match[0]);
+  const named = [...text.replace(/\]\([^)]*\)/g, ']()').matchAll(new RegExp(`(?<![\\w/:.@-])(?:~?\\/)?(?:[\\w.@+-]+\\/)*[\\w.@+-]+\\.(?:${VIEWABLE})(?![\\w.-])`, 'gi'))].map((match) => match[0]);
   const all = [...new Set([...linked, ...named])].filter((page) => !/^[a-z]+:\/\//i.test(page));
-  // (a short name that is only the end of a fuller path found too is the same page)
+  // (a short name that is only the end of a fuller path found too is the same file)
   return all.filter((page) => !all.some((other) => other !== page && other.endsWith(`/${page.replace(/^\.\//, '')}`)));
 }
 
@@ -669,13 +673,13 @@ export function Edits({ files, actions }: { files: FileChange[]; actions: ItemAc
         {files.length} file{files.length === 1 ? '' : 's'} changed
       </div>
       {files.map((file) => (
-        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => (opensAsPage(file) ? actions.openFile(file.path) : actions.openDiff(file.path))} title={opensAsPage(file) ? 'Read it' : 'Open the diff'}>
+        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => (file.status === 'deleted' ? actions.openDiff(file.path) : actions.openFile(file.path))} title={file.status === 'deleted' ? 'What it was' : 'Open it in the Viewer (its changes are a button there)'}>
           <span className="edit-path">{file.path}</span>
           <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
           <span className="edit-counts">{changeCounts(file)}</span>
         </button>
       ))}
-      <Previews pages={files.filter((file) => file.status !== 'deleted' && /\.html?$/i.test(file.path)).map((file) => file.path)} actions={actions} />
+      <Previews pages={files.filter((file) => file.status !== 'deleted' && viewable.test(file.path)).map((file) => file.path)} actions={actions} />
     </div>
   );
 }

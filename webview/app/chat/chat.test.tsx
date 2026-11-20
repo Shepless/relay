@@ -94,6 +94,10 @@ suite('Chat rendering from journal fixtures', () => {
     assert.deepEqual([chatStatus(session('stopped'), [turns[0]], items).needsResume, chatStatus(session('stopped'), [turns[0]], items).closed], [false, true]);
   });
 
+  test('Preview buttons for anything that can be looked at: pages, PDFs, pictures and videos, not code', () => {
+    assert.deepEqual(pagesIn('Wrote [the report](file:///w/out/report.pdf), docs/shot.png, a clip at media/demo.mp4, and src/app.ts.'), ['/w/out/report.pdf', 'docs/shot.png', 'media/demo.mp4']);
+  });
+
   test('a link with a bare % does not break the chat: the page it names is still found', () => {
     assert.deepEqual(pagesIn('See [the report](coverage/50%_report.html) and [this](docs/a%20b.html).'), ['coverage/50%_report.html', 'docs/a b.html']);
   });

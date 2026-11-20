@@ -16,6 +16,8 @@ export interface Bridge {
   onChanges(listener: (events: ChangeEvent[]) => void): () => void;
   /** Called when the agent files changed. */
   onTeam(listener: () => void): () => void;
+  /** Called when the file a Viewer shows changed. */
+  onRefresh(listener: () => void): () => void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
@@ -29,6 +31,7 @@ export function connect(): Bridge {
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
   const teamListeners = new Set<() => void>();
+  const refreshListeners = new Set<() => void>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -43,6 +46,10 @@ export function connect(): Bridge {
       waiting.delete(message.value.id);
     } else if (message.value.type === 'team') {
       for (const listener of [...teamListeners]) {
+        listener();
+      }
+    } else if (message.value.type === 'refresh') {
+      for (const listener of [...refreshListeners]) {
         listener();
       }
     } else {
@@ -71,6 +78,10 @@ export function connect(): Bridge {
     onTeam(listener) {
       teamListeners.add(listener);
       return () => teamListeners.delete(listener);
+    },
+    onRefresh(listener) {
+      refreshListeners.add(listener);
+      return () => refreshListeners.delete(listener);
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

@@ -3950,3 +3950,206 @@ button.composer-file {
   color: var(--vscode-descriptionForeground);
   font-size: 12px;
 }
+
+/* The Relay Viewer: one tab per file */
+.viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+}
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.viewer-name {
+  font-weight: 600;
+}
+.viewer-path {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.viewer-where {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+  font-size: 12px;
+}
+.viewer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.viewer-page {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 16px 24px 48px;
+  line-height: 1.6;
+}
+.md-image {
+  max-width: 100%;
+}
+.viewer-picture {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: #fff;
+  background-image: linear-gradient(45deg, #e8e8e8 25%, transparent 25%), linear-gradient(-45deg, #e8e8e8 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e8e8e8 75%), linear-gradient(-45deg, transparent 75%, #e8e8e8 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.viewer-picture img {
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  cursor: zoom-in;
+}
+.viewer-picture.actual {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.viewer-picture.actual img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+.viewer-media {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  margin: 16px auto;
+}
+.viewer-audio {
+  display: block;
+  width: min(600px, 90%);
+  margin: 32px auto;
+}
+.viewer-code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  padding: 8px 0;
+  white-space: pre;
+}
+.code-line {
+  display: flex;
+}
+.code-line.at {
+  background: color-mix(in srgb, var(--working) 22%, transparent);
+}
+.code-n {
+  flex: none;
+  width: 4.5em;
+  padding-right: 1em;
+  text-align: right;
+  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  user-select: none;
+}
+.code-t {
+  white-space: pre;
+}
+.viewer-table {
+  padding: 0 0 16px;
+}
+.viewer-table table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.viewer-table th,
+.viewer-table td {
+  border: 1px solid var(--line);
+  padding: 3px 8px;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+}
+.viewer-table th {
+  position: sticky;
+  top: 0;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background));
+}
+.viewer-json {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  padding: 12px 16px;
+}
+.json-children {
+  padding-left: 18px;
+}
+.json-node > summary {
+  cursor: pointer;
+}
+.json-count {
+  color: var(--vscode-descriptionForeground);
+  margin: 0 6px;
+  font-size: 0.9em;
+}
+.json-key {
+  color: var(--vscode-symbolIcon-propertyForeground, var(--vscode-foreground));
+}
+.json-string {
+  color: var(--vscode-debugTokenExpression-string, #ce9178);
+}
+.json-number,
+.json-boolean {
+  color: var(--vscode-debugTokenExpression-number, #b5cea8);
+}
+.json-null {
+  color: var(--vscode-descriptionForeground);
+}
+.viewer-pdf {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--vscode-sideBar-background, #333);
+}
+.pdf-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--vscode-editor-background);
+  border-bottom: 1px solid var(--line);
+}
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  overflow-x: auto;
+}
+.pdf-page {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.4);
+  background: #fff;
+}
+.viewer-card {
+  display: flex;
+  gap: 12px;
+  max-width: 640px;
+  margin: 48px auto;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.viewer-card > .codicon {
+  font-size: 22px;
+  color: var(--vscode-descriptionForeground);
+}
+.viewer-card ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}

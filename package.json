@@ -314,6 +314,7 @@
     "@vscode/vsce": "^3.7.1",
     "@xyflow/react": "^13.0.2",
     "eslint": "^9.0.0",
+    "pdfjs-dist": "5.4.624",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ts-loader": "^9.5.0",
