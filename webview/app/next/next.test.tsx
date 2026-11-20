@@ -6,7 +6,7 @@ import { checklistOf } from '../chat/Items';
 import { PlanBoard, cardNote, columnOf } from './PlanBoard';
 import { filterLibrary, libraryItems } from './Library';
 import { matchCommands } from './CommandBar';
-import { commandsOf } from './Relay';
+import { addedNot, commandsOf } from './Relay';
 import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -197,5 +197,16 @@ suite('The redesign: Library and the command bar', () => {
     assert.deepEqual(commands.slice(0, 4).map((command) => command.label), ['New chat', 'Build: Memory keys', 'Agree the spec: EE entry', 'Open chat: Features PDF']);
     assert.deepEqual(matchCommands(commands, 'build mem').map((command) => command.label), ['Build: Memory keys']);
     assert.deepEqual(matchCommands(commands, 'classic').map((command) => command.label), ['Classic view']);
+  });
+});
+
+suite('The redesign: adding a job\'s work', () => {
+  test('a refusal names the files concerned and says what to do', () => {
+    assert.equal(
+      addedNot({ state: 'blocked', files: ['docs/calculator-features.pdf'], text: "Your project folder already has this file, not in git, and the job's work would replace it. Move or delete your copy (or commit it), then try again." }),
+      "It was not added because of docs/calculator-features.pdf. Your project folder already has this file, not in git, and the job's work would replace it. Move or delete your copy (or commit it), then try again.",
+    );
+    assert.equal(addedNot({ state: 'clash', files: ['calculator/app.js'] }), 'It was not added: it clashes with newer work in calculator/app.js.');
+    assert.equal(addedNot({ state: 'blocked', files: [], text: 'Your project has a merge of its own under way.' }), 'It was not added. Your project has a merge of its own under way.');
   });
 });

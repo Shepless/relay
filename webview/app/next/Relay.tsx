@@ -103,7 +103,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
         // (what adding did, not only that the request was answered: a clash, failing tests or files in the way are said)
         const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
         if (result?.state && result.state !== 'added' && result.state !== 'nothing' && result.state !== undefined && 'text' in result) {
-          feedback.fail(result.state === 'clash' ? `It was not added: it clashes with newer work in ${(result.files ?? []).join(', ')}.` : result.state === 'tests_failed' ? 'It was not added: the tests fail once it is combined with your project.' : `It was not added. ${result.text ?? ''}`.trim());
+          feedback.fail(addedNot(result));
           pending.refresh();
           return;
         }
@@ -321,4 +321,16 @@ export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: 
     { label: 'Settings', hint: 'Relay', icon: 'gear', run: () => void input.bridge.host('host.openSettings', {}) },
     { label: 'Classic view', hint: 'Relay', icon: 'history', run: input.onClassic },
   ];
+}
+
+/** Why a job's work was not added, in one message that names the files concerned. */
+export function addedNot(result: { state?: string; text?: string; files?: string[] }): string {
+  const files = (result.files ?? []).join(', ');
+  if (result.state === 'clash') {
+    return `It was not added: it clashes with newer work in ${files || 'files added since'}.`;
+  }
+  if (result.state === 'tests_failed') {
+    return 'It was not added: the tests fail once it is combined with your project.';
+  }
+  return `It was not added${files ? ` because of ${files}` : ''}. ${result.text ?? ''}`.trim();
 }
