@@ -5,7 +5,7 @@ import { relativeInside } from '../../../src/shared/contracts/changes';
 import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
-import { Icon, RelayMark, STATE, elapsed, timing, useNow } from '../ui';
+import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -64,7 +64,7 @@ export function Mark({ tone }: { tone: string }) {
 export function pagesIn(text: string): string[] {
   // Where a link says where the page is ("[index.html](file:///…/calculator/index.html)"), that is the page,
   // not the short name shown for it
-  const linked = [...text.matchAll(/\]\(\s*(?:file:\/\/)?([^)\s]+?\.html?)(?:#[^)\s]*)?\s*\)/g)].map((match) => decodeURIComponent(match[1]));
+  const linked = [...text.matchAll(/\]\(\s*(?:file:\/\/)?([^)\s]+?\.html?)(?:#[^)\s]*)?\s*\)/g)].map((match) => safeDecode(match[1]));
   // (names inside a link's address are already counted above)
   const named = [...text.replace(/\]\([^)]*\)/g, ']()').matchAll(/(?<![\w/:.@-])(?:~?\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.html?(?![\w.-])/g)].map((match) => match[0]);
   const all = [...new Set([...linked, ...named])].filter((page) => !/^[a-z]+:\/\//i.test(page));

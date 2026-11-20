@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
-import { Icon } from '../ui';
+import { Icon, safeDecode } from '../ui';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
@@ -52,7 +52,7 @@ export function Composer(props: {
   const [value, setValue] = useState(props.initialDraft);
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
   // Files attached by the button or by dropping them here: each goes to the agent as a file to read
-  const attached = useAttachments(props.bridge, setImages);
+  const attached = useAttachments(props.bridge, setImages, images.length);
   const { files, setFiles, dragging, dragHandlers } = attached;
   const [suggest, setSuggest] = useState<Suggest | undefined>();
   const [agents, setAgents] = useState<string[]>([]);
@@ -124,7 +124,8 @@ export function Composer(props: {
 
   const send = (now = false) => {
     const text = value.trim();
-    if (!text && !images.length && !files.length) {
+    // (an attachment still being read goes with this message: it waits for it)
+    if ((!text && !images.length && !files.length) || attached.busy) {
       return;
     }
     const kept = { value, images, files };
@@ -133,15 +134,19 @@ export function Composer(props: {
     // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
     void Promise.resolve(sent).then((ok) => {
       if (ok === false) {
-        setValue((current) => current || kept.value);
-        setImages((current) => (current.length ? current : kept.images));
-        setFiles((current) => (current.length ? current : kept.files));
-        props.onDraft(kept.value);
+        // (anything typed or attached since is kept too: the refused message goes back in front of it)
+        setValue((current) => {
+          const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
+          props.onDraft(merged);
+          return merged;
+        });
+        setImages((current) => [...kept.images, ...current]);
+        setFiles((current) => [...kept.files, ...current.filter((file) => !kept.files.some((other) => other.path === file.path))]);
       }
     });
     setValue('');
     setImages([]);
-    setFiles([]);
+    attached.clear();
     setSuggest(undefined);
     props.onDraft('');
   };
@@ -170,19 +175,7 @@ export function Composer(props: {
     }
   };
 
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    for (const file of Array.from(event.clipboardData.files)) {
-      if (file.type.startsWith('image/')) {
-        event.preventDefault();
-        const reader = new FileReader();
-        reader.onload = () => {
-          const data = String(reader.result).split(',')[1] ?? '';
-          setImages((current) => [...current, { mimeType: file.type, data }]);
-        };
-        reader.readAsDataURL(file);
-      }
-    }
-  };
+  const onPaste = attached.onPaste;
 
   if (status.needsResume || (status.closed && props.waitingOn?.length)) {
     return (
@@ -301,11 +294,11 @@ export function Composer(props: {
           </button>
         ) : null}
         {status.busy && props.onInterrupt ? (
-          <button type="button" className="secondary" disabled={!value.trim() && !images.length && !files.length} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
+          <button type="button" className="secondary" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
             Interrupt
           </button>
         ) : null}
-        <button type="button" className="primary" onClick={() => send()} disabled={!value.trim() && !images.length && !files.length} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
+        <button type="button" className="primary" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
           {status.busy ? 'Send next' : 'Send'}
         </button>
       </div>
@@ -327,7 +320,7 @@ export function droppedPaths(list: string): string[] {
     .filter((line) => /^file:\/\//i.test(line))
     .map((line) => {
       try {
-        return decodeURIComponent(new URL(line).pathname).replace(/^\/([a-zA-Z]:\/)/, '$1');
+        return safeDecode(new URL(line).pathname).replace(/^\/([a-zA-Z]:\/)/, '$1');
       } catch {
         return '';
       }
@@ -352,38 +345,64 @@ const ATTACH_HINT = 'Attach files or pictures (or drag them onto the message box
  * dialog, files dragged in from VS Code's file list or from elsewhere, and the list of what is attached.
  * Pictures go to `addImages`, to be shown to the agent; everything else is a file it is given to read.
  */
-export function useAttachments(bridge: Bridge, addImages: (update: (current: { mimeType: string; data: string }[]) => { mimeType: string; data: string }[]) => void) {
+export function useAttachments(bridge: Bridge, addImages: (update: (current: { mimeType: string; data: string }[]) => { mimeType: string; data: string }[]) => void, pictures = 0) {
   const [files, setFiles] = useState<Attachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [note, setNote] = useState<string | undefined>();
+  // (attachments being read: sending waits for them, so none arrives after its message has gone)
+  const [reading, setReading] = useState(0);
+  const filesNow = useRef<Attachment[]>([]);
+  filesNow.current = files;
+  // (the pictures on the message now, counted between renders as more are added)
+  const imagesNow = useRef(pictures);
+  imagesNow.current = pictures;
+  const count = () => filesNow.current.length + imagesNow.current;
   const take = (answer: { ok: true; value: { images: { mimeType: string; data: string }[]; files: Attachment[]; skipped: string[] } } | { ok: false }) => {
+    setReading((busy) => Math.max(0, busy - 1));
     if (!answer.ok) {
       setNote('Those files could not be attached.');
       return;
     }
-    addImages((current) => [...current, ...answer.value.images.map(({ mimeType, data }) => ({ mimeType, data }))]);
-    setFiles((current) => [...current, ...answer.value.files.filter((file) => !current.some((other) => other.path === file.path))]);
-    setNote(answer.value.skipped.length ? `Not attached: ${answer.value.skipped.join(', ')}.` : undefined);
+    // (a message carries at most 20 attachments)
+    const room = Math.max(0, MAX_ATTACHED - count());
+    const newFiles = answer.value.files.filter((file) => !filesNow.current.some((other) => other.path === file.path));
+    const images = answer.value.images.slice(0, room);
+    const fileRoom = Math.max(0, room - images.length);
+    const over = [...answer.value.images.slice(room).map(() => 'a picture'), ...newFiles.slice(fileRoom).map((file) => file.name)];
+    imagesNow.current += images.length;
+    addImages((current) => [...current, ...images.map(({ mimeType, data }) => ({ mimeType, data }))]);
+    setFiles((current) => [...current, ...newFiles.slice(0, fileRoom)]);
+    const skipped = [...answer.value.skipped, ...(over.length ? [`${over.join(', ')} (a message can carry ${MAX_ATTACHED} at most)`] : [])];
+    setNote(skipped.length ? `Not attached: ${skipped.join(', ')}.` : undefined);
   };
-  const pick = () => void bridge.host('host.attach', { pick: true }).then(take);
+  const ask = (params: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => {
+    setReading((busy) => busy + 1);
+    void bridge.host('host.attach', params).then(take, () => take({ ok: false }));
+  };
+  const pick = () => ask({ pick: true });
+  /** Files in a drag: from VS Code's file list (where they are) or from elsewhere (their contents). Plain text is not ours to take. */
+  const hasFiles = (types: readonly string[]) => types.includes('Files') || types.includes('application/vnd.code.uri-list');
   const onDrop = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
     setDragging(false);
-    // From VS Code's own file list: where the files are
     const paths = droppedPaths(event.dataTransfer.getData('application/vnd.code.uri-list') || event.dataTransfer.getData('text/uri-list'));
+    const dropped = Array.from(event.dataTransfer.files).slice(0, MAX_ATTACHED);
+    if (!paths.length && !dropped.length) {
+      return; // (text dropped into the box is typed there as usual)
+    }
+    event.preventDefault();
     if (paths.length) {
-      void bridge.host('host.attach', { paths: paths.slice(0, 20) }).then(take);
+      ask({ paths: paths.slice(0, MAX_ATTACHED) });
       return;
     }
-    // From elsewhere (Finder, a browser): their contents, which Relay keeps for the agent to read
-    const dropped = Array.from(event.dataTransfer.files).slice(0, 20);
-    if (dropped.length) {
-      void Promise.all(dropped.map((file) => readBase64(file).then((data) => ({ name: file.name, data })))).then((data) => bridge.host('host.attach', { data }).then(take));
-    }
+    setReading((busy) => busy + 1);
+    void Promise.all(dropped.map((file) => readBase64(file).then((data) => ({ name: file.name, data })))).then((data) => {
+      setReading((busy) => busy - 1);
+      ask({ data });
+    });
   };
   const dragHandlers = {
     onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (Array.from(event.dataTransfer.types).some((type) => type === 'Files' || type === 'text/uri-list' || type === 'application/vnd.code.uri-list')) {
+      if (hasFiles(Array.from(event.dataTransfer.types))) {
         event.preventDefault();
         setDragging(true);
       }
@@ -395,8 +414,45 @@ export function useAttachments(bridge: Bridge, addImages: (update: (current: { m
     },
     onDrop,
   };
-  return { files, setFiles, dragging, dragHandlers, note, pick, clear: () => (setFiles([]), setNote(undefined)) };
+  /** A picture pasted into the box is attached to the message. */
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pictures = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
+    if (!pictures.length) {
+      return;
+    }
+    event.preventDefault();
+    for (const file of pictures) {
+      if (count() >= MAX_ATTACHED) {
+        setNote(`Not attached: a picture (a message can carry ${MAX_ATTACHED} at most).`);
+        break;
+      }
+      imagesNow.current += 1;
+      setReading((busy) => busy + 1);
+      void readBase64(file).then((data) => {
+        setReading((busy) => busy - 1);
+        addImages((current) => [...current, { mimeType: file.type, data }]);
+      });
+    }
+  };
+  return {
+    files,
+    setFiles,
+    dragging,
+    dragHandlers,
+    note,
+    pick,
+    onPaste,
+    busy: reading > 0,
+    /** After a message is sent: nothing attached, nothing to say. */
+    clear: () => {
+      setFiles([]);
+      setNote(undefined);
+    },
+  };
 }
+
+/** The most a message carries: what the runtime takes. */
+const MAX_ATTACHED = 20;
 
 /** The files attached so far, each with a way to take it off; and what could not be attached. */
 export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof useAttachments>, 'files' | 'setFiles' | 'note'> }) {

@@ -288,3 +288,12 @@ export const ago = (then: number, now: number) => {
   const minutes = Math.max(0, Math.round((now - then) / 60_000));
   return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / (60 * 24))} d ago`;
 };
+
+/** A link's address made readable; one that is not valid escaping (a bare %) is kept as written, never an error. */
+export function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}

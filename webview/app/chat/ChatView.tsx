@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
@@ -7,7 +7,7 @@ import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
-import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
+import { Icon, RelayMark, TitleEdit, ago, elapsed, safeDecode, useNow } from '../ui';
 import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
@@ -196,7 +196,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       } else {
         const [, file, line] = /^(?:file:\/\/)?([^#]+?)(?:[#:]L?(\d+))?$/.exec(href) ?? [];
         if (file) {
-          void bridge.host('host.openFile', { path: decodeURIComponent(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined });
+          void bridge.host('host.openFile', { path: safeDecode(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined });
         }
       }
     },
@@ -237,7 +237,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const running = work?.loops.filter((story) => story.state === 'running').at(-1);
 
   // In a narrow window the job strip is the tabs: the title and the strip stay put, what is under them changes
-  const tabbed = !!open && narrow && !!job && !embedded;
+  const tabbed = !!open && narrow && !!job && !embedded && !session.parentSessionId;
   const chat = (
     <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
       <header className="chat-head">
@@ -270,11 +270,11 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
         {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
-      {job && !embedded ? (
+      {job && !embedded && !session.parentSessionId ? (
         <JobStrip
           view={job}
           tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
-          chosen={(node) => (node.kind === 'lead' ? !open : node.kind === 'agent' && !!node.sessionId && node.sessionId === open) || (open === 'job' && node.id === picked)}
+          chosen={(node) => (node.kind === 'lead' ? !open : node.kind === 'agent' && !!node.sessionId && node.sessionId === open) || (open === 'job' && node.kind === 'tests' && node.id === picked)}
           onPick={(node) => {
             setPicked(node.id);
             // (the agent in charge is this chat itself: picking it shows this chat again)
@@ -308,7 +308,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
             </span>
           </div>
         ) : null}
-        {blocks.length ? latest(blocks, shown).map((block, index) => <TurnView key={block.turn?.id ?? `loose-${index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
+        {blocks.length ? latest(blocks, shown).map((block, index) => <TurnView key={block.turn?.id ?? `loose-${block.entries[0]?.itemId ?? block.opening?.itemId ?? index}`} block={block} actions={actions} />) : <p className="empty">Say what you need.</p>}
       </div>
       {!pending.tracked ? <div className="pending-note">This folder has too many files for Relay to keep track of, and it is not in git, so Relay cannot show or undo what the agent changes here.</div> : null}
       {pending.files.length ? (
@@ -594,7 +594,7 @@ export function StartForm(props: {
   onStart(): void;
   onOpen(sessionId: string): void;
   /** Files and pictures attached to the first message: what is attached, the button, and the box as somewhere to drop them. */
-  attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void> };
+  attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void>; onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void; attachedAny?: boolean; busy?: boolean };
 }) {
   const chosen = props.agents.find((candidate) => candidate.name === props.agent);
   const ready = !!props.agent && !!props.folder && !props.starting;
@@ -615,8 +615,9 @@ export function StartForm(props: {
           placeholder={chosen?.isDefault ? `Describe the work. ${chosen.name} plans it and brings in the right agents.` : chosen ? `Tell ${chosen.name} what you need.` : 'Describe the work.'}
           aria-label="What you want to do"
           onChange={(event) => props.onText(event.target.value)}
+          onPaste={props.attach?.onPaste}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready) {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready && !props.attach?.busy) {
               event.preventDefault();
               props.onStart();
             }
@@ -656,8 +657,8 @@ export function StartForm(props: {
             <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
           )}
           <span className="spacer" />
-          <button type="button" className="btn primary" disabled={!ready} onClick={props.onStart}>
-            {props.starting ? 'Starting…' : props.text.trim() ? 'Start' : 'Start without a message'}
+          <button type="button" className="btn primary" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
+            {props.starting ? 'Starting…' : props.text.trim() || props.attach?.attachedAny ? 'Start' : 'Start without a message'}
           </button>
         </div>
       </div>
@@ -727,7 +728,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
-  const attached = useAttachments(bridge, setImages);
+  const attached = useAttachments(bridge, setImages, images.length);
 
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => {
@@ -766,7 +767,15 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
       return;
     }
     if (text.trim() || images.length || attached.files.length) {
-      await bridge.request('session.send', { sessionId: answer.value.id, text: text.trim(), images: images.length ? images : undefined, files: attached.files.length ? attached.files : undefined });
+      const sent = await bridge.request('session.send', { sessionId: answer.value.id, text: text.trim(), images: images.length ? images : undefined, files: attached.files.length ? attached.files : undefined });
+      if (!sent.ok) {
+        // (the chat is open, but the message did not go: it stays here, with what was attached, to try again)
+        await bridge.request('session.setDraft', { sessionId: answer.value.id, text: text.trim() });
+        setStarting(false);
+        setProblem(`The chat started, but the first message could not be sent: ${sent.error.issues[0] || sent.error.code}. It is kept in the chat's message box.`);
+        onStarted(answer.value.id);
+        return;
+      }
     }
     setStarting(false);
     onStarted(answer.value.id);
@@ -811,6 +820,9 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
           </>
         ),
         onPick: attached.pick,
+        onPaste: attached.onPaste,
+        attachedAny: images.length + attached.files.length > 0,
+        busy: attached.busy,
         dragging: attached.dragging,
         handlers: attached.dragHandlers as unknown as Record<string, (event: DragEvent<HTMLElement>) => void>,
       }}
