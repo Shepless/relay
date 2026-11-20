@@ -23,6 +23,9 @@ export interface Attached {
  */
 export function attach(input: { paths?: string[]; data?: { name: string; data: string }[] }, saveDir: string): Attached {
   const out: Attached = { images: [], files: [], skipped: [] };
+  if (input.data?.length) {
+    prune(saveDir);
+  }
   for (const file of input.paths ?? []) {
     const name = path.basename(file);
     let stat: fs.Stats;
@@ -43,6 +46,11 @@ export function attach(input: { paths?: string[]; data?: { name: string; data: s
     // (only the name's last part, made safe: it becomes a file name on disk)
     const name = path.basename(dropped.name).replace(/[^\w .@+()-]/g, '_').slice(0, 120) || 'attachment';
     const bytes = Buffer.from(dropped.data, 'base64');
+    // (a folder, or a file that could not be read, arrives empty: not attached as an empty file)
+    if (!bytes.length) {
+      out.skipped.push(`${name} (a folder, or empty)`);
+      continue;
+    }
     if (bytes.length > DROPPED_MAX) {
       out.skipped.push(`${name} (larger than 50 MB)`);
       continue;
@@ -59,4 +67,26 @@ export function attach(input: { paths?: string[]; data?: { name: string; data: s
     out.files.push({ path: target, name });
   }
   return out;
+}
+
+/** Files dropped in from outside VS Code are kept a month: long enough for the chat that used them. */
+const KEEP_MS = 30 * 24 * 60 * 60_000;
+
+function prune(saveDir: string): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(saveDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const folder = path.join(saveDir, name);
+    try {
+      if (Date.now() - fs.statSync(folder).mtimeMs > KEEP_MS) {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    } catch {
+      // (left for next time)
+    }
+  }
 }

@@ -519,7 +519,7 @@ suite('Cockpit and agent cards', () => {
       { id: 'agents' as const, state: 'ok' as const, title: 'Agents', detail: 'Every agent file can be read.', actions: [] },
       { id: 'changes' as const, state: 'note' as const, title: '3 uncommitted changes', detail: 'Commit them first.', actions: [{ id: 'scm', label: 'Open Source Control' }] },
     ];
-    const setup = { root: '/p', items, open: false, hidden: false };
+    const setup = { root: '/p', items, open: false, openedAt: null, hidden: false };
     const html = renderToStaticMarkup(<SetupCard setup={setup} onFix={() => undefined} onHide={() => undefined} onTeam={() => undefined} />);
     assert.match(html, /<h2>Set up this project · 1 to do<\/h2><span class="spacer"><\/span><button type="button" class="link">Not now<\/button>/);
     assert.match(html, /<b>Tests<\/b>.*<button type="button" class="btn sm primary">Use scripts\/dev\/ship-checks\.sh<\/button><button type="button" class="btn sm">Something else…<\/button>.*<b>3 uncommitted changes<\/b>.*<details class="setup-ok"><summary>Already set up \(1\)<\/summary>/);

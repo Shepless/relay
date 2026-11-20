@@ -19,6 +19,7 @@ import { openToEdit, openToRead } from './openFile';
 import { planHost } from './plan';
 import { SLOW_MS, healthHost } from './health';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
+import type { SetupItem } from '../shared/contracts/projectSetup';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { subscriptionsHost } from './subscriptions';
@@ -87,7 +88,24 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const health = healthHost(context, runtime, tellTeam);
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
   let setupOpen = false;
+  let setupOpenedAt: number | null = null;
   const SETUP_HIDDEN = 'relay.setup.hidden';
+  /**
+   * What the setup card shows, and the key "Not now" puts it away under. Read again at most every 20
+   * seconds (it runs git), and at once after anything done from the card.
+   */
+  let setupCache: { root: string; at: number; items: SetupItem[]; left: string } | undefined;
+  const setupOf = (root: string): { items: SetupItem[]; left: string } => {
+    if (setupCache && setupCache.root === root && Date.now() - setupCache.at < 20_000) {
+      return setupCache;
+    }
+    // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
+    const own = path.join(root, '.relay', 'agents');
+    const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
+    const items = inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
+    setupCache = { root, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(',') };
+    return setupCache;
+  };
   // What each AI tool offers is read the moment Relay is up, then every 15 minutes
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
@@ -205,14 +223,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.setup.get': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
       if (!root) {
-        return { root, items: [], open: setupOpen, hidden: false };
+        return { root, items: [], open: setupOpen, openedAt: setupOpenedAt, hidden: false };
       }
-      // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
-      const own = path.join(root, '.relay', 'agents');
-      const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
-      const items = inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
-      const left = items.filter((item) => item.state === 'todo').map((item) => item.id).join(',');
-      return { root, items, open: setupOpen, hidden: !!left && context.workspaceState.get<string>(SETUP_HIDDEN) === left };
+      const { items, left } = setupOf(root);
+      return { root, items, open: setupOpen, openedAt: setupOpenedAt, hidden: !!left && context.workspaceState.get<string>(SETUP_HIDDEN) === left };
     },
     'host.setup.fix': async ({ id }: { id: string }) => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -244,12 +258,14 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       } else if (id === 'done') {
         setupOpen = false;
       }
+      setupCache = undefined;
       tellTeam();
       return { problem };
     },
     'host.setup.hide': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const left = root ? inspectProject(root, { agentErrors: [], buildAtOnce: 3 }).filter((item) => item.state === 'todo').map((item) => item.id).join(',') : '';
+      // (the same reading the card was shown from, so "Not now" matches it)
+      const left = root ? setupOf(root).left : '';
       setupOpen = false;
       await context.workspaceState.update(SETUP_HIDDEN, left);
       tellTeam();
@@ -442,8 +458,13 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
       const source = panel.webview.cspSource;
       const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data: blob:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data: blob:; script-src ${source} 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
-      // (a mock-up has its own colours: it is shown on a plain page, not on the editor's theme)
-      panel.webview.html = /<head[^>]*>/i.test(page) ? page.replace(/<head[^>]*>/i, (found) => `${found}${head}`) : `<!doctype html><html><head>${head}</head><body>${page}</body></html>`;
+      // Nothing leaves it: no web links followed, no windows opened, no page reloading itself somewhere else
+      const guard = `<script>document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')||'')){e.preventDefault();}},true);window.open=function(){return null;};</script>`;
+      const own = page.replace(/<meta[^>]+http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
+      // (a mock-up has its own colours: it is shown on a plain page, not on the editor's theme. The rules go in its
+      // own <head>, never a <header>; a page without one is wrapped in one)
+      const opening = /<head(\s[^>]*)?>/i;
+      panel.webview.html = opening.test(own) ? own.replace(opening, (found) => `${found}${head}${guard}`) : `<!doctype html><html><head>${head}${guard}</head><body>${own}</body></html>`;
     };
     draw();
     let timer: NodeJS.Timeout | undefined;
@@ -458,7 +479,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       // (not watched: the page shows the file as it was when opened)
     }
     previews.set(file, panel);
-    panel.onDidDispose(() => (previews.delete(file), watcher?.close()));
+    panel.onDidDispose(() => (previews.delete(file), watcher?.close(), clearTimeout(timer)));
   }
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
@@ -504,6 +525,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
     vscode.commands.registerCommand('relay.setup.open', async () => {
       setupOpen = true;
+      setupOpenedAt = Date.now();
+      setupCache = undefined;
       await vscode.commands.executeCommand('relay.cockpit.focus');
       tellTeam();
     }),

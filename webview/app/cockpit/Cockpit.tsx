@@ -55,7 +55,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
     if (setup.setup?.open) {
       setTab('dashboard');
     }
-  }, [setup.setup?.open]);
+  }, [setup.setup?.openedAt]);
   const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) };
   return (
     <div className="cockpit">

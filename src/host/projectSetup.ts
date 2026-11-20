@@ -83,7 +83,7 @@ export function suggestCheck(root: string): string | undefined {
     // (an unreadable folder suggests nothing)
   }
   const parts = entries
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules' && /^[\w.-]+$/.test(entry.name))
     .map((entry) => entry.name)
     .sort()
     .filter((name) => {

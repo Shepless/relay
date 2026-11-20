@@ -27,4 +27,9 @@ suite('Attaching files to a message', () => {
     assert.equal(fs.readFileSync(out.files[0].path, 'utf8'), '# hi');
     assert.deepStrictEqual(out.images, [{ mimeType: 'image/webp', data: 'AAAA', name: 'pic.webp' }]);
   });
+
+  test('a dropped folder (it arrives empty) is not attached as an empty file, and says why', () => {
+    const out = attach({ data: [{ name: 'designs', data: '' }] }, path.join(dir, 'saved'));
+    assert.deepStrictEqual([out.files, out.images, out.skipped], [[], [], ['designs (a folder, or empty)']]);
+  });
 });

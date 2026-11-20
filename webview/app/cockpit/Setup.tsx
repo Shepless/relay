@@ -9,6 +9,8 @@ export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; pro
   const [problem, setProblem] = useState<string | undefined>();
   useEffect(() => {
     const load = () => void bridge.host('host.setup.get', {}).then((answer) => answer.ok && setSetup(answer.value));
+    // (an old problem is not shown again when the card comes back)
+    setProblem(undefined);
     load();
     return bridge.onTeam(load);
   }, [bridge]);
@@ -16,7 +18,7 @@ export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; pro
     setup,
     problem,
     fix: (id) => void bridge.host('host.setup.fix', { id }).then((answer) => setProblem(answer.ok ? (answer.value.problem ?? undefined) : 'That could not be done.')),
-    hide: () => void bridge.host('host.setup.hide', {}),
+    hide: () => (setProblem(undefined), void bridge.host('host.setup.hide', {})),
   };
 }
 

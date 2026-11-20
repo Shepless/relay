@@ -1,4 +1,6 @@
+import * as os from 'os';
 import * as path from 'path';
+import { fileURLToPath } from 'url';
 
 /** What finding a page needs from the machine: whether a file is there, when it last changed, and a search. */
 export interface PageFinder {
@@ -64,7 +66,12 @@ export async function findPage(target: string, folders: string[], copies: { path
 export function clean(target: string): string {
   let text = target.trim().replace(/^[<'"`]+|[>'"`]+$/g, '');
   if (/^file:\/\//i.test(text)) {
-    text = text.replace(/^file:\/\//i, '');
+    // (a file link made a path the way this system writes them: file:///C:/x is C:\\x on Windows)
+    try {
+      return fileURLToPath(text.replace(/[?#].*$/, ''));
+    } catch {
+      text = text.replace(/^file:\/\//i, '');
+    }
   }
   text = text.replace(/[?#].*$/, '');
   try {
@@ -72,5 +79,5 @@ export function clean(target: string): string {
   } catch {
     // (a lone % stays as written)
   }
-  return text.replace(/^~(?=\/)/, process.env.HOME ?? '~');
+  return text.replace(/^~(?=[\\/])/, os.homedir());
 }

@@ -20,6 +20,8 @@ export const projectSetupSchema = z.object({
   items: z.array(setupItemSchema),
   /** Asked for (the "Set up this project" command): shown even when nothing is left to do. */
   open: z.boolean(),
+  /** When it was last asked for: each time brings the Dashboard forward. */
+  openedAt: z.number().nullable(),
   /** Put away by the user while the same things were left to do. */
   hidden: z.boolean(),
 });

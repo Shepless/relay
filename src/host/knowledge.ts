@@ -64,6 +64,9 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const area = root ? topicsIn(root).find((candidate) => candidate.name === entry.topic) : undefined;
     if (!root || !area) {
+      // (a topic that is gone has nothing to keep up: its place in the queue goes too, so it does not hold up the rest)
+      queue = queue.filter((candidate) => candidate.topic !== entry.topic);
+      saveQueue();
       return 'That topic is not one of this project\'s own.';
     }
     const flags = flagsOf(entry.topic);

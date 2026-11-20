@@ -76,4 +76,14 @@ suite('Setting up a project for Relay', () => {
     assert.deepStrictEqual(items.map((item) => [item.id, item.state]), [['check', 'todo'], ['agents', 'ok'], ['roadmap', 'note'], ['parallel', 'note']]);
     assert.equal(suggestCheck(root), 'make test');
   });
+
+  test('parts whose folder names would need quoting are not put into a suggested command', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-setup-parts-'));
+    made.push(root);
+    for (const name of ['web app', 'api', 'x;rm']) {
+      fs.mkdirSync(path.join(root, name));
+      fs.writeFileSync(path.join(root, name, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+    }
+    assert.equal(suggestCheck(root), 'npm --prefix api test');
+  });
 });

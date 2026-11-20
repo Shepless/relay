@@ -122,7 +122,16 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   const NEWS_MS = 24 * 60 * 60_000;
   // (an "adding" that a reload cut off is not under way any more: it is tried again)
   let finished = (context.workspaceState.get<Finished[]>(NEWS) ?? []).map((entry) => (entry.landing?.state === 'adding' ? { ...entry, landing: undefined } : entry));
-  const saveFinished = () => void context.workspaceState.update(NEWS, (finished = finished.slice(-50)));
+  // (every job ever looked at, so one trimmed from the list is not taken for new and announced again)
+  const SEEN = 'relay.plan.seenRuns';
+  const seen = new Set<string>(context.workspaceState.get<string[]>(SEEN) ?? finished.map((entry) => entry.runId));
+  const saveFinished = () => {
+    finished.forEach((entry) => seen.add(entry.runId));
+    void context.workspaceState.update(NEWS, (finished = finished.slice(-50)));
+    void context.workspaceState.update(SEEN, [...seen].slice(-2000));
+  };
+  const UNTICKED = 'relay.plan.unticked';
+  let unticked: Record<string, string | undefined> = context.workspaceState.get<Record<string, string | undefined>>(UNTICKED) ?? {};
   const settle = (): void => {
     const root = rootOf();
     if (!root) {
@@ -135,7 +144,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         latest.set(run.specPath.replace(/\\/g, '/'), run);
       }
     }
-    const unseen = [...latest].filter(([, run]) => !finished.some((entry) => entry.runId === run.id) && !runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
+    const unseen = [...latest].filter(([, run]) => !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
     let changedNews = false;
     if (unseen.length) {
       const { roadmap } = load(root);
@@ -156,7 +165,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     for (const entry of finished) {
       const loops = runtime.orchestration.listLoops(entry.runId);
       const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
-      if (ended > entry.at && !loops.some((loop) => loop.state === 'running') && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
+      // (only when the follow-up was itself approved: work sent back, or stopped, is not announced or added)
+      const lastEnded = [...loops].filter((loop) => loop.endedAt).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0)).at(-1);
+      if (ended > entry.at && lastEnded?.state === 'approved' && !loops.some((loop) => loop.state === 'running') && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
         Object.assign(entry, { at: ended, landed: false, landing: undefined, chatDone: false, dismissed: false, fixing: undefined });
         changedNews = true;
       }
@@ -198,7 +209,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       for (const milestone of roadmap.milestones) {
         for (const slice of milestone.slices) {
           const run = latest.get(slice.specPath);
-          if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id))) {
+          if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id)) || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (slice.receipt?.run ?? ''))) {
             continue;
           }
           ticked = tickSliceChecklistItem(path.join(root, milestone.roadmapPath), slice.specFile, true).changed || ticked;
@@ -410,6 +421,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (slice.status === 'building') {
         return { problem: 'This slice is already being built.', needsAgreement: null };
       }
+      // (built and checked, with its work still on its way into the project: a second build would clash with it)
+      if (finished.some((entry) => entry.specPath === slice.specPath && !entry.landed && holdsWork(entry.runId))) {
+        return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.', needsAgreement: null };
+      }
       // Builds that share the folder would write over each other; builds with their own copy are limited in number
       const under = runtime.activeSpecs().length;
       const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
@@ -501,6 +516,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!entry || !holdsWork(entry.runId)) {
         return 'There is nothing of this slice waiting to be added.';
       }
+      if (entry.landing?.state === 'adding') {
+        return null; // (already being added)
+      }
       await landNow(entry);
       return null;
     },
@@ -520,12 +538,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         entry.landing.state === 'clash'
           ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${entry.landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
           : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${entry.landing.text}`;
+      // (when that chat has dealt with it, Relay tries adding again by itself: timed from before the message, whose reply starts at once)
+      const askedAt = Date.now();
       const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });
       if (!sent.ok) {
         return sent.error.issues[0] ?? 'The chat could not be told.';
       }
-      // (when that chat has dealt with it, Relay tries adding again by itself)
-      entry.fixing = Date.now();
+      entry.fixing = askedAt;
       saveFinished();
       openChat(run.coordinatorSessionId);
       return null;
@@ -581,13 +600,16 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         'Plan the roadmap',
         '',
       ),
-    /** Ticks a slice off (or back on) in its milestone's list. Only ever from the user's click. */
+    /** Ticks a slice off (or back on) in its milestone's list, from the user's click. (Relay ticks a slice whose work is in the project by itself, `tickWhenDone`.) */
     tick(specPath: string, checked: boolean): string | null {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
       if (!root || !found?.milestone.roadmapPath) {
         return 'That slice is not in a milestone\'s list.';
       }
+      // (unticked by the user: not ticked again by itself until a newer job of it is built and checked)
+      unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (found.slice.receipt?.run ?? '') };
+      void context.workspaceState.update(UNTICKED, unticked);
       const result = tickSliceChecklistItem(path.join(root, found.milestone.roadmapPath), found.slice.specFile, checked);
       changed();
       return result.ok ? null : (result.error ?? 'It could not be ticked.');

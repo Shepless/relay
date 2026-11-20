@@ -942,7 +942,18 @@ export class Runtime {
         const loops = this.orchestration.listLoops(run.id);
         return !loops.length || loops.some((loop) => loop.kind !== 'spec_signoff');
       })
-      .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') || ['working', 'starting'].includes(this.journal.getSession(run.coordinatorSessionId)?.state ?? ''))
+      .filter((run) => {
+        const loops = this.orchestration.listLoops(run.id);
+        const chat = this.journal.getSession(run.coordinatorSessionId);
+        return (
+          loops.some((loop) => loop.state === 'running') ||
+          this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') ||
+          // (its agent is at it, or asked the user something on the way)
+          ['working', 'starting', 'needs_user'].includes(chat?.state ?? '') ||
+          // (getting going: no build started yet, in a chat that is still open)
+          (!loops.some((loop) => loop.kind !== 'spec_signoff') && !!chat && !chat.doneAt && chat.state !== 'stopped' && chat.state !== 'failed')
+        );
+      })
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
   }
 
