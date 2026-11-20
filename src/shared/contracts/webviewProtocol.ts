@@ -5,6 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
+import { sliceEventSchema } from './slices';
 import { productViewSchema } from './product';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
@@ -107,6 +108,17 @@ export const hostRequests = {
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
+  /** What happened to a slice and when, oldest first (its timeline). */
+  'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /**
+   * Relay's place in the window. `openFull`: it opens filling the window (the setting). `show`: a chat the
+   * host was asked to show while the panel was not there to be told, given once.
+   */
+  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable() }) },
+  /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
+  'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Whether Relay opens filling the window. */
+  'host.window.setOpenFull': { params: z.object({ openFull: z.boolean() }), result: z.object({}) },
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -214,5 +226,7 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('topic'), topic: z.enum(UPDATE_TOPICS) }),
   /** The file a Viewer shows changed on disk: it reads it again. */
   z.object({ type: z.literal('refresh') }),
+  /** Relay's panel is asked to show a chat (one the host started for something done in the panel). */
+  z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

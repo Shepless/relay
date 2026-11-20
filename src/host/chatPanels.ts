@@ -86,7 +86,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const subs = subscriptionsHost(runtime, () => tell('subs'));
   const team = teamHost(context, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(context, runtime, () => tell('knowledge'));
-  const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => open(sessionId));
+  const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(context, runtime, () => tell('health'));
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
@@ -310,6 +310,17 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.run.open': async () => (await plan.runOpen(), {}),
     'host.run.log': async () => (await plan.runLog(), {}),
     'host.run.setup': async () => ({ problem: await plan.runSetup() }),
+    'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
+    'host.window.get': async () => {
+      const show = showNext ?? null;
+      showNext = undefined;
+      return { openFull: settings.openFull(), show };
+    },
+    'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
+    'host.window.setOpenFull': async ({ openFull }: { openFull: boolean }) => {
+      await vscode.workspace.getConfiguration('relay').update('openFull', openFull, vscode.ConfigurationTarget.Global);
+      return {};
+    },
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
@@ -756,6 +767,42 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       cockpit.badge = needs ? { value: needs, tooltip: `${needs} thing${needs === 1 ? '' : 's'} need${needs === 1 ? 's' : ''} you` } : undefined;
     }
   };
+  // Relay's place in the window. It opens filling it (VS Code's own "maximise the secondary side bar"),
+  // unless the setting says otherwise or the user collapsed it in this workspace: then it stays beside the
+  // code until they ask for the full view again.
+  const COLLAPSED = 'relay.window.collapsed';
+  /** A chat the panel is to show, asked for before the panel was there to be told. */
+  let showNext: string | undefined;
+  async function setFull(full: boolean, byUser: boolean): Promise<string | null> {
+    try {
+      if (full) {
+        await vscode.commands.executeCommand('relay.cockpit.focus');
+      }
+      await vscode.commands.executeCommand(full ? 'workbench.action.maximizeAuxiliaryBar' : 'workbench.action.restoreAuxiliaryBar');
+    } catch {
+      log(`[host] window_full_failed ${JSON.stringify({ full })}`);
+      return 'This version of VS Code cannot do that for Relay. Its own "Maximize Secondary Side Bar" button, at the top right of this panel, does the same.';
+    }
+    if (byUser) {
+      await context.workspaceState.update(COLLAPSED, !full);
+    }
+    return null;
+  }
+  /** Relay is opened: filling the window, when that is how it opens. */
+  const openRelay = async () => {
+    await vscode.commands.executeCommand('relay.cockpit.focus');
+    if (settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+      await setFull(true, false);
+    }
+  };
+  /** A chat started for something done in Relay is shown in Relay, not in a tab of its own. */
+  async function showChat(sessionId: string): Promise<void> {
+    showNext = sessionId;
+    await vscode.commands.executeCommand('relay.cockpit.focus');
+    if (cockpit && (await cockpit.webview.postMessage({ type: 'show', sessionId } satisfies HostToWebview))) {
+      showNext = undefined;
+    }
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(
       'relay.cockpit',
@@ -764,6 +811,10 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
           cockpit = view;
           badge();
           const wired = wire(view.webview, { route: 'cockpit' });
+          // (put back by VS Code at start-up, showing: it fills the window as it does when opened)
+          if (view.visible && settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+            void setFull(true, false);
+          }
           view.onDidDispose(() => {
             cockpit = undefined;
             wired.dispose();
@@ -772,7 +823,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       },
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
-    vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
+    vscode.commands.registerCommand('relay.cockpit.open', () => openRelay()),
     vscode.commands.registerCommand('relay.setup.open', async () => {
       setupOpen = true;
       setupOpenedAt = Date.now();
@@ -813,7 +864,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     if (cockpit?.visible && Date.now() - startedAt > 5000) {
       await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
     } else {
-      await vscode.commands.executeCommand('relay.cockpit.focus');
+      await openRelay();
     }
     await vscode.commands.executeCommand('workbench.action.closeSidebar');
   };

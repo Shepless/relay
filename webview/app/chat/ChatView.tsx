@@ -25,7 +25,7 @@ interface Data {
 }
 
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
-export function ChatView({ bridge, sessionId: initial, embedded = false }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean }) {
+export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: { started(sessionId: string): void; openChat(sessionId: string): void } }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
@@ -109,7 +109,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       return;
     }
     // (a chat shown beside another is a guest in that tab: the tab stays the main chat's)
-    if (!embedded) {
+    if (!embedded && !inside) {
       bridge.showing(sessionId);
     }
     // Many events arrive while an answer streams; one query per frame answers them all
@@ -182,7 +182,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
   if (!sessionId) {
-    return <Start bridge={bridge} onStarted={setSessionId} />;
+    return <Start bridge={bridge} onStarted={(id) => (setSessionId(id), inside?.started(id))} onOpen={inside?.openChat} />;
   }
   if (missing) {
     return <p className="empty">This chat is no longer in this workspace's history.</p>;
@@ -778,7 +778,7 @@ export function StartForm(props: {
 }
 
 /** A new chat: say what you want and who starts; the chat opens with that as its first message. */
-function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: string): void }) {
+function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessionId: string): void; onOpen?(sessionId: string): void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
   const [recent, setRecent] = useState<Session[]>([]);
@@ -891,7 +891,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
       }}
       onText={setText}
       onStart={() => void start()}
-      onOpen={(id) => void bridge.host('host.openChat', { sessionId: id })}
+      onOpen={(id) => (onOpen ? onOpen(id) : void bridge.host('host.openChat', { sessionId: id }))}
     />
   );
 }

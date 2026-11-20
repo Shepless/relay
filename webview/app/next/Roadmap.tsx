@@ -1,18 +1,12 @@
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import type { Bridge } from '../bridge';
+import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
-import { JobGit } from './GitPanel';
-import type { InboxRow } from './Home';
-import { PlanBoard, SpecText } from './PlanBoard';
-import { PanelSection, type PanelSubject } from './SidePanel';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
 export type SliceStep = 'planned' | 'building' | 'checking' | 'merging' | 'done' | 'failed';
 
-export const SLICE_PATH: Exclude<SliceStep, 'failed'>[] = ['planned', 'building', 'checking', 'merging', 'done'];
-const STEP_WORD: Record<SliceStep, string> = { planned: 'Planned', building: 'Building', checking: 'Checking', merging: 'Merging', done: 'Done', failed: 'Failed' };
 
 export function stepOf(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceStep {
   return slice.record?.state ?? (slice.checked ? 'done' : 'planned');
@@ -26,7 +20,7 @@ export function markOf(slice: Pick<PlanSlice, 'record' | 'checked' | 'status' | 
 
 /** A slice's one status line, the same wherever it is shown. */
 export function lineOf(slice: Pick<PlanSlice, 'line' | 'record' | 'checked'>): string {
-  return slice.line ?? STEP_WORD[stepOf(slice)];
+  return slice.line ?? PHASE_WORD[stepOf(slice)];
 }
 
 /** What the roadmap's buttons do, beyond the Plan's own. */
@@ -61,8 +55,18 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  */
 export function RoadmapList({ plan, actions, more, onSlice }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void }) {
   if (!plan.hasRoadmap || !plan.milestones.length) {
-    // (no roadmap yet: the same start as before)
-    return <PlanBoard plan={plan} actions={actions} onSlice={onSlice} />;
+    return (
+      <div className="pb-empty">
+        <p>{plan.hasRoadmap ? 'This roadmap has no milestones yet.' : 'This project has no roadmap yet. Lead asks what you want it to do next, then writes the milestones.'}</p>
+        {plan.planning ? (
+          <Button onClick={() => actions.openChat(plan.planning as string)}>Being planned: open the chat</Button>
+        ) : (
+          <Button variant="primary" onClick={actions.planRoadmap}>
+            Plan a roadmap with Lead
+          </Button>
+        )}
+      </div>
+    );
   }
   return (
     <div className="roadmap-list">
@@ -184,171 +188,3 @@ function MilestoneCard({ milestone, actions, more, onSlice }: { milestone: PlanM
     </section>
   );
 }
-
-/** The path every slice takes, with where this one is. A failed slice shows the step it stopped at. */
-export function SlicePath({ slice }: { slice: Pick<PlanSlice, 'record' | 'checked'> }) {
-  const step = stepOf(slice);
-  // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building)
-  const at = step === 'failed' ? (slice.record?.retry === 'merge' ? 'merging' : 'building') : step;
-  const reached = SLICE_PATH.indexOf(at);
-  return (
-    <ol className="slice-path" aria-label={`This slice is ${STEP_WORD[step].toLowerCase()}`}>
-      {SLICE_PATH.map((name, index) => {
-        const status: Status = index < reached || step === 'done' ? 'done' : index === reached ? (step === 'failed' ? 'prob' : step === 'planned' ? 'idle' : 'work') : 'idle';
-        return (
-          <li key={name} className={index === reached ? 'here' : ''}>
-            <Mark of={status} />
-            <span>{STEP_WORD[name]}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-/** What happens next, by itself, said under where a slice is now. */
-export function nextOf(slice: Pick<PlanSlice, 'record' | 'checked'>): string {
-  switch (stepOf(slice)) {
-    case 'building':
-      return 'Next, by itself: the tests, then the reviewers.';
-    case 'checking':
-      return 'Next, by itself: merged into its milestone the moment it is approved.';
-    case 'merging':
-      return 'Next, by itself: done, once it is merged.';
-    case 'failed':
-      return slice.record?.retry === 'merge' ? 'Retry merges the same approved work again; nothing is built again.' : 'Retry builds it again.';
-    default:
-      return '';
-  }
-}
-
-/** The receipt of a slice: one per slice, beside the project's other reports. */
-export function receiptOf(slice: Pick<PlanSlice, 'specPath'>): string {
-  return `.relay/reports/slice-${(slice.specPath.split('/').pop() ?? '').replace(/\.md$/i, '')}.md`;
-}
-
-/**
- * The slice page: the one place for everything about a slice. Where it is on the path and what
- * happens next, what was asked, what changed and how it was checked, the merge, its receipt, and
- * (closed until asked for) its git.
- */
-export function slicePage(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build' | 'agree' | 'open' | 'openChat'> & Pick<RoadmapActions, 'retry'>, bridge?: Bridge): PanelSubject {
-  const step = stepOf(slice);
-  const ended = slice.record && (step === 'done' || step === 'failed');
-  const actions: PanelSubject['actions'] = [];
-  if (step === 'failed') {
-    actions.push({ label: 'Retry', icon: 'debug-restart', run: () => act.retry(slice.specPath) });
-  } else if (step === 'planned' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted')) {
-    actions.push({ label: 'Agree', icon: 'check', run: () => act.agree(slice.specPath) });
-  } else if (step === 'planned' && milestone.ready.includes(slice.specPath)) {
-    actions.push({ label: 'Build', icon: 'play', run: () => act.build(slice.specPath, false) });
-  }
-  if (ended) {
-    actions.push({ label: 'Receipt', icon: 'output', run: () => act.open(receiptOf(slice)) });
-  }
-  if (slice.hasSpec) {
-    actions.push({ label: 'Read the spec', icon: 'book', run: () => act.open(slice.specPath) });
-  }
-  if (slice.sessionId) {
-    actions.push({ label: 'Its chat', icon: 'comment', run: () => act.openChat(slice.sessionId as string) });
-  }
-  const next = nextOf(slice);
-  const record = slice.record;
-  return {
-    kind: `Slice · ${milestone.title}`,
-    title: slice.title,
-    status: markOf(slice),
-    actions,
-    body: (
-      <>
-        <SlicePath slice={slice} />
-        {step !== 'done' ? (
-          <div className={`slice-now slice-now-${step}`}>
-            <h5>{step === 'failed' ? 'It failed' : step === 'planned' ? 'Not started' : 'Now'}</h5>
-            <p>{sentence(step === 'failed' ? (record?.reason ?? 'it could not be finished') : lineOf(slice))}</p>
-            {next ? <p className="sp-note">{next}</p> : null}
-          </div>
-        ) : null}
-        <PanelSection title="What was asked">
-          {slice.acceptance.total ? `${slice.acceptance.total} acceptance item${slice.acceptance.total === 1 ? '' : 's'}.` : 'Its spec lists no acceptance items yet.'}
-          {bridge && slice.hasSpec ? (
-            <details className="sp-fold">
-              <summary>The spec</summary>
-              <SpecText bridge={bridge} specPath={slice.specPath} />
-            </details>
-          ) : null}
-        </PanelSection>
-        <PanelSection title="Merge">
-          {step === 'done' ? (
-            record?.mergeCommit ? (
-              <>
-                Merged into <code>{record.mergedInto ?? 'your branch'}</code> as <code>{record.mergeCommit}</code>.
-              </>
-            ) : (
-              'Merged.'
-            )
-          ) : step === 'merging' ? (
-            <>
-              Being merged into <code>{milestone.record?.branch ?? 'its milestone'}</code>.
-            </>
-          ) : (
-            <>
-              Not merged yet. When it is approved it is merged into <code>{milestone.record?.branch ?? "its milestone's branch"}</code> by itself.
-            </>
-          )}
-        </PanelSection>
-        <PanelSection title="Receipt">
-          {ended ? (
-            <Button variant="link" onClick={() => act.open(receiptOf(slice))}>
-              Open its receipt
-            </Button>
-          ) : (
-            <span className="sp-note">Written when the slice is done or has failed. One per slice.</span>
-          )}
-        </PanelSection>
-        {bridge && slice.copyRunId ? <JobGit bridge={bridge} runId={slice.copyRunId} now={Date.now()} folded /> : null}
-      </>
-    ),
-  };
-}
-
-/**
- * Home's rows for the roadmap's slices: what needs the user (a failed slice, a milestone waiting on
- * "commit first"), what is being worked on, and what was merged today. Each is the slice's own status line.
- */
-export function sliceRows(plan: Plan | undefined, act: Pick<RoadmapActions, 'retry' | 'retryMilestone' | 'commitFirst'> & { openSlice(specPath: string): void }, now: number): { needs: InboxRow[]; working: InboxRow[]; done: InboxRow[] } {
-  const rows = { needs: [] as InboxRow[], working: [] as InboxRow[], done: [] as InboxRow[] };
-  const today = new Date(now).toDateString();
-  for (const milestone of plan?.milestones ?? []) {
-    if (milestone.record?.state === 'failed') {
-      const commit = isCommitFirst(milestone.record.reason);
-      rows.needs.push({
-        key: `milestone:${milestone.id}`,
-        status: commit ? 'needs' : 'prob',
-        title: commit ? `${milestone.title} is ready to merge: commit first` : `${milestone.title} could not be merged`,
-        meta: sentence(milestone.record.reason ?? 'it could not be merged'),
-        actions: commit ? [{ label: 'Commit and carry on', run: act.commitFirst }] : [{ label: 'Retry', run: () => act.retryMilestone(milestone.id) }],
-      });
-    }
-    for (const slice of milestone.slices) {
-      const step = stepOf(slice);
-      const row = { key: `slice:${slice.specPath}`, title: slice.title, meta: lineOf(slice), open: () => act.openSlice(slice.specPath) };
-      if (step === 'failed') {
-        rows.needs.push({ ...row, status: 'prob', actions: [{ label: 'Retry', run: () => act.retry(slice.specPath) }] });
-      } else if (step === 'building' || step === 'checking' || step === 'merging') {
-        rows.working.push({ ...row, status: 'work', actions: [] });
-      } else if (step === 'done' && slice.record?.mergedAt && new Date(slice.record.mergedAt).toDateString() === today) {
-        rows.done.push({ ...row, status: 'done', actions: [] });
-      }
-    }
-  }
-  rows.done.sort((a, b) => a.title.localeCompare(b.title)).reverse();
-  return rows;
-}
-
-/** A milestone's own line under the roadmap, for places that show only that. */
-export function milestoneLine(milestone: PlanMilestone): string {
-  const done = doneIn(milestone);
-  return milestone.record?.state === 'done' ? `Merged into ${milestone.record.baseBranch ?? 'your branch'}` : `${done} of ${milestone.slices.length} done`;
-}
-

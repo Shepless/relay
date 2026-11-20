@@ -954,6 +954,7 @@ export class Runtime {
         }
       },
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
+      'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
       'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
       'milestones.list': (params) =>
         this.milestones.list(params.project).map((record) => ({
@@ -1325,7 +1326,9 @@ export class Runtime {
         if (builder) {
           this.orchestration.setLanding(runId, { state: 'adding', files: synced.value.clash, text: `settling a clash in ${named}, then the tests again` });
         }
-        if (!builder || !(await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: synced.value.clash, whileMerging: true }))) {
+        const settled = !!builder && (await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: synced.value.clash, whileMerging: true }));
+        this.sliceRecords.clashed(runId, synced.value.clash, settled);
+        if (!settled) {
           return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
         }
         this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });

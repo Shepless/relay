@@ -1,0 +1,472 @@
+import type { ReactNode } from 'react';
+import type { JobView } from '../../../src/shared/contracts/jobView';
+import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import type { Bridge } from '../bridge';
+import { Button } from '../Button';
+import { JobGit } from '../next/GitPanel';
+import { Row, type InboxRow } from '../next/Needs';
+import { SpecText } from '../next/Spec';
+import { useQuery } from '../query';
+import { PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, inGroup, lineOf, onTheWay, reachedAt, tasksOf, timelineOf, type Phase, type SliceEntry } from './model';
+
+export type SliceTab = 'overview' | 'phases' | 'plan' | 'evidence' | 'revisions' | 'git';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan'], ['evidence', 'Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
+
+/** What can be done about a slice from its page. Each is one request. */
+export interface SliceActions {
+  build(specPath: string): void;
+  agree(specPath: string): void;
+  retry(specPath: string): void;
+  openChat(sessionId: string): void;
+  openFile(path: string): void;
+  openAgent(name: string): void;
+}
+
+const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
+const TICK = (
+  <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 12.5l4.2 4.2L19 7" />
+  </svg>
+);
+
+/** The small round mark of a step, a task or a check: done, under way, failed, not yet, or a number. */
+export function Dot({ of, children }: { of: 'ok' | 'wk' | 'bd' | 'no' | 'num'; children?: ReactNode }) {
+  const word = { ok: 'Done', wk: 'Under way', bd: 'Failed', no: 'Not yet', num: '' }[of];
+  return (
+    <span className={`rl-st rl-st-${of}`} {...(word ? { role: 'img', 'aria-label': word, title: word } : { 'aria-hidden': true })}>
+      {of === 'ok' ? TICK : of === 'bd' ? '!' : children}
+    </span>
+  );
+}
+
+/** A slice's number in its square (an agent's or a chat's initial in a round one). */
+export function Num({ children, bad, big, round }: { children: ReactNode; bad?: boolean; big?: boolean; round?: boolean }) {
+  return <span className={`rl-ico${bad ? ' rl-bad' : ''}${big ? ' rl-big' : ''}${round ? ' rl-round' : ''}`}>{children}</span>;
+}
+
+const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' rl-b-bad' : phase === 'done' ? ' rl-b-done' : needs ? ' rl-b-needs' : '');
+
+/** The receipt of a slice: one per slice, beside the project's other reports. */
+export function receiptOf(specPath: string): string {
+  return `.relay/reports/slice-${(specPath.split('/').pop() ?? '').replace(/\.md$/i, '')}.md`;
+}
+
+function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; current: boolean; onPick(specPath: string): void; now: number }) {
+  const bad = entry.phase === 'failed';
+  return (
+    <button type="button" className="rl-item" aria-current={current ? 'true' : undefined} onClick={() => onPick(entry.slice.specPath)}>
+      <Num bad={bad}>{entry.n}</Num>
+      <b>{entry.slice.title}</b>
+      <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
+      <span className={`rl-sub${bad ? ' rl-bad-text' : entry.group === 'needs' ? ' rl-needs-text' : ''}`}>{lineOf(entry.slice)}</span>
+    </button>
+  );
+}
+
+function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' | 'next' | 'done'; count: number }) {
+  return (
+    <div className="rl-sec">
+      <span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />
+      <span className="rl-grow">{title}</span>
+      <span className="rl-c">{count}</span>
+    </div>
+  );
+}
+
+/**
+ * The list of slices: Run the product, then what needs the owner, what is being worked on, what can be
+ * started and, when asked for, what is done. Other things that need the owner (a question in a chat, a
+ * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
+ */
+export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, now, empty }: { entries: SliceEntry[]; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; now: number; empty?: ReactNode }) {
+  const needs = inGroup(entries, 'needs');
+  const active = inGroup(entries, 'active');
+  const next = inGroup(entries, 'next');
+  const done = inGroup(entries, 'done');
+  const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={entry.slice.specPath === selected} onPick={onPick} now={now} />;
+  return (
+    <>
+      <div className="rl-lh">
+        <h2>Slices</h2>
+      </div>
+      {top}
+      {empty}
+      <Group title="Needs you" ring="needs" count={needs.length + others.length} />
+      {needs.map(item)}
+      {others.map((row) => (
+        <Row key={row.key} row={row} />
+      ))}
+      {!needs.length && !others.length ? <p className="rl-none">Nothing needs you.</p> : null}
+      <Group title="Active" ring="work" count={active.length} />
+      {active.map(item)}
+      {!active.length ? <p className="rl-none">Nothing is being built.</p> : null}
+      {next.length ? <Group title="Up next" ring="next" count={next.length} /> : null}
+      {next.map(item)}
+      {showDone ? <Group title="Done" ring="done" count={done.length} /> : null}
+      {showDone ? done.map(item) : null}
+      <span className="rl-grow" />
+      {done.length ? (
+        <button type="button" className="rl-btn" onClick={() => onShowDone(!showDone)}>
+          {showDone ? 'Hide done' : `Show done · ${done.length}`}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+/** What is known of a slice beyond its record: what happened to it, and the job building it. */
+export function useSlice(bridge: Bridge, entry: SliceEntry | undefined): { history: SliceEvent[]; job: JobView | undefined } {
+  const specPath = entry?.slice.specPath;
+  const runId = entry?.slice.record?.runId ?? entry?.slice.runId ?? null;
+  const history = useQuery(bridge, async () => {
+    if (!specPath) {
+      return [];
+    }
+    const answer = await bridge.host('host.plan.history', { specPath });
+    return answer.ok ? answer.value : undefined;
+  }, { tables: ['slices'], topics: ['plan'], key: [specPath] }).value;
+  const job = useQuery(bridge, async () => {
+    if (!runId) {
+      return null;
+    }
+    const answer = await bridge.request('job.view', { runId });
+    return answer.ok ? answer.value : null;
+  }, { tables: 'all', everyMs: 700, key: [runId] }).value;
+  return { history: history ?? [], job: job ?? undefined };
+}
+
+function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
+  const { slice, phase, milestone } = entry;
+  const chat = slice.chatId ?? slice.sessionId;
+  const into = slice.record?.mergedInto ?? milestone.record?.branch ?? "its milestone's branch";
+  const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
+  if (phase === 'failed') {
+    return (
+      <>
+        <h2 className="rl-s">Waiting on you</h2>
+        <section className="rl-box rl-box-bad">
+          <div className="rl-row">
+            <span className="rl-badge rl-b-bad rl-sm">Failed</span>
+          </div>
+          <h3>{sentence(slice.record?.reason ?? 'it could not be finished')}</h3>
+          <p className="rl-muted">{slice.record?.retry === 'merge' ? 'Its work is approved and kept. Retry merges the same work again; nothing is built again.' : 'Retry builds it again, with what went wrong told to its builder.'}</p>
+          <div className="rl-row">
+            <Button variant="primary" onClick={() => act.retry(slice.specPath)}>
+              Retry
+            </Button>
+            {chatButton}
+            <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
+              Its receipt
+            </Button>
+          </div>
+        </section>
+      </>
+    );
+  }
+  if (phase === 'plan') {
+    if (entry.group === 'needs') {
+      return (
+        <>
+          <h2 className="rl-s">Waiting on you</h2>
+          <section className="rl-box">
+            <div className="rl-row">
+              <span className="rl-badge rl-b-needs rl-sm">Plan to agree</span>
+            </div>
+            <h3>Is this the right plan?</h3>
+            <p className="rl-muted">
+              {slice.acceptance.total ? `${slice.acceptance.total} thing${slice.acceptance.total === 1 ? '' : 's'} it must do, written before any code.` : 'Written before any code.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
+              Agents build exactly what an agreed plan says.
+            </p>
+            <div className="rl-row">
+              <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
+                Agree the plan
+              </Button>
+              <Button onClick={() => onTab('plan')}>Read the plan</Button>
+            </div>
+          </section>
+        </>
+      );
+    }
+    if (entry.group === 'next') {
+      return (
+        <section className="rl-box">
+          <h3>Ready to build</h3>
+          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. It is built on its own branch, tested, reviewed and merged by itself.</p>
+          <div className="rl-row">
+            <Button variant="primary" onClick={() => act.build(slice.specPath)}>
+              Build it
+            </Button>
+            <Button onClick={() => onTab('plan')}>Read the plan</Button>
+          </div>
+        </section>
+      );
+    }
+    return (
+      <section className="rl-box">
+        <div className="rl-row">
+          <Dot of="no" />
+          <b>{!slice.hasSpec ? 'Its plan is not written yet.' : slice.blockedOn.length ? `Waits for ${slice.blockedOn.join(', ')}.` : 'Waits its turn.'}</b>
+        </div>
+        <span className="rl-muted">Nothing is waiting on you.</span>
+      </section>
+    );
+  }
+  if (phase === 'done') {
+    return (
+      <section className="rl-box">
+        <div className="rl-row">
+          <Dot of="ok" />
+          <b>
+            Done.{' '}
+            {slice.record?.mergeCommit ? (
+              <>
+                Merged into <code>{into}</code> as <code>{slice.record.mergeCommit}</code>.
+              </>
+            ) : (
+              'Merged.'
+            )}
+          </b>
+        </div>
+        {slice.record ? (
+          <div className="rl-row">
+            <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
+              Open its receipt
+            </Button>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+  if (entry.group === 'needs') {
+    // (approved, and merging by itself is turned off)
+    return (
+      <>
+        <h2 className="rl-s">Waiting on you</h2>
+        <section className="rl-box">
+          <h3>Approved, and not merged</h3>
+          <p className="rl-muted">Merging by itself is turned off in Relay's settings, so approved work waits. Turn it on and this is merged at once.</p>
+        </section>
+      </>
+    );
+  }
+  const detail = slice.record?.detail ?? '';
+  return (
+    <section className="rl-box">
+      <div className="rl-row">
+        <span className="rl-spin" aria-hidden="true" />
+        <b>{phase === 'merging' ? <>Merging into <code>{into}</code>{detail ? `: ${detail}` : ''}</> : phase === 'test' ? sentence(detail || 'being tested and reviewed') : sentence(detail && detail !== 'starting' ? `Being built, ${detail}` : 'Being built')}</b>
+      </div>
+      <span className="rl-muted">Nothing is waiting on you. {phase === 'build' ? 'Next, by itself: the tests, then the reviewers.' : phase === 'test' ? 'Next, by itself: merged the moment it is approved.' : 'Brought up to date and tested first.'}</span>
+    </section>
+  );
+}
+
+function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[]; job: JobView | undefined }) {
+  const { slice, milestone, phase } = entry;
+  const tasks = tasksOf(job);
+  // Work complete: the pieces of work its job handed out; before it has a job, the phases it has passed
+  const reached = phase === 'failed' ? 0 : PHASES.indexOf(phase);
+  const [did, of] = phase === 'done' ? [Math.max(tasks.length, 1), Math.max(tasks.length, 1)] : tasks.length ? [tasks.filter((task) => task.state === 'done').length, tasks.length] : [reached, PHASES.length - 1];
+  const way = onTheWay(slice, history);
+  const branch = milestone.record?.branch;
+  return (
+    <>
+      <div>
+        <div className="rl-label">Work complete</div>
+        <div className="rl-bar">
+          <span>
+            {did} / {of}
+          </span>
+          <div className="rl-track" role="img" aria-label={`${did} of ${of} done`}>
+            <i style={{ width: `${of ? Math.round((did / of) * 100) : 0}%` }} />
+          </div>
+        </div>
+      </div>
+      <Waiting entry={entry} act={act} onTab={onTab} />
+      <h2 className="rl-s">The slice</h2>
+      <div className="rl-two">
+        <div className="rl-mini">
+          <div className="rl-h">
+            <span>{phase === 'done' ? 'How it was merged' : 'When it is approved'}</span>
+          </div>
+          {phase === 'done' ? 'By Relay, after its tests passed and its reviewers approved the code.' : <>Merged into {branch ? <code>{branch}</code> : "its milestone's branch"} by itself. You are not asked to read code: the reviewers do that.</>}
+        </div>
+        <div className="rl-mini">
+          <div className="rl-h">
+            <span>On the way here</span>
+          </div>
+          {way || (phase === 'plan' ? 'Not started.' : 'On its own branch, in its own worktree.')}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
+  const { phase, slice } = entry;
+  // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building or testing)
+  const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
+  const at = PHASES.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
+  const reached = reachedAt(history);
+  return (
+    <div className="rl-stack">
+      {PHASES.map((name, index) => {
+        const mark = phase === 'done' || index < at ? 'ok' : index === at ? (phase === 'failed' ? 'bd' : 'wk') : 'no';
+        const when = name === 'plan' ? undefined : reached[name];
+        return (
+          <div key={name} className="rl-check">
+            <Dot of={mark} />
+            <span>
+              <b>{PHASE_NAME[name]}</b>
+              {index === at && phase !== 'done' ? (phase === 'failed' ? ' · it stopped here' : ' · now') : ''}
+              {when && index <= at ? <span className="rl-when"> · {agoOf(when, now)}</span> : null}
+            </span>
+            <span className="rl-k">{PHASE_MEANS[name]}.</span>
+          </div>
+        );
+      })}
+      <p className="rl-muted">Your own review of the outcome, between Test and Merging, is not part of Relay yet. Until it is, the reviewers' approval is what merges a slice.</p>
+    </div>
+  );
+}
+
+/** The slice page: where it is, its title and its one line, and its tabs. */
+export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
+  const { slice, milestone, phase } = entry;
+  const chat = slice.chatId ?? slice.sessionId;
+  const ended = !!slice.record && (phase === 'done' || phase === 'failed');
+  const runId = slice.copyRunId ?? slice.record?.runId ?? null;
+  return (
+    <>
+      <div className="rl-top">
+        <span className={`rl-badge${badgeOf(phase, entry.group === 'needs')}`}>{PHASE_NAME[phase]}</span>
+        {slice.record?.mergeCommit ? <code className="rl-muted">{slice.record.mergeCommit}</code> : null}
+        <span className="rl-soft">
+          {milestone.title} {milestone.record ? <code className="rl-muted">{milestone.record.branch}</code> : null}
+        </span>
+        <span className="rl-grow" />
+        {chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null}
+      </div>
+      <div className="rl-head">
+        <Num big bad={phase === 'failed'}>
+          {entry.n}
+        </Num>
+        <div>
+          <h1>{slice.title}</h1>
+          <p>{lineOf(slice)}</p>
+        </div>
+      </div>
+      <div className="rl-tabs" role="tablist">
+        {SLICE_TABS.map(([id, label]) => (
+          <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'overview' ? <Overview entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
+      {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
+      {tab === 'plan' ? (
+        <>
+          <div className="rl-row">
+            <span className="rl-soft rl-grow">
+              {slice.acceptance.total ? `${slice.acceptance.total} thing${slice.acceptance.total === 1 ? '' : 's'} it must do` : 'Its plan lists nothing it must do yet'}
+              {slice.acceptance.met !== null ? ` · ${slice.acceptance.met} met in its last report` : ''} · {slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since it was agreed' : 'agreed'}
+            </span>
+            {phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? (
+              <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
+                Agree the plan
+              </Button>
+            ) : null}
+            {slice.hasSpec ? <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button> : null}
+          </div>
+          {slice.hasSpec ? (
+            <div className="rl-mini rl-spec">
+              <SpecText bridge={bridge} specPath={slice.specPath} />
+            </div>
+          ) : (
+            <p className="rl-muted">Its plan is not written yet.</p>
+          )}
+        </>
+      ) : null}
+      {tab === 'evidence' ? (
+        <div className="rl-stack">
+          <p className="rl-muted">Nothing here yet. Relay does not record evidence for each thing a slice must do; that is built next. What there is today, the tests Relay ran and what the reviewers said, is in its receipt.</p>
+          {ended ? (
+            <div className="rl-row">
+              <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
+            </div>
+          ) : (
+            <p className="rl-muted">Its receipt is written when it is done or has failed.</p>
+          )}
+        </div>
+      ) : null}
+      {tab === 'revisions' ? <p className="rl-muted">Nothing here yet. A revision is the code put up for your review, at one commit; it comes with the outcome review, which is not part of Relay yet.</p> : null}
+      {tab === 'git' ? (
+        <div className="rl-stack">
+          <dl className="rl-kv">
+            <dt>Merges into</dt>
+            <dd>{milestone.record ? <><code>{milestone.record.branch}</code>, then <code>{milestone.record.baseBranch ?? 'your branch'}</code> with the milestone</> : "Its milestone's branch, made when its first slice starts"}</dd>
+            <dt>Merged</dt>
+            <dd>{slice.record?.mergeCommit ? <>Into <code>{slice.record.mergedInto ?? 'your branch'}</code> as <code>{slice.record.mergeCommit}</code></> : phase === 'done' ? 'Yes' : 'Not yet'}</dd>
+          </dl>
+          {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or worktree yet: they are made when it is built.</p>}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Beside a slice: the agents on it, what its job handed out, and what happened to it. */
+export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceEntry; history: SliceEvent[]; job: JobView | undefined; now: number; onAgent(name: string): void }) {
+  const agents = agentsOf(job);
+  const tasks = tasksOf(job);
+  const timeline = timelineOf(history);
+  return (
+    <>
+      <section>
+        <div className="rl-h">
+          <span>Agents</span>
+          <b>{agents.length || ''}</b>
+        </div>
+        {agents.map((agent) => (
+          <button type="button" key={agent.name} className="rl-ag" onClick={() => onAgent(agent.name)}>
+            <Num round>{agent.name.charAt(0)}</Num>
+            <b>{agent.name}</b>
+            {agent.working ? <span className="rl-spin" aria-label="At work" /> : <span />}
+            <span className="rl-sub">{agent.line}</span>
+          </button>
+        ))}
+        {!agents.length ? <p className="rl-none">{entry.phase === 'plan' ? 'None yet: it has not been started.' : 'Its job is no longer kept.'}</p> : null}
+      </section>
+      <section>
+        <div className="rl-h">
+          <span>Tasks</span>
+          <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
+        </div>
+        {tasks.map((task) => (
+          <div key={task.key} className="rl-task">
+            <span>
+              {task.title} <span className="rl-muted">· {task.who}</span>
+            </span>
+            <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
+          </div>
+        ))}
+        {!tasks.length ? <p className="rl-none">Nothing has been handed out yet.</p> : null}
+      </section>
+      <section>
+        <div className="rl-h">
+          <span>Timeline</span>
+        </div>
+        {timeline.map((item, index) => (
+          <div key={item.key} className="rl-tl">
+            <Dot of={item.tone === 'bad' ? 'bd' : item.tone === 'ok' ? 'ok' : 'num'}>{timeline.length - index}</Dot>
+            <b>{item.title}</b>
+            <span className="rl-w">{agoOf(item.at, now)}</span>
+            <span className="rl-d">{item.detail}</span>
+          </div>
+        ))}
+        {!timeline.length ? <p className="rl-none">{entry.phase === 'plan' ? 'Nothing has happened yet.' : 'What happened before Relay kept a history is not recorded.'}</p> : null}
+      </section>
+    </>
+  );
+}

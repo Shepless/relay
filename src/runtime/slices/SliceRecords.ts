@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { SliceEvent, SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -96,6 +96,25 @@ export class SliceRecords {
     return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId);
   }
 
+  /** What happened to a slice and when, oldest first. */
+  history(project: string, specPath: string): SliceEvent[] {
+    const record = this.get(project, specPath);
+    return record
+      ? this.deps.core.all<SliceEvent>('SELECT seq, slice_id AS sliceId, run_id AS runId, at, kind, state, text FROM slice_events WHERE slice_id = ? ORDER BY seq', record.id)
+      : [];
+  }
+
+  /** A clash between a job's work and work merged before it was settled by its builder, or could not be. */
+  clashed(runId: string, files: string[], settled: boolean): void {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return;
+    }
+    const named = `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
+    this.note(record, 'clash', null, settled ? `a clash in ${named} was settled by its builder` : `a clash in ${named} could not be settled`);
+    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+  }
+
   /** A job for a slice's spec has begun: the slice is being built by it (built again, when it was built before). */
   attach(run: Run): SliceRecord | undefined {
     const { core, journal } = this.deps;
@@ -115,6 +134,7 @@ export class SliceRecords {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);
     }
     const record = this.get(project, specPath) as SliceRecord;
+    this.note(record, 'state', 'building', existing ? 'built again' : '');
     core.emit({ table: 'slices', op: existing ? 'update' : 'insert', id: record.id, runId: run.id });
     this.deps.log.info('slice.building', { sliceId: record.id, runId: run.id, again: !!existing });
     return record;
@@ -183,6 +203,7 @@ export class SliceRecords {
     if (this.retryOf(record) !== 'merge' || !record.runId) {
       return 'build';
     }
+    this.note(record, 'retry', null, 'merging it was tried again');
     this.deps.store.setLanding(record.runId, null);
     this.tried.delete(this.loopOf(record.runId)?.id ?? record.runId);
     this.sync();
@@ -222,6 +243,11 @@ export class SliceRecords {
                 : 'merged'
               : '';
     return { ...record, detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null };
+  }
+
+  private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string): void {
+    const { core } = this.deps;
+    core.run('INSERT INTO slice_events (slice_id, run_id, at, kind, state, text) VALUES (?, ?, ?, ?, ?, ?)', record.id, record.runId, core.clock.now(), kind, state, text);
   }
 
   private retryOf(record: SliceRecord): 'merge' | 'build' {
@@ -276,6 +302,11 @@ export class SliceRecords {
   private set(record: SliceRecord, state: SliceState, reason: string | null): void {
     const { core } = this.deps;
     core.run('UPDATE slices SET state = ?, reason = ?, updated_at = ? WHERE id = ?', state, reason, core.clock.now(), record.id);
+    if (state !== record.state) {
+      const now = this.get(record.project, record.specPath) as SliceRecord;
+      const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
+      this.note(record, 'state', state, reason ?? merged);
+    }
     core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });
     this.deps.log.info('slice.state', { sliceId: record.id, runId: record.runId, from: record.state, to: state, ...(reason ? { reason } : {}) });
     if (state === 'done' && record.runId) {

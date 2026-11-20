@@ -1,0 +1,236 @@
+import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { Session } from '../../../src/shared/contracts/journal';
+import type { JobView } from '../../../src/shared/contracts/jobView';
+import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
+import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import { chatTitle } from '../../../src/shared/title';
+
+/**
+ * The phases of a slice, and the only words for where it is (docs/design/relay-full-layout.md). Review, the
+ * owner's own look at the outcome, is not among them yet: it comes with the outcome review.
+ */
+export type Phase = 'plan' | 'build' | 'test' | 'merging' | 'done' | 'failed';
+export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'merging', 'done'];
+export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
+  plan: 'What it is for and what done means, written before any code',
+  build: 'Built on its own branch, in its own worktree',
+  test: 'Relay runs the tests, then the reviewers read the code',
+  merging: "Merged into its milestone's branch by Relay; a clash is settled by its builder",
+  done: 'Merged. Done means merged, nothing else',
+};
+
+const STATE_PHASE = { building: 'build', checking: 'test', merging: 'merging', done: 'done', failed: 'failed' } as const;
+
+export function phaseOf(slice: Pick<PlanSlice, 'record' | 'checked'>): Phase {
+  return slice.record ? STATE_PHASE[slice.record.state] : slice.checked ? 'done' : 'plan';
+}
+
+/** Where a slice is listed: it needs the owner, it is being worked on, it can be started, it is done, or it waits its turn. */
+export type Group = 'needs' | 'active' | 'next' | 'done' | 'later';
+
+export interface SliceEntry {
+  slice: PlanSlice;
+  milestone: PlanMilestone;
+  /** Its number, as its spec file gives it ("04"), or its place in its milestone. */
+  n: string;
+  phase: Phase;
+  group: Group;
+  /** When it last moved, when that is known. */
+  at: number | null;
+}
+
+/** A slice's number: the digits its spec file starts with, or its place in its milestone. */
+export function numberOf(slice: Pick<PlanSlice, 'specFile' | 'specPath'>, index: number): string {
+  const name = (slice.specFile || slice.specPath).split('/').pop() ?? '';
+  const digits = /^(\d{1,3})\b/.exec(name)?.[1] ?? /^(\d{1,3})/.exec(name)?.[1];
+  return (digits ?? String(index + 1)).padStart(2, '0');
+}
+
+const toAgree = (slice: PlanSlice) => slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted');
+
+export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'>): Group {
+  const phase = phaseOf(slice);
+  if (phase === 'done') {
+    return 'done';
+  }
+  if (phase === 'failed') {
+    return 'needs';
+  }
+  if (phase !== 'plan') {
+    // (approved, with merging by itself turned off: it waits for the owner)
+    return phase === 'merging' && /^waiting for you/.test(slice.record?.detail ?? '') ? 'needs' : 'active';
+  }
+  if (toAgree(slice) && !slice.blockedOn.length) {
+    return 'needs';
+  }
+  return milestone.ready.includes(slice.specPath) ? 'next' : 'later';
+}
+
+/** Every slice of the roadmap, in its order, with where it is listed. */
+export function entriesOf(plan: Plan | undefined): SliceEntry[] {
+  return (plan?.milestones ?? []).flatMap((milestone) =>
+    milestone.slices.map((slice, index) => ({ slice, milestone, n: numberOf(slice, index), phase: phaseOf(slice), group: groupOf(slice, milestone), at: slice.record?.updatedAt ?? null })),
+  );
+}
+
+/** The slices of one group, the one that moved last first (done ones: merged last first). */
+export function inGroup(entries: SliceEntry[], group: Group): SliceEntry[] {
+  const listed = entries.filter((entry) => entry.group === group);
+  return group === 'next' || group === 'later' ? listed : [...listed].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+
+/** A slice's one status line, the same wherever it is shown. */
+export function lineOf(slice: Pick<PlanSlice, 'line' | 'record' | 'checked'>): string {
+  return slice.line ?? PHASE_NAME[phaseOf(slice)];
+}
+
+/** The slice shown when none was picked: the first that needs the owner, else one being worked on, else the next, else the last one done. */
+export function firstSlice(entries: SliceEntry[]): string | undefined {
+  return (['needs', 'active', 'next', 'done', 'later'] as Group[]).map((group) => inGroup(entries, group)[0]).find(Boolean)?.slice.specPath;
+}
+
+/** How long ago, in a few characters ("just now", "14m ago", "3h ago", "2d ago"). */
+export function agoOf(at: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 60 * 24 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / (60 * 24))}d ago`;
+}
+
+const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
+
+export interface TimelineEntry {
+  key: number;
+  title: string;
+  detail: string;
+  at: number;
+  tone: 'ok' | 'bad' | 'plain';
+}
+
+/** A slice's history as its timeline, newest first: each move, each clash, each retry, in plain words. */
+export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
+  return [...events]
+    .sort((a, b) => b.seq - a.seq)
+    .map((event): TimelineEntry => {
+      const entry = { key: event.seq, at: event.at };
+      if (event.kind === 'clash') {
+        const settled = !/could not/.test(event.text);
+        return { ...entry, title: settled ? 'Clash settled' : 'Clash not settled', detail: sentence(event.text), tone: settled ? 'plain' : 'bad' };
+      }
+      if (event.kind === 'retry') {
+        return { ...entry, title: 'Retried', detail: sentence(event.text), tone: 'plain' };
+      }
+      const phase = event.state ? STATE_PHASE[event.state] : 'build';
+      if (phase === 'failed') {
+        return { ...entry, title: 'Failed', detail: sentence(event.text), tone: 'bad' };
+      }
+      if (phase === 'done') {
+        return { ...entry, title: 'Done', detail: sentence(event.text || 'merged'), tone: 'ok' };
+      }
+      return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: sentence(PHASE_MEANS[phase]), tone: 'plain' };
+    });
+}
+
+/** When a slice last reached each phase. */
+export function reachedAt(events: SliceEvent[]): Partial<Record<Phase, number>> {
+  const reached: Partial<Record<Phase, number>> = {};
+  for (const event of events) {
+    if (event.kind === 'state' && event.state) {
+      reached[STATE_PHASE[event.state]] = event.at;
+    }
+  }
+  return reached;
+}
+
+/** What a slice went through on the way to where it is, in a sentence: its tries, and any clash. */
+export function onTheWay(slice: Pick<PlanSlice, 'record'>, events: SliceEvent[]): string {
+  const tries = slice.record?.tries;
+  const clashes = events.filter((event) => event.kind === 'clash');
+  const retries = events.filter((event) => event.kind === 'retry' || (event.kind === 'state' && event.text === 'built again')).length;
+  const parts = [
+    tries ? `${tries.n} ${tries.n === 1 ? 'try' : 'tries'} of ${tries.of}.` : '',
+    clashes.length ? sentence(clashes.at(-1)?.text ?? '') : '',
+    retries ? `Retried ${retries === 1 ? 'once' : `${retries} times`}.` : '',
+  ].filter(Boolean);
+  return parts.join(' ');
+}
+
+export interface TaskRow {
+  key: string;
+  title: string;
+  who: string;
+  state: 'done' | 'work' | 'failed' | 'todo';
+}
+
+const TONE_STATE = { done: 'done', working: 'work', waiting: 'work', failed: 'failed', idle: 'todo' } as const;
+
+/** What a slice's job has handed out, in order: each piece of work, who has it, and how it stands. */
+export function tasksOf(job: JobView | undefined): TaskRow[] {
+  return (job?.nodes ?? []).filter((node) => node.kind !== 'lead').map((node) => ({ key: node.id, title: node.title || node.word, who: node.kind === 'tests' ? 'Relay' : node.agent, state: TONE_STATE[node.tone] }));
+}
+
+/** The agents on a slice's job, each once, with what it is doing or last did. */
+export function agentsOf(job: JobView | undefined): { name: string; line: string; working: boolean }[] {
+  const seen = new Map<string, { name: string; line: string; working: boolean }>();
+  for (const node of job?.nodes ?? []) {
+    if (node.kind === 'tests') {
+      continue;
+    }
+    // (its latest piece of work says where it is)
+    seen.set(node.agent, { name: node.agent, line: node.tone === 'working' && node.activity ? node.activity : node.kind === 'lead' ? (node.tone === 'working' ? 'Running the job' : 'Ran the job') : `${node.word}${node.title ? `: ${node.title}` : ''}`, working: node.tone === 'working' });
+  }
+  return [...seen.values()];
+}
+
+export interface ChatRow {
+  id: string;
+  title: string;
+  agent: string;
+  at: number;
+  /** The slice it builds, when it is a slice's chat. */
+  slice: SliceEntry | undefined;
+  state: 'needs' | 'work' | 'done' | 'open';
+}
+
+/** Every conversation the owner started, newest first: slice chats and free ones. */
+export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined): ChatRow[] {
+  const asks = new Set([...(dashboard?.needsYou ?? []).map((need) => need.chatId), ...(dashboard?.yourTurn ?? []).filter((work) => work.asks).map((work) => work.sessionId)]);
+  const working = new Set((dashboard?.now ?? []).map((work) => work.sessionId));
+  return sessions
+    .filter((session) => !session.parentSessionId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 300)
+    .map((session) => ({
+      id: session.id,
+      title: chatTitle(session) || 'Untitled chat',
+      agent: session.agentName,
+      at: session.updatedAt,
+      slice: entries.find((entry) => (entry.slice.chatId ?? entry.slice.sessionId) === session.id),
+      state: asks.has(session.id) || session.state === 'needs_user' ? 'needs' : working.has(session.id) || session.state === 'working' || session.state === 'starting' ? 'work' : session.doneAt ? 'done' : 'open',
+    }));
+}
+
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+
+/** The chats "Delete old chats" would delete: not changed for a week, with no agent at work in them. */
+export function oldChats(rows: ChatRow[], now: number): string[] {
+  return rows.filter((row) => row.state !== 'work' && row.state !== 'needs' && now - row.at > WEEK).map((row) => row.id);
+}
+
+/** The chats an agent is at work in right now, by title. */
+export function worksOn(dashboard: Dashboard | undefined, agent: string): string[] {
+  const has = (node: WorkNode): boolean => (node.agent === agent && (node.state === 'working' || node.state === 'starting' || node.state === 'waiting')) || node.children.some(has);
+  return (dashboard?.now ?? []).filter((work) => has(work.root)).map((work) => work.title);
+}
+
+/** What deleting several chats did, in words. */
+export function deletedSaid(result: { deleted: number; kept: string[]; problem: string | null }): { text: string; bad: boolean } | undefined {
+  if (result.problem) {
+    return { text: result.problem, bad: true };
+  }
+  if (!result.deleted && !result.kept.length) {
+    return undefined;
+  }
+  const deleted = result.deleted ? `Deleted ${result.deleted} chat${result.deleted === 1 ? '' : 's'}.` : '';
+  const kept = result.kept.length ? ` Not deleted: ${result.kept.map((line) => line.replace(/\.?$/, '.')).join(' ')}` : '';
+  return { text: `${deleted}${kept}`.trim(), bad: result.kept.length > 0 };
+}

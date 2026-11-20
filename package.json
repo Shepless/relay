@@ -210,6 +210,11 @@
           "default": true,
           "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
         },
+        "relay.openFull": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open Relay filling the window. Collapse, at the top of Relay, puts it beside your code; Open full view fills the window again. Turn this off to always open it beside your code."
+        },
         "relay.plan.buildAtOnce": {
           "type": "number",
           "default": 3,

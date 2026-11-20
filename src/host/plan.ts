@@ -265,8 +265,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return answer.error.issues[0] || 'The slice could not be started.';
     }
     // The chat is named after the slice it builds, not after the instruction Relay gave it
+    // (the slice is on Relay's Slices list from here on, with its chat one click away: no tab is opened for it)
     await runtime.request('session.setTitle', { sessionId: answer.value.sessionId, title: `Build: ${title}` });
-    openChat(answer.value.sessionId);
     return null;
   };
 
@@ -324,12 +324,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 : slice.checked
                   ? 'Done'
                   : waitsFor.length
-                    ? `Planned · waits for ${waitsFor.join(', ')}`
+                    ? `Plan · waits for ${waitsFor.join(', ')}`
                     : !slice.spec
-                      ? 'Planned · its spec is not written yet'
+                      ? 'Plan · its spec is not written yet'
                       : slice.status === 'draft' || slice.status === 'drifted'
-                        ? 'Planned · its spec is to be agreed'
-                        : 'Planned';
+                        ? 'Plan · to agree'
+                        : 'Plan · agreed, ready to build';
               return {
                 specPath: slice.specPath,
                 specFile: slice.specFile,
@@ -359,6 +359,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                   return entry && !landedOf(entry) && holdsWork(entry.runId) ? entry.runId : null;
                 })(),
                 sessionId: running?.sessionId ?? null,
+                chatId: running?.sessionId ?? ((runId) => {
+                  const chat = runId ? runtime.orchestration.getRun(runId)?.coordinatorSessionId : undefined;
+                  return chat && runtime.journal.getSession(chat) ? chat : null;
+                })(record?.runId),
               };
             }),
           };
@@ -609,6 +613,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         ].join('\n\n'),
         'Work out how to run this project',
       ),
+    /** What happened to a slice and when, oldest first. */
+    async history(specPath: string) {
+      const root = rootOf();
+      const answer = root ? await runtime.request('slice.history', { project: root, specPath }) : undefined;
+      return answer?.ok ? answer.value : [];
+    },
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
     async retry(specPath: string): Promise<string | null> {
       const root = rootOf();

@@ -413,4 +413,24 @@ CREATE TABLE product_runs (
 );
 `,
   },
+  {
+    // What happened to a slice, and when: each change of where it is, a clash settled, a retry. A slice's
+    // record says where it is now; this is how it got there, for its timeline. A slice that was already
+    // under way starts its history with where it is now.
+    version: 17,
+    sql: `
+CREATE TABLE slice_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  slice_id TEXT NOT NULL,
+  run_id TEXT,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT,
+  text TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX slice_events_slice ON slice_events (slice_id, seq);
+INSERT INTO slice_events (slice_id, run_id, at, kind, state, text)
+  SELECT id, run_id, updated_at, 'state', state, coalesce(reason, '') FROM slices;
+`,
+  },
 ];

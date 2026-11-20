@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
-import { sliceViewSchema } from './slices';
+import { sliceEventSchema, sliceViewSchema } from './slices';
 import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -222,6 +222,8 @@ export const runtimeRequests = {
   'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
   /** The engine's record of each slice of a project that has been started: the only truth about where a slice is. One with no record is planned. */
   'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
+  /** What happened to a slice and when, oldest first: each move, each clash, each retry. */
+  'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
   /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */
   'slice.retry': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ did: z.enum(['merge', 'build']).nullable() }) },
   /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */

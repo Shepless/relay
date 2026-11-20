@@ -5,7 +5,7 @@ import { connect } from './bridge';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
-import { RelayRoot } from './next/Relay';
+import { RelayRoot } from './shell/Shell';
 import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';

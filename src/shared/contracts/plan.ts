@@ -40,6 +40,8 @@ export const planSliceSchema = z.object({
   record: sliceViewSchema.nullable().optional(),
   /** Its one status line, the same wherever it is shown ("Done · merged into main as 3f2a91c"). */
   line: z.string().optional(),
+  /** The chat its job is, or was, run from, while that chat is still kept. */
+  chatId: z.string().nullable().optional(),
   /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });

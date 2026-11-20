@@ -4,7 +4,7 @@ import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { useFeedback } from '../feedback';
 import { useQuery } from '../query';
-import type { InboxRow } from './Home';
+import type { InboxRow } from './Needs';
 import { PanelSection, type PanelSubject } from './SidePanel';
 import { Mark, type Status } from './status';
 
@@ -357,48 +357,5 @@ export function JobGitSections({ job, now, show, folded }: { job: GitJob; now: n
         rest
       )}
     </>
-  );
-}
-
-/** Home's "Your project": the branch, what you have changed, jobs to add and their copies, and Relay's last git action. */
-export function ProjectCard({ view, jobsToAdd, open }: { view: GitActivityView | undefined; jobsToAdd: number; open(): void }) {
-  if (!view?.repoRoot) {
-    return null;
-  }
-  const last = view.actions[0];
-  return (
-    <section className="lane-next project-card" aria-label="Your project">
-      <h3>Your project</h3>
-      <div className="pc-body">
-        <div className="pc-branch">
-          <code>{view.branch ?? 'no branch checked out'}</code>
-        </div>
-        <div className="pc-stats">
-          <div>
-            <b>{view.changed ?? 0}</b>
-            <span>file{view.changed === 1 ? '' : 's'} you changed</span>
-          </div>
-          <div>
-            <b>{jobsToAdd}</b>
-            <span>job{jobsToAdd === 1 ? '' : 's'} to add</span>
-          </div>
-          <div>
-            <b>{view.copies ?? 0}</b>
-            <span>job cop{view.copies === 1 ? 'y' : 'ies'}</span>
-          </div>
-        </div>
-        {last ? (
-          <div className="pc-last">
-            <Mark of={statusOf(last)} />
-            <span>
-              Last, at {TIME.format(last.at)}: {last.text}
-            </span>
-          </div>
-        ) : null}
-        <Button variant="link" onClick={open}>
-          Everything Relay did with git →
-        </Button>
-      </div>
-    </section>
   );
 }

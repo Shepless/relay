@@ -38,13 +38,31 @@ export const sliceViewSchema = sliceRecordSchema.extend({
 });
 export type SliceView = z.infer<typeof sliceViewSchema>;
 
-const WORD: Record<SliceState | 'planned', string> = { planned: 'Planned', building: 'Building', checking: 'Checking', merging: 'Merging', done: 'Done', failed: 'Failed' };
+/**
+ * One thing that happened to a slice: it moved ('state', with where it moved to), a clash with work merged
+ * before it was settled or could not be ('clash'), or the owner asked for it to be tried again ('retry').
+ */
+export const sliceEventSchema = z.object({
+  seq: z.number(),
+  sliceId: z.string(),
+  runId: z.string().nullable(),
+  at: z.number(),
+  kind: z.enum(['state', 'clash', 'retry']),
+  /** Where it moved to, for 'state'. */
+  state: sliceStateSchema.nullable(),
+  /** What there is to add, in a line: why it failed, what it was merged into, which files clashed. */
+  text: z.string(),
+});
+export type SliceEvent = z.infer<typeof sliceEventSchema>;
+
+/** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
+export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', merging: 'Merging', done: 'Done', failed: 'Failed' };
 
 /** The one status line of a slice, the same wherever it is shown: "Failed · the tests still fail after 3 tries". */
 export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> | null | undefined): string {
   if (!view) {
-    return WORD.planned;
+    return PHASE_WORD.planned;
   }
   const more = view.state === 'failed' ? (view.reason ?? '') : view.detail;
-  return more ? `${WORD[view.state]} · ${more}` : WORD[view.state];
+  return more ? `${PHASE_WORD[view.state]} · ${more}` : PHASE_WORD[view.state];
 }

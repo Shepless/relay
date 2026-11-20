@@ -11,7 +11,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
-import { sliceLine, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
+import { sliceLine, type SliceEvent, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
@@ -543,6 +543,12 @@ suite('Review loop, checks and receipts', function () {
     // The Plan is given the same record
     const listed = value((await runtime.request('slices.list', { project: repo })) as Outcome<SliceView[]>);
     assert.deepEqual(listed.map((slice) => [slice.specPath, slice.state, slice.retry]), [[spec, 'done', null]]);
+    // Its history: each move once, in order, ending with what it was merged into
+    const history = value((await runtime.request('slice.history', { project: repo, specPath: spec })) as Outcome<SliceEvent[]>);
+    const moves = history.map((event) => event.state);
+    assert.deepEqual([moves[0], moves.at(-1), new Set(moves).size === moves.length, history.every((event) => event.kind === 'state')], ['building', 'done', true, true]);
+    assert.equal(history.at(-1)?.text, `merged into main as ${record.mergeCommit}`);
+    assert.deepEqual(value((await runtime.request('slice.history', { project: repo, specPath: 'no/such.md' })) as Outcome<SliceEvent[]>), []);
   });
 
   test('a slice that fails says why in one line; Retry merges approved work again, or says it must be built again', async () => {
@@ -567,6 +573,11 @@ suite('Review loop, checks and receipts', function () {
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, merge)?.state === 'done');
     assert.equal(read('b.txt'), 'from the job\n');
     assert.equal(runtime.orchestration.listLoops(first.runId).length, 1);
+    // Its history says it failed, why, that it was retried, and that it was then merged
+    const told = runtime.sliceRecords.history(repo, merge).map((event) => [event.kind, event.state, event.text]);
+    const at = told.findIndex(([, state]) => state === 'failed');
+    assert.deepEqual(told.slice(at, at + 2), [['state', 'failed', 'commit first: your uncommitted changes to b.txt are in the way'], ['retry', null, 'merging it was tried again']]);
+    assert.equal(told.at(-1)?.[1], 'done');
 
     // The reviewers never approve: failed, with the tries, and Retry means building it again
     world.agents.Critic.onDispatch = [report({ verdict: 'changes_needed', findings: [{ text: 'not yet' }] })];
@@ -580,6 +591,7 @@ suite('Review loop, checks and receipts', function () {
     // Built again: the same record, building once more
     const again = start(lead, { specPath: build, maxRounds: 2 });
     assert.deepEqual([runtime.sliceRecords.get(repo, build)?.state, runtime.sliceRecords.get(repo, build)?.runId, runtime.sliceRecords.list(repo).length], ['building', again.runId, 2]);
+    assert.deepEqual(runtime.sliceRecords.history(repo, build).map((event) => [event.state, event.text]).at(-1), ['building', 'built again']);
     await ended(again.loopId);
   });
 
@@ -687,6 +699,7 @@ suite('Review loop, checks and receipts', function () {
     const settled = jobs.flatMap((job) => runtime.orchestration.listTasks(job.runId)).filter((task) => task.title.startsWith('Settle a clash'));
     assert.equal(settled.length, 1);
     assert.deepEqual(runtime.git.list(fs.realpathSync(repo)).filter((action) => /^Settled a clash/.test(action.text)).length, 1);
+    assert.deepEqual(specs.flatMap((spec) => runtime.sliceRecords.history(repo, spec)).filter((event) => event.kind === 'clash').map((event) => event.text), ['a clash in notes.txt was settled by its builder']);
     // In main: the first slice's file, and line 2 as whichever of the two was merged last left it, with no markers
     assert.match(read('a.txt'), /^built by /);
     assert.ok([lines('from Second'), lines('from Third')].includes(read('notes.txt')), read('notes.txt'));

@@ -13,6 +13,7 @@ export const DEFAULTS = {
   'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
+  'openFull': true,
   'knowledge.checkSources': true,
   'knowledge.upkeep': 'automatic',
   'knowledge.deepWhenShareFlagged': 0.34,
@@ -44,6 +45,8 @@ export const settings = {
   addWhenChecked: () => setting('plan.addWhenChecked'),
   tickWhenDone: () => setting('plan.tickWhenDone'),
   healthWatch: () => setting('health.watch'),
+  /** Relay opens filling the window. */
+  openFull: () => setting('openFull') !== false,
   checkKnowledgeSources: () => setting('knowledge.checkSources'),
   upkeep: () => {
     const mode = setting('knowledge.upkeep');

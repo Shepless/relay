@@ -1,8 +1,9 @@
 # Relay's layout and evidence workflow
 
-Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Nothing in it is
-built. It replaces the screens of `slice-workflow.md` (the roadmap rows, the slice page, Home's slice rows);
-the engine that document describes stays, and is what this is built on.
+Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stage A is built
+(branch `feat/slice-workflow`, unreleased); B to D are not; E is parked. It replaces the screens of
+`slice-workflow.md` (the roadmap rows, the slice page, Home's slice rows); the engine that document describes
+stays, and is what this is built on.
 
 - The agreed click-through: https://claude.ai/artifact/7QHvMaygZzzruaudg3v8WH
 - Its source, kept here: `docs/design/mockups/relay-clickthrough.html`
@@ -112,6 +113,24 @@ What is new, in the order it would be built. Each stage can be used on its own.
 - The old screens (Home, Plan, Library, the board, the "could not be added" cards) are removed here: this is
   their replacement, and the owner has seen it.
 
+Built on 2026-11-20 (`webview/app/shell/`, the `slice_events` table, `host.window.*`). Where it differs from
+the click-through, until the later stages exist:
+
+- **No Review phase.** The phases shown are Plan, Build, Test, Merging, Done. The owner's own review comes
+  with D; until then the reviewers' approval merges a slice, and the Phases tab says so.
+- **"Up next"** is a fourth group in the Slices list: slices whose plan is agreed and which can be started.
+  Building is still started by the owner ("Build it").
+- **Needs you** also holds what is not a slice: a milestone waiting on "commit first", a question in a chat,
+  edits that overlap a job's work, a stash left behind. Suggestions for knowledge are under Knowledge, and
+  what is left to set up under Settings; each has its count on the rail.
+- **Under a slice's title** is its one status line; its outcome in a sentence comes with B.
+- **Work complete and Tasks** count what the slice's job handed out (build, tests, review); the plan's own
+  checklist comes with B.
+- **Collapse** is at the foot of the rail, above Settings (the click-through drew it in VS Code's title bar,
+  which an extension cannot add to). Narrow, "Open full view" is at the top.
+- **Not yet tried in a real window:** filling the window by itself when Relay opens. The commands it uses
+  exist in VS Code 1.146; the screens were checked in a browser with the real bundle and sample data.
+
 ### B. The plan: checks and tasks
 
 - Checks in the spec file with a kind and an id, each tracked on its own (today acceptance items are a list
@@ -136,7 +155,10 @@ What is new, in the order it would be built. Each stage can be used on its own.
   a new revision when every check is met again. An approval withdrawn by new code or a failing check.
 - The review screen.
 
-### E. Evidence in the running product
+### E. Evidence in the running product (parked)
+
+Parked by the owner on 2026-11-20: "we will see if we need it". Stages A to D are built without it; a check
+"in the product" is met by the owner looking at the running product and saying so.
 
 - A Tester step in every slice: Relay starts the product from the slice's own worktree, the tester goes
   through each "in the product" check, and records each step with a screenshot.
