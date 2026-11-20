@@ -7,7 +7,7 @@ import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { CHECK_KIND_WORD, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { CHECK_KIND_WORD, SLICE_PLAN_FORMAT, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
@@ -189,7 +189,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       roadmapStatus: (folder) => {
         try {
           const receipts = listRunReceipts(folder);
-          return formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts);
+          return `${formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts)}\n\n${SLICE_PLAN_FORMAT}`;
         } catch {
           return 'This project has no roadmap.';
         }

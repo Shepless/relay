@@ -213,7 +213,7 @@ suite('Roadmap', () => {
     assert.deepStrictEqual([s.title, s.milestone, s.slice, s.issue], ['Journal', 'v2-live', '01', '12']);
     assert.deepStrictEqual(s.lanes, ['src/trace/**', 'src/chat/**']);
     assert.deepStrictEqual(s.acceptance, [{ checked: false, text: 'Events are written.', kind: null, id: 'c1' }, { checked: true, text: 'Nothing has text.', kind: null, id: 'c2' }]);
-    assert.deepStrictEqual([s.outcome, s.tasks], [undefined, []]);
+    assert.deepStrictEqual([s.outcome, s.tasks], ['Body text.', []], 'with no Outcome section, what it opens with');
     assert.strictEqual(s.agreedHash, undefined);
     const ticked = parseSliceSpec(specText().replace('- [ ] Events', '- [x] Events'), '/x');
     assert.strictEqual(ticked.bodyHash, s.bodyHash);
@@ -246,6 +246,13 @@ suite('Roadmap', () => {
     assert.deepStrictEqual(s.tasks, [{ checked: true, text: 'Add the queue service' }, { checked: false, text: 'Show the drawer' }]);
     // Ticking a task or a check is progress, not a change to what was agreed
     assert.strictEqual(parseSliceSpec(text.replace('- [ ] Show the drawer', '- [x] Show the drawer'), '/x').bodyHash, s.bodyHash);
+  });
+
+  test('level 3: a plan written without Relay\'s headings still says what it is for: its Goal, or what it opens with', () => {
+    const goal = parseSliceSpec('# 01 · Tape model\n\n## Goal\n\nAdd the tape\'s rules as a pure module. Nothing on screen changes.\n\n## Outcome\n\nLater and ignored.\n\n## What to build\n\n- `tape.js`\n', '/x');
+    assert.strictEqual(goal.outcome, 'Add the tape\'s rules as a pure module. Nothing on screen changes.');
+    assert.strictEqual(parseSliceSpec('# Tape\n\n> a note\n\nKeeps a tape of results.\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, 'Keeps a tape of results.');
+    assert.strictEqual(parseSliceSpec('# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, undefined);
   });
 
   test('deleting: a slice leaves its milestone\'s list, a milestone leaves the roadmap with everything under it', () => {

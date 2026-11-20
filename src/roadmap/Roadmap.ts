@@ -226,11 +226,16 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
   let outcome: string | undefined;
   let section: 'acceptance' | 'tasks' | 'outcome' | undefined;
   let title = meta.title ?? '';
+  // What it says before its first section, when it has no "Outcome": a plan that opens with what it is for
+  let opening: string | undefined;
+  let sectioned = false;
   for (const raw of body.split(/\r?\n/)) {
     const h1 = /^#\s+(.+?)\s*$/.exec(raw);
     if (h1) { title ||= h1[1]; continue; }
     const h = /^(#{2,})\s+(.+?)\s*$/.exec(raw);
-    if (h) { if (h[1].length === 2) { section = /^acceptance\b/i.test(h[2]) ? 'acceptance' : /^tasks?\b/i.test(h[2]) ? 'tasks' : /^outcome\b/i.test(h[2]) ? 'outcome' : undefined; } continue; }
+    // (a plan written without Relay's own headings says what it is for under "Goal", "Purpose", "Summary" or "Why")
+    if (h) { sectioned = true; if (h[1].length === 2) { section = /^acceptance\b/i.test(h[2]) ? 'acceptance' : /^tasks?\b/i.test(h[2]) ? 'tasks' : /^(outcome|goal|purpose|summary|why|overview)\b/i.test(h[2]) && !outcome ? 'outcome' : undefined; } continue; }
+    if (!sectioned && !opening && raw.trim() && !/^[-*>|`]/.test(raw.trim())) { opening = raw.trim(); }
     if (section === 'outcome') {
       if (!outcome && raw.trim()) { outcome = raw.trim().replace(/^[-*]\s+/, ''); }
       continue;
@@ -248,7 +253,7 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
     agreedHash: meta['agreed-hash'] || undefined,
     lanes: parseList(meta.lanes),
     acceptance,
-    ...(outcome ? { outcome } : {}),
+    ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
     tasks,
     bodyHash: specBodyHash(body),
     errors,
@@ -593,6 +598,19 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
   }
   return { ok: true, changed };
 }
+
+/** How a slice's plan is written, said to every agent that reads the roadmap, so a plan reads the same whoever wrote it and however it was asked for. */
+export const SLICE_PLAN_FORMAT = [
+  '## How to write a slice\'s plan',
+  '',
+  'A slice\'s plan (its spec file) says what to build and where, and has these three sections, which the user reads before agreeing it:',
+  '',
+  '- `## Outcome`: one sentence, in the user\'s words, on what they will be able to do or see when it is done. Not how it is built.',
+  '- `## Acceptance`: the checks that say what done means, written before any code, one per line: `- [ ] A sentence that can be checked (proof: tests | id: short-name)`. "proof" is `tests` (a test covers it), `in the product` (it is seen in the running product) or `by hand`; "id" is a short name that stays the same when the sentence is reworded.',
+  '- `## Tasks`: the work in order, three to seven `- [ ] ...` lines; its builder ticks them as it goes.',
+  '',
+  'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: they agree each slice there. A choice they must make about a slice belongs in that slice\'s plan.',
+].join('\n');
 
 /** A milestone's roadmap without the line that lists one slice; undefined when it lists no such slice. */
 export function withoutSliceLine(text: string, specFile: string): string | undefined {

@@ -456,7 +456,8 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
         ) : null}
         <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button>
       </div>
-      <details className="rl-fold">
+      {/* (to be agreed: all of it is there to read, without a click) */}
+      <details className="rl-fold" open={toAgree}>
         <summary>The plan as written</summary>
         <div className="rl-mini rl-spec">
           <SpecText bridge={bridge} specPath={slice.specPath} />
