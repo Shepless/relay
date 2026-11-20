@@ -51,6 +51,8 @@ export interface MilestonesDeps {
   check(input: { runId: string; cwd: string; project: string }): Promise<CheckOutcome>;
   /** A finished milestone is merged by itself (the default). */
   autoMerge(): boolean;
+  /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
+  settle(input: { title: string; worktreeId: string; runId: string; files: string[] }): Promise<boolean>;
 }
 
 /**
@@ -241,12 +243,13 @@ export class Milestones {
     if (!synced.ok) {
       return this.set(record, 'failed', synced.detail);
     }
-    if (synced.value.clash.length) {
+    const slices = this.deps.roadmap(record.project)?.find((milestone) => milestone.key === record.key)?.slices ?? [];
+    const runId = slices.map((specPath) => this.deps.slices().get(record.project, specPath)?.runId).filter((id): id is string => !!id).at(-1);
+    // A clash with that branch is settled by an agent, in the milestone's worktree; one that cannot be stops it, named
+    if (synced.value.clash.length && !(runId && (await this.deps.settle({ title: record.title, worktreeId: worktree.id, runId, files: synced.value.clash })))) {
       return this.set(record, 'failed', `it clashes with ${record.baseBranch ?? 'your branch'} in ${synced.value.clash.slice(0, 3).join(', ')}${synced.value.clash.length > 3 ? ` and ${synced.value.clash.length - 3} more` : ''}`);
     }
     // Tested as it will go in (the tests are run for the job of one of its slices, which the user has already allowed)
-    const slices = this.deps.roadmap(record.project)?.find((milestone) => milestone.key === record.key)?.slices ?? [];
-    const runId = slices.map((specPath) => this.deps.slices().get(record.project, specPath)?.runId).filter((id): id is string => !!id).at(-1);
     if (runId) {
       const checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
       if (checked.kind === 'refused') {
@@ -262,8 +265,9 @@ export class Milestones {
       return this.set(record, 'failed', inWay ? `commit first: your uncommitted changes to ${inWay[1]} are in the way` : merged.detail.replace(/\.$/, ''));
     }
     this.deps.core.run('UPDATE milestones SET merge_commit = ?, merged_at = ?, worktree_id = NULL WHERE id = ?', merged.value.commit ?? null, this.deps.core.clock.now(), record.id);
-    this.set(record, 'done', null);
+    // (its own worktree and branch go first, so "done" also means nothing of it is left behind)
     await worktrees.remove(worktree.id, { byItself: true }).catch(() => undefined);
+    this.set(record, 'done', null);
     log.info('milestone.merged', { key: record.key, merged: merged.value.merged });
   }
 

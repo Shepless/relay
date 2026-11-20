@@ -342,7 +342,7 @@ export class Worktrees {
    * was added to the project since the job began is merged into the job's branch. The project is
    * not touched. A clash is undone and its files named: nothing is left half-merged, nothing guessed.
    */
-  async sync(id: string): Promise<Outcome<{ updated: boolean; clash: string[] }>> {
+  async sync(id: string, options: { /** On a clash, leave the merge under way in the worktree, with git's markers in the files, for an agent to settle (see `settled`). */ keep?: boolean } = {}): Promise<Outcome<{ updated: boolean; clash: string[] }>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
@@ -357,6 +357,10 @@ export class Worktrees {
     const merged = await git.run(worktree.path, ['merge', '--no-edit', head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (merged.code !== 0) {
       const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+      if (options.keep && clash.length) {
+        this.deps.log.info('worktree.sync_clash_kept', { worktreeId: id, files: clash.length });
+        return ok({ updated: false, clash });
+      }
       await git.run(worktree.path, ['merge', '--abort']);
       this.deps.log.info('worktree.sync_clash', { worktreeId: id, files: clash.length });
       this.note(worktree, 'copy', 'synced', `Tried to bring your project's latest commit into the job's copy; it clashes in ${clash.length || 'some'} file${clash.length === 1 ? '' : 's'}`, { outcome: 'failed', detail: clash.join(', ') || null, ref: head.slice(0, 7) });
@@ -372,6 +376,57 @@ export class Worktrees {
     this.deps.log.info('worktree.synced', { worktreeId: id });
     this.note(worktree, 'copy', 'synced', `Brought your project's latest commit into the job's copy, to test them together`, { ref: head.slice(0, 7) });
     return ok({ updated: true, clash: [] });
+  }
+
+  /**
+   * After an agent was asked to settle a clash left by `sync(…, { keep })`: true when it is settled,
+   * with what the worktree is merged into now part of its branch. Files the agent settled but did not
+   * commit are committed here. Markers still in a file, or a merge the agent gave up, mean it is not:
+   * the merge is undone and the worktree is as it was before.
+   */
+  async settled(id: string): Promise<boolean> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready') {
+      return false;
+    }
+    const head = (await git.run(this.into(worktree), ['rev-parse', 'HEAD'])).stdout.trim();
+    const undo = async () => {
+      await git.run(worktree.path, ['merge', '--abort']);
+      this.note(worktree, 'copy', 'synced', 'A clash could not be settled; the merge was undone', { outcome: 'failed', ref: head.slice(0, 7) });
+      return false;
+    };
+    if ((await git.run(worktree.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
+      await this.stage(worktree);
+      const touched = (await git.run(worktree.path, ['diff', '--cached', '--name-only', 'HEAD'])).stdout.split('\n').filter(Boolean);
+      const marked = touched.filter((file) => {
+        try {
+          return /^(<{7}|>{7}) /m.test(fs.readFileSync(path.join(worktree.path, file), 'utf8'));
+        } catch {
+          return false;
+        }
+      });
+      if (marked.length) {
+        return undo();
+      }
+      const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
+      const committed = await git.run(worktree.path, ['commit', '--no-edit'], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+      if (committed.code !== 0) {
+        return undo();
+      }
+    }
+    // (given up by the agent, or never merged: what it is merged into is not part of its branch)
+    if (!head || Number((await git.run(worktree.path, ['rev-list', '--count', `HEAD..${head}`])).stdout.trim()) !== 0) {
+      return false;
+    }
+    const base = (await git.run(worktree.path, ['rev-parse', `${head}^{tree}`])).stdout.trim();
+    if (/^[0-9a-f]{40,64}$/.test(base)) {
+      this.deps.core.run('UPDATE worktrees SET base_tree = ? WHERE id = ?', base, id);
+      await this.deps.changes.pin(worktree.repoRoot, `worktrees/${id}`, base);
+    }
+    this.deps.log.info('worktree.clash_settled', { worktreeId: id });
+    this.note(worktree, 'copy', 'synced', 'Settled a clash with what was merged before it, and brought that in', { ref: head.slice(0, 7) });
+    return true;
   }
 
   /**

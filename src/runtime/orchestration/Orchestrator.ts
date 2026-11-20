@@ -102,7 +102,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -118,7 +118,7 @@ export class Orchestrator {
       // (kept with the task too: one restarted after the window closed is started the same way)
       this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
     }
-    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true });
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true, whileMerging: input.whileMerging });
     if (!started.ok) {
       this.observers.delete(taskId);
       this.rivals.delete(taskId);
@@ -301,7 +301,7 @@ export class Orchestrator {
     return this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName)?.maxRounds ?? 3;
   }
 
-  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean }): Reply {
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean; whileMerging?: boolean }): Reply {
     const { store, journal } = this.deps;
     const task = store.getTask(input.taskId);
     const run = task && this.activeRunOf(caller, task.runId);
@@ -314,7 +314,7 @@ export class Orchestrator {
     if (task.state !== 'ready') {
       return refuse('conflict', `task ${task.id} is ${task.state}; only a ready task can be started`);
     }
-    if (this.landing.has(task.runId)) {
+    if (this.landing.has(task.runId) && !input.whileMerging) {
       return refuse('conflict', 'this job\'s work is being added to the project right now; give the task again in a minute, when that is done');
     }
     if (!this.deps.agents().some((agent) => agent.name === input.agent)) {

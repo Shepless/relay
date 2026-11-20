@@ -638,6 +638,42 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(listed.map((entry) => [entry.key, entry.state, entry.branch]), [['v1', 'done', 'milestone/v1']]);
   });
 
+  test('the whole path: three slices built in parallel, two of them changing the same line, all end done and merged, and the milestone is merged into main, with nothing asked of the user', async () => {
+    const lines = (second: string) => `1\n${second}\n3\n`;
+    fs.writeFileSync(path.join(repo, 'notes.txt'), lines('2'));
+    git('add', '-A');
+    git('commit', '-q', '-m', 'notes');
+    world.commands = new ScriptedCommands(Array.from({ length: 30 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const specs = ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-notes.md', '.relay/milestones/v1/03-more-notes.md'];
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: specs }];
+    // Second and Third both rewrite line 2 of notes.txt. Asked to settle a clash, each writes the file whole again, without markers
+    world.agents.Second = { onDispatch: [{ write: { path: 'notes.txt', text: lines('from Second') } }, report({ files: ['notes.txt'] })] };
+    world.agents.Third = { onDispatch: [{ write: { path: 'notes.txt', text: lines('from Third') } }, report({ files: ['notes.txt'] })] };
+    runtime = await world.start();
+    const lead = await open();
+    // All three at once
+    const jobs = [start(lead, { specPath: specs[0] }), start(lead, { title: 'Notes', builder: 'Second', specPath: specs[1] }), start(lead, { title: 'More notes', builder: 'Third', specPath: specs[2] })];
+    await waitFor('every slice to be done', () => specs.every((spec) => runtime.sliceRecords.get(repo, spec)?.state === 'done'), 60000);
+    await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 30000);
+
+    // Every slice went through its milestone's branch, and a clash was settled on the way by its builder
+    assert.deepEqual(specs.map((spec) => runtime.sliceRecords.get(repo, spec)?.mergedInto), ['milestone/v1', 'milestone/v1', 'milestone/v1']);
+    const settled = jobs.flatMap((job) => runtime.orchestration.listTasks(job.runId)).filter((task) => task.title.startsWith('Settle a clash'));
+    assert.equal(settled.length, 1);
+    assert.deepEqual(runtime.git.list(fs.realpathSync(repo)).filter((action) => /^Settled a clash/.test(action.text)).length, 1);
+    // In main: the first slice's file, and line 2 as whichever of the two was merged last left it, with no markers
+    assert.match(read('a.txt'), /^built by /);
+    assert.ok([lines('from Second'), lines('from Third')].includes(read('notes.txt')), read('notes.txt'));
+    assert.match(git('log', '--format=%s', '-20'), /^Milestone: Version one$/m);
+    // Nothing left behind, and nothing was asked of the user
+    assert.equal(git('branch', '--list', 'milestone/*', 'slice/*').trim(), '');
+    assert.deepEqual(runtime.worktrees?.list().filter((worktree) => worktree.state === 'ready'), []);
+    assert.equal(git('status', '--porcelain', '--', 'a.txt', 'notes.txt').trim(), '');
+    assert.equal(world.events('question.asked').length, 0);
+  });
+
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };

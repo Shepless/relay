@@ -381,6 +381,42 @@ suite('Worktrees', function () {
     assert.equal(value((await runtime.request('git.job', { runId: 'no-such-job' })) as Outcome<GitJob | null>), null);
   });
 
+  test('a clash is left in the worktree for an agent to settle: markers still there means it is undone; settled files are committed by Relay and the work carries on', async () => {
+    write('notes.txt', '1\n2\n3\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'notes');
+    world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text: '1\nthe job\n3\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } }];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    value(await trees().commit(copy.id, 'Notes: the job'));
+    // The project moves on, changing the same line
+    write('notes.txt', '1\nthe project\n3\n');
+    git(repo, 'commit', '-q', '-am', 'the project changes line 2');
+    const inCopy = (...args: string[]) => git(copy.path, ...args);
+    const text = () => fs.readFileSync(path.join(copy.path, 'notes.txt'), 'utf8');
+
+    // Left under way, with git's markers, for an agent
+    assert.deepEqual(value(await trees().sync(copy.id, { keep: true })), { updated: false, clash: ['notes.txt'] });
+    assert.match(text(), /^<<<<<<< /m);
+    // The agent left the markers: not settled, and the worktree is as it was before
+    assert.equal(await trees().settled(copy.id), false);
+    assert.deepEqual([text(), inCopy('status', '--porcelain').trim(), fs.existsSync(path.join(repo, '.git', 'worktrees', path.basename(copy.path), 'MERGE_HEAD'))], ['1\nthe job\n3\n', '', false]);
+
+    // Again, and this time the agent settles the file but does not stage or commit it: Relay finishes the merge
+    value(await trees().sync(copy.id, { keep: true }));
+    fs.writeFileSync(path.join(copy.path, 'notes.txt'), '1\nthe job and the project\n3\n');
+    assert.equal(await trees().settled(copy.id), true);
+    assert.deepEqual([text(), inCopy('status', '--porcelain').trim()], ['1\nthe job and the project\n3\n', '']);
+    assert.equal(inCopy('rev-list', '--count', `HEAD..${git(repo, 'rev-parse', 'HEAD').trim()}`).trim(), '0');
+    // It is up to date now, so it merges
+    assert.deepEqual(value(await trees().sync(copy.id)), { updated: false, clash: [] });
+    value(await trees().merge(copy.id, 'Notes'));
+    assert.equal(fs.readFileSync(path.join(repo, 'notes.txt'), 'utf8'), '1\nthe job and the project\n3\n');
+  });
+
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
     const lead = await open('Lead');
     const here = startRun(lead, 'In place', 'current');

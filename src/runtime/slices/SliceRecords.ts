@@ -209,9 +209,11 @@ export class SliceRecords {
                 ? 'tests passed, being reviewed'
                 : 'being reviewed'
           : record.state === 'merging'
-            ? this.deps.autoMerge() || (record.runId && store.landingOf(record.runId)?.state === 'adding')
-              ? ''
-              : 'waiting for you: merging by itself is turned off'
+            ? record.runId && store.landingOf(record.runId)?.state === 'adding'
+              ? (store.landingOf(record.runId)?.text ?? '')
+              : this.deps.autoMerge()
+                ? ''
+                : 'waiting for you: merging by itself is turned off'
             : record.state === 'done'
               ? record.mergeCommit
                 ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}`

@@ -31,6 +31,7 @@ import { buildMeasures } from './board/measures';
 import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
+import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
@@ -335,6 +336,22 @@ export class Runtime {
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      settle: async ({ title, worktreeId, runId, files }) => {
+        // (settled by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
+        const last = this.orchestration.getRun(runId);
+        const builder = this.builderOf(runId);
+        const created = last && builder ? this.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Merge the milestone ${title}` }) : undefined;
+        const run = created?.ok ? this.orchestration.getRun(created.value.runId as string) : undefined;
+        if (!run || !builder) {
+          return false;
+        }
+        this.orchestration.setRunWorktree(run.id, worktreeId);
+        try {
+          return await this.settleClash({ run, worktreeId, agent: builder, what: `the milestone ${title}`, files });
+        } finally {
+          this.orchestration.setRunState(run.id, 'completed');
+        }
+      },
     });
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
@@ -1130,6 +1147,55 @@ export class Runtime {
     return next;
   }
 
+  /** The agent that built a job's work (the builder of its last build, check and review). */
+  private builderOf(runId: string): string | undefined {
+    const loop = this.orchestration
+      .listLoops(runId)
+      .filter((candidate) => candidate.kind === 'review_loop')
+      .at(-1);
+    return typeof loop?.config.builder === 'string' ? loop.config.builder : undefined;
+  }
+
+  /**
+   * A clash, settled by an agent in the worktree it is in: the merge is left under way there with git's
+   * markers in the files, the agent is given the one task of settling them, and what it left is then
+   * checked (see Worktrees.settled). True when it is settled; otherwise the worktree is as it was.
+   */
+  private async settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean> {
+    if (!this.worktrees) {
+      return false;
+    }
+    const kept = await this.worktrees.sync(input.worktreeId, { keep: true });
+    if (!kept.ok) {
+      return false;
+    }
+    if (!kept.value.clash.length) {
+      return true; // (it no longer clashes)
+    }
+    const files = kept.value.clash;
+    const started = this.orchestrator.startTask(input.run, {
+      title: `Settle a clash: ${input.what}`,
+      spec: [
+        `Other work was merged before this was, and both changed ${files.join(', ')}. A merge of that work is under way in this folder: ${files.length === 1 ? 'that file holds' : 'those files hold'} git's conflict markers (<<<<<<<, =======, >>>>>>>).`,
+        'Settle each clash so that what BOTH changes were for is kept, and remove every marker. Change nothing else, and do not start the work again.',
+        'When the files are right, stage them with `git add` and finish the merge with `git commit --no-edit`. Relay then runs the tests and merges it.',
+        'Report with report_done when it is done, or when you cannot settle it (say why in your summary).',
+      ].join('\n\n'),
+      role: 'other',
+      agent: input.agent,
+      whileMerging: input.whileMerging,
+    });
+    if (started.ok) {
+      const event = await started.value.ended;
+      const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
+      if (sessionId) {
+        await this.sessions.settled(sessionId);
+      }
+    }
+    this.core.log.info('clash.settle_ended', { runId: input.run.id, started: started.ok });
+    return this.worktrees.settled(input.worktreeId);
+  }
+
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
   holdsWork(runId: string): boolean {
     const run = this.orchestration.getRun(runId);
@@ -1176,7 +1242,18 @@ export class Runtime {
         return { state: 'blocked' as const, files: [], text: synced.detail };
       }
       if (synced.value.clash.length) {
-        return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+        // A slice that clashes with work merged before it: its builder settles the clash in the slice's own
+        // worktree, and it carries on from here (the tests again, then merged; no second review). Anything
+        // else, or a clash that could not be settled, stops with the files named and nothing merged.
+        const builder = this.sliceRecords.ofRun(runId) ? this.builderOf(runId) : undefined;
+        const named = `${synced.value.clash.slice(0, 3).join(', ')}${synced.value.clash.length > 3 ? ` and ${synced.value.clash.length - 3} more` : ''}`;
+        if (builder) {
+          this.orchestration.setLanding(runId, { state: 'adding', files: synced.value.clash, text: `settling a clash in ${named}, then the tests again` });
+        }
+        if (!builder || !(await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: synced.value.clash, whileMerging: true }))) {
+          return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+        }
+        this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       }
       // The tests must have passed on exactly what is about to be added. They are run now unless they
       // already did (the job's own last test run, on files that have not changed since). Whether the
