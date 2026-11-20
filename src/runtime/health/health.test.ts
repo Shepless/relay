@@ -53,10 +53,19 @@ suite('Relay watching itself', function () {
     const run = runtime.orchestration.createRun({ objective: 'Ship it', coordinatorSessionId: chat.id });
     const health = watcher(() => true);
     assert.deepEqual(health.check(1000 + 2 * 60 * MINUTE), []);
-    value(await runtime.request('session.setDone', { sessionId: chat.id, done: true }) as Outcome<Session>);
+    // (marked done in the store only: marking it done the usual way closes such a job, see the next test)
+    runtime.journal.setDone(chat.id, 2000);
     const found = health.check(1000 + 2 * 60 * MINUTE);
     assert.deepEqual(kinds(found), ['open_job']);
     assert.deepEqual(found[0].ids, [run.id.slice(0, 8)]);
+  });
+
+  test('a chat marked done closes its jobs that are over; one with work still to add, or at work, stays open', async () => {
+    const chat = await open('Lead');
+    const over = runtime.orchestration.createRun({ objective: 'Done with', coordinatorSessionId: chat.id });
+    value(await runtime.request('session.setDone', { sessionId: chat.id, done: true }) as Outcome<Session>);
+    assert.equal(runtime.orchestration.getRun(over.id)?.state, 'completed');
+    assert.deepEqual(watcher(() => true).check(1000 + 2 * 60 * MINUTE), []);
   });
 
   test('processes recorded as running that are gone, warnings that keep coming back, and what the host noticed: each said once', async () => {

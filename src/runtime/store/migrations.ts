@@ -311,4 +311,13 @@ CREATE INDEX proposals_state ON proposals(state);
 ALTER TABLE tasks ADD COLUMN options_json TEXT;
 `,
   },
+  {
+    // How adding a job's work to the project went, kept with the job: the one record of it, which the
+    // Plan reads. A job whose work was added is completed.
+    version: 12,
+    sql: `
+ALTER TABLE runs ADD COLUMN landing_json TEXT;
+ALTER TABLE runs ADD COLUMN landed_at INTEGER;
+`,
+  },
 ];

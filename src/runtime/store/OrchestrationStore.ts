@@ -54,6 +54,8 @@ const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS comma
   recorded_at AS recordedAt, closed_at AS closedAt`;
 
 type Json = Record<string, unknown>;
+/** How adding a job's work to the project went (see `Runtime.land`). */
+export type RunLanding = { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string };
 type TaskRow = Omit<Task, 'dependsOn' | 'result'> & { dependsOnJson: string; resultJson: string | null };
 type MessageRow = Omit<Message, 'payload' | 'read'> & { payloadJson: string | null; read: number };
 type GateRow = Omit<Gate, 'options'> & { optionsJson: string };
@@ -133,6 +135,33 @@ export class OrchestrationStore {
       set: isTerminal(RUN_TRANSITIONS, to) ? { updated_at: now, ended_at: now } : { updated_at: now },
       event: (run) => ({ id: run.id, runId: run.id }),
     });
+  }
+
+  /** How adding the job's work to the project went, when it was tried and has not simply succeeded; null when it has not been tried, or it is in. */
+  landingOf(runId: string): RunLanding | null {
+    const row = this.core.get<{ landingJson: string | null }>('SELECT landing_json AS landingJson FROM runs WHERE id = ?', runId);
+    return row?.landingJson ? (JSON.parse(row.landingJson) as RunLanding) : null;
+  }
+
+  /** When the job's work was added to the project; null when it has not been. */
+  landedAt(runId: string): number | null {
+    return this.core.get<{ landedAt: number | null }>('SELECT landed_at AS landedAt FROM runs WHERE id = ?', runId)?.landedAt ?? null;
+  }
+
+  setLanding(runId: string, landing: RunLanding | null): void {
+    this.core.run('UPDATE runs SET landing_json = ?, updated_at = ? WHERE id = ?', landing ? JSON.stringify(landing) : null, this.core.clock.now(), runId);
+    this.core.emit({ table: 'runs', op: 'update', id: runId, runId });
+  }
+
+  /** The job's work is in the project: recorded, and the job is completed. */
+  markLanded(runId: string): void {
+    this.core.transaction(() => {
+      this.core.run('UPDATE runs SET landing_json = NULL, landed_at = ? WHERE id = ?', this.core.clock.now(), runId);
+      if (this.getRun(runId)?.state === 'active') {
+        this.setRunState(runId, 'completed');
+      }
+    });
+    this.core.emit({ table: 'runs', op: 'update', id: runId, runId });
   }
 
   // Tasks
@@ -673,6 +702,8 @@ export class OrchestrationStore {
       for (const dispatch of dispatches) {
         this.setDispatchState(dispatch.id, dispatch.state === 'starting' ? 'start_unknown' : 'stop_unknown');
       }
+      // (an adding cut off by the close is not under way any more: it is tried again)
+      this.core.run(`UPDATE runs SET landing_json = NULL WHERE landing_json LIKE '%"state":"adding"%'`);
       const checks = this.core.all<{ id: string }>(`SELECT id FROM checks WHERE state = 'running'`);
       for (const check of checks) {
         this.finishCheck(check.id, 'interrupted');

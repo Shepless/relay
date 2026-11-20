@@ -691,6 +691,7 @@ export class Runtime {
         }
         const marked = journal.setDone(session.id, params.done ? this.core.clock.now() : null);
         if (marked.ok && params.done) {
+          this.closeFinishedJobs(session.id);
           // Nothing is left for its agents to do: they are closed now rather than after sitting idle, and a
           // message to the chat starts its agent again
           for (const id of chatTree(this.core, session.id)) {
@@ -999,14 +1000,52 @@ export class Runtime {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
       this.orchestrator.landing.add(runId);
+      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       try {
-        return await this.landNow(runId);
+        const result = await this.landNow(runId);
+        // The one record of how it went, kept with the job: in, or why not
+        if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
+          this.orchestration.markLanded(runId);
+        } else if (result.state === 'nothing') {
+          this.orchestration.setLanding(runId, null);
+        } else {
+          this.orchestration.setLanding(runId, { state: result.state, files: result.files, text: result.text });
+        }
+        return result;
+      } catch (error) {
+        this.orchestration.setLanding(runId, { state: 'blocked', files: [], text: 'Something went wrong adding it. Try again.' });
+        throw error;
       } finally {
         this.orchestrator.landing.delete(runId);
       }
     });
     this.landing = next.catch(() => undefined);
     return next;
+  }
+
+  /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
+  holdsWork(runId: string): boolean {
+    const run = this.orchestration.getRun(runId);
+    return !!run?.worktreeId && this.worktrees?.get(run.worktreeId)?.state === 'ready';
+  }
+
+  /**
+   * Jobs that are over, closed: in a chat marked done (one chat, or every one when none is named), with
+   * nothing at work in them and no work in their own copy still to add. A job whose work was added is
+   * closed when that happens (see land).
+   */
+  closeFinishedJobs(sessionId?: string): number {
+    let closed = 0;
+    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && (!sessionId || candidate.coordinatorSessionId === sessionId))) {
+      const chat = this.journal.getSession(run.coordinatorSessionId);
+      if (chat?.doneAt && !this.activity.busy(run.id) && !this.holdsWork(run.id) && this.orchestration.setRunState(run.id, 'completed').ok) {
+        closed++;
+      }
+    }
+    if (closed) {
+      this.core.log.info('runs.closed_finished', { closed });
+    }
+    return closed;
   }
 
   private async landNow(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
@@ -1121,6 +1160,8 @@ export class Runtime {
     // Work that could not be continued has no runner any more
     this.orchestrator.recover(cut);
     this.orchestration.lastRecovery = { loops: [] };
+    // (jobs left open from before jobs were closed when over)
+    this.closeFinishedJobs();
     return report;
   }
 

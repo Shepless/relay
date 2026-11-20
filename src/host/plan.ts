@@ -75,9 +75,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     chatDone: boolean;
     /** Put away by the user, or too old to be news when first seen. */
     dismissed: boolean;
-    /** How adding its work to the project went, when it was tried and did not simply succeed. */
-    landing?: { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string };
-    /** Its work is in the project (or there was nothing to add). */
+    /** Its work is in the project (kept from before the job recorded it itself: see landedOf). */
     landed?: boolean;
     /** It was handed back to its chat to be fixed, at this time: when that chat has had its say, adding is tried again. */
     fixing?: number;
@@ -98,30 +96,23 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   gitLater = lookForGit;
   void lookForGit();
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
-  const holdsWork = (runId: string) => {
-    const run = runtime.orchestration.getRun(runId);
-    return !!run?.worktreeId && runtime.worktrees?.get(run.worktreeId)?.state === 'ready';
-  };
-  /** Adds one finished job's work to the project, and remembers how it went. */
+  const holdsWork = (runId: string) => runtime.holdsWork(runId);
+  /** How adding a job's work went, as the job itself records it (being added, or why it was not). */
+  const landingOf = (entry: Finished) => runtime.orchestration.landingOf(entry.runId) ?? undefined;
+  /** Its work is in the project (or there was nothing to add). (Older records said so themselves.) */
+  const landedOf = (entry: Finished) => !!entry.landed || runtime.orchestration.landedAt(entry.runId) !== null;
+  /** Adds one finished job's work to the project. How it went is recorded with the job (see Runtime.land). */
   const landNow = async (entry: Finished): Promise<void> => {
-    entry.landing = { state: 'adding', files: [], text: '' };
-    changed();
     const answer = await runtime.request('run.land', { runId: entry.runId });
-    const result = answer.ok ? answer.value : { state: 'blocked' as const, files: [], text: answer.error.issues[0] ?? 'It could not be added.' };
-    if (result.state === 'added' || result.state === 'nothing') {
-      entry.landing = undefined;
-      entry.landed = true;
-    } else {
-      entry.landing = { state: result.state, files: result.files, text: result.text };
+    if (!answer.ok) {
+      runtime.orchestration.setLanding(entry.runId, { state: 'blocked', files: [], text: answer.error.issues[0] ?? 'It could not be added.' });
     }
-    saveFinished();
     changed();
   };
   const NEWS = 'relay.plan.finished';
   const FRESH_MS = 10 * 60_000;
   const NEWS_MS = 24 * 60 * 60_000;
-  // (an "adding" that a reload cut off is not under way any more: it is tried again)
-  let finished = (context.workspaceState.get<Finished[]>(NEWS) ?? []).map((entry) => (entry.landing?.state === 'adding' ? { ...entry, landing: undefined } : entry));
+  let finished = context.workspaceState.get<Finished[]>(NEWS) ?? [];
   // (every job ever looked at, so one trimmed from the list is not taken for new and announced again)
   const SEEN = 'relay.plan.seenRuns';
   const seen = new Set<string>(context.workspaceState.get<string[]>(SEEN) ?? finished.map((entry) => entry.runId));
@@ -167,8 +158,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
       // (only when the follow-up was itself approved: work sent back, or stopped, is not announced or added)
       const lastEnded = [...loops].filter((loop) => loop.endedAt).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0)).at(-1);
-      if (ended > entry.at && lastEnded?.state === 'approved' && !runtime.activity.building(entry.runId) && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
-        Object.assign(entry, { at: ended, landed: false, landing: undefined, chatDone: false, dismissed: false, fixing: undefined });
+      if (ended > entry.at && lastEnded?.state === 'approved' && !runtime.activity.building(entry.runId) && holdsWork(entry.runId) && landingOf(entry)?.state !== 'adding') {
+        Object.assign(entry, { at: ended, landed: false, chatDone: false, dismissed: false, fixing: undefined });
+        runtime.orchestration.setLanding(entry.runId, null);
         changedNews = true;
       }
     }
@@ -220,7 +212,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
     }
     // Work that was handed back to be fixed: once its chat has finished with it, adding is tried again, once
-    for (const entry of finished.filter((candidate) => candidate.fixing && candidate.landing && candidate.landing.state !== 'adding')) {
+    for (const entry of finished.filter((candidate) => candidate.fixing && landingOf(candidate) && landingOf(candidate)?.state !== 'adding')) {
       const session = runtime.journal.getSession(entry.sessionId);
       if (session && !runtime.chatBusy(session.id) && hadLastWord(runtime.journal.listTurns(session.id).at(-1), entry.fixing as number)) {
         entry.fixing = undefined;
@@ -229,7 +221,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     }
     // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
     if (setting('addWhenChecked', true)) {
-      for (const entry of finished.filter((candidate) => !candidate.landed && !candidate.landing && holdsWork(candidate.runId))) {
+      for (const entry of finished.filter((candidate) => !landedOf(candidate) && !landingOf(candidate) && holdsWork(candidate.runId))) {
         void landNow(entry);
       }
     }
@@ -338,10 +330,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 noTests: !!report && report.checkPassed === undefined,
                 landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string } | null => {
                   const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
-                  if (!entry || entry.landed || !holdsWork(entry.runId)) {
+                  if (!entry || landedOf(entry) || !holdsWork(entry.runId)) {
                     return null;
                   }
-                  return entry.landing ?? { state: 'waiting', files: [], text: '' };
+                  return landingOf(entry) ?? { state: 'waiting', files: [], text: '' };
                 })(),
                 runId: running?.runId ?? null,
                 sessionId: running?.sessionId ?? null,
@@ -433,7 +425,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return { problem: 'This slice is already being built.', needsAgreement: null };
       }
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
-      if (finished.some((entry) => entry.specPath === slice.specPath && !entry.landed && holdsWork(entry.runId))) {
+      if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
         return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.', needsAgreement: null };
       }
       // Builds that share the folder would write over each other; builds with their own copy are limited in number
@@ -527,7 +519,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!entry || !holdsWork(entry.runId)) {
         return 'There is nothing of this slice waiting to be added.';
       }
-      if (entry.landing?.state === 'adding') {
+      if (landingOf(entry)?.state === 'adding') {
         return null; // (already being added)
       }
       await landNow(entry);
@@ -538,7 +530,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
       const run = entry && runtime.orchestration.getRun(entry.runId);
       const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
-      if (!entry?.landing || !run || !copy) {
+      const landing = entry ? landingOf(entry) : undefined;
+      if (!entry || !landing || !run || !copy) {
         return 'There is nothing to fix for this slice.';
       }
       const session = runtime.journal.getSession(run.coordinatorSessionId);
@@ -546,9 +539,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         await runtime.request('session.resume', { sessionId: session.id });
       }
       const text =
-        entry.landing.state === 'clash'
-          ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${entry.landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
-          : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${entry.landing.text}`;
+        landing.state === 'clash'
+          ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
+          : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${landing.text}`;
       // (when that chat has dealt with it, Relay tries adding again by itself: timed from before the message, whose reply starts at once)
       const askedAt = Date.now();
       const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });

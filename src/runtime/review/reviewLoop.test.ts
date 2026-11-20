@@ -666,6 +666,8 @@ suite('Review loop, checks and receipts', function () {
     // The first goes straight in: the project has not moved since it began, so its tests still stand
     const first = await land(one.runId);
     assert.deepEqual([first.state, first.files, read('a.txt').startsWith('built by ')], ['added', ['a.txt'], true]);
+    // The job records it, and is over
+    assert.deepEqual([runtime.orchestration.getRun(one.runId)?.state, typeof runtime.orchestration.landedAt(one.runId), runtime.orchestration.landingOf(one.runId)], ['completed', 'number', null]);
     const checksBefore = runtime.orchestration.listChecks(two.runId).length;
     // The second is combined with the first in its own copy, tested again there, and only then added
     const second = await land(two.runId);
@@ -674,6 +676,8 @@ suite('Review loop, checks and receipts', function () {
     // The third changed a file the first also changed: it is stopped, the files are named, and the project is as it was
     const third = await land(three.runId);
     assert.deepEqual([third.state, third.files], ['clash', ['a.txt']]);
+    // (the clash is recorded with the job, which stays open to be fixed)
+    assert.deepEqual([runtime.orchestration.landingOf(three.runId)?.state, runtime.orchestration.getRun(three.runId)?.state], ['clash', 'active']);
     assert.equal(read('a.txt').startsWith('built by '), true);
     // (no merge is left half-done in the project: only Relay's own job reports are new there)
     assert.equal(git('status', '--porcelain', '--', 'a.txt', 'b.txt').trim(), '');
