@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.2 (2026-11-20)
+
+- **The "Requested → Done" checklist no longer marks good news as a failure.** "14 passed, 0 failed", "no
+  errors" or "did not fail" were shown with a red cross; a problem word now counts only when it is not denied
+  or zero. Each point keeps its own sub-points (a file list under "What changed" was dropped), and "Still open"
+  with nothing under it is done and says "nothing".
+- A job card's agent lines keep their marks inside the card, instead of on the chat's line beside it.
+
 ## 0.7.1 (2026-11-20)
 
 - A git row you act on (such as "Drop it") goes away at once, instead of up to five seconds later; and
