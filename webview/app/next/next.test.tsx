@@ -2,6 +2,9 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, slicePip, sliceStatus, statusOfLoop, statusOfWork } from './status';
 import { SidePanel, Timeline } from './SidePanel';
+import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
+import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
+import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 
 suite('The redesign: one status language', () => {
   test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
@@ -54,5 +57,56 @@ suite('The redesign: one status language', () => {
     assert.match(html, /<div class="sp-actions"><button type="button" class="btn sm primary">[^<]*Have it fixed<\/button><button type="button" class="btn sm danger">[^<]*Stop<\/button><\/div><div class="said" role="status">Sent to the chat\.<\/div>/);
     assert.match(html, /<li><span class="mk mk-done"[^>]*>.*<\/span><span class="tln-text">Built<\/span><span class="tln-when">10:12<\/span><\/li>/);
     assert.equal(renderToStaticMarkup(<SidePanel subject={undefined} onClose={() => undefined} />), '<section class="side-panel" aria-label="Details" aria-hidden="true"></section>');
+  });
+});
+
+suite('The redesign: Home', () => {
+  const calls: string[] = [];
+  const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : (a as { id?: string; specPath?: string })?.id ?? '')).join(',')}`) }) as unknown as InboxActions;
+  const slice = (more: Partial<PlanSlice>): PlanSlice => ({ specPath: 'm1/a.md', specFile: 'a.md', title: 'A', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
+  const milestone = (slices: PlanSlice[], more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'M1', title: 'Full scientific', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 0, canPlan: false, next: null, ready: slices.filter((s) => s.status === 'agreed').map((s) => s.specPath), serial: false, planning: null, slices, ...more });
+  const plan = (slices: PlanSlice[]): Plan => ({ title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], milestones: [milestone(slices)], total: slices.length, done: 0, problems: [] });
+  const dashboard = (more: Partial<Dashboard> = {}): Dashboard => ({ needsYou: [], yourTurn: [], now: [], recent: [], usage: [], ...more });
+
+  test('Needs you holds everything that needs the user, problems first, each with its buttons', () => {
+    const p = plan([slice({ specPath: 'm1/trig.md', title: 'Trigonometry', status: 'verified', landing: { state: 'clash', files: ['calculator/app.js'], text: '' } }), slice({ specPath: 'm1/ee.md', title: 'EE entry', status: 'draft' }), slice({ specPath: 'm1/mem.md', title: 'Memory' })]);
+    const rows = needsYouRows(
+      {
+        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }] }),
+        plan: p,
+        setup: { root: '/w', open: false, openedAt: null, hidden: false, items: [{ id: 'check', state: 'todo', title: 'Tests', detail: 'Relay does not know how to test builds.', actions: [{ id: 'useCheck', label: 'Use npm test' }] }, { id: 'agents', state: 'ok', title: 'Agents', detail: '', actions: [] }] },
+        health: { now: [{ kind: 'lost_reply', severity: 'problem', what: 'A reply is marked as under way, but no agent is running for it.', count: 1, ids: ['ab12'], at: 0 }], earlier: [], checkedAt: 0, file: null },
+        chats: [],
+        copies: [{ worktree: { id: 'w1', runId: 'r9' } as never, files: [{ path: 'docs/features.pdf' } as never] }],
+        proposals: [],
+      },
+      act,
+    );
+    assert.deepEqual(rows.map((row) => [row.status, row.title]), [
+      ['prob', 'Trigonometry could not be added'],
+      ['prob', 'Relay noticed: A reply is marked as under way, but no agent is running for it.'],
+      ['needs', 'Coder asks'],
+      ["needs", "Add a job's work to your project?"],
+      ['needs', 'Agree the spec: EE entry'],
+      ['needs', 'Set up: Tests'],
+    ]);
+    calls.length = 0;
+    rows[0].actions[0].run();
+    rows[2].actions[1].run();
+    rows[3].actions[0].run();
+    rows[4].actions[1].run();
+    assert.deepEqual(calls, ['fixLanding:m1/trig.md', 'answer:,rad', 'addCopy:w1', 'agree:m1/ee.md']);
+    const html = renderToStaticMarkup(<Row row={rows[2]} />);
+    assert.match(html, /^<div class="in-row in-needs"><span class="mk mk-needs".*<span class="in-title">Coder asks<\/span><span class="in-meta"> Which angle mode by default\?<\/span><\/button><span class="in-actions"><button type="button" class="btn sm primary">Degrees<\/button><button type="button" class="btn sm">Radians<\/button><\/span><\/div>$/);
+  });
+
+  test('Up next has what can be built (specs to agree are in Needs you); Done has what was finished; a quiet Home says so', () => {
+    const p = plan([slice({ specPath: 'm1/mem.md', title: 'Memory' }), slice({ specPath: 'm1/ee.md', title: 'EE entry', status: 'draft' })]);
+    const next = nextRows(p, act);
+    assert.deepEqual(next.map((row) => [row.title, row.pip, row.actions.map((a) => a.label)]), [['Memory', ['done', '', '', ''], ['Build']]]);
+    const done = doneRows({ ...p, recent: [{ specPath: 'm1/x.md', title: 'Percentages', at: 0, sessionId: 's9', reportPath: '.relay/reports/r.md' }] }, dashboard(), 120_000, act);
+    assert.deepEqual(done.map((row) => [row.status, row.title, row.meta, row.actions.map((a) => a.label)]), [['done', 'Percentages', 'Built and checked · 2 min ago', ['Report']]]);
+    const quiet = renderToStaticMarkup(<HomeView needs={[]} working={[]} next={[]} done={[]} onNewChat={() => undefined} />);
+    assert.match(quiet, /<p class="lane-empty">Nothing needs you\.<\/p>.*<p class="lane-empty">No agent is working\.<\/p>.*All quiet\..*New chat/);
   });
 });

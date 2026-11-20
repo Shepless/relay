@@ -5,7 +5,7 @@ import { connect } from './bridge';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
-import { Cockpit } from './cockpit/Cockpit';
+import { RelayRoot } from './next/Relay';
 import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';
@@ -46,7 +46,7 @@ if (container) {
       {route === 'viewer' && file && src ? (
         <Viewer bridge={bridge} file={file} src={src} line={line} sessionId={sessionId} pdfWorker={pdfWorker} />
       ) : route === 'cockpit' ? (
-        <Cockpit bridge={bridge} popped={popped === true} />
+        <RelayRoot bridge={bridge} popped={popped === true} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
       ) : route === 'map' ? (

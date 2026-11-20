@@ -30,7 +30,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 ];
 
 /** The Relay Cockpit: one view in the right-hand side bar with a tab strip. Every tab is a query on the store. */
-export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
+export function Cockpit({ bridge, onNew }: { bridge: Bridge; popped?: boolean; /** Back to the new Home, Plan and Library (while the classic view is kept). */ onNew?(): void }) {
   const [tab, setTab] = useState<Tab>('dashboard');
   const dashboard = useLive(bridge, async () => {
     const answer = await bridge.request('dashboard.get', {});
@@ -72,6 +72,11 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
           ))}
         </div>
         <div className="ck-actions">
+          {onNew ? (
+            <button type="button" className="link" title="Relay's new Home, Plan and Library" onClick={onNew}>
+              New view
+            </button>
+          ) : null}
           <button type="button" className="icon-btn" title="New chat" onClick={() => void bridge.host('host.newChat', {})}>
             <Icon name="add" />
           </button>
@@ -372,7 +377,7 @@ function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Brid
 
 const RUNS_ON: Record<string, string> = { claude: 'Claude Code', antigravity: 'Antigravity', codex: 'Codex', generic: 'Other' };
 
-interface Pending {
+export interface Pending {
   chats: { work: Work; files: FileChange[] }[];
   copies: { worktree: Worktree; files: FileChange[] }[];
   /** Reads the lists again, after something was kept or undone. */
@@ -392,7 +397,7 @@ export const pendingCount = (chats: { files: unknown[] }[]): number => chats.red
  * The files agents changed that have not been kept or undone, by chat, and each job's separate
  * copy of the project. Read here, not in the tab, so the tab's badge is right while another tab shows.
  */
-function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
+export function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
   const works = dashboard ? [...dashboard.now, ...dashboard.yourTurn, ...dashboard.recent] : [];
   // (read again when a chat moves: a change made, kept or undone)
   const key = works.map((work) => `${work.sessionId}:${work.updatedAt}`).join(',');
@@ -427,7 +432,7 @@ function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
 }
 
 /** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */
-function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pending }) {
+export function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pending }) {
   const { chats, copies } = pending;
   const feedback = useFeedback();
   const done = (answer: Parameters<typeof feedback.tell>[0], said: string) => {
@@ -595,7 +600,7 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
 }
 
 /** Every chat in this project, newest first. Helpers are listed under the chat that started them. */
-function HistoryTab({ bridge }: { bridge: Bridge }) {
+export function HistoryTab({ bridge }: { bridge: Bridge }) {
   const [filter, setFilter] = useState('');
   const feedback = useFeedback();
   // Each chat is one line; the agents that helped in it are shown when it is opened
