@@ -3795,3 +3795,74 @@ details.pending[open] > summary > .codicon {
   text-align: center;
   padding: 4px 0 12px;
 }
+
+/* Attaching files to a message: the button, the chips, and the box while something is dragged over it */
+.composer {
+  position: relative;
+}
+.composer.dragging {
+  outline: 2px dashed var(--working);
+  outline-offset: -2px;
+}
+.composer-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--working) 18%, var(--vscode-editor-background));
+  color: var(--vscode-foreground);
+  font-weight: 600;
+  pointer-events: none;
+}
+.composer-files,
+.opening-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+.composer-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-foreground);
+  font-size: 12px;
+}
+button.composer-file {
+  padding-right: 8px;
+  cursor: pointer;
+}
+.composer-file .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-file .icon-btn {
+  padding: 0 2px;
+}
+.composer-note {
+  color: var(--vscode-editorWarning-foreground, var(--waiting));
+  font-size: 12px;
+  margin: 2px 0;
+}
+.start-box {
+  position: relative;
+}
+.start-box.dragging {
+  outline: 2px dashed var(--working);
+  outline-offset: -2px;
+}
+.start-box > .composer-files,
+.start-box > .composer-images,
+.start-box > .composer-note {
+  padding: 6px 10px 0;
+  margin: 0;
+}

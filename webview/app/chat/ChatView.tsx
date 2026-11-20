@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
@@ -8,7 +8,7 @@ import { chatTitle } from '../../../src/shared/title';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
-import { Composer, type RunnerOptionView } from './Composer';
+import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
 
@@ -372,18 +372,18 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         initialDraft={data.draft}
         onDraft={(text) => void bridge.request('session.setDraft', { sessionId, text })}
         commands={session.parentSessionId ? [] : commands}
-        onSend={(text, images) => {
+        onSend={(text, images, files) => {
           stick.current = true;
           // "/feature add dark mode" starts that workflow here; anything else is a message to the agent
           // ("/test" and "/test fix the parser" are commands; "/test/fixtures/a.json is wrong" is a message about a path)
           const typed = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(text);
-          const workflow = typed && !session.parentSessionId && !images.length ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
-          const sent = typed && workflow ? bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] ?? '' }) : bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined });
+          const workflow = typed && !session.parentSessionId && !images.length && !files.length ? commands.find((entry) => entry.command.toLowerCase() === typed[1].toLowerCase()) : undefined;
+          const sent = typed && workflow ? bridge.request('workflow.start', { sessionId, command: workflow.command, request: typed[2] ?? '' }) : bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined });
           return sent.then((answer) => (say(answer), answer.ok));
         }}
-        onInterrupt={(text, images) => {
+        onInterrupt={(text, images, files) => {
           stick.current = true;
-          return bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined }).then((answer) => (say(answer), answer.ok));
+          return bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined }).then((answer) => (say(answer), answer.ok));
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
         onContinue={() => void bridge.request('session.continue', { sessionId }).then(say)}
@@ -593,6 +593,8 @@ export function StartForm(props: {
   onText(text: string): void;
   onStart(): void;
   onOpen(sessionId: string): void;
+  /** Files and pictures attached to the first message: what is attached, the button, and the box as somewhere to drop them. */
+  attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void> };
 }) {
   const chosen = props.agents.find((candidate) => candidate.name === props.agent);
   const ready = !!props.agent && !!props.folder && !props.starting;
@@ -603,7 +605,9 @@ export function StartForm(props: {
         <h1>What do you want to do?</h1>
       </header>
       {!props.folders.length ? <div className="problem">Open a folder first: a chat works in a folder.</div> : null}
-      <div className="start-box">
+      <div className={`start-box${props.attach?.dragging ? ' dragging' : ''}`} {...(props.attach?.handlers ?? {})}>
+        {props.attach?.dragging ? <div className="composer-drop">Drop to attach</div> : null}
+        {props.attach?.chips}
         <textarea
           rows={4}
           autoFocus
@@ -619,6 +623,7 @@ export function StartForm(props: {
           }}
         />
         <div className="start-bar">
+          {props.attach ? <AttachButton onPick={props.attach.onPick} /> : null}
           {props.folders.length > 1 ? (
             <select value={props.folder} aria-label="Folder to work in" title="Folder to work in" onChange={(event) => props.onFolder(event.target.value)}>
               {props.folders.map((candidate) => (
@@ -721,6 +726,8 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
   const [effort, setEffort] = useState('');
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | undefined>();
+  const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
+  const attached = useAttachments(bridge, setImages);
 
   useEffect(() => {
     void bridge.request('agents.list', {}).then((answer) => {
@@ -758,8 +765,8 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
       setProblem(answer.error.issues[0] || 'The agent could not be started.');
       return;
     }
-    if (text.trim()) {
-      await bridge.request('session.send', { sessionId: answer.value.id, text: text.trim() });
+    if (text.trim() || images.length || attached.files.length) {
+      await bridge.request('session.send', { sessionId: answer.value.id, text: text.trim(), images: images.length ? images : undefined, files: attached.files.length ? attached.files : undefined });
     }
     setStarting(false);
     onStarted(answer.value.id);
@@ -788,6 +795,25 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
         setEffort('');
       }}
       onFolder={setFolder}
+      attach={{
+        chips: (
+          <>
+            {images.length ? (
+              <div className="composer-images">
+                {images.map((image, index) => (
+                  <button type="button" key={index} className="composer-image" title="Remove this image" onClick={() => setImages(images.filter((_, other) => other !== index))}>
+                    <img alt="Attached image" src={`data:${image.mimeType};base64,${image.data}`} />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <AttachedFiles attached={attached} />
+          </>
+        ),
+        onPick: attached.pick,
+        dragging: attached.dragging,
+        handlers: attached.dragHandlers as unknown as Record<string, (event: DragEvent<HTMLElement>) => void>,
+      }}
       onText={setText}
       onStart={() => void start()}
       onOpen={(id) => void bridge.host('host.openChat', { sessionId: id })}

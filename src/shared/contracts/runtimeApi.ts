@@ -114,6 +114,8 @@ export const runtimeRequests = {
       sessionId,
       text: z.string(),
       images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
+      /** Files attached to the message, by where they are on disk: the agent is given each as a link to read. */
+      files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional(),
     }),
     result: turnSchema,
   },
@@ -122,7 +124,7 @@ export const runtimeRequests = {
   /** Starts a workflow from a chat: its stages run in order, each by its agent, with its gates as cards in that chat. */
   'workflow.start': { params: z.object({ sessionId, command: z.string().min(1), request: z.string() }), result: z.object({ runId: z.string(), name: z.string() }) },
   /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
-  'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional() }), result: turnSchema },
+  'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional() }), result: turnSchema },
   'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
   /** Lets turns that a stop or a restart left queued run. */
   'session.continue': { params: sessionOnly, result: z.object({ waiting: z.number() }) },

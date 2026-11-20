@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { attach as attachFiles } from './attachments';
 import { clean, findPage } from './previewPage';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -87,6 +88,19 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const file = path.isAbsolute(target) ? target : path.join(cwd ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', target);
       await openToRead(file, { line });
       return {};
+    },
+    'host.attach': async ({ pick, paths, data }: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => {
+      let chosen = paths ?? [];
+      if (pick) {
+        const picked = await vscode.window.showOpenDialog({ canSelectMany: true, canSelectFiles: true, canSelectFolders: false, openLabel: 'Attach', defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri });
+        chosen = [...chosen, ...(picked ?? []).map((uri) => uri.fsPath)];
+      }
+      // (what was dropped from outside VS Code is kept in Relay's own storage, not in the project)
+      const attached = attachFiles({ paths: chosen, data }, path.join(context.globalStorageUri.fsPath, 'attachments'));
+      if (attached.skipped.length) {
+        void vscode.window.showWarningMessage(`Not attached: ${attached.skipped.join(', ')}.`);
+      }
+      return attached;
     },
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
       const session = runtime.journal.getSession(sessionId);

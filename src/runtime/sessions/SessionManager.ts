@@ -380,7 +380,7 @@ export class SessionManager {
    * Records a turn and its opening message, whatever started it. It runs at once when the session
    * is free; otherwise it is queued, visibly, and runs when the turn before it ends.
    */
-  send(sessionId: string, input: { source: TurnSource; text: string; from?: string; images?: { mimeType: string; data: string }[] }): Outcome<Turn> {
+  send(sessionId: string, input: { source: TurnSource; text: string; from?: string; images?: { mimeType: string; data: string }[]; files?: { path: string; name: string }[] }): Outcome<Turn> {
     const { journal } = this.deps;
     const live = this.live.get(sessionId);
     if (!live || live.closing) {
@@ -403,6 +403,7 @@ export class SessionManager {
         ...(input.source === 'user' ? {} : { source: input.source }),
         ...(input.from ? { from: input.from } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
+        ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}),
       },
     });
     if (input.source === 'user') {
@@ -436,7 +437,7 @@ export class SessionManager {
    * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
    * the message.
    */
-  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
+  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; files?: { path: string; name: string }[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
     const live = this.live.get(sessionId);
     if (!live || live.closing) {
       return refuse('conflict', `session ${sessionId} is not running; resume it first`);
@@ -451,7 +452,7 @@ export class SessionManager {
       }
     }
     const text = working && onTask ? `${input.text}\n\n(From Relay: the user interrupted your work with the message above. Take it into account and carry on with the task you were given; report as you were asked to when it is done.)` : input.text;
-    const sent = this.send(sessionId, { source: 'user', text, images: input.images });
+    const sent = this.send(sessionId, { source: 'user', text, images: input.images, files: input.files });
     if (sent.ok) {
       this.continueQueue(sessionId);
     }
@@ -784,6 +785,14 @@ export class SessionManager {
       parts.push({ type: 'text', text: `${from}${String(item.payload.text ?? '')}` });
       for (const image of Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : []) {
         parts.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+      }
+      // Attached files: named in words too, for a tool that does not open links it is given
+      const files = Array.isArray(item.payload.files) ? (item.payload.files as { path: string; name: string }[]) : [];
+      if (files.length) {
+        parts.push({ type: 'text', text: `Attached file${files.length === 1 ? '' : 's'} (read ${files.length === 1 ? 'it' : 'them'} from disk):\n${files.map((file) => `- ${file.path}`).join('\n')}` });
+        for (const file of files) {
+          parts.push({ type: 'file', path: file.path, name: file.name });
+        }
       }
     }
     if (preamble) {

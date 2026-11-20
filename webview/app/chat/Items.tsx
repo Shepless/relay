@@ -208,6 +208,7 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
   const from = typeof item.payload.from === 'string' ? item.payload.from : undefined;
   const source = typeof item.payload.source === 'string' ? item.payload.source : 'user';
   const images = Array.isArray(item.payload.images) ? (item.payload.images as { mimeType: string; data: string }[]) : [];
+  const files = Array.isArray(item.payload.files) ? (item.payload.files as { path: string; name: string }[]) : [];
   const raw = text(item);
   const sent = source === 'mail' || source === 'dispatch';
   const mail = sent ? parseMail(raw) : undefined;
@@ -228,6 +229,16 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
       {images.map((image, index) => (
         <img key={index} className="attachment" alt="Attached image" src={`data:${image.mimeType};base64,${image.data}`} />
       ))}
+      {files.length ? (
+        <div className="opening-files">
+          {files.map((file) => (
+            <button type="button" key={file.path} className="composer-file" title={file.path} onClick={() => actions.openFile(file.path)}>
+              <Icon name="file" />
+              <span className="name">{file.name}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       {rest ? (
         <details className="in-more">
           <summary>the full message</summary>

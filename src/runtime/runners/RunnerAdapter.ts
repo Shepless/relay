@@ -68,7 +68,7 @@ export interface OpenResult {
   options: RunnerOption[];
 }
 
-export type PromptPart = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
+export type PromptPart = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string } | { type: 'file'; path: string; name: string };
 
 export interface TurnRequest {
   turnId: string;

@@ -6,7 +6,7 @@ import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
 import { factsOf, fingerprintOf } from '../failures';
-import { Composer } from './Composer';
+import { Composer, droppedPaths } from './Composer';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, Steps, TurnView, flowOf, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
@@ -92,6 +92,15 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
     // A closed agent (the chat marked done, or idle a while) needs no Resume: a message starts it again
     assert.deepEqual([chatStatus(session('stopped'), [turns[0]], items).needsResume, chatStatus(session('stopped'), [turns[0]], items).closed], [false, true]);
+  });
+
+  test('attaching: a button on the message box, the files on the message that carried them, and paths read from a drop', () => {
+    const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
+    const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
+    assert.match(html, /<button type="button" class="icon-btn composer-attach" title="Attach files or pictures[^"]*" aria-label="Attach files"><span class="codicon codicon-attach"/);
+    const [block] = buildTranscript([turn('t1', 1, 'user', 'ended')], [item('user_message', 't1', { text: 'Read this', files: [{ path: '/work/brief.pdf', name: 'brief.pdf' }] })]);
+    assert.match(renderToStaticMarkup(<TurnView block={block} actions={actions} />), /<div class="opening-files"><button type="button" class="composer-file" title="\/work\/brief\.pdf"><span class="codicon codicon-file" aria-hidden="true"><\/span><span class="name">brief\.pdf<\/span><\/button><\/div>/);
+    assert.deepEqual(droppedPaths('file:///Users/me/a%20b.pdf\r\nhttps://example.com/x\nfile:///c:/w/x.md\n'), ['/Users/me/a b.pdf', 'c:/w/x.md']);
   });
 
   test('whatever is sent in sits on the right and looks the same, whoever sent it; what comes back runs down one line', () => {

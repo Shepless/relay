@@ -169,7 +169,7 @@ class FakeAgent implements Agent {
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
     const sessionId = params.sessionId;
-    const text = params.prompt.map((block) => (block.type === 'text' ? block.text : `[${block.type}]`)).join('\n');
+    const text = params.prompt.map((block) => (block.type === 'text' ? block.text : block.type === 'resource_link' ? `[resource_link ${block.uri}]` : `[${block.type}]`)).join('\n');
     const send = (update: any) => this.conn.sessionUpdate({ sessionId, update });
     const say = (words: string) => send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: words } });
 
@@ -187,7 +187,9 @@ class FakeAgent implements Agent {
       return given ? (JSON.parse(Buffer.from(given.slice(name.length + 3), 'base64').toString('utf8')) as Step[]) : undefined;
     };
     if (at >= 0) {
-      steps = (JSON.parse(text.slice(at)) as { steps: Step[] }).steps;
+      // (the script is the rest of the text block it starts in: later blocks, such as attached files, are not part of it)
+      const block = params.prompt.find((part) => part.type === 'text' && part.text.includes('{"steps"')) as { text: string };
+      steps = (JSON.parse(block.text.slice(block.text.indexOf('{"steps"'))) as { steps: Step[] }).steps;
     } else if (/(^|\n)\[dispatch\]/.test(text) && preset('on-dispatch')) {
       steps = preset('on-dispatch') as Step[];
     } else if (/(^|\n)\[[a-z_]+\] /.test(text) && preset('on-mail')) {

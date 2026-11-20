@@ -46,6 +46,8 @@ decision, a change to keep or undo) is pinned above the message box.
 - **Send next** sends your message when the agent's reply ends. **Interrupt** stops the reply where it is and gives
   it your message now; it carries on with its work from there.
 - Type `/` for your workflows, `@` for an agent, `#` for a file.
+- **Attach** files or pictures with the paperclip, by dragging them onto the message box (from Finder, hold Shift
+  while dropping), or by pasting a picture. Pictures are shown to the agent; other files are given to it to read.
 - **Mark as done** when a chat is finished. A chat left alone for a few days with nothing asked of you is marked
   done by itself; it stays in History, and a message opens it again.
 - A long chat shows its latest 150 replies; **Show earlier** at the top brings back more.

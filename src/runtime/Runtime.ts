@@ -578,7 +578,7 @@ export class Runtime {
             return resumed;
           }
         }
-        return sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images });
+        return sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files });
       },
       'workflows.list': (params) => {
         const session = journal.getSession(params.sessionId);
@@ -591,7 +591,7 @@ export class Runtime {
       },
       'session.interrupt': (params) => {
         const dispatch = this.orchestrator.currentDispatch(params.sessionId);
-        return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
+        return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: params.files, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
       },
       'session.stop': async (params) => {
         const stopped = await sessions.stop(params.sessionId);

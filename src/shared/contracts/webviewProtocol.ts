@@ -15,6 +15,14 @@ export const hostRequests = {
   /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
   'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional() }), result: z.object({}) },
   /** Shows an HTML file an agent made (a mock-up) as a page, in a tab. Looked for in the chat's folder and in its jobs' own copies of the project. */
+  /**
+   * Files to attach to a message: picked in a dialog, dropped from VS Code's file list (paths), or dropped
+   * from elsewhere (their contents, saved by Relay). Pictures come back as pictures, the rest as files.
+   */
+  'host.attach': {
+    params: z.object({ pick: z.boolean().optional(), paths: z.array(z.string().min(1)).max(20).optional(), data: z.array(z.object({ name: z.string().min(1), data: z.string() })).max(20).optional() }),
+    result: z.object({ images: z.array(z.object({ mimeType: z.string(), data: z.string(), name: z.string() })), files: z.array(z.object({ path: z.string(), name: z.string() })), skipped: z.array(z.string()) }),
+  },
   'host.preview': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
   /** Opens VS Code's diff editor: the session's base snapshot on the left, the file on the right. */
   'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },

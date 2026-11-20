@@ -1,5 +1,6 @@
 import { ClientSideConnection, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
+import { pathToFileURL } from 'node:url';
 import type { QuestionAnswer } from '../../../shared/contracts/items';
 import type { ProcessRegistry } from '../../processes/ProcessRegistry';
 import type { ProcessSpawner } from '../../processes/ProcessSpawner';
@@ -189,7 +190,8 @@ export class AcpAdapter implements RunnerAdapter {
     }
     this.stopRequested = false;
     this.timeline.beginTurn(turn.turnId);
-    const prompt: ContentBlock[] = turn.parts.map((part) => (part.type === 'text' ? { type: 'text', text: part.text } : { type: 'image', mimeType: part.mimeType, data: part.data }));
+    // (a file is a link to it: every ACP agent takes those)
+    const prompt: ContentBlock[] = turn.parts.map((part) => (part.type === 'text' ? { type: 'text', text: part.text } : part.type === 'file' ? { type: 'resource_link', uri: pathToFileURL(part.path).href, name: part.name } : { type: 'image', mimeType: part.mimeType, data: part.data }));
     this.deps.log.info('turn.sent', { ...facts, parts: prompt.length });
     let end: TurnEnd;
     try {

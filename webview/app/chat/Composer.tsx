@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
+import { Icon } from '../ui';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
@@ -34,10 +35,10 @@ export function Composer(props: {
   initialDraft: string;
   onDraft(text: string): void;
   /** Resolves false when the message could not be sent: what was typed is then put back. */
-  onSend(text: string, images: { mimeType: string; data: string }[]): void | Promise<boolean>;
+  onSend(text: string, images: { mimeType: string; data: string }[], files: Attachment[]): void | Promise<boolean>;
   onStop(): void;
   /** Stops the reply under way and gives the agent this message next: it carries on with its work, redirected. */
-  onInterrupt?(text: string, images: { mimeType: string; data: string }[]): void | Promise<boolean>;
+  onInterrupt?(text: string, images: { mimeType: string; data: string }[], files: Attachment[]): void | Promise<boolean>;
   /** What can be started from this chat with /command: the user's workflows. */
   commands?: { command: string; name: string; description: string }[];
   onContinue(): void;
@@ -50,6 +51,9 @@ export function Composer(props: {
   const { status } = props;
   const [value, setValue] = useState(props.initialDraft);
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
+  // Files attached by the button or by dropping them here: each goes to the agent as a file to read
+  const attached = useAttachments(props.bridge, setImages);
+  const { files, setFiles, dragging, dragHandlers } = attached;
   const [suggest, setSuggest] = useState<Suggest | undefined>();
   const [agents, setAgents] = useState<string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -120,22 +124,24 @@ export function Composer(props: {
 
   const send = (now = false) => {
     const text = value.trim();
-    if (!text && !images.length) {
+    if (!text && !images.length && !files.length) {
       return;
     }
-    const kept = { value, images };
+    const kept = { value, images, files };
     searching.current++;
-    const sent = now && props.onInterrupt ? props.onInterrupt(text, images) : props.onSend(text, images);
+    const sent = now && props.onInterrupt ? props.onInterrupt(text, images, files) : props.onSend(text, images, files);
     // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
     void Promise.resolve(sent).then((ok) => {
       if (ok === false) {
         setValue((current) => current || kept.value);
         setImages((current) => (current.length ? current : kept.images));
+        setFiles((current) => (current.length ? current : kept.files));
         props.onDraft(kept.value);
       }
     });
     setValue('');
     setImages([]);
+    setFiles([]);
     setSuggest(undefined);
     props.onDraft('');
   };
@@ -203,7 +209,8 @@ export function Composer(props: {
   }
 
   return (
-    <div className="composer">
+    <div className={`composer${dragging ? ' dragging' : ''}`} {...dragHandlers}>
+      {dragging ? <div className="composer-drop">Drop to attach</div> : null}
       {status.held ? (
         <div className="composer-held">
           <span>
@@ -233,6 +240,7 @@ export function Composer(props: {
           ))}
         </div>
       ) : null}
+      <AttachedFiles attached={attached} />
       <textarea
         ref={input}
         rows={1}
@@ -244,6 +252,9 @@ export function Composer(props: {
         onPaste={onPaste}
       />
       <div className="composer-bar">
+        <button type="button" className="icon-btn composer-attach" title={ATTACH_HINT} aria-label="Attach files" onClick={attached.pick}>
+          <Icon name="attach" />
+        </button>
         <div className="composer-options">
           {/* What matters for the next message is in reach; the tool's other switches are one click away, with their names */}
           {props.options
@@ -290,14 +301,130 @@ export function Composer(props: {
           </button>
         ) : null}
         {status.busy && props.onInterrupt ? (
-          <button type="button" className="secondary" disabled={!value.trim() && !images.length} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
+          <button type="button" className="secondary" disabled={!value.trim() && !images.length && !files.length} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
             Interrupt
           </button>
         ) : null}
-        <button type="button" className="primary" onClick={() => send()} disabled={!value.trim() && !images.length} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
+        <button type="button" className="primary" onClick={() => send()} disabled={!value.trim() && !images.length && !files.length} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
           {status.busy ? 'Send next' : 'Send'}
         </button>
       </div>
     </div>
+  );
+}
+
+/** A file attached to a message: where it is, and its name. */
+export interface Attachment {
+  path: string;
+  name: string;
+}
+
+/** The files in a dropped list of addresses (one per line, `file://…`). */
+export function droppedPaths(list: string): string[] {
+  return list
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^file:\/\//i.test(line))
+    .map((line) => {
+      try {
+        return decodeURIComponent(new URL(line).pathname).replace(/^\/([a-zA-Z]:\/)/, '$1');
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+}
+
+/** A file's contents, as base64. */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+}
+
+const ATTACH_HINT = 'Attach files or pictures (or drag them onto the message box; from Finder, hold Shift while dropping)';
+
+/**
+ * Attaching files to a message, shared by the message box and the new-chat screen: the button's
+ * dialog, files dragged in from VS Code's file list or from elsewhere, and the list of what is attached.
+ * Pictures go to `addImages`, to be shown to the agent; everything else is a file it is given to read.
+ */
+export function useAttachments(bridge: Bridge, addImages: (update: (current: { mimeType: string; data: string }[]) => { mimeType: string; data: string }[]) => void) {
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [note, setNote] = useState<string | undefined>();
+  const take = (answer: { ok: true; value: { images: { mimeType: string; data: string }[]; files: Attachment[]; skipped: string[] } } | { ok: false }) => {
+    if (!answer.ok) {
+      setNote('Those files could not be attached.');
+      return;
+    }
+    addImages((current) => [...current, ...answer.value.images.map(({ mimeType, data }) => ({ mimeType, data }))]);
+    setFiles((current) => [...current, ...answer.value.files.filter((file) => !current.some((other) => other.path === file.path))]);
+    setNote(answer.value.skipped.length ? `Not attached: ${answer.value.skipped.join(', ')}.` : undefined);
+  };
+  const pick = () => void bridge.host('host.attach', { pick: true }).then(take);
+  const onDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    // From VS Code's own file list: where the files are
+    const paths = droppedPaths(event.dataTransfer.getData('application/vnd.code.uri-list') || event.dataTransfer.getData('text/uri-list'));
+    if (paths.length) {
+      void bridge.host('host.attach', { paths: paths.slice(0, 20) }).then(take);
+      return;
+    }
+    // From elsewhere (Finder, a browser): their contents, which Relay keeps for the agent to read
+    const dropped = Array.from(event.dataTransfer.files).slice(0, 20);
+    if (dropped.length) {
+      void Promise.all(dropped.map((file) => readBase64(file).then((data) => ({ name: file.name, data })))).then((data) => bridge.host('host.attach', { data }).then(take));
+    }
+  };
+  const dragHandlers = {
+    onDragOver: (event: DragEvent<HTMLElement>) => {
+      if (Array.from(event.dataTransfer.types).some((type) => type === 'Files' || type === 'text/uri-list' || type === 'application/vnd.code.uri-list')) {
+        event.preventDefault();
+        setDragging(true);
+      }
+    },
+    onDragLeave: (event: DragEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setDragging(false);
+      }
+    },
+    onDrop,
+  };
+  return { files, setFiles, dragging, dragHandlers, note, pick, clear: () => (setFiles([]), setNote(undefined)) };
+}
+
+/** The files attached so far, each with a way to take it off; and what could not be attached. */
+export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof useAttachments>, 'files' | 'setFiles' | 'note'> }) {
+  return (
+    <>
+      {attached.files.length ? (
+        <div className="composer-files">
+          {attached.files.map((file) => (
+            <span key={file.path} className="composer-file" title={file.path}>
+              <Icon name="file" />
+              <span className="name">{file.name}</span>
+              <button type="button" className="icon-btn" title={`Remove ${file.name}`} aria-label={`Remove ${file.name}`} onClick={() => attached.setFiles(attached.files.filter((other) => other.path !== file.path))}>
+                <Icon name="close" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {attached.note ? <div className="composer-note">{attached.note}</div> : null}
+    </>
+  );
+}
+
+/** The button that attaches files. */
+export function AttachButton({ onPick }: { onPick(): void }) {
+  return (
+    <button type="button" className="icon-btn composer-attach" title={ATTACH_HINT} aria-label="Attach files" onClick={onPick}>
+      <Icon name="attach" />
+    </button>
   );
 }

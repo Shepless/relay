@@ -228,6 +228,16 @@ suite('Sessions on the fake runner', function () {
     assert.equal(runtime.orchestration.listProcesses({ sessionId: session.id }).length, 2);
   });
 
+  test('files attached to a message reach the agent as links to read, and are named in words too; the message keeps them', async () => {
+    const session = await open();
+    value(await runtime.request('session.send', { sessionId: session.id, text: script({ echoPrompt: true }), files: [{ path: '/work/docs/brief.pdf', name: 'brief.pdf' }] }) as Outcome<Turn>);
+    await runtime.sessions.settled(session.id);
+    const said = String(items(session).find((item) => item.kind === 'assistant_message')?.payload.text);
+    assert.match(said, /Attached file \(read it from disk\):\n- \/work\/docs\/brief\.pdf/);
+    assert.match(said, /\[resource_link file:\/\/\/work\/docs\/brief\.pdf\]/);
+    assert.deepEqual(items(session)[0].payload.files, [{ path: '/work/docs/brief.pdf', name: 'brief.pdf' }]);
+  });
+
   test('the preamble is sent once; a resumed runner is not told again', async () => {
     world.preamble = '<house-rules>BE KIND</house-rules>';
     const session = await open();
