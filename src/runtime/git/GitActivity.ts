@@ -39,6 +39,11 @@ export class GitActivity {
     );
   }
 
+  /** What Relay did with git for one job, oldest first. */
+  forRun(runId: string): GitAction[] {
+    return this.deps.core.all<GitAction>('SELECT id, at, place, kind, outcome, text, detail, ref, run_id AS runId, worktree_id AS worktreeId FROM git_actions WHERE run_id = ? ORDER BY at, id', runId);
+  }
+
   list(repoRoot: string, limit = 200): GitAction[] {
     return this.deps.core.all<GitAction>(
       'SELECT id, at, place, kind, outcome, text, detail, ref, run_id AS runId, worktree_id AS worktreeId FROM git_actions WHERE repo_root = ? ORDER BY at DESC, id DESC LIMIT ?',
@@ -61,7 +66,9 @@ export class GitActivity {
     }
     await this.tidy(repoRoot);
     const branch = await this.deps.git.run(repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD']);
-    return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
+    const changed = (await this.deps.git.run(repoRoot, ['status', '--porcelain'])).stdout.split('\n').filter((line) => line.length > 3).length;
+    const copies = this.deps.worktrees()?.list().filter((copy) => copy.state === 'ready' && copy.repoRoot === repoRoot).length ?? 0;
+    return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, changed, copies, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
   }
 
   /** What Relay left behind in this project: stashes of the user's changes, and copies of finished jobs. */

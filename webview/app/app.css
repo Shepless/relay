@@ -5357,3 +5357,93 @@ button.composer-file {
   margin-top: 2px;
   color: var(--muted);
 }
+
+/* A job's git in its side panel */
+.git-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: var(--t-small);
+}
+.git-kv dt {
+  color: var(--muted);
+}
+.git-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.git-commits,
+.git-files,
+.git-preview {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: var(--t-small);
+}
+.git-files li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.git-preview li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.git-files li code {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.git-tested {
+  display: inline;
+  font-size: var(--t-small);
+}
+
+/* Home: "Your project" */
+.pc-body {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+.pc-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pc-stats div {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+}
+.pc-stats b {
+  font-size: 16px;
+}
+.pc-stats span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.pc-body > button {
+  justify-self: start;
+}
+.pc-last {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: var(--t-small);
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}

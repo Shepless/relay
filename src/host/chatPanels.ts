@@ -375,6 +375,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const previews = root ? await runtime.request('git.preview', { cwd: root }) : undefined;
       return previews?.ok ? previews.value : [];
     },
+    'host.git.job': async ({ runId }: { runId: string }) => {
+      const job = await runtime.request('git.job', { runId });
+      return job.ok ? job.value : null;
+    },
     'host.git.showOverlap': async ({ worktreeId, path: file }: { worktreeId: string; path: string }) => {
       const copies = await runtime.request('worktrees.list', {});
       const copy = copies.ok ? copies.value.find((candidate) => candidate.id === worktreeId) : undefined;

@@ -40,6 +40,9 @@ export type GitLeftover = z.infer<typeof gitLeftoverSchema>;
 export const gitActivitySchema = z.object({
   repoRoot: z.string().nullable(),
   branch: z.string().nullable(),
+  /** Your project at a glance: files you have changed and not committed, and jobs' own copies on disk. */
+  changed: z.number().optional(),
+  copies: z.number().optional(),
   leftovers: z.array(gitLeftoverSchema),
   actions: z.array(gitActionSchema),
 });
@@ -54,3 +57,24 @@ export const gitPreviewSchema = z.object({
   yours: z.array(z.object({ path: z.string(), state: z.enum(['combines', 'overlaps', 'same']) })),
 });
 export type GitPreview = z.infer<typeof gitPreviewSchema>;
+
+/** One job's git, for its side panel: its own copy, its work, what its tests passed on, a dry run of adding it, and what Relay did. */
+export const gitJobSchema = z.object({
+  worktreeId: z.string(),
+  branch: z.string(),
+  path: z.string(),
+  startedFrom: z.object({ sha: z.string(), subject: z.string() }),
+  /** Your branch, and how many commits it has gained since the job's copy last met it. */
+  yourBranch: z.string().nullable(),
+  behind: z.number(),
+  commits: z.array(z.object({ sha: z.string(), subject: z.string(), author: z.string() })),
+  /** Files changed in the copy and not yet committed (Relay commits them before adding). */
+  uncommitted: z.number(),
+  files: z.array(z.object({ path: z.string(), added: z.number().nullable(), removed: z.number().nullable() })),
+  /** What Relay linked into the copy (node_modules): never part of the work. */
+  links: z.array(z.string()),
+  tested: z.object({ command: z.string(), at: z.number(), passed: z.boolean(), stamp: z.string() }).nullable(),
+  preview: z.array(z.object({ path: z.string(), state: z.enum(['combines', 'overlaps', 'same']) })),
+  actions: z.array(gitActionSchema),
+});
+export type GitJob = z.infer<typeof gitJobSchema>;

@@ -13,8 +13,8 @@ import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
-import { byDay, gitNeedsRows, gitSubject, overlapRows } from './GitPanel';
-import type { GitAction, GitActivityView } from '../../../src/shared/contracts/git';
+import { JobGitSections, ProjectCard, byDay, gitNeedsRows, gitSubject, overlapRows } from './GitPanel';
+import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
 
 suite('The redesign: one status language', () => {
   test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
@@ -235,6 +235,31 @@ suite('Library › Git: what Relay did with git', () => {
     // Its card already says it could not be added; and nothing overlapping is nothing to say
     assert.deepEqual(overlapRows([preview], plan(slice('in_the_way')), acts), []);
     assert.deepEqual(overlapRows([{ ...preview, yours: preview.yours.filter((f) => f.state !== 'overlaps') }], plan(slice('waiting')), acts), []);
+  });
+
+  test('a job\'s git sections, and Home\'s "Your project" card', () => {
+    const job: GitJob = {
+      worktreeId: 'w1', branch: 'relay/build-78cfcb', path: '/copies/build-78cfcb', startedFrom: { sha: 'a169c39', subject: 'Merge pull request #300' }, yourBranch: 'main', behind: 0,
+      commits: [{ sha: 'af2a178', subject: 'Slice 01: Core Backend', author: 'Coder' }], uncommitted: 0,
+      files: [{ path: 'backend/src/index.ts', added: 51, removed: 7 }], links: ['backend/node_modules'],
+      tested: { command: 'npm test', at: now - 600_000, passed: true, stamp: '7f3a1c2deadbeef' },
+      preview: [{ path: 'a.md', state: 'combines' }, { path: 'daemon.md', state: 'overlaps' }],
+      actions: [action(1, now - 900_000, 'copy_made', 'Made a copy of the project for a job', { place: 'copy' })],
+    };
+    const shown: string[] = [];
+    const html = renderToStaticMarkup(<JobGitSections job={job} now={now} show={(file) => shown.push(file)} />);
+    assert.match(html, /<code>relay\/build-78cfcb<\/code>/);
+    assert.match(html, /no new commits since/);
+    assert.match(html, /Its work · 1 commit · 1 file/);
+    assert.match(html, /\+51 −7/);
+    assert.match(html, /backend\/node_modules<\/code> · a link Relay made, left out/);
+    assert.match(html, /npm test<\/code> passed at .* on exactly these files/);
+    assert.match(html, /1 file you edited <span class="sp-note">combine cleanly; yours go back on top/);
+    assert.match(html, /daemon\.md<\/code> <span class="sp-note">you both changed the same lines/);
+    const card = renderToStaticMarkup(<ProjectCard view={{ ...view, changed: 48, copies: 3 }} jobsToAdd={2} open={noop} />);
+    assert.match(card, /<code>main<\/code>.*<b>48<\/b><span>files you changed<\/span>.*<b>2<\/b><span>jobs to add<\/span>.*<b>3<\/b><span>job copies<\/span>/);
+    assert.match(card, /git refused, so nothing was merged/);
+    assert.equal(renderToStaticMarkup(<ProjectCard view={{ ...view, repoRoot: null }} jobsToAdd={0} open={noop} />), '');
   });
 
   test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {

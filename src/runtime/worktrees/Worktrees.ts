@@ -10,6 +10,7 @@ import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
+import type { GitJob } from '../../shared/contracts/git';
 import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
@@ -494,6 +495,45 @@ export class Worktrees {
       }
     }
     return { jobFiles: job.size, yours };
+  }
+
+  /**
+   * One copy's git, for its job's side panel: where it started, whether the user's branch has moved on
+   * since, its commits and changed files (Relay's links shown apart), and a dry run of adding it.
+   */
+  async describe(id: string): Promise<Omit<GitJob, 'tested' | 'actions'> | undefined> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+      return undefined;
+    }
+    const base = (await git.run(worktree.repoRoot, ['merge-base', 'HEAD', worktree.branch])).stdout.trim() || worktree.baseCommit;
+    const yourBranch = (await git.run(worktree.repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim() || null;
+    const behind = Number((await git.run(worktree.repoRoot, ['rev-list', '--count', `${worktree.branch}..HEAD`])).stdout.trim()) || 0;
+    const commits = (await git.run(worktree.repoRoot, ['log', '--format=%h%x09%s%x09%an', '-20', `${base}..${worktree.branch}`])).stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [sha, subject, author] = line.split('\t');
+        return { sha: sha ?? '', subject: subject ?? '', author: author ?? '' };
+      });
+    const links = this.links(worktree);
+    const skip = new Set(links);
+    const counted = (await git.run(worktree.path, ['diff', '--numstat', base])).stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [added, removed, ...file] = line.split('\t');
+        return { path: file.join('\t'), added: added === '-' ? null : Number(added), removed: removed === '-' ? null : Number(removed) };
+      });
+    const fresh = (await git.run(worktree.path, ['ls-files', '--others', '--exclude-standard'])).stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((file) => ({ path: file, added: null, removed: null }));
+    const files = [...counted, ...fresh].filter((file) => !skip.has(file.path));
+    const uncommitted = (await git.run(worktree.path, ['status', '--porcelain'])).stdout.split('\n').filter((line) => line.length > 3 && !skip.has(line.slice(3).replace(/\/$/, ''))).length;
+    const started = (await git.run(worktree.repoRoot, ['log', '-1', '--format=%h%x09%s', base])).stdout.trim().split('\t');
+    return { worktreeId: worktree.id, branch: worktree.branch, path: worktree.path, startedFrom: { sha: started[0] ?? base.slice(0, 7), subject: started[1] ?? '' }, yourBranch, behind, commits, uncommitted, files, links, preview: (await this.preview(id))?.yours ?? [] };
   }
 
   /** Records the job's work going into the user's branch, with the merge it made. */

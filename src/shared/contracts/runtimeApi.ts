@@ -6,7 +6,7 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
-import { gitActivitySchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -225,6 +225,8 @@ export const runtimeRequests = {
   'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run; nothing is touched). */
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
+  /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */
+  'git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Drops one stash Relay made of the user's changes, as they asked. */
   'git.drop': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** One stash Relay made of the user's changes, as a patch to read. */

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0 (2026-11-20)
+
+**See what Relay does with git.**
+
+- **Library › Git activity**: everything Relay did with git in this project, by day, each step tagged "your
+  checkout" or "job copy": a copy made, work committed, your latest commit brought in to test against, work
+  added (and your own changes put back on top, or set aside), a refusal with what git said, links left out,
+  copies removed, reports committed. What Relay left behind is at the top. Relay never commits your own work,
+  and never pushes.
+- **It tidies up after itself.** A stash of your changes that is exactly what your files hold now, and a
+  finished job's copy that holds nothing, go by themselves (and are recorded). A stash that differs is a row
+  in Needs you, with Compare and Drop it.
+- **A heads-up before adding goes wrong.** Every few seconds, a dry run (nothing touched) checks each job
+  under way against your uncommitted edits. Where they change the same lines, Home says so, with "Add and
+  combine my changes" once it is waiting to be added, and "Show the overlap" (the job's file beside yours).
+- **A job's side panel shows its git**: its own branch and folder, where it started, whether your branch has
+  moved on, its commits and files, exactly what its tests passed on, and what adding it would do to your
+  edits.
+- **"Your project" on Home**: your branch, the files you have changed, jobs to add, job copies, and Relay's
+  last git action.
+- A finished job's copy holding only Relay's own `node_modules` link is no longer kept forever (it was
+  reported every minute as left over).
+
 ## 0.6.3 (2026-11-20)
 
 - **A folder Relay links into a job's copy (such as `node_modules`) is never part of the job's work.** A

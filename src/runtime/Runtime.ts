@@ -895,6 +895,15 @@ export class Runtime {
         const root = await this.git.repoOf(params.cwd);
         return root ? this.git.previews(root) : [];
       },
+      'git.job': async (params) => {
+        const run = this.orchestration.getRun(params.runId);
+        const described = run?.worktreeId ? await this.worktrees?.describe(run.worktreeId) : undefined;
+        if (!described) {
+          return null;
+        }
+        const last = this.orchestration.listChecks(params.runId).filter((check) => check.state === 'passed' || check.state === 'failed').at(-1);
+        return { ...described, tested: last ? { command: last.command, at: last.endedAt ?? last.startedAt, passed: last.state === 'passed', stamp: last.treeStamp } : null, actions: this.git.forRun(params.runId) };
+      },
       'git.drop': async (params) => {
         const root = await this.git.repoOf(params.cwd);
         return { problem: root ? await this.git.drop(root, params.stash) : 'This folder is not in git.' };

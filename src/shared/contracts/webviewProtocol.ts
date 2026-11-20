@@ -5,7 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
-import { gitActivitySchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -84,6 +84,8 @@ export const hostRequests = {
   'host.git.get': { params: z.object({}), result: gitActivitySchema },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run). */
   'host.git.preview': { params: z.object({}), result: z.array(gitPreviewSchema) },
+  /** One job's git, for its side panel. */
+  'host.git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Opens a file as the job has it beside the user's own, to see where they overlap. */
   'host.git.showOverlap': { params: z.object({ worktreeId: z.string().min(1), path: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Drops a stash Relay made of the user's changes. */

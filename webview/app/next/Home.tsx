@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou, Work } from '../../../src/shared/contracts/dashboard';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -205,13 +206,14 @@ export function Lane({ title, rows, empty }: { title: string; rows: InboxRow[]; 
 }
 
 /** Home: what needs you, what is working, what can be built next, and what was just finished. */
-export function HomeView({ needs, working, next, done, onNewChat }: { needs: InboxRow[]; working: InboxRow[]; next: InboxRow[]; done: InboxRow[]; onNewChat(): void }) {
+export function HomeView({ needs, working, next, done, onNewChat, project }: { needs: InboxRow[]; working: InboxRow[]; next: InboxRow[]; done: InboxRow[]; onNewChat(): void; /** "Your project": git at a glance, last. */ project?: ReactNode }) {
   return (
     <div className="home-next">
       <Lane title="Needs you" rows={needs} empty="Nothing needs you." />
       <Lane title="Working now" rows={working} empty="No agent is working." />
       {next.length ? <Lane title="Up next" rows={next} empty="" /> : null}
       <Lane title="Done" rows={done} empty="Nothing finished yet." />
+      {project}
       {!needs.length && !working.length ? (
         <div className="home-quiet">
           <Icon name="comment-discussion" />

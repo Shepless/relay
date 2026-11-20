@@ -7,6 +7,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import type { Worktrees } from './Worktrees';
+import type { GitJob } from '../../shared/contracts/git';
 
 async function waitFor(what: string, check: () => boolean, ms = 10000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -340,6 +341,38 @@ suite('Worktrees', function () {
     // The runtime asks it of every job still under way
     const previews = await runtime.git.previews(fs.realpathSync(repo));
     assert.deepEqual(previews.map((entry) => [entry.runId, entry.yours.length]), [[job.runId, 4]]);
+  });
+
+  test('a job\'s git for its side panel: its copy, where it started, its commits and files (Relay\'s link apart), a dry run of adding it, and what Relay did', async () => {
+    write('node_modules/dep/index.js', 'module.exports = 1;\n');
+    write('notes.txt', '1\n2\n3\n');
+    write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'Start the notes');
+    world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text: '1\njob\n3\n' } }, { write: { path: 'added.txt', text: 'new\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } }];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    write('notes.txt', '1\nyours\n3\n');
+    const read = async () => value((await runtime.request('git.job', { runId: job.runId })) as Outcome<GitJob | null>) as GitJob;
+    const before = await read();
+    assert.deepEqual([before.worktreeId, before.branch, before.startedFrom.subject, before.yourBranch, before.behind, before.commits.length, before.uncommitted], [copy.id, copy.branch, 'Start the notes', 'main', 0, 0, 2]);
+    assert.deepEqual(before.files.map((file) => [file.path, file.added, file.removed]).sort(), [['added.txt', null, null], ['notes.txt', 1, 1]]);
+    assert.deepEqual([before.links, before.tested, before.preview], [['node_modules'], null, [{ path: 'notes.txt', state: 'overlaps' }]]);
+    assert.deepEqual(before.actions.map((action) => action.kind), ['copy_made']);
+    // Committed in its copy, and your branch moves on: both are said
+    value(await trees().commit(copy.id, 'Notes: the job'));
+    git(repo, 'stash', 'push', '-q', '--', 'notes.txt');
+    write('later.txt', 'later\n');
+    git(repo, 'add', 'later.txt');
+    git(repo, 'commit', '-q', '-m', 'Later work of yours');
+    const after = await read();
+    assert.deepEqual([after.commits.map((commit) => commit.subject), after.uncommitted, after.behind, after.preview], [['Notes: the job'], 0, 1, []]);
+    assert.deepEqual(after.actions.map((action) => action.kind), ['copy_made', 'committed']);
+    // A job without a copy has nothing to show
+    assert.equal(value((await runtime.request('git.job', { runId: 'no-such-job' })) as Outcome<GitJob | null>), null);
   });
 
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {

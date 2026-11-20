@@ -16,7 +16,7 @@ import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
 import { PlanBoard, SpecText, landingAdvice } from './PlanBoard';
-import { gitActions, gitNeedsRows, gitSubject, overlapRows, useGit, usePreviews } from './GitPanel';
+import { JobGit, ProjectCard, gitActions, gitNeedsRows, gitSubject, overlapRows, useGit, usePreviews } from './GitPanel';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
 import { nextSlices } from '../cockpit/Plan';
@@ -166,7 +166,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
         ))}
       </nav>
       <div className="rn-body">
-        {place === 'home' ? <HomeView needs={needs} working={workingRows(dashboard, now, act)} next={nextRows(plan.plan, act)} done={doneRows(plan.plan, dashboard, Math.max(now, minute), act)} onNewChat={() => void bridge.host('host.newChat', {})} /> : null}
+        {place === 'home' ? <HomeView needs={needs} working={workingRows(dashboard, now, act)} next={nextRows(plan.plan, act)} done={doneRows(plan.plan, dashboard, Math.max(now, minute), act)} onNewChat={() => void bridge.host('host.newChat', {})} project={<ProjectCard view={git} jobsToAdd={(plan.plan?.milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.landing).length ?? 0) + pending.copies.filter((copy) => copy.files.length).length} open={() => setOpened({ kind: 'git' })} />} /> : null}
         {plan.asking ? (
           <div className="pb-ask" role="alert">
             <Mark of="needs" />
@@ -227,6 +227,7 @@ export function jobSubject(work: Work, now: number, bridge: Pick<Bridge, 'host' 
         <PanelSection title="Where it is">
           <Pip steps={steps.slice(-6).map((part) => (({ working: 'work', waiting: 'needs', failed: 'prob', done: 'done' }) as Record<string, Status>)[stepStatus(part).tone] ?? '')} /> <span className="sp-note">{elapsed(work.startedAt, work.endedAt ?? now)}</span>
         </PanelSection>
+        {work.runId ? <JobGit bridge={bridge} runId={work.runId} now={now} /> : null}
         <PanelSection title="What happened">
           <Timeline
             entries={steps.map((part) => {
@@ -278,6 +279,7 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
           <PanelSection title="Adding it to the project">{landing.state === 'adding' ? 'Being added now.' : landingAdvice(landing).problem}</PanelSection>
         ) : null}
         {slice.blockedOn.length ? <PanelSection title="Waits for">{slice.blockedOn.join(', ')}</PanelSection> : null}
+        {bridge && slice.copyRunId ? <JobGit bridge={bridge} runId={slice.copyRunId} now={Date.now()} /> : null}
         <PanelSection title="Done means">{slice.acceptance.total ? `${slice.acceptance.total} acceptance item${slice.acceptance.total === 1 ? '' : 's'}${slice.acceptance.met !== null ? `, ${slice.acceptance.met} met in its last report` : ''}` : 'Its spec lists no acceptance items yet.'}</PanelSection>
         {bridge && slice.hasSpec ? (
           <PanelSection title={slice.status === 'draft' || slice.status === 'drifted' ? 'The spec, to read before agreeing' : 'The spec'}>
