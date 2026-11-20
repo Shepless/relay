@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Bridge } from '../bridge';
-import { Icon, RelayMark } from '../ui';
+import { Icon, RelayMark, ago } from '../ui';
 
 /** Where a slice stands, in plain words. */
 export const SLICE_WORDS: Record<PlanSlice['status'], { label: string; tone: string; title: string }> = {
@@ -368,34 +368,105 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
 }
 
 /** On the Dashboard: slices that were just built and checked, each with what can be built next. */
-export function PlanNews({ plan, actions }: { plan: Plan; actions: PlanActions }) {
-  if (!plan.news.length) {
+/** The slices that can be worked on next, in roadmap order: agreed ones to build, and specs waiting to be agreed. */
+export function nextSlices(plan: Plan, limit = 5): { milestone: PlanMilestone; slice: PlanSlice; ready: boolean }[] {
+  const found: { milestone: PlanMilestone; slice: PlanSlice; ready: boolean }[] = [];
+  for (const milestone of plan.milestones) {
+    for (const slice of milestone.slices) {
+      const open = !slice.checked && slice.hasSpec && !slice.blockedOn.length && !slice.runId && (slice.status === 'agreed' || slice.status === 'draft' || slice.status === 'drifted');
+      if (open) {
+        found.push({ milestone, slice, ready: milestone.ready.includes(slice.specPath) });
+      }
+    }
+  }
+  // (ready to build first, then those waiting for a yes to their spec)
+  return [...found.filter((entry) => entry.ready), ...found.filter((entry) => !entry.ready)].slice(0, limit);
+}
+
+/** The Dashboard's "Next": what can be built now, and what waits for its spec to be agreed. */
+export function PlanNext({ plan, actions }: { plan: Plan; actions: PlanActions }) {
+  const next = nextSlices(plan);
+  if (!next.length) {
+    return null;
+  }
+  // (several that can be built at once, in one milestone: one button starts them all)
+  const together = plan.parallel ? plan.milestones.find((milestone) => !milestone.serial && milestone.ready.length > 1) : undefined;
+  return (
+    <section className="dz" aria-label="Next">
+      <div className="dz-head">
+        <h2>Next</h2>
+        <span className="spacer" />
+        {together && actions.buildReady ? (
+          <button type="button" className="btn sm" title={`Builds up to ${plan.limit} at the same time, each in its own copy of the project`} onClick={() => actions.buildReady?.(together.id)}>
+            <Icon name="run-all" /> Build all that are ready
+          </button>
+        ) : null}
+      </div>
+      {next.map(({ milestone, slice, ready }) => (
+        <div key={slice.specPath} className="next-row">
+          <Icon name={ready ? 'circle-large-outline' : 'edit'} />
+          <span className="next-text">
+            <button type="button" className="link" title="Read its spec" onClick={() => actions.open(slice.specPath)}>
+              {slice.title}
+            </button>
+            <span className="next-where">{ready ? milestone.title : `${milestone.title} · spec to agree`}</span>
+          </span>
+          {ready ? (
+            <button type="button" className="btn sm primary" title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
+              <Icon name="play" /> Build
+            </button>
+          ) : (
+            <button type="button" className="btn sm" title="Agents build exactly what an agreed spec says" onClick={() => actions.agree(slice.specPath)}>
+              <Icon name="check" /> Agree
+            </button>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** One finished piece of work on the Dashboard: a slice built and checked, or a chat marked done. */
+export interface Completed {
+  title: string;
+  at: number;
+  sessionId: string;
+  reportPath: string | null;
+  slice: boolean;
+}
+
+/** The last few things finished, newest first: slices built and checked, and chats that are done (a slice's own chat once). */
+export function completedWork(news: Plan['news'], recent: { sessionId: string; title: string; startedAt: number; endedAt: number | null }[], limit = 5): Completed[] {
+  const slices: Completed[] = news.map((entry) => ({ title: entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: entry.reportPath, slice: true }));
+  const shown = new Set(slices.map((entry) => entry.sessionId));
+  const chats: Completed[] = recent.filter((work) => !shown.has(work.sessionId)).map((work) => ({ title: work.title, at: work.endedAt ?? work.startedAt, sessionId: work.sessionId, reportPath: null, slice: false }));
+  return [...slices, ...chats].sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+/** The Dashboard's "Recently completed". */
+export function RecentlyCompleted({ items, now, actions }: { items: Completed[]; now: number; actions: Pick<PlanActions, 'open' | 'openChat'> }) {
+  if (!items.length) {
     return null;
   }
   return (
-    <section className="dz" aria-label="Just finished">
-      {plan.news.map((entry) => (
-        <div key={entry.specPath} className="plan-news">
+    <section className="dz" aria-label="Recently completed">
+      <div className="dz-head">
+        <h2>Recently completed</h2>
+      </div>
+      {items.map((item) => (
+        <div key={item.sessionId} className="done-row">
           <Icon name="pass-filled" />
-          <span className="plan-news-text">
-            <b>{entry.title}</b> was built and checked.{entry.next ? ` Next: ${entry.next.title}.` : ''}
-          </span>
-          {entry.next ? (
-            <button type="button" className="btn sm primary" title="Agents build it, review it and check it against its spec" onClick={() => actions.build(entry.next?.specPath ?? '', false)}>
-              <Icon name="play" /> Build next
+          <span className="next-text">
+            <button type="button" className="link" title="Open the chat" onClick={() => actions.openChat(item.sessionId)}>
+              {item.title}
             </button>
-          ) : null}
-          {entry.reportPath ? (
-            <button type="button" className="link" onClick={() => actions.open(entry.reportPath as string)}>
+            <span className="next-where">{item.slice ? 'Built and checked' : 'Done'} · {ago(item.at, now)}</span>
+          </span>
+          {item.reportPath ? (
+            <button type="button" className="link" onClick={() => actions.open(item.reportPath as string)}>
               Report
             </button>
           ) : null}
-          <button type="button" className="link" onClick={() => actions.openChat(entry.sessionId)}>
-            Chat
-          </button>
-          <button type="button" className="icon-btn" title="Put this away" aria-label="Put this away" onClick={() => actions.dismiss?.(entry.specPath)}>
-            <Icon name="close" />
-          </button>
         </div>
       ))}
     </section>

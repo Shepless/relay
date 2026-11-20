@@ -9,7 +9,7 @@ import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
-import { PlanNews, PlanTab, usePlan } from './Plan';
+import { PlanNext, PlanTab, RecentlyCompleted, completedWork, usePlan } from './Plan';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
 import { AgentNode, Icon, RelayMark, STATE, TitleEdit, activeUnder, elapsed, grouped, useNow, type NodeActions } from '../ui';
@@ -299,7 +299,6 @@ function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; das
   const openJob = (runId: string) => void bridge.host('host.openRun', { runId });
   return (
     <>
-      {plan?.plan ? <PlanNews plan={plan.plan} actions={plan.actions} /> : null}
       {dashboard.yourTurn.length ? (
         <section className="dz" aria-label="Your turn">
           <div className="dz-head">
@@ -326,10 +325,10 @@ function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; das
         </section>
       ) : null}
 
-      <section className="dz" aria-label="Happening now">
+      <section className="dz" aria-label="In progress">
         <div className="dz-head">
           <h2>
-            Happening now <span className="count">{dashboard.now.length || ''}</span>
+            In progress <span className="count">{dashboard.now.length || ''}</span>
           </h2>
         </div>
         {dashboard.now.length ? (
@@ -344,7 +343,8 @@ function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; das
           </div>
         )}
       </section>
-
+      {plan?.plan ? <PlanNext plan={plan.plan} actions={plan.actions} /> : null}
+      <RecentlyCompleted items={completedWork(plan?.plan?.news ?? [], dashboard.recent)} now={now} actions={{ open: (file) => plan?.actions.open(file), openChat: actions.openChat }} />
     </>
   );
 }

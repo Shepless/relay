@@ -7,7 +7,7 @@ import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
-import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
+import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
 import { Composer, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
@@ -541,12 +541,6 @@ const STATE_LABEL: Record<string, string> = {
   stopped: 'Closed',
   failed: 'Problem',
   interrupted: 'Cut off',
-};
-
-/** How long ago, in a few plain words. */
-const ago = (then: number, now: number) => {
-  const minutes = Math.max(0, Math.round((now - then) / 60_000));
-  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / (60 * 24))} d ago`;
 };
 
 /** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. */

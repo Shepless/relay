@@ -14,7 +14,7 @@ import { KnowledgeList, ToApprove, TopicCard, UpkeepSettings, summaryLine } from
 import { TopicForm } from './TopicEditor';
 import { SubscriptionCard, tightest } from './Subscriptions';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { Landing, MilestoneCard, PlanNews, PlanView, SliceRow, stepsIn, type PlanActions } from './Plan';
+import { Landing, MilestoneCard, PlanNext, PlanView, RecentlyCompleted, SliceRow, completedWork, nextSlices, stepsIn, type PlanActions } from './Plan';
 import { RoadmapMap } from './PlanMap';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
@@ -500,13 +500,33 @@ suite('Cockpit and agent cards', () => {
   test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
     assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
   });
-  test('the Dashboard says when a slice was built and checked, with what can be built next', () => {
-    const news = [{ specPath: 'a.md', title: 'Operator precedence engine', at: 1, sessionId: 's1', reportPath: '.relay/reports/r.md', next: { specPath: 'b.md', title: 'Guard-digit numeric accuracy' } }];
-    const html = renderToStaticMarkup(<PlanNews plan={plan({ news })} actions={planActions} />);
-    assert.match(html, /<b>Operator precedence engine<\/b> was built and checked\. Next: Guard-digit numeric accuracy\.<\/span><button type="button" class="btn sm primary"[^>]*>.*Build next<\/button>.*Report<\/button>.*Chat<\/button>.*aria-label="Put this away"/);
-    const last = renderToStaticMarkup(<PlanNews plan={plan({ news: [{ ...news[0], next: null, reportPath: null }] })} actions={planActions} />);
-    assert.deepEqual([last.includes('Build next'), last.includes('Report'), last.includes('was built and checked.</span>')], [false, false, true]);
-    assert.equal(renderToStaticMarkup(<PlanNews plan={plan()} actions={planActions} />), '');
+  test('the Dashboard\'s Next lists what can be built now, then specs waiting to be agreed; locked, built and running slices are left out', () => {
+    const a = slice({ specPath: 'm1/a.md', title: 'Convert' });
+    const b = slice({ specPath: 'm1/b.md', title: 'Stats' });
+    const draft = slice({ specPath: 'm1/c.md', title: 'Trig', status: 'draft' });
+    const locked = slice({ specPath: 'm1/d.md', title: 'Memory', blockedOn: ['Trig'] });
+    const running = slice({ specPath: 'm1/e.md', title: 'Logs', status: 'building', runId: 'r1' });
+    const built = slice({ specPath: 'm1/f.md', title: 'Keypad', status: 'verified' });
+    const both = plan({ milestones: [milestone({ ready: ['m1/a.md', 'm1/b.md'], slices: [draft, a, b, locked, running, built] })] });
+    assert.deepEqual(nextSlices(both).map((entry) => [entry.slice.title, entry.ready]), [['Convert', true], ['Stats', true], ['Trig', false]]);
+    const html = renderToStaticMarkup(<PlanNext plan={both} actions={{ ...planActions, buildReady: () => undefined }} />);
+    assert.match(html, /<section class="dz" aria-label="Next"><div class="dz-head"><h2>Next<\/h2><span class="spacer"><\/span><button[^>]*>.*Build all that are ready<\/button>/);
+    assert.match(html, /Convert<\/button><span class="next-where">First release<\/span><\/span><button type="button" class="btn sm primary"[^>]*>.*Build<\/button>/);
+    assert.match(html, /Trig<\/button><span class="next-where">First release · spec to agree<\/span><\/span><button type="button" class="btn sm"[^>]*>.*Agree<\/button>/);
+    // One at a time when they may change the same files, and nothing at all when nothing can be worked on
+    assert.equal(renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ ready: ['m1/a.md', 'm1/b.md'], serial: true, slices: [a, b] })] })} actions={{ ...planActions, buildReady: () => undefined }} />).includes('Build all'), false);
+    assert.equal(renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ slices: [built, locked] })] })} actions={planActions} />), '');
+  });
+  test('Recently completed: the last five finished, newest first, a slice\'s own chat once', () => {
+    const news = [{ specPath: 'a.md', title: 'Operator precedence engine', at: 50, sessionId: 's1', reportPath: '.relay/reports/r.md', next: null }];
+    const chats = [1, 2, 3, 4, 5, 6].map((n) => ({ sessionId: `c${n}`, title: `Chat ${n}`, startedAt: n, endedAt: n * 10 }));
+    const items = completedWork(news, [{ sessionId: 's1', title: 'Build: Operator precedence engine', startedAt: 1, endedAt: 50 }, ...chats]);
+    assert.deepEqual(items.map((item) => item.title), ['Chat 6', 'Operator precedence engine', 'Chat 5', 'Chat 4', 'Chat 3']);
+    const html = renderToStaticMarkup(<RecentlyCompleted items={items} now={60_050} actions={planActions} />);
+    assert.match(html, /^<section class="dz" aria-label="Recently completed"><div class="dz-head"><h2>Recently completed<\/h2><\/div>/);
+    assert.match(html, /Operator precedence engine<\/button><span class="next-where">Built and checked · 1 min ago<\/span><\/span><button type="button" class="link">Report<\/button>/);
+    assert.match(html, /Chat 6<\/button><span class="next-where">Done · 1 min ago<\/span>/);
+    assert.equal(renderToStaticMarkup(<RecentlyCompleted items={[]} now={0} actions={planActions} />), '');
   });
   test('a project Relay cannot test says so on the Plan tab, with the way to fix it', () => {
     const can = { ...planActions, setCheck: () => undefined };

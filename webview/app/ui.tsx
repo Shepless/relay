@@ -282,3 +282,9 @@ export function TitleEdit({ title, fallback, onSave }: { title: string | undefin
     </>
   );
 }
+
+/** How long ago, in a few plain words. */
+export const ago = (then: number, now: number) => {
+  const minutes = Math.max(0, Math.round((now - then) / 60_000));
+  return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / (60 * 24))} d ago`;
+};

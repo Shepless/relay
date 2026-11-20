@@ -28,7 +28,7 @@ decision, a change to keep or undo) is pinned above the message box.
 
 | Tab | What it is for |
 | --- | --- |
-| **Dashboard** | What needs you, what is being worked on now, and what was just finished. Each piece of work is shown as numbered steps with how long each took. |
+| **Dashboard** | What needs you, what is in progress (as numbered steps, with how long each took), the slices you can build next, and the last five things completed. |
 | **Plan** | Your project's roadmap: milestones, the slices in each, what each needs first, and a **Build** button. **Show map** shows the whole roadmap as a picture you can drag and zoom. |
 | **Changes** | Files agents changed that you have not kept or undone yet, by chat. |
 | **Team** | Your agents, who can give work to whom, and each agent's settings. Click an agent to change it. |
