@@ -149,6 +149,14 @@ export class Runtime {
   readonly health: Health;
   /** Whether anything is still working on a job, a chat or a slice: the one answer everywhere (see `Activity`). */
   readonly activity: Activity;
+
+  /**
+   * The time, by the engine's clock: what everything that is compared with times in the store uses
+   * (tests set it). Timeouts and stopwatches measure real time, and use the real clock.
+   */
+  now(): number {
+    return this.core.clock.now();
+  }
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
@@ -809,7 +817,7 @@ export class Runtime {
       'dashboard.get': () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs });
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)

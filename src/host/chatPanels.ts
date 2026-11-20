@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
 import { clean, findPage, inlineAssets, sealedPage } from './previewPage';
 import { describe, kindOf } from './viewer';
@@ -104,7 +105,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
     const own = path.join(root, '.relay', 'agents');
     const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
-    const items = await inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
+    const items = await inspectProject(root, { agentErrors, buildAtOnce: settings.buildAtOnce() });
     setupCache = { root, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(',') };
     return setupCache;
   };

@@ -1,4 +1,5 @@
 import { openToRead } from './openFile';
+import { settings } from './settings';
 import { gitText } from '../runtime/git/Git';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -80,7 +81,6 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     /** It was handed back to its chat to be fixed, at this time: when that chat has had its say, adding is tried again. */
     fixing?: number;
   }
-  const setting = <T,>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay.plan').get<T>(key) ?? fallback;
   // Whether the project is in git: there each build has its own copy, so several can run at once
   let inGit = false;
   const lookForGit = async (): Promise<void> => {
@@ -147,8 +147,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         }
         const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
         // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
-        const old = Date.now() - ended > FRESH_MS;
-        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || Date.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old && !holdsWork(run.id) });
+        const old = runtime.now() - ended > FRESH_MS;
+        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || runtime.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old && !holdsWork(run.id) });
         changedNews = true;
       }
     }
@@ -195,7 +195,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     }
     // A slice whose work is built, checked and in the project is ticked in its milestone's list, so
     // the file says what the tab says (the setting can leave the ticks to the user)
-    if (setting('tickWhenDone', true)) {
+    if (settings.tickWhenDone()) {
       const { roadmap } = load(root);
       let ticked = false;
       for (const milestone of roadmap.milestones) {
@@ -220,7 +220,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
     }
     // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
-    if (setting('addWhenChecked', true)) {
+    if (settings.addWhenChecked()) {
       for (const entry of finished.filter((candidate) => !landedOf(candidate) && !landingOf(candidate) && holdsWork(candidate.runId))) {
         void landNow(entry);
       }
@@ -350,13 +350,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], recent: [], problems: [] };
       }
       const { active, roadmap } = load(root);
-      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      const limit = settings.buildAtOnce();
       const milestones = roadmap.milestones.map((milestone) => milestoneView(root, milestone, active, limit));
       // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
       const lines = new Map<string, Plan['news'][number]>();
       for (const entry of [...finished].sort((a, b) => a.at - b.at)) {
         const found = findSlice(roadmap, entry.specPath);
-        if (entry.dismissed || !found || Date.now() - entry.at > NEWS_MS) {
+        if (entry.dismissed || !found || runtime.now() - entry.at > NEWS_MS) {
           continue;
         }
         const view = milestones.find((milestone) => milestone.id === found.milestone.id);
@@ -430,7 +430,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       // Builds that share the folder would write over each other; builds with their own copy are limited in number
       const under = runtime.activeSpecs().length;
-      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      const limit = settings.buildAtOnce();
       if (!inGit && under > 0) {
         return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null };
       }
@@ -495,7 +495,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!milestone) {
         return { problem: 'That milestone is no longer in the plan.', said: null };
       }
-      const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
+      const limit = settings.buildAtOnce();
       const room = Math.max(0, limit - runtime.activeSpecs().length);
       const wanted = milestone.ready.slice(0, room);
       let started = 0;
@@ -543,7 +543,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
           : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${landing.text}`;
       // (when that chat has dealt with it, Relay tries adding again by itself: timed from before the message, whose reply starts at once)
-      const askedAt = Date.now();
+      const askedAt = runtime.now();
       const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });
       if (!sent.ok) {
         return sent.error.issues[0] ?? 'The chat could not be told.';

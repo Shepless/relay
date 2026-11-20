@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { settings } from './settings';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -20,7 +21,7 @@ export const SLOW_MS = 1500;
  * the user asks, to paste where they choose.
  */
 export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, changed: () => void) {
-  const enabled = () => vscode.workspace.getConfiguration('relay').get<boolean>('health.watch', true);
+  const enabled = () => settings.healthWatch();
   const folder = path.join(context.globalStorageUri.fsPath, 'health');
   const file = path.join(folder, `health-${new Date().toISOString().slice(0, 7)}.jsonl`);
   let current: HealthFinding[] = [];
@@ -34,12 +35,12 @@ export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, c
     }
     let found: HealthFinding[];
     try {
-      found = runtime.health.check(Date.now());
+      found = runtime.health.check(runtime.now());
     } catch {
       log('[health] the check itself failed');
       return;
     }
-    checkedAt = Date.now();
+    checkedAt = runtime.now();
     const before = JSON.stringify(current.map((finding) => [finding.kind, finding.ids]));
     current = found;
     if (found.length) {
@@ -67,7 +68,7 @@ export function healthHost(context: vscode.ExtensionContext, runtime: Runtime, c
     /** Something the host saw for itself: shown with the next look. */
     note(finding: Omit<HealthFinding, 'at'>): void {
       if (enabled()) {
-        runtime.health.note(finding, Date.now());
+        runtime.health.note(finding, runtime.now());
       }
     },
     get(): HealthReport {

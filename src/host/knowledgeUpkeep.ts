@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { settings } from './settings';
 import * as vscode from 'vscode';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
@@ -15,16 +16,8 @@ export const upkeepFinished = new vscode.EventEmitter<{ task: UpkeepTask; result
 export const upkeepStarted = new vscode.EventEmitter<{ task: UpkeepTask; sessionId?: string }>();
 export const deepWanted = new vscode.EventEmitter<{ topic: string; why: string }>();
 
-const setting = <T>(key: string, fallback: T): T => vscode.workspace.getConfiguration('relay').get<T>(`knowledge.${key}`, fallback);
-
 export function upkeepSettings() {
-  const mode = setting<string>('upkeep', 'automatic');
-  return {
-    mode: (mode === 'ask' || mode === 'off' ? mode : 'automatic') as 'automatic' | 'ask' | 'off',
-    deepShare: Math.min(1, Math.max(0.05, setting<number>('deepWhenShareFlagged', 0.34))),
-    deepPerDay: Math.max(0, setting<number>('deepPerDay', 1)),
-    deepBelowUsage: Math.min(100, Math.max(1, setting<number>('deepBelowUsagePercent', 70))),
-  };
+  return settings.upkeep();
 }
 
 /** What quick checks and deep research run on: the settings when given, else taken from Researcher's file. */
@@ -38,8 +31,8 @@ export function upkeepRunsOn(): { quick: UpkeepRunsOn; deep: UpkeepRunsOn } | un
   }
   const usual = defaultRunsOn(researcher, runners);
   return {
-    quick: parseRunsOn(setting<string>('quickRunsOn', ''), researcher.agent, runners) ?? usual.quick,
-    deep: parseRunsOn(setting<string>('deepRunsOn', ''), researcher.agent, runners) ?? usual.deep,
+    quick: parseRunsOn(settings.quickRunsOn(), researcher.agent, runners) ?? usual.quick,
+    deep: parseRunsOn(settings.deepRunsOn(), researcher.agent, runners) ?? usual.deep,
   };
 }
 

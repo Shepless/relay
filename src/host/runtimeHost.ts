@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { settings } from './settings';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -73,7 +74,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
     const question: RouteQuestion = {
       agent: definition,
       runners,
-      switchAtPercent: vscode.workspace.getConfiguration('relay').get<number>('fallbacks.switchAtPercent', 95),
+      switchAtPercent: settings.switchAtPercent(),
       limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
       modelsOf: (runner) =>
         Object.values(configs)
@@ -107,7 +108,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         const config = configOf(session);
         return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
-      chatsDoneAfterMs: Math.max(0, vscode.workspace.getConfiguration('relay').get<number>('chats.doneAfterDays', 3)) * 24 * 60 * 60 * 1000,
+      chatsDoneAfterMs: settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),
       recordsHome: path.join(relayDir(), 'records'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
@@ -204,9 +205,9 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
         return required;
       },
       // A window reload or close mid-job does not end the job: Relay carries on when the window is back
-      continueAfterRestart: vscode.workspace.getConfiguration('relay').get<boolean>('continueAfterRestart', true),
+      continueAfterRestart: settings.continueAfterRestart(),
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
-      permissions: vscode.workspace.getConfiguration('relay').get<string>('permissions', 'auto') === 'ask' ? 'ask' : 'auto',
+      permissions: settings.permissions(),
       // Antigravity prints its usage for `<its command> -p /usage`
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // The agent file decides what a chat runs on, and whether its agent may only look

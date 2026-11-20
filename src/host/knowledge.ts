@@ -1,4 +1,5 @@
 import { openToEdit, openToRead } from './openFile';
+import { settings } from './settings';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -74,7 +75,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     if (!task) {
       return 'There is no agent to do it. Add one in the Team tab.';
     }
-    active.set(entry.topic, { kind: entry.kind, since: Date.now() });
+    active.set(entry.topic, { kind: entry.kind, since: runtime.now() });
     queue = queue.filter((candidate) => candidate.topic !== entry.topic);
     saveQueue();
     changed();
@@ -119,7 +120,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     deepWanted.event(({ topic, why }) => (want({ topic, kind: 'deep', why }), changed())),
     // Under way, in a job or by itself: its topic says so, with the chat once there is one
     upkeepStarted.event(({ task, sessionId }) => {
-      active.set(task.topic, { kind: task.kind, since: active.get(task.topic)?.since ?? Date.now(), sessionId: sessionId ?? active.get(task.topic)?.sessionId });
+      active.set(task.topic, { kind: task.kind, since: active.get(task.topic)?.since ?? runtime.now(), sessionId: sessionId ?? active.get(task.topic)?.sessionId });
       changed();
     }),
     upkeepFinished.event(({ task, result }) => {
@@ -141,7 +142,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       changed();
       const found: HealthIssue[] = [];
       // Looking up newer releases of a topic's cited sources asks outside services (the owner chose on by default)
-      const sources = vscode.workspace.getConfiguration('relay').get<boolean>('knowledge.checkSources', true);
+      const sources = settings.checkKnowledgeSources();
       for (const area of projectAreas()) {
         try {
           found.push(...(await checkArea(area, area.reviewEvery)));
@@ -153,7 +154,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         }
       }
       issues = found;
-      checkedAt = Date.now();
+      checkedAt = runtime.now();
       void context.workspaceState.update(STORE_KEY, { issues, at: checkedAt });
       // What the check found is sorted into quick checks and deep research, and waits its turn
       const { deepShare } = upkeepSettings();
@@ -174,7 +175,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     return checking;
   };
   // Soon after start when the last check is over a day old, then daily
-  const first = setTimeout(() => Date.now() - checkedAt > DAY && void check(), 30_000);
+  const first = setTimeout(() => runtime.now() - checkedAt > DAY && void check(), 30_000);
   const daily = setInterval(() => void check(), DAY);
   // Topic files changed (by an agent, by hand, by git): contents pages are kept up to date and the tab reads again
   let timer: NodeJS.Timeout | undefined;
