@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Feedback } from '../feedback';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Bridge } from '../bridge';
 import { Graph } from '../graph/Graph';
@@ -140,7 +141,7 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
 
 /** The map page: the whole roadmap, kept up to date like the Plan tab. */
 export function PlanMap({ bridge, milestoneId }: { bridge: Bridge; milestoneId?: string }) {
-  const { plan, asking, note, actions } = usePlan(bridge);
+  const { plan, asking, said, actions } = usePlan(bridge);
   if (!plan) {
     return <p className="empty">Loading…</p>;
   }
@@ -155,11 +156,7 @@ export function PlanMap({ bridge, milestoneId }: { bridge: Bridge; milestoneId?:
           {plan.done} of {plan.total} slice{plan.total === 1 ? '' : 's'} done
         </span>
       </header>
-      {note ? (
-        <div className="problem" role="status">
-          {note}
-        </div>
-      ) : null}
+      <Feedback said={said} />
       <RoadmapMap plan={plan} asking={asking} actions={{ ...actions, map: undefined }} initial={milestoneId} />
     </div>
   );

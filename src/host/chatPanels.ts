@@ -125,9 +125,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
       // (what was dropped from outside VS Code is kept in Relay's own storage, not in the project)
       const attached = attachFiles({ paths: chosen, data }, path.join(context.globalStorageUri.fsPath, 'attachments'));
-      if (attached.skipped.length) {
-        void vscode.window.showWarningMessage(`Not attached: ${attached.skipped.join(', ')}.`);
-      }
       return attached;
     },
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
@@ -289,7 +286,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),
     'host.knowledge.save': async ({ name, settings }: { name: string; settings: TopicEdit['settings'] }) => knowledge.save(name, settings),
     'host.knowledge.openFile': async ({ name, rel }: { name: string; rel: string }) => (await knowledge.openFile(name, rel), {}),
-    'host.knowledge.addFile': async ({ name }: { name: string }) => (await knowledge.addFile(name), {}),
+    'host.knowledge.addFile': async ({ name }: { name: string }) => ({ problem: await knowledge.addFile(name) }),
     'host.knowledge.remove': async ({ name }: { name: string }) => ({ removed: await knowledge.remove(name) }),
     'host.knowledge.check': async () => (void knowledge.check(), {}),
     'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
@@ -298,7 +295,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
     'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
     'host.subs.get': async () => subs.get(),
-    'host.subs.add': async () => (await subs.add(), {}),
+    'host.subs.add': async () => ({ problem: await subs.add() }),
     'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
     'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
     'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),

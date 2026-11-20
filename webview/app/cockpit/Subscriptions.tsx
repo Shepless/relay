@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { UsageRow } from '../../../src/shared/contracts/usage';
 import { useQuery } from '../query';
@@ -203,6 +204,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
 /** The Subscriptions tab: the AI tools Relay runs agents on. Add and remove them here, and see how much of each is used. */
 export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
   const [reading, setReading] = useState(false);
+  const feedback = useFeedback();
   // (usage, and which agents are at work, change in the store)
   const subs = useQuery(bridge, async () => {
     const answer = await bridge.host('host.subs.get', {});
@@ -226,13 +228,14 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
   return (
     <>
       <div className="top-actions">
-        <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.subs.add', {})}>
+        <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))}>
           <Icon name="add" /> Add subscription
         </button>
         <button type="button" className="btn sm" disabled={reading} onClick={() => refresh()}>
           <Icon name="refresh" /> {reading ? 'Reading…' : 'Read usage again'}
         </button>
       </div>
+      <Feedback said={feedback.said} />
       {subs.length ? (
         <div className="subs">
           {subs.map((sub) => (

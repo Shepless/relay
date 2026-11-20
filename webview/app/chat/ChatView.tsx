@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
@@ -36,7 +37,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const [pending, setPending] = useState<{ tracked: boolean; files: FileChange[] }>({ tracked: true, files: [] });
   const [workers, setWorkers] = useState<Map<string, WorkerView>>(new Map());
   const [work, setWork] = useState<Work | undefined>();
-  const [problem, setProblem] = useState<string | undefined>();
+  // (how the last thing done here went, shown above the message box)
+  const feedback = useFeedback();
   const [icons, setIcons] = useState<Map<string, string>>(new Map());
   // What can be started from this chat with /command
   const [commands, setCommands] = useState<{ command: string; name: string; description: string }[]>([]);
@@ -173,7 +175,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     return { nodes, loops, inLoop };
   }, [work, data]);
 
-  const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }) => setProblem(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
+  const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
   if (!sessionId) {
     return <Start bridge={bridge} onStarted={setSessionId} />;
@@ -349,11 +351,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         onOpen={(id) => actions.openChat?.(id)}
         onStop={(id) => actions.stop?.(id)}
       />
-      {problem ? (
-        <div className="problem" role="alert">
-          {problem}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
       {!speaking ? (
         <div className="composer composer-resume">
           <span>Read only. Messaging {session.agentName} while it works can change what it does.</span>
@@ -662,11 +660,7 @@ export function StartForm(props: {
           </button>
         </div>
       </div>
-      {props.problem ? (
-        <div className="problem" role="alert">
-          {props.problem}
-        </div>
-      ) : null}
+      <Feedback said={props.problem ? { text: props.problem, bad: true } : undefined} />
       {(
         [
           ['Start with an agent', 'Each has its own job, instructions and model.', props.agents.filter((candidate) => !candidate.plain)],

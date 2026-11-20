@@ -109,7 +109,7 @@ export const hostRequests = {
   /** Opens one of a topic's files in the editor, to be written like any other file. */
   'host.knowledge.openFile': { params: z.object({ name: z.string().min(1), rel: z.string().min(1) }), result: z.object({}) },
   /** Adds a file to a topic, after asking what it is about, and opens it. */
-  'host.knowledge.addFile': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  'host.knowledge.addFile': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Deletes a topic, after asking. Its folder goes to the system's bin, so it can be got back. */
   'host.knowledge.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({ removed: z.boolean() }) },
   /** Makes a new topic in this project, after asking its name. */
@@ -125,7 +125,7 @@ export const hostRequests = {
   /** Moves an AI tool to another version (the listed one when none is given; "latest" for always the newest). The version is tried first; the setting changes only if it starts. */
   'host.subs.update': { params: z.object({ name: z.string().min(1), version: z.string().optional() }), result: z.object({}) },
   /** Adds an AI tool: asks which (from the public list of tools, or a command of the user's own) in VS Code's own pickers. */
-  'host.subs.add': { params: z.object({}), result: z.object({}) },
+  'host.subs.add': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Removes an AI tool, after asking. */
   'host.subs.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
   /** Opens the setting that holds the AI tools' commands. */

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
@@ -120,7 +121,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
 /** A knowledge topic's page: what it is, when agents get it, how it is kept right, and its files. */
 export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: string }) {
   const [settings, setSettings] = useState<Settings | undefined>();
-  const [note, setNote] = useState<{ text: string; bad: boolean } | undefined>();
+  const feedback = useFeedback();
   // (read again when knowledge or the team changes; a topic no longer there says so)
   const read = useQuery(bridge, async () => {
     const answer = await bridge.host('host.knowledge.read', { name: topicName });
@@ -151,8 +152,7 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
   if (!topic || !settings) {
     return <p className="empty">Loading…</p>;
   }
-  const said = (problem: string | null | undefined, done: string) => setNote(problem ? { text: problem, bad: true } : { text: done, bad: false });
-  const refresh = (kind: 'quick' | 'deep') => void bridge.host('host.knowledge.refresh', { name: topicName, kind }).then((answer) => said(answer.ok ? answer.value.problem : 'It could not be started.', kind === 'quick' ? 'A quick check has started. It shows on the Dashboard.' : 'Deep research has started. It shows on the Dashboard.'));
+  const refresh = (kind: 'quick' | 'deep') => void bridge.host('host.knowledge.refresh', { name: topicName, kind }).then((answer) => feedback.tell(answer, kind === 'quick' ? 'A quick check has started. It shows on the Dashboard.' : 'Deep research has started. It shows on the Dashboard.', 'It could not be started.'));
   const busy = topic.upkeep.state === 'running';
   return (
     <div className="agent-editor">
@@ -169,21 +169,17 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
           </span>
         ) : null}
       </header>
-      {note ? (
-        <div className={note.bad ? 'problem' : 'saved'} role="status">
-          {note.text}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
       <TopicForm
         topic={topic}
         settings={settings}
         onChange={setSettings}
         onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })}
-        onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName })}
+        onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName }).then((answer) => feedback.tell(answer))}
         onOpenAgent={(name) => void bridge.host('host.openAgent', { name, scope: 'shared' })}
       />
       <footer className="editor-actions">
-        <button type="button" className="btn primary" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => said(answer.ok ? answer.value.problem : 'It could not be saved.', 'Saved.'))}>
+        <button type="button" className="btn primary" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
           Save
         </button>
         {topic.scope === 'project' ? (

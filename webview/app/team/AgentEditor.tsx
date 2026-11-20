@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
@@ -357,7 +358,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
   const [edit, setEdit] = useState<AgentEdit | undefined>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [instructions, setInstructions] = useState('');
-  const [note, setNote] = useState<{ text: string; bad: boolean } | undefined>();
+  const feedback = useFeedback();
   const [confirm, setConfirm] = useState<'reset' | 'remove' | undefined>();
   const [version, setVersion] = useState(0);
 
@@ -376,7 +377,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
         setInstructions(answer.value.edit.instructions);
       } else {
         setEdit(undefined);
-        setNote({ text: (answer.ok && answer.value.problem) || 'This agent could not be read.', bad: true });
+        feedback.fail((answer.ok && answer.value.problem) || 'This agent could not be read.');
       }
     });
     return () => {
@@ -388,11 +389,9 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
   if (!team) {
     return <p className="empty">Loading…</p>;
   }
-  const said = (answer: { ok: boolean; value?: { problem: string | null } }, done: string) => {
-    const problem = answer.ok ? answer.value?.problem : 'Relay could not do that.';
-    setNote(problem ? { text: problem, bad: true } : { text: done, bad: false });
+  const said = (answer: Parameters<typeof feedback.tell>[0], done: string) => {
     setConfirm(undefined);
-    return !problem;
+    return feedback.tell(answer, done, 'Relay could not do that.');
   };
   const save = async () => {
     const answer = await bridge.host('host.team.save', { name: name.trim(), scope, values, instructions, isNew });
@@ -403,7 +402,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
     }
   };
   const go = (next: EditScope) => {
-    setNote(undefined);
+    feedback.clear();
     setConfirm(undefined);
     setScope(next);
   };
@@ -442,11 +441,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
       {scope === 'project_change' && edit ? <ChangeSummary changes={changes} onReset={(key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' })))} /> : null}
       {scope === 'project_change' && edit && changed ? <p className="hint">Not saved yet. Press Save to keep these changes.</p> : null}
       {scope === 'shared' && edit?.hasProjectChange ? <p className="hint">This project also changes this agent. See "{SCOPE_TITLE.project_change}".</p> : null}
-      {note ? (
-        <div className={note.bad ? 'problem' : 'saved'} role="status">
-          {note.text}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
 
       {isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 

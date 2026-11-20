@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode, useRef } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Session } from '../../../src/shared/contracts/journal';
@@ -83,7 +84,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} setup={
               <>
                 {health.report ? <HealthCard report={health.report} now={Date.now()} onCopy={health.copy} onClear={health.clear} /> : null}
-                {setupShown(setup.setup) && setup.setup ? <SetupCard setup={setup.setup} problem={setup.problem} onFix={setup.fix} onHide={setup.hide} onTeam={() => setTab('team')} /> : null}
+                {setupShown(setup.setup) && setup.setup ? <SetupCard setup={setup.setup} said={setup.said} onFix={setup.fix} onHide={setup.hide} onTeam={() => setTab('team')} /> : null}
               </>
             } /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
@@ -363,7 +364,7 @@ function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Brid
           </div>
         )}
       </section>
-      {plan?.plan ? <PlanNext plan={plan.plan} actions={plan.actions} note={plan.note} told={plan.told} /> : null}
+      {plan?.plan ? <PlanNext plan={plan.plan} actions={plan.actions} said={plan.said} /> : null}
       <RecentlyCompleted items={completedWork(plan?.plan?.recent ?? [], dashboard.recent)} now={Math.max(now, minute)} actions={{ open: (file) => plan?.actions.open(file), openChat: actions.openChat }} />
     </>
   );
@@ -428,11 +429,11 @@ function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
 /** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */
 function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pending }) {
   const { chats, copies } = pending;
-  const [note, setNote] = useState<string | undefined>();
-  const done = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, said: string) => {
+  const feedback = useFeedback();
+  const done = (answer: Parameters<typeof feedback.tell>[0], said: string) => {
     // (when it worked the list itself shows it; only a problem needs saying)
     void said;
-    setNote(answer.ok ? undefined : answer.error?.issues[0] || answer.error?.code);
+    feedback.tell(answer);
     pending.refresh();
   };
   const file = (entry: FileChange, onOpen: () => void, more?: ReactNode) => (
@@ -446,11 +447,7 @@ function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pending }) {
   );
   return (
     <>
-      {note ? (
-        <div className="problem" role="status">
-          {note}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
       {!chats.length && !copies.length ? (
         <div className="empty-card">
           <div className="empty-card-head">
@@ -600,7 +597,7 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
 /** Every chat in this project, newest first. Helpers are listed under the chat that started them. */
 function HistoryTab({ bridge }: { bridge: Bridge }) {
   const [filter, setFilter] = useState('');
-  const [note, setNote] = useState<string | undefined>();
+  const feedback = useFeedback();
   // Each chat is one line; the agents that helped in it are shown when it is opened
   const [shown, setShown] = useState<Set<string>>(new Set());
   const sessions = useLive(bridge, async () => {
@@ -624,17 +621,13 @@ function HistoryTab({ bridge }: { bridge: Bridge }) {
       }
       return next;
     });
-  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} helpers={helper ? 0 : helpersOf(session).length} expanded={shown.has(session.id)} onToggle={() => toggle(session.id)} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onReopen={() => void bridge.request('session.setDone', { sessionId: session.id, done: false })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'The chat could not be deleted.'))} />;
+  const row = (session: Session, helper: boolean) => <HistoryRow key={session.id} session={session} helper={helper} helpers={helper ? 0 : helpersOf(session).length} expanded={shown.has(session.id)} onToggle={() => toggle(session.id)} onOpen={() => void bridge.host('host.openChat', { sessionId: session.id })} onTitle={(title) => void bridge.request('session.setTitle', { sessionId: session.id, title })} onReopen={() => void bridge.request('session.setDone', { sessionId: session.id, done: false })} onDelete={() => void bridge.host('host.deleteChat', { sessionId: session.id }).then((answer) => feedback.tell(answer, undefined, 'The chat could not be deleted.'))} />;
   return (
     <>
       <div className="top-actions">
         <input className="filter" type="search" placeholder="Filter by title or agent" aria-label="Filter chats by title or agent" value={filter} onChange={(event) => setFilter(event.target.value)} />
       </div>
-      {note ? (
-        <div className="problem" role="status">
-          {note}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
       {tops.length ? (
         tops.map((session) => (
           <div key={session.id} className="hist-group">

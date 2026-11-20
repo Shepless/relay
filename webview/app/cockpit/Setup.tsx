@@ -1,22 +1,22 @@
-import { useState } from 'react';
+import { Feedback, useFeedback, type Said } from '../feedback';
 import type { ProjectSetup, SetupItem } from '../../../src/shared/contracts/projectSetup';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
 
 /** What Relay checked about the project, kept up to date: read again when the host says something changed. */
-export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; problem: string | undefined; fix(id: string): void; hide(): void } {
+export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; said: Said; fix(id: string): void; hide(): void } {
   const setup = useQuery(bridge, async () => {
     const answer = await bridge.host('host.setup.get', {});
     return answer.ok ? answer.value : undefined;
   }, { topics: ['setup', 'team', 'plan'] }).value;
-  // (an old problem is not shown again when the card comes back)
-  const [problem, setProblem] = useState<string | undefined>();
+  // (an old problem is not shown again when the card is put away)
+  const feedback = useFeedback();
   return {
     setup,
-    problem,
-    fix: (id) => void bridge.host('host.setup.fix', { id }).then((answer) => setProblem(answer.ok ? (answer.value.problem ?? undefined) : 'That could not be done.')),
-    hide: () => (setProblem(undefined), void bridge.host('host.setup.hide', {})),
+    said: feedback.said,
+    fix: (id) => void bridge.host('host.setup.fix', { id }).then((answer) => feedback.tell(answer)),
+    hide: () => (feedback.clear(), void bridge.host('host.setup.hide', {})),
   };
 }
 
@@ -35,7 +35,7 @@ const MARK: Record<SetupItem['state'], { icon: string; tone: string }> = {
  * The top of the Dashboard while a project is being set up for Relay: what is left to do, each with
  * its button; what is worth knowing; and, folded, what is already right. Nothing is changed without a click.
  */
-export function SetupCard({ setup, problem, onFix, onHide, onTeam }: { setup: ProjectSetup; problem?: string; onFix(id: string): void; onHide(): void; onTeam(): void }) {
+export function SetupCard({ setup, said, onFix, onHide, onTeam }: { setup: ProjectSetup; said?: Said; onFix(id: string): void; onHide(): void; onTeam(): void }) {
   const todo = setup.items.filter((item) => item.state === 'todo');
   const notes = setup.items.filter((item) => item.state === 'note');
   const ok = setup.items.filter((item) => item.state === 'ok');
@@ -51,11 +51,7 @@ export function SetupCard({ setup, problem, onFix, onHide, onTeam }: { setup: Pr
       {[...todo, ...notes].map((item) => (
         <SetupRow key={item.id} item={item} onFix={onFix} onTeam={onTeam} />
       ))}
-      {problem ? (
-        <div className="problem" role="alert">
-          {problem}
-        </div>
-      ) : null}
+      <Feedback said={said} />
       {ok.length ? (
         <details className="setup-ok" open={!todo.length && !notes.length}>
           <summary>Already set up ({ok.length})</summary>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import { useQuery } from '../query';
@@ -275,7 +276,7 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
     return answer.ok ? answer.value : undefined;
   }, { topics: ['knowledge', 'team'], tables: ['knowledge_deliveries'], everyMs: 800 }).value;
   const [filter, setFilter] = useState('');
-  const [note, setNote] = useState<string | undefined>();
+  const feedback = useFeedback();
   // (the clock ticks only while something is under way)
   const now = useNow(!!map?.topics.some((topic) => topic.upkeep.state === 'running'));
   if (!map) {
@@ -292,14 +293,10 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
         </button>
         {map.topics.length > 4 ? <input className="filter" type="search" placeholder="Filter topics" aria-label="Filter topics" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
       </div>
-      <ToApprove proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be done.'))} />
+      <ToApprove proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => feedback.tell(answer, undefined, 'It could not be done.'))} />
       {map.topics.length ? <UpkeepSettings map={map} onChange={() => void bridge.host('host.knowledge.settings', {})} /> : null}
-      {note ? (
-        <div className="problem" role="status">
-          {note}
-        </div>
-      ) : null}
-      <KnowledgeList map={map} filter={filter} now={now} actions={{ openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }), refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => setNote(answer.ok ? (answer.value.problem ?? undefined) : 'It could not be started.')), open: (name) => void bridge.host('host.openTopic', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
+      <Feedback said={feedback.said} />
+      <KnowledgeList map={map} filter={filter} now={now} actions={{ openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }), refresh: (name, kind) => void bridge.host('host.knowledge.refresh', { name, kind }).then((answer) => feedback.tell(answer, undefined, 'It could not be started.')), open: (name) => void bridge.host('host.openTopic', { name }), everyone: (name, on) => void bridge.host('host.knowledge.everyone', { name, on }) }} />
     </>
   );
 }

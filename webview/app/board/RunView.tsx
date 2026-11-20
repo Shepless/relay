@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
@@ -67,7 +68,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     return answer.ok ? answer.value : undefined;
   });
   const [files, setFiles] = useState<FileChange[] | undefined>();
-  const [note, setNote] = useState<{ text: string; ok: boolean } | undefined>();
+  const feedback = useFeedback();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // (bumped after adding or discarding, so the list of changed files is read again)
   const [version, setVersion] = useState(0);
@@ -84,7 +85,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
     return <p className="empty">Loading…</p>;
   }
   const { run } = data;
-  const say = (answer: { ok: boolean; error?: { issues: string[]; code: string } }, done: string) => setNote({ ok: answer.ok, text: answer.ok ? done : answer.error?.issues[0] || answer.error?.code || 'It could not be done.' });
+  const say = (answer: Parameters<typeof feedback.tell>[0], done: string) => feedback.tell(answer, done, 'It could not be done.');
   const openGates = data.gates.filter((gate) => gate.state === 'open');
 
   return (
@@ -106,11 +107,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           </button>
         </p>
       ) : null}
-      {note ? (
-        <div className={note.ok ? 'said' : 'problem'} role="status">
-          {note.text}
-        </div>
-      ) : null}
+      <Feedback said={feedback.said} />
 
       {openGates.map((gate) => (
         <div key={gate.id} className="question question-open" role="alert">

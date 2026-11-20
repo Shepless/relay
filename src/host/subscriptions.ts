@@ -137,7 +137,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
     update,
     get: () => buildSubscriptions(facts()),
     catalogs: () => runnerCatalogs(facts()),
-    async add(): Promise<void> {
+    async add(): Promise<string | null> {
       // The public list of tools that speak the agent protocol, or a command of the user's own
       const OWN = 'Type a command yourself…';
       const listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Relay: reading the list of AI tools…' }, () => fetchRegistry());
@@ -152,7 +152,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
         { title: 'Add a subscription', placeHolder: 'Which AI tool?', matchOnDescription: true, matchOnDetail: true },
       );
       if (!picked) {
-        return;
+        return null;
       }
       let start = picked.start;
       if (!start) {
@@ -163,7 +163,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
         });
         const [command, ...args] = line?.trim().split(/\s+/).filter(Boolean) ?? [];
         if (!command) {
-          return;
+          return null;
         }
         start = { command, args, env: {} };
       }
@@ -175,14 +175,16 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
         validateInput: (value) => (!value.trim() ? 'Give it a name.' : value.includes('/') || value.includes('@') ? 'A name may not contain / or @.' : set[value.trim()] ? 'There is already one of that name.' : undefined),
       });
       if (!name?.trim()) {
-        return;
+        return null;
       }
       try {
         await save({ ...set, [name.trim()]: start });
         void vscode.window.showInformationMessage(`Added the subscription "${name.trim()}". Use Sign in on its card if it needs it.`);
         void readModels(name.trim());
+        return null;
       } catch (error) {
-        void vscode.window.showErrorMessage(`The subscription could not be added: ${error instanceof Error ? error.message : String(error)}`);
+        // (said on the Subscriptions tab, where it was asked for)
+        return `The subscription could not be added: ${error instanceof Error ? error.message : String(error)}`;
       }
     },
     async remove(name: string): Promise<void> {

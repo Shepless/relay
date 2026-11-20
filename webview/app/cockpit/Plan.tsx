@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Feedback, useFeedback, type Said } from '../feedback';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
@@ -388,7 +389,7 @@ export function nextSlices(plan: Plan, limit = 5): { milestone: PlanMilestone; s
 }
 
 /** The Dashboard's "Next": what can be built now, what waits its turn, and what waits for its spec to be agreed. */
-export function PlanNext({ plan, actions, note, told }: { plan: Plan; actions: PlanActions; note?: string; told?: string }) {
+export function PlanNext({ plan, actions, said }: { plan: Plan; actions: PlanActions; said?: Said }) {
   const next = nextSlices(plan);
   if (!next.length) {
     return null;
@@ -406,15 +407,7 @@ export function PlanNext({ plan, actions, note, told }: { plan: Plan; actions: P
           </button>
         ) : null}
       </div>
-      {note ? (
-        <div className="problem" role="alert">
-          {note}
-        </div>
-      ) : told ? (
-        <div className="said" role="status">
-          {told}
-        </div>
-      ) : null}
+      <Feedback said={said} />
       {next.map(({ milestone, slice, state }) => (
         <div key={slice.specPath} className="next-row">
           <Icon name={state === 'agree' ? 'edit' : 'circle-large-outline'} />
@@ -487,17 +480,16 @@ export function RecentlyCompleted({ items, now, actions }: { items: Completed[];
 }
 
 /** The plan, kept up to date, with everything that can be done to it. Shared by the Plan tab and the map. */
-export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; told?: string; actions: PlanActions } {
+export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; said: Said; actions: PlanActions } {
   // (a job starting or ending changes where its slice stands)
   const plan = useQuery(bridge, async () => {
     const answer = await bridge.host('host.plan.get', {});
     return answer.ok ? answer.value : undefined;
   }, { topics: ['plan', 'team'], tables: 'all', everyMs: 1000 }).value;
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
-  const [note, setNote] = useState<string | undefined>();
-  // (something done, said plainly: not a problem)
-  const [told, setTold] = useState<string | undefined>();
-  const said = (answer: { ok: true; value: { problem: string | null } } | { ok: false }, fallback: string) => setNote(answer.ok ? (answer.value.problem ?? undefined) : fallback);
+  // (how the last action went: shown where it was done, on the Plan tab and in the Dashboard's Next)
+  const feedback = useFeedback();
+  const said = (answer: Parameters<typeof feedback.tell>[0], fallback: string) => feedback.tell(answer, undefined, fallback);
   const actions: PlanActions = {
     build: (specPath, agree) => {
       void bridge.host('host.plan.build', { specPath, agree }).then((answer) => {
@@ -524,7 +516,6 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     buildReady: (id) =>
       void bridge.host('host.plan.buildReady', { id }).then((answer) => {
         said(answer, 'They could not be started.');
-        setTold(answer.ok ? (answer.value.said ?? undefined) : undefined);
       }),
     land: (specPath) => void bridge.host('host.plan.land', { specPath }).then((answer) => said(answer, 'It could not be added.')),
     fixLanding: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => said(answer, 'The chat could not be told.')),
@@ -532,27 +523,18 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     dismiss: (specPath) => void bridge.host('host.plan.dismiss', { specPath }),
     cancel: () => setAsking(undefined),
   };
-  return { plan, asking, note, told, actions };
+  return { plan, asking, said: feedback.said, actions };
 }
 
 /** The Plan tab: the roadmap, what is done, and a button to build what is next. */
 export function PlanTab({ state }: { state: ReturnType<typeof usePlan> }) {
-  const { plan, asking, note, told, actions } = state;
+  const { plan, asking, said, actions } = state;
   if (!plan) {
     return <p className="empty">Loading…</p>;
   }
   return (
     <>
-      {note ? (
-        <div className="problem" role="status">
-          {note}
-        </div>
-      ) : null}
-      {told ? (
-        <div className="said" role="status">
-          {told}
-        </div>
-      ) : null}
+      <Feedback said={said} />
       <PlanView plan={plan} asking={asking} actions={actions} />
     </>
   );

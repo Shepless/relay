@@ -552,7 +552,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /Convert<\/button><span class="next-where">First release<\/span><\/span><button type="button" class="btn sm primary"[^>]*>.*Build<\/button>/);
     assert.match(html, /Trig<\/button><span class="next-where">First release · spec to agree<\/span><\/span><button type="button" class="btn sm"[^>]*>.*Agree<\/button>/);
     // Agreed but not buildable now (builds at the most allowed, or files that may meet): it waits its turn, never "agree" again
-    const waiting = renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ ready: ['m1/a.md'], slices: [a, b] })] })} actions={{ ...planActions, buildReady: () => undefined }} note="3 builds are already under way." />);
+    const waiting = renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ ready: ['m1/a.md'], slices: [a, b] })] })} actions={{ ...planActions, buildReady: () => undefined }} said={{ text: '3 builds are already under way.', bad: true }} />);
     assert.match(waiting, /Stats<\/button><span class="next-where">First release · waits its turn<\/span><\/span><button type="button" class="btn sm"[^>]*>.*Build<\/button>/);
     assert.equal(waiting.includes('Agree'), false);
     assert.equal(waiting.includes('Build all'), false);

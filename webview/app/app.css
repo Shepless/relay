@@ -1902,13 +1902,6 @@ button.tree-ref:hover {
   background: var(--vscode-editor-background);
   border-top: 1px solid var(--line);
 }
-.saved {
-  padding: var(--s-1) var(--s-2);
-  border: 1px solid color-mix(in srgb, var(--done) 50%, transparent);
-  border-radius: var(--radius);
-  color: var(--done);
-  margin-bottom: var(--s-2);
-}
 
 /* Choices in the agent editor */
 .field-row select {

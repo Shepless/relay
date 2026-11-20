@@ -269,23 +269,24 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         await openToRead(file.path, { keep: true });
       }
     },
-    async addFile(name: string): Promise<void> {
+    async addFile(name: string): Promise<string | null> {
       const area = projectAreas().find((candidate) => candidate.name === name);
       if (!area) {
-        return;
+        return 'That topic is no longer there.';
       }
       const about = await vscode.window.showInputBox({ title: `New file in ${area.title}`, prompt: 'What is this file about? It becomes the file\'s name and heading.', placeHolder: 'For example: Known issues, or How refunds work' });
       if (!about?.trim()) {
-        return;
+        return null;
       }
       const made = addTopicFile(area, about);
       if (typeof made === 'string') {
-        void vscode.window.showWarningMessage(made);
-        return;
+        // (said on the topic's page, where it was asked for)
+        return made;
       }
       changed();
       // (just made, to be written: its source)
       await openToEdit(made.path);
+      return null;
     },
     async remove(name: string): Promise<boolean> {
       const area = projectAreas().find((candidate) => candidate.name === name);
