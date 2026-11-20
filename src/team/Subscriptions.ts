@@ -12,7 +12,7 @@ export interface SubscriptionFacts {
   /** The team: who runs on what, and who falls back to what. */
   agents: { name: string; agent: string; model?: string; fallbacks: string[] }[];
   /** Every chat Relay knows, oldest first: which tool it is on, whether it is open, and what the tool offered. */
-  sessions: { runnerKind: string; open: boolean; options: { category: string; values: { id: string; label: string }[] }[] }[];
+  sessions: { runnerKind: string; working: boolean; options: { category: string; values: { id: string; label: string }[] }[] }[];
   /** What each tool said it offers when Relay asked it directly, by the tool's name. */
   asked?: Record<string, { category: string; values: { id: string; label: string }[] }[]>;
   /** Tools being asked right now, and tools that could not be asked. */
@@ -65,7 +65,7 @@ export function buildSubscriptions(facts: SubscriptionFacts): Subscription[] {
       kind,
       command: [config.command, ...(config.args ?? [])].join(' '),
       account: facts.accounts?.[kind] ?? null,
-      open: facts.sessions.filter((session) => session.runnerKind === kind && session.open).length,
+      working: facts.sessions.filter((session) => session.runnerKind === kind && session.working).length,
       limits: facts.usage.filter((row) => row.runnerKind === kind),
       usageSupported: USAGE_KINDS.has(kind),
       models: offered(facts, kind, 'model', name),

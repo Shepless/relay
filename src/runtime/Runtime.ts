@@ -569,7 +569,17 @@ export class Runtime {
         }
         return journal.getSession(opened.value.id) as Session;
       },
-      'session.send': (params) => sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images }),
+      'session.send': async (params) => {
+        // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message
+        const session = journal.getSession(params.sessionId);
+        if (session && session.state === 'stopped' && !sessions.isLive(session.id)) {
+          const resumed = await sessions.resume(session.id);
+          if (!resumed.ok) {
+            return resumed;
+          }
+        }
+        return sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images });
+      },
       'workflows.list': (params) => {
         const session = journal.getSession(params.sessionId);
         return session ? (deps.workflowsFor?.(session.cwd) ?? []).map((workflow) => ({ command: workflow.command, name: workflow.name, description: workflow.description ?? '', stages: workflow.stages.map((stage) => stage.name) })) : undefined;
@@ -666,7 +676,17 @@ export class Runtime {
             return refuse('conflict', `${busy.agentName} is still working in this chat. Wait for it, or stop it first.`);
           }
         }
-        return journal.setDone(session.id, params.done ? this.core.clock.now() : null);
+        const marked = journal.setDone(session.id, params.done ? this.core.clock.now() : null);
+        if (marked.ok && params.done) {
+          // Nothing is left for its agents to do: they are closed now rather than after sitting idle, and a
+          // message to the chat starts its agent again
+          for (const id of chatTree(this.core, session.id)) {
+            if (sessions.isLive(id) && journal.getSession(id)?.state === 'idle') {
+              void sessions.close(id).then(() => sessions.markRetired([id]));
+            }
+          }
+        }
+        return marked;
       },
       'session.setTitle': (params) => {
         const session = journal.getSession(params.sessionId);

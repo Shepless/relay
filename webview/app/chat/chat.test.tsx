@@ -87,9 +87,11 @@ suite('Chat rendering from journal fixtures', () => {
         ['t2', 'typed while busy', [], false, 0],
       ],
     );
-    assert.deepEqual(chatStatus(session('working'), turns, items), { busy: true, queued: 1, openQuestions: 0, held: false, needsResume: false });
-    assert.deepEqual(chatStatus(session('idle'), [turns[0], turns[1]], items), { busy: false, queued: 1, openQuestions: 0, held: true, needsResume: false });
+    assert.deepEqual(chatStatus(session('working'), turns, items), { busy: true, queued: 1, openQuestions: 0, held: false, needsResume: false, closed: false });
+    assert.deepEqual(chatStatus(session('idle'), [turns[0], turns[1]], items), { busy: false, queued: 1, openQuestions: 0, held: true, needsResume: false, closed: false });
     assert.equal(chatStatus(session('interrupted'), [turns[1]], items).needsResume, true);
+    // A closed agent (the chat marked done, or idle a while) needs no Resume: a message starts it again
+    assert.deepEqual([chatStatus(session('stopped'), [turns[0]], items).needsResume, chatStatus(session('stopped'), [turns[0]], items).closed], [false, true]);
   });
 
   test('whatever is sent in sits on the right and looks the same, whoever sent it; what comes back runs down one line', () => {
@@ -190,12 +192,12 @@ suite('Chat rendering from journal fixtures', () => {
 
   test('the message box offers the workflows that can be started with a slash, and while an agent works, a way to interrupt it', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
-    const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
+    const box = (more: Partial<Parameters<typeof Composer>[0]>) => renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} {...more} />);
     const idle = box({ commands: [{ command: 'feature', name: 'Feature', description: 'Plan, build, review' }], onInterrupt: () => undefined });
     assert.match(idle, /placeholder="Message the agent \(@ for agents, # for files, \/ for workflows\)"/);
     assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
     // While a reply is under way: stop it, interrupt it with this message, or have the message sent when it ends
-    const busy = box({ status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false }, onInterrupt: () => undefined });
+    const busy = box({ status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
     assert.match(busy, />\s*Stop\s*<\/button><button type="button" class="secondary" disabled="" title="Stops the reply where it is and gives the agent this message now\. It keeps its work and carries on from there\.">Interrupt<\/button><button type="button" class="primary" disabled="" title="Sent when the reply under way ends">Send next<\/button>/);
     assert.match(box({}), /placeholder="Message the agent \(@ for agents, # for files\)"/);
   });

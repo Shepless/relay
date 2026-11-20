@@ -10,9 +10,9 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
       { name: 'Reviewer', agent: 'Antigravity', model: 'gemini-4-carbon', fallbacks: ['sonnet-ish', 'Claude Code/opus'] },
     ],
     sessions: [
-      { runnerKind: 'claude', open: false, options: [{ category: 'model', values: [{ id: 'old', label: 'Old' }] }] },
-      { runnerKind: 'claude', open: true, options: [{ category: 'model', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] }, { category: 'effort', values: [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }] }, { category: 'permission_mode', values: [{ id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }] }] },
-      { runnerKind: 'claude', open: true, options: [] },
+      { runnerKind: 'claude', working: false, options: [{ category: 'model', values: [{ id: 'old', label: 'Old' }] }] },
+      { runnerKind: 'claude', working: true, options: [{ category: 'model', values: [{ id: 'fable', label: 'Fable 5.2' }, { id: 'opus', label: 'Opus 5.5' }] }, { category: 'effort', values: [{ id: 'low', label: 'Low' }, { id: 'max', label: 'Max' }] }, { category: 'permission_mode', values: [{ id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }] }] },
+      { runnerKind: 'claude', working: true, options: [] },
     ],
     accounts: { claude: { label: null, email: 'someone@example.com', plan: 'Max' } },
     usage: [
@@ -21,9 +21,9 @@ suite('Subscriptions: the AI tools that are set up, and what each offers', () =>
     ],
   };
 
-  test('each subscription carries its command, open chats, usage, models and the agents on it', () => {
+  test('each subscription carries its command, agents at work, usage, models and the agents on it', () => {
     assert.deepStrictEqual(
-      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.open, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents]),
+      buildSubscriptions(facts).map((sub) => [sub.name, sub.kind, sub.command, sub.working, sub.usageSupported, sub.limits.map((row) => row.label), sub.models.map((model) => model.id), sub.agents]),
       [
         ['Claude Code', 'claude', 'npx @agentclientprotocol/claude-agent-acp@latest', 2, true, ['Current session'], ['fable', 'opus'], ['Lead', 'Reviewer']],
         ['Antigravity', 'antigravity', 'agy acp', 0, true, ['Weekly limit'], [], ['Lead', 'Reviewer']],

@@ -114,11 +114,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
       <summary>
         <Icon name={KIND_ICON[sub.kind] ?? 'plug'} />
         <span className="sub-name">{sub.name}</span>
-        {sub.open ? (
-          <span className="pill tone-working">
-            {sub.open} open {sub.open === 1 ? 'chat' : 'chats'}
-          </span>
-        ) : null}
+        {sub.working ? <span className="pill tone-working">{sub.working} working</span> : null}
         {sub.version.trying ? <span className="pill tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="pill tone-waiting">Update available</span> : null}
         <span className="spacer" />
         {top ? (

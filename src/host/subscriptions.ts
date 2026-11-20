@@ -8,7 +8,7 @@ import type { Runtime } from '../runtime/Runtime';
 import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
-const OPEN = new Set(['starting', 'idle', 'working', 'needs_user']);
+const WORKING = new Set(['starting', 'working']);
 
 /** The Subscriptions tab's side of the host: the AI tools in `relay.agents`, and adding and removing them. */
 export function subscriptionsHost(runtime: Runtime, changed: () => void) {
@@ -26,7 +26,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
       agents: [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf),
       sessions: runtime.journal.listSessions().map((session) => ({
         runnerKind: session.runnerKind,
-        open: OPEN.has(session.state),
+        working: WORKING.has(session.state),
         options: (Array.isArray(session.runner?.options) ? session.runner.options : []) as SubscriptionFacts['sessions'][number]['options'],
       })),
       usage: runtime.usage.list(),

@@ -13,8 +13,8 @@ export const subscriptionSchema = z.object({
   command: z.string(),
   /** Who is signed in, when the tool has said: shown on its card only. */
   account: z.object({ label: z.string().nullable(), email: z.string().nullable(), plan: z.string().nullable() }).nullable(),
-  /** How many chats are open on it now. */
-  open: z.number(),
+  /** How many of its agents are at work right now (an agent waiting for a message does not count). */
+  working: z.number(),
   limits: z.array(usageRowSchema),
   /** Whether Relay can read this tool's usage at all. */
   usageSupported: z.boolean(),

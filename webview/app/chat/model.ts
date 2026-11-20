@@ -64,18 +64,22 @@ export interface ChatStatus {
   held: boolean;
   /** The runner is not running: the session must be resumed before it can be sent to. */
   needsResume: boolean;
+  /** Its agent was closed (the chat was marked done, or sat idle): a message starts it again. */
+  closed: boolean;
 }
 
 export function chatStatus(session: Session, turns: Turn[], items: Item[]): ChatStatus {
   const busy = turns.some((turn) => turn.state === 'running');
   const queued = turns.filter((turn) => turn.state === 'queued').length;
-  const needsResume = session.state === 'stopped' || session.state === 'failed' || session.state === 'interrupted';
+  const closed = session.state === 'stopped';
+  const needsResume = session.state === 'failed' || session.state === 'interrupted';
   return {
     busy,
     queued,
     openQuestions: items.filter((item) => item.kind === 'question' && item.payload.state === 'open').length,
-    held: !busy && queued > 0 && !needsResume,
+    held: !busy && queued > 0 && !needsResume && !closed,
     needsResume,
+    closed,
   };
 }
 

@@ -178,7 +178,7 @@ export function Composer(props: {
     }
   };
 
-  if (status.needsResume) {
+  if (status.needsResume || (status.closed && props.waitingOn?.length)) {
     return (
       <div className="composer composer-resume">
         {props.waitingOn?.length ? (

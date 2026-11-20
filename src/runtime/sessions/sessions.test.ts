@@ -471,15 +471,20 @@ suite('Sessions on the fake runner', function () {
     assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
   });
 
-  test('a message to a chat that was marked done opens it again', async () => {
+  test('a chat marked done closes its agent at once; a message to it starts the agent again and opens the chat', async () => {
     const coder = await open('Coder');
     send(coder, script({ say: 'done' }));
     await runtime.sessions.settled(coder.id);
     value(await runtime.request('session.setDone', { sessionId: coder.id, done: true }) as Outcome<Session>);
     assert.equal(typeof runtime.journal.getSession(coder.id)?.doneAt, 'number');
-    send(coder, script({ say: 'more' }));
+    // Nothing is left for it to do: its agent is closed now, not after sitting idle
+    await waitFor('its agent to close', () => !runtime.sessions.isLive(coder.id) && state(coder) === 'stopped');
+    assert.equal(runtime.sessions.wasRetired(coder.id), true);
+    // The user writes in it again: the agent starts and answers, and the chat is no longer done
+    value(await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'more' }) }) as Outcome<Turn>);
     await runtime.sessions.settled(coder.id);
     assert.equal(runtime.journal.getSession(coder.id)?.doneAt, null);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'done|more');
   });
 
   test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
