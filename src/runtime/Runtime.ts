@@ -194,6 +194,8 @@ export class Runtime {
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.sessions = new SessionManager({
       changes: this.changes,
+      // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
+      projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
       journal: this.journal,
       registry: this.processes,
       clock,
@@ -346,6 +348,7 @@ export class Runtime {
       log,
       agents: () => deps.agents?.() ?? [],
       folderFor: (input) => folders.folderFor(input),
+      worktrees: this.worktrees,
       limits: deps.limits,
       knowledgeForTask: deps.knowledgeForTask,
     });

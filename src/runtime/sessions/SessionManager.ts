@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, type Access } from './access';
@@ -24,6 +26,8 @@ export interface SessionManagerDeps {
    * conversation.
    */
   preambleFor?(session: Session): string | undefined;
+  /** For an agent working in a job's own copy of the project: the project folder the copy was made from. */
+  projectOf?(session: Session): string | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   /**
    * What the session's agent file asks for: the model, effort and mode to run on, and whether the
@@ -94,6 +98,8 @@ interface Live {
   access: Access;
   /** The preamble has not reached this runner session yet. */
   preambleDue: boolean;
+  /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
+  wroteOutside?: { project: string; files: string[] };
   pumping: Promise<void> | undefined;
   closing: boolean;
   /** The runner's process has ended. */
@@ -685,6 +691,9 @@ export class SessionManager {
       log.info('turn.started', { sessionId, turnId: next.id, source: next.source, ordinal: next.ordinal });
       const folder = journal.getSession(sessionId)?.cwd;
       const before = folder ? await this.deps.changes?.snapshot(folder, { sessionId, turnId: next.id }) : undefined;
+      // An agent working in a job's own copy: the project folder is watched too, for files it writes there by mistake
+      const project = journal.getSession(sessionId)?.worktreeId ? this.deps.projectOf?.(journal.getSession(sessionId) as Session) : undefined;
+      const projectBefore = project && folder && project !== folder ? await this.deps.changes?.snapshot(project, { sessionId, turnId: next.id }) : undefined;
       if (before) {
         journal.setTurnTree(next.id, 'before', before);
       }
@@ -695,6 +704,9 @@ export class SessionManager {
       const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: prompt.parts });
       if (this.frozen) {
         return;
+      }
+      if (project && projectBefore && folder && this.deps.changes) {
+        await this.keepToCopy(sessionId, next.id, live, project, projectBefore, folder);
       }
       if (folder && before && this.deps.changes) {
         const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
@@ -791,6 +803,45 @@ export class SessionManager {
     }
   }
 
+  /**
+   * An agent working in a job's own copy that wrote in the project folder instead (a full path given to
+   * a tool, say): what it wrote goes into its copy, where its work belongs, and the project is put back
+   * as it was. Only files its own steps in that reply named, by their full path in the project, are
+   * touched: anything else that changed there is the user's, or another chat's, and is left alone.
+   */
+  private async keepToCopy(sessionId: string, turnId: string, live: Live, project: string, before: string, copy: string): Promise<void> {
+    const { journal, log } = this.deps;
+    const changes = this.deps.changes as NonNullable<typeof this.deps.changes>;
+    const after = await changes.snapshot(project, { sessionId, turnId });
+    if (!after || after === before) {
+      return;
+    }
+    const steps = journal
+      .listTurnItems(turnId)
+      .filter((item) => item.kind === 'tool_call')
+      .map((item) => JSON.stringify(item.payload).replace(/\\\\/g, '/'));
+    const root = project.replace(/\\/g, '/').replace(/\/+$/, '');
+    const named = (file: string) => steps.some((step) => step.includes(`${root}/${file}`));
+    const moved: string[] = [];
+    for (const file of (await changes.diff(project, before, after)).filter((candidate) => named(candidate.path))) {
+      const there = path.join(project, file.path);
+      const mine = path.join(copy, file.path);
+      if (file.status !== 'deleted' && fs.existsSync(there)) {
+        fs.mkdirSync(path.dirname(mine), { recursive: true });
+        fs.copyFileSync(there, mine);
+      }
+      if (await changes.restoreFile(project, before, file.path)) {
+        moved.push(file.path);
+      }
+    }
+    if (!moved.length) {
+      return;
+    }
+    live.wroteOutside = { project, files: moved };
+    journal.upsertItem({ sessionId, itemId: `${turnId}:outside-copy`, turnId, kind: 'notice', payload: { noticeKind: 'outside_copy', files: moved } });
+    log.warn('session.wrote_outside_copy', { sessionId, turnId, files: moved.length });
+  }
+
   private promptFor(sessionId: string, turn: Turn, live: Live): { parts: PromptPart[]; sentChars: number; preambleChars: number } {
     const parts: PromptPart[] = [];
     const session = this.deps.journal.getSession(sessionId) as Session;
@@ -815,6 +866,12 @@ export class SessionManager {
     }
     if (preamble) {
       parts.unshift({ type: 'text', text: preamble });
+    }
+    // (said once, at the start of the next prompt: no reply of its own is asked for)
+    if (live.wroteOutside) {
+      const { project, files } = live.wroteOutside;
+      parts.unshift({ type: 'text', text: `[From Relay] In your last reply you wrote ${files.join(', ')} in the project folder (${project}). You work in your own copy of the project, ${session.cwd}: write only there, and give tools paths inside it. Relay moved what you wrote into your copy, and put the project folder back as it was.` });
+      live.wroteOutside = undefined;
     }
     const sentChars = parts.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
     return { parts, sentChars, preambleChars: preamble?.length ?? 0 };

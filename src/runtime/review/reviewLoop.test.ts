@@ -709,6 +709,48 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([runtime.orchestration.landingOf(job.runId)?.state, runtime.orchestration.landingOf(job.runId)?.files], ['blocked', ['b.txt']]);
   });
 
+  test('a file the user already has, exactly as the job adds it, is not in the way: the work is added', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'from the job\n' } }, report({ files: ['b.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead, { title: 'Add b', builder: 'Second' });
+    await ended(job.loopId);
+    // (copied into the project already, by an agent or by hand, before the work was added)
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'from the job\n');
+    const landed = value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; files: string[] }>);
+    assert.equal(landed.state, 'added');
+    assert.equal(read('b.txt'), 'from the job\n');
+    assert.equal(git('status', '--porcelain', '--', 'b.txt').trim(), '');
+  });
+
+  test('an agent in a job\'s copy that writes in the project folder: what its steps named is moved into its copy and the project put back; anything else is left alone', async () => {
+    const out = path.join(repo, 'docs', 'features.pdf');
+    const other = path.join(repo, 'notes.txt');
+    world.agents.Coder.onDispatch = [
+      { tool: { id: 't1', title: `chrome --headless --print-to-pdf=${out} page.html`, kind: 'execute', status: 'completed' } },
+      { write: { path: out, text: 'the pdf\n' } },
+      { write: { path: other, text: 'not named by any step\n' } },
+      { write: { path: 'a.txt', text: 'built\n' } },
+      report({ files: ['a.txt'] }),
+    ];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead);
+    await ended(job.loopId);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(job.runId)?.worktreeId as string)?.path as string;
+    assert.equal(fs.existsSync(out), false, 'the project is as it was');
+    assert.equal(fs.readFileSync(path.join(copy, 'docs', 'features.pdf'), 'utf8'), 'the pdf\n');
+    assert.equal(fs.readFileSync(other, 'utf8'), 'not named by any step\n');
+    const coder = runtime.journal.listSessions().find((session) => session.agentName === 'Coder') as Session;
+    assert.deepEqual(runtime.journal.listItems(coder.id).filter((item) => item.payload.noticeKind === 'outside_copy').map((item) => item.payload.files), [['docs/features.pdf']]);
+    assert.equal(world.warnings('session.wrote_outside_copy').length, 1);
+  });
+
   test('while a job\'s work is being added, no new work starts in its copy; a task\'s way of starting is kept for a restart', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.permissions = 'auto';

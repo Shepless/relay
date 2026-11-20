@@ -54,7 +54,9 @@ export function loopVerdict(input: { reviews: readonly Review[]; checks: readonl
   const rows: ReviewerRow[] = [...keys.values()].map((reviewer) => {
     const theirs = input.reviews.filter((review) => review.reviewerAgent === reviewer.agent && review.shard === reviewer.shard);
     const round = Math.max(0, ...theirs.map((review) => review.round));
-    const latest = theirs.filter((review) => review.round === round);
+    // (the latest of that round only: the same work reviewed again on the same try, after the files moved
+    // under the first review, replaces the earlier verdict instead of being held back by it)
+    const latest = theirs.filter((review) => review.round === round).slice(-1);
     const verdict = !latest.length ? 'none' : latest.every((review) => review.verdict === 'approved') ? 'approved' : latest.some((review) => review.verdict === 'changes_needed') ? 'changes_needed' : 'failed';
     return { reviewer: reviewer.agent, shard: reviewer.shard, round, verdict, current: latest.length > 0 && latest.every((review) => review.treeStamp === input.stamp), reason: reviewer.reason };
   });

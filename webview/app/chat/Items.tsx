@@ -713,6 +713,14 @@ export function Notice({ item }: { item: Item }) {
       </div>
     );
   }
+  if (kind === 'outside_copy') {
+    const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
+    return (
+      <div className="notice warn">
+        It wrote {files.join(', ')} in your project folder instead of its own copy. Relay moved {files.length === 1 ? 'it' : 'them'} into its copy (added with the rest of its work) and put your project back as it was.
+      </div>
+    );
+  }
   if (kind === 'read_only_put_back') {
     const files = Array.isArray(item.payload.files) ? (item.payload.files as string[]) : [];
     return (

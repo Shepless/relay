@@ -300,7 +300,43 @@ export class Worktrees {
       return refuse('conflict', 'your project is not on a branch (a single commit is checked out). Switch to the branch the work belongs on, then try again.');
     }
     const named = (await git.run(worktree.repoRoot, ['config', 'user.email'])).stdout.trim();
-    const merged = await git.run(worktree.repoRoot, ['merge', '--no-ff', '-m', message, worktree.branch], named ? {} : { env: identity });
+    const mergeOnce = () => git.run(worktree.repoRoot, ['merge', '--no-ff', '-m', message, worktree.branch], named ? {} : { env: identity });
+    let merged = await mergeOnce();
+    // Files of the user's own, not in git, in the way of the job's: when each is exactly what the job
+    // adds (copied there already, by an agent or by hand), nothing is at stake: they make way and the
+    // merge puts the same files back. One that differs stops it, named.
+    if (merged.code !== 0) {
+      const lines = `${merged.stderr}\n${merged.stdout}`.split('\n');
+      const at = lines.findIndex((line) => /untracked working tree files would be overwritten/i.test(line));
+      const untracked = at < 0 ? [] : lines.slice(at + 1).filter((line) => /^\s+\S/.test(line)).map((line) => line.trim());
+      const same = untracked.length
+        ? await Promise.all(
+            untracked.map(async (file) => {
+              const ours = await git.run(worktree.repoRoot, ['hash-object', '--', file]);
+              const theirs = await git.run(worktree.repoRoot, ['rev-parse', '-q', '--verify', `${worktree.branch}:${file}`]);
+              return ours.code === 0 && theirs.code === 0 && ours.stdout.trim() === theirs.stdout.trim();
+            }),
+          )
+        : [];
+      if (untracked.length && same.every(Boolean)) {
+        await git.run(worktree.repoRoot, ['merge', '--abort']);
+        const kept = untracked.map((file) => ({ file, bytes: fs.readFileSync(path.join(worktree.repoRoot, file)) }));
+        for (const { file } of kept) {
+          fs.rmSync(path.join(worktree.repoRoot, file), { force: true });
+        }
+        merged = await mergeOnce();
+        if (merged.code !== 0) {
+          // (the merge failed for another reason: the user's files are put back exactly)
+          await git.run(worktree.repoRoot, ['merge', '--abort']);
+          for (const { file, bytes } of kept) {
+            fs.mkdirSync(path.dirname(path.join(worktree.repoRoot, file)), { recursive: true });
+            fs.writeFileSync(path.join(worktree.repoRoot, file), bytes);
+          }
+        } else {
+          this.deps.log.info('worktree.same_files_made_way', { worktreeId: id, files: kept.length });
+        }
+      }
+    }
     if (merged.code !== 0) {
       // (only a merge Relay itself just started is undone)
       await git.run(worktree.repoRoot, ['merge', '--abort']);

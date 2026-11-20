@@ -29,6 +29,8 @@ export interface OrchestratorDeps {
   agents(): AgentInfo[];
   /** The folder a worker runs in: the coordinator's own, or a new worktree for the run (phase 5). */
   folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: WorktreeChoice }): Promise<{ cwd: string; worktreeId: string | null }>;
+  /** Jobs' own copies of the project, to say where a job's work is. */
+  worktrees?: { get(id: string): { path: string; state: string } | undefined };
   limits?: Partial<OrchestratorLimits>;
   /** The knowledge that fits a task, found by the host's resolver from the task's words and the files it names. */
   knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
@@ -128,7 +130,20 @@ export class Orchestrator {
 
   /** For a runtime procedure: its one message to the coordinator, when it ends. */
   notifyCoordinator(run: Run, coordinatorSessionId: string, mail: { subject: string; body: string; payload: Record<string, unknown> }): void {
-    this.send({ runId: run.id, from: 'relay', to: coordinatorSessionId, type: 'worker_done', ...mail });
+    const copy = this.inItsCopy(run);
+    this.send({ runId: run.id, from: 'relay', to: coordinatorSessionId, type: 'worker_done', ...mail, body: copy ? `${mail.body}\n${copy}` : mail.body });
+  }
+
+  /**
+   * For the coordinator, when a job's work is in its own copy of the project: where it is, and that it
+   * reaches the project only by being added (Relay does it, or the user from Home), never by copying.
+   * Copying it as well puts the same files in the project twice.
+   */
+  inItsCopy(run: Run): string {
+    const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
+    return copy?.state === 'ready'
+      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added: Relay adds a checked build by itself, and the user adds other work from Home. Do not copy files from the copy into the project yourself.`
+      : '';
   }
 
   /**
@@ -446,7 +461,7 @@ export class Orchestrator {
       to: run.coordinatorSessionId,
       type: 'worker_done',
       subject: `${dispatch.agentName} ${input.outcome === 'succeeded' ? 'finished' : 'could not finish'}: ${task.title}`,
-      body: [input.summary, input.files?.length ? `Files changed:\n${input.files.map((file) => `- ${file}`).join('\n')}` : '', ready.length ? `Now ready to start: ${ready.map((candidate) => `${candidate.title} (${candidate.id})`).join(', ')}` : ''].filter(Boolean).join('\n\n'),
+      body: [input.summary, input.files?.length ? `Files changed:\n${input.files.map((file) => `- ${file}`).join('\n')}` : '', ready.length ? `Now ready to start: ${ready.map((candidate) => `${candidate.title} (${candidate.id})`).join(', ')}` : '', this.inItsCopy(run)].filter(Boolean).join('\n\n'),
       payload: { taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: input.files ?? [] },
     });
     return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
