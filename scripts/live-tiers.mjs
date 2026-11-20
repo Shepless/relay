@@ -355,6 +355,23 @@ try {
   problem(`STOPPED: ${error instanceof Error ? error.stack : String(error)}`);
 } finally {
   await runtime.shutdown().catch(() => undefined);
+  // Nothing Relay started is left running once it has shut down (a runner left behind kept running for good)
+  {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const left = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    const runners = left.filter((pid) => /claude-agent-acp|agy|codex-acp|npm exec/.test(spawnSync('ps', ['-o', 'command=', '-p', pid], { encoding: 'utf8' }).stdout));
+    summary.processesLeft = runners.length;
+    if (runners.length) {
+      problem(`${runners.length} runner process(es) still running after Relay shut down: ${runners.join(', ')}`);
+      for (const pid of runners) {
+        try {
+          process.kill(Number(pid), 'SIGKILL');
+        } catch {
+          // (gone meanwhile)
+        }
+      }
+    }
+  }
   for (const line of logged.filter((entry) => entry.level === 'warn')) {
     summary.warnings[line.event] = (summary.warnings[line.event] ?? 0) + 1;
   }
