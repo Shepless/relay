@@ -1,0 +1,47 @@
+import * as assert from 'assert';
+import { clean, findPage, type PageFinder } from '../host/previewPage';
+
+/** A pretend disk: file paths and when each last changed. */
+const disk = (files: Record<string, number>): PageFinder => ({
+  exists: (file) => file in files,
+  modified: (file) => files[file] ?? 0,
+  search: async (folder, tail) => Object.keys(files).filter((file) => file.startsWith(`${folder}/`) && (file.endsWith(`/${tail}`) || file === `${folder}/${tail}`)),
+});
+
+suite('Preview finds the page a chat names', () => {
+  const project = '/work/calc';
+  const copy = { path: '/home/.relay/worktrees/calc-1/build-x', repoRoot: project };
+
+  test('a path as given, from the chat\'s folder, or from a job\'s copy', async () => {
+    const files = disk({ '/work/calc/calculator/index.html': 1, '/home/.relay/worktrees/calc-1/build-x/new.html': 1 });
+    assert.equal(await findPage('/work/calc/calculator/index.html', [project], [], files), '/work/calc/calculator/index.html');
+    assert.equal(await findPage('calculator/index.html', [project], [], files), '/work/calc/calculator/index.html');
+    assert.equal(await findPage('new.html', [project, copy.path], [copy], files), '/home/.relay/worktrees/calc-1/build-x/new.html');
+  });
+
+  test('a link into a job\'s copy that was removed opens the page where the work was added', async () => {
+    const files = disk({ '/work/calc/calculator/index.html': 1 });
+    assert.equal(await findPage('file:///home/.relay/worktrees/calc-1/build-x/calculator/index.html', [project], [copy], files), '/work/calc/calculator/index.html');
+  });
+
+  test('a bare name that several files share: the one written most recently, not nothing', async () => {
+    const files = disk({ '/work/calc/calculator/index.html': 50, '/work/calc/wan-editor/frontend/index.html': 10, '/work/calc/argus/frontend/index.html': 20 });
+    assert.equal(await findPage('index.html', [project], [], files), '/work/calc/calculator/index.html');
+    // (more of the path narrows it down)
+    assert.equal(await findPage('frontend/index.html', [project], [], files), '/work/calc/argus/frontend/index.html');
+  });
+
+  test('a path from somewhere else that no longer fits is found by its end; nothing found says so', async () => {
+    const files = disk({ '/work/calc/calculator/index.html': 1 });
+    assert.equal(await findPage('/somewhere/old/calculator/index.html', [project], [], files), '/work/calc/calculator/index.html');
+    assert.equal(await findPage('missing.html', [project], [], files), undefined);
+    assert.equal(await findPage('  ', [project], [], files), undefined);
+  });
+
+  test('a page as an agent writes it is made a plain path', () => {
+    assert.deepEqual(
+      [clean('file:///a/b%20c/index.html#top'), clean('`calculator/index.html`'), clean('<page.html?x=1>')],
+      ['/a/b c/index.html', 'calculator/index.html', 'page.html'],
+    );
+  });
+});

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { clean, findPage } from './previewPage';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -89,26 +90,20 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
       const session = runtime.journal.getSession(sessionId);
-      // The chat's own folder first, then the separate copies its jobs (or the job it helps in) work in
+      // The chat's own folder first, then the separate copies its jobs (or the job it helps in) work in, then the window's folders
       const top = session?.parentSessionId ?? sessionId;
-      const copies = runtime.orchestration
-        .listRuns()
-        .filter((run) => run.coordinatorSessionId === sessionId || run.coordinatorSessionId === top)
-        .map((run) => (run.worktreeId ? runtime.worktrees?.get(run.worktreeId)?.path : undefined));
-      const folders = [session?.cwd, ...copies.reverse(), vscode.workspace.workspaceFolders?.[0]?.uri.fsPath].filter((folder): folder is string => !!folder);
-      let file = path.isAbsolute(target) ? (fs.existsSync(target) ? target : undefined) : folders.map((folder) => path.join(folder, target)).find((candidate) => fs.existsSync(candidate));
-      // A bare name ("index.html") said by an agent: the one page of that name in those folders, when there is only one
-      if (!file && !target.includes('/')) {
-        for (const folder of folders) {
-          const found = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${target}`), '**/{node_modules,.git,dist,out}/**', 3);
-          if (found.length === 1) {
-            file = found[0].fsPath;
-            break;
-          }
-        }
-      }
+      const runs = runtime.orchestration.listRuns().filter((run) => run.coordinatorSessionId === sessionId || run.coordinatorSessionId === top);
+      const live = runs.map((run) => (run.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined)).filter((copy) => copy?.state === 'ready');
+      const folders = [session?.cwd, ...live.map((copy) => copy?.path).reverse(), ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)].filter((folder): folder is string => !!folder);
+      // (every copy Relay has made, removed ones too: a page written in one is in the project once its work was added)
+      const copies = runtime.worktrees?.list().map((copy) => ({ path: copy.path, repoRoot: copy.repoRoot })) ?? [];
+      const file = await findPage(target, folders, copies, {
+        exists: (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+        modified: (candidate) => fs.statSync(candidate).mtimeMs,
+        search: async (folder, tail) => (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${tail}`), '**/{node_modules,.git,dist,out,build,.venv,venv,__pycache__}/**', 50)).map((uri) => uri.fsPath),
+      });
       if (!file) {
-        void vscode.window.showWarningMessage(`${target} is not there to preview. It may not have been written yet, or it was written somewhere else.`);
+        void vscode.window.showWarningMessage(`${path.basename(clean(target)) || target} is not there to preview. It may not have been written yet.`);
         return undefined;
       }
       showPreview(file);
@@ -322,7 +317,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return open.reveal();
     }
     const dir = vscode.Uri.file(path.dirname(file));
-    const panel = vscode.window.createWebviewPanel('relay.preview', `Preview: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: false, localResourceRoots: [dir] });
+    // (a page may load what sits beside it or elsewhere in its project: "../shared/style.css")
+    const roots = [dir, ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri), ...(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').map((copy) => vscode.Uri.file(copy.path)) ?? [])];
+    // A page made by an agent works as a page: its own scripts run, so its buttons do something. It reaches
+    // nothing outside: no network, and nothing of VS Code's (Relay listens to no message from it).
+    const panel = vscode.window.createWebviewPanel('relay.preview', `Preview: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: true, localResourceRoots: roots });
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
     const draw = () => {
       let page: string;
@@ -332,7 +331,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         page = '<p style="font-family: sans-serif; padding: 16px">This file is no longer there.</p>';
       }
       const source = panel.webview.cspSource;
-      const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data:"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
+      const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data: blob:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data: blob:; script-src ${source} 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
       // (a mock-up has its own colours: it is shown on a plain page, not on the editor's theme)
       panel.webview.html = /<head[^>]*>/i.test(page) ? page.replace(/<head[^>]*>/i, (found) => `${found}${head}`) : `<!doctype html><html><head>${head}</head><body>${page}</body></html>`;
     };
