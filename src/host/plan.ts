@@ -559,6 +559,17 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         id,
       );
     },
+    /** Starts a roadmap from a plan the project already keeps outside Relay (an implementation plan, say). */
+    planRoadmapFrom: (file: string) =>
+      ask(
+        [
+          `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
+          `Read ${file} first. Write .relay/roadmap.md: a title and its milestones, each with an id, a title, a status and one line on what it is for, following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself.`,
+          'Do not plan the milestones into slices and do not build anything. When it is written, list the milestones for me, so I can check them in the Plan tab and plan the first one from there.',
+        ].join('\n\n'),
+        'Make the roadmap',
+        '',
+      ),
     /** Starts a roadmap from nothing: the agent in charge asks what the project is for, then writes it. */
     planRoadmap: () =>
       ask(

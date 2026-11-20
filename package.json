@@ -81,6 +81,10 @@
         "title": "Relay: Start a Roadmap Slice"
       },
       {
+        "command": "relay.setup.open",
+        "title": "Relay: Set Up This Project"
+      },
+      {
         "command": "relay.cockpit.open",
         "title": "Relay: Open the Cockpit",
         "icon": "$(layout-sidebar-right)"

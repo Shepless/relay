@@ -17,6 +17,9 @@ import { log } from '../utils/Logger';
 import { knowledgeHost } from './knowledge';
 import { openToEdit, openToRead } from './openFile';
 import { planHost } from './plan';
+import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
+import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
+import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
 
@@ -79,6 +82,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const team = teamHost(context, runtime, subs.catalogs, tellTeam);
   const knowledge = knowledgeHost(context, runtime, tellTeam);
   const plan = planHost(context, runtime, tellTeam, (sessionId) => open(sessionId));
+  // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
+  let setupOpen = false;
+  const SETUP_HIDDEN = 'relay.setup.hidden';
   // What each AI tool offers is read the moment Relay is up, then every 15 minutes
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
@@ -177,6 +183,59 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.plan.get': async () => plan.get(),
+    'host.setup.get': async () => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
+      if (!root) {
+        return { root, items: [], open: setupOpen, hidden: false };
+      }
+      // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
+      const own = path.join(root, '.relay', 'agents');
+      const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
+      const items = inspectProject(root, { agentErrors, buildAtOnce: vscode.workspace.getConfiguration('relay').get<number>('plan.buildAtOnce', 3) });
+      const left = items.filter((item) => item.state === 'todo').map((item) => item.id).join(',');
+      return { root, items, open: setupOpen, hidden: !!left && context.workspaceState.get<string>(SETUP_HIDDEN) === left };
+    },
+    'host.setup.fix': async ({ id }: { id: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (!root) {
+        return { problem: 'Open a project folder first.' };
+      }
+      let problem: string | null = null;
+      if (id === 'useCheck') {
+        const suggested = suggestCheck(root);
+        const rules = path.join(root, '.relay', 'rules.md');
+        if (suggested) {
+          fs.mkdirSync(path.dirname(rules), { recursive: true });
+          fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', suggested));
+        }
+      } else if (id === 'setCheck') {
+        problem = await plan.setCheck();
+      } else if (id === 'writeCopies') {
+        fixCopies(root);
+      } else if (id === 'roadmapFrom') {
+        const file = planDocument(root);
+        problem = file ? await plan.planRoadmapFrom(file) : 'The plan document is no longer there.';
+      } else if (id === 'planRoadmap') {
+        problem = await plan.planRoadmap();
+      } else if (id === 'scm') {
+        await vscode.commands.executeCommand('workbench.view.scm');
+      } else if (id === 'branch') {
+        const name = await vscode.window.showInputBox({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup', ignoreFocusOut: true, validateInput: (value) => (/^[\w./-]+$/.test(value.trim()) ? undefined : 'Letters, numbers, / . - and _ only') });
+        problem = name ? makeBranch(root, name.trim()) : null;
+      } else if (id === 'done') {
+        setupOpen = false;
+      }
+      tellTeam();
+      return { problem };
+    },
+    'host.setup.hide': async () => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const left = root ? inspectProject(root, { agentErrors: [], buildAtOnce: 3 }).filter((item) => item.state === 'todo').map((item) => item.id).join(',') : '';
+      setupOpen = false;
+      await context.workspaceState.update(SETUP_HIDDEN, left);
+      tellTeam();
+      return {};
+    },
     'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
     'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
     'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
@@ -406,6 +465,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
     vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
+    vscode.commands.registerCommand('relay.setup.open', async () => {
+      setupOpen = true;
+      await vscode.commands.executeCommand('relay.cockpit.focus');
+      tellTeam();
+    }),
     // A slice built from the command palette, by the same rules as the Plan tab's Build button
     vscode.commands.registerCommand('relay.plan.buildSlice', async (specPath: string) => {
       const built = await plan.build(specPath, false);

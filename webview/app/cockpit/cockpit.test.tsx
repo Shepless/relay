@@ -6,6 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
+import { SetupCard, setupShown } from './Setup';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, pendingCount, showsChanges, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
@@ -500,6 +501,24 @@ suite('Cockpit and agent cards', () => {
   test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
     assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
   });
+  test('the setup card: what is left first, each with its button; what is right folded away; shown only while something is left or it was asked for', () => {
+    const items = [
+      { id: 'check' as const, state: 'todo' as const, title: 'Tests', detail: 'Relay does not know how to test this project.', actions: [{ id: 'useCheck', label: 'Use scripts/dev/ship-checks.sh' }, { id: 'setCheck', label: 'Something else…' }] },
+      { id: 'agents' as const, state: 'ok' as const, title: 'Agents', detail: 'Every agent file can be read.', actions: [] },
+      { id: 'changes' as const, state: 'note' as const, title: '3 uncommitted changes', detail: 'Commit them first.', actions: [{ id: 'scm', label: 'Open Source Control' }] },
+    ];
+    const setup = { root: '/p', items, open: false, hidden: false };
+    const html = renderToStaticMarkup(<SetupCard setup={setup} onFix={() => undefined} onHide={() => undefined} onTeam={() => undefined} />);
+    assert.match(html, /<h2>Set up this project · 1 to do<\/h2><span class="spacer"><\/span><button type="button" class="link">Not now<\/button>/);
+    assert.match(html, /<b>Tests<\/b>.*<button type="button" class="btn sm primary">Use scripts\/dev\/ship-checks\.sh<\/button><button type="button" class="btn sm">Something else…<\/button>.*<b>3 uncommitted changes<\/b>.*<details class="setup-ok"><summary>Already set up \(1\)<\/summary>/);
+    assert.deepEqual(
+      [setupShown(setup), setupShown({ ...setup, hidden: true }), setupShown({ ...setup, items: items.filter((item) => item.state !== 'todo') }), setupShown({ ...setup, items: [], open: true }), setupShown({ ...setup, root: null })],
+      [true, false, false, true, false],
+    );
+    const done = renderToStaticMarkup(<SetupCard setup={{ ...setup, items: [items[1]], open: true }} onFix={() => undefined} onHide={() => undefined} onTeam={() => undefined} />);
+    assert.match(done, /<h2>This project is set up<\/h2>.*Close<\/button>.*<details class="setup-ok" open="">/);
+  });
+
   test('the Changes tab shows only while something waits there, or while the user is on it', () => {
     const none = { chats: [{ files: [] }], copies: [{ files: [] }] };
     assert.deepEqual(

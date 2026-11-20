@@ -21,6 +21,11 @@ You ──► Lead               plans the work and decides who does what
 3. Open **Subscriptions** and check your AI tools are connected and signed in.
 4. Press **+** (New chat), pick an agent, and say what you need.
 
+Opening a project for the first time (or one used with an older Relay), the Dashboard shows **Set up this project**:
+how builds will be tested, what a build's own copy of the project needs (installed packages, `.env`), a roadmap
+from a plan the project already keeps, and anything worth knowing first, such as uncommitted changes. Each item
+has a button; nothing changes until you press it. **Relay: Set Up This Project** opens it again.
+
 Agents get on with the work without asking you to allow each step. Anything that really needs you (a question, a
 decision, a change to keep or undo) is pinned above the message box.
 

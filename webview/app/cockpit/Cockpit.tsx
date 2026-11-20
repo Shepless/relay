@@ -10,6 +10,7 @@ import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
 import { PlanNext, PlanTab, RecentlyCompleted, completedWork, usePlan } from './Plan';
+import { SetupCard, setupShown, useSetup } from './Setup';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
 import { AgentNode, Icon, RelayMark, STATE, TitleEdit, activeUnder, elapsed, grouped, useNow, type NodeActions } from '../ui';
@@ -45,6 +46,13 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const pending = usePending(bridge, dashboard);
   // (one copy of the plan for the Plan tab and the Dashboard's news of it)
   const planState = usePlan(bridge);
+  // What is left to set up in this project: asked for by its command, it brings the Dashboard forward
+  const setup = useSetup(bridge);
+  useEffect(() => {
+    if (setup.setup?.open) {
+      setTab('dashboard');
+    }
+  }, [setup.setup?.open]);
   const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) };
   return (
     <div className="cockpit">
@@ -68,7 +76,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         </div>
       </header>
       <div className="ck-body" role="tabpanel">
-        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} /> : <p className="empty">Loading…</p> : null}
+        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} setup={setupShown(setup.setup) && setup.setup ? <SetupCard setup={setup.setup} problem={setup.problem} onFix={setup.fix} onHide={setup.hide} onTeam={() => setTab('team')} /> : null} /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}
@@ -280,7 +288,7 @@ export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; 
   );
 }
 
-function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; dashboard: Dashboard; plan?: ReturnType<typeof usePlan>; onPlan?(): void }) {
+function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Bridge; dashboard: Dashboard; plan?: ReturnType<typeof usePlan>; onPlan?(): void; setup?: ReactNode }) {
   // A build that needs the spec agreed first asks on the Plan tab, where the question is shown. Only
   // at the moment it starts asking: the user can come back here while it waits.
   const asked = useRef(!!plan?.asking);
@@ -299,6 +307,7 @@ function DashboardTab({ bridge, dashboard, plan, onPlan }: { bridge: Bridge; das
   const openJob = (runId: string) => void bridge.host('host.openRun', { runId });
   return (
     <>
+      {setup}
       {dashboard.yourTurn.length ? (
         <section className="dz" aria-label="Your turn">
           <div className="dz-head">

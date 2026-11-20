@@ -3866,3 +3866,67 @@ button.composer-file {
   padding: 6px 10px 0;
   margin: 0;
 }
+
+/* The setup card at the top of the Dashboard */
+.setup {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--waiting);
+  border-radius: 8px;
+  padding: var(--s-2) var(--s-3);
+}
+.setup-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.setup-row:first-of-type {
+  border-top: 0;
+}
+.setup-row > .codicon {
+  margin-top: 2px;
+}
+.setup-row.tone-waiting > .codicon {
+  color: var(--waiting);
+}
+.setup-row.tone-done > .codicon {
+  color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.setup-row.tone-idle > .codicon {
+  color: var(--vscode-descriptionForeground);
+}
+.setup-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.setup-text > span {
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 45%;
+}
+.setup-ok > summary {
+  cursor: pointer;
+  color: var(--vscode-descriptionForeground);
+  padding: 6px 0 2px;
+}
+@media (max-width: 520px) {
+  .setup-row {
+    flex-wrap: wrap;
+  }
+  .setup-actions {
+    max-width: none;
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: 24px;
+  }
+}

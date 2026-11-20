@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { projectSetupSchema } from './projectSetup';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
@@ -43,6 +44,12 @@ export const hostRequests = {
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
   /** The project's roadmap: its milestones and slices, with where each slice stands. */
   'host.plan.get': { params: z.object({}), result: planSchema },
+  /** What Relay checks when it starts working in a project, and what is left to set up. */
+  'host.setup.get': { params: z.object({}), result: projectSetupSchema },
+  /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */
+  'host.setup.fix': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the setup card away until something else is left to set up. */
+  'host.setup.hide': { params: z.object({}), result: z.object({}) },
   /**
    * Builds a slice. A spec that is not agreed (or changed since it was) is not built unless `agree`
    * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
