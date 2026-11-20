@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1 (2026-11-20)
+
+- **Knowledge upkeep no longer undoes your edits.** A quick check or deep research working in your own project
+  folder put back every other file that changed while it worked, including edits you (or another chat) made in
+  that time. It now names those files in its chat and leaves them, to undo there if the check made them. In a
+  job's own copy of the project, where nobody else works, they are still put back.
+- **Knowledge upkeep is no longer reported as a read-only agent breaking its rule.** Researcher only looks in
+  ordinary chats, but writing a topic's files is what upkeep is for, so those chats may change files.
+- **The Plan board's roadmap overview fits long milestone names**, which wrapped at every hyphen, and a roadmap
+  with nothing planned yet says so once instead of on every milestone.
+- Starting a knowledge check is no longer reported as a slow screen: it waits on an agent being started.
+
 ## 0.6.0 (2026-11-20)
 
 Relay is rebuilt on a new engine (design: `docs/design/relay-rewrite-brief.md` and
