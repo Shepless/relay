@@ -9,6 +9,7 @@ import { validate } from '../../shared/validate';
 import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { GitRunner } from '../git/Git';
+import type { GitActivity } from '../git/GitActivity';
 import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
@@ -36,7 +37,20 @@ export class Worktrees {
   /** `git worktree add` on one repository runs one at a time: concurrent adds can hit git's own locks. */
   private readonly queues = new Map<string, Promise<unknown>>();
 
+  /** Where every git action is recorded for the user to see (set by the runtime once both exist). */
+  activity: GitActivity | undefined;
+
   constructor(private readonly deps: WorktreeDeps) {}
+
+  /** Records one git action on a copy or on the checkout it came from. */
+  private note(worktree: Worktree, place: 'checkout' | 'copy', kind: string, text: string, more: { outcome?: 'done' | 'failed' | 'note'; detail?: string | null; ref?: string | null } = {}): void {
+    this.activity?.record({ repoRoot: worktree.repoRoot, place, kind, text, runId: worktree.runId, worktreeId: worktree.id, ...more });
+  }
+
+  /** The commit a folder has checked out, short. */
+  private async headOf(folder: string): Promise<string> {
+    return (await this.deps.git.run(folder, ['rev-parse', '--short', 'HEAD'])).stdout.trim();
+  }
 
   get(id: string): Worktree | undefined {
     return this.deps.core.get<Worktree>(`SELECT ${COLUMNS} FROM worktrees WHERE id = ?`, id);
@@ -152,6 +166,7 @@ export class Worktrees {
     this.step(id, step);
     this.move(id, 'ready');
     log.info('worktree.ready', { ...facts, step: this.get(id)?.step ?? '' });
+    this.note(this.get(id) as Worktree, 'copy', 'copy_made', `Made a copy of the project for a job, on its own branch, from ${head.stdout.trim().slice(0, 7)}`, { ref: branch });
     return ok(this.get(id) as Worktree);
   }
 
@@ -189,13 +204,12 @@ export class Worktrees {
     if (!worktree || worktree.state !== 'ready') {
       return false;
     }
-    const changed = await this.diff(id);
-    if (changed.ok && changed.value.length) {
-      // (work that was committed and merged is no longer "unmerged", whatever the diff against the start says)
-      const dirty = await this.deps.git.run(worktree.path, ['status', '--porcelain']);
-      if (dirty.stdout.trim()) {
-        return true;
-      }
+    // Uncommitted changes in the copy (Relay's own links, such as node_modules, are not work). Asked of git
+    // directly rather than by snapshotting the copy: this is asked every few seconds while Relay tidies up
+    const links = new Set(this.links(worktree));
+    const dirty = await this.deps.git.run(worktree.path, ['status', '--porcelain']);
+    if (dirty.stdout.split('\n').some((line) => line.trim() && !links.has(line.slice(3).trim().replace(/\/$/, '')))) {
+      return true;
     }
     const ahead = await this.deps.git.run(worktree.repoRoot, ['rev-list', '--count', `HEAD..${worktree.branch}`]);
     return ahead.code === 0 && Number(ahead.stdout.trim()) > 0;
@@ -221,6 +235,9 @@ export class Worktrees {
     // (the user's own git identity when they have one; Relay's only as a fallback)
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
     const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    if (committed.code === 0) {
+      this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
+    }
     return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', 'the run\'s changes could not be committed on its branch');
   }
 
@@ -252,6 +269,7 @@ export class Worktrees {
       await git.run(repoRoot, ['reset', '-q', '--', ...untracked]);
       return [];
     }
+    this.activity?.record({ repoRoot, place: 'checkout', kind: 'reports', text: `Committed Relay's report on the job (${untracked.length} file${untracked.length === 1 ? '' : 's'}), on its own`, detail: untracked.join(', '), ref: await this.headOf(repoRoot) });
     return untracked;
   }
 
@@ -277,6 +295,7 @@ export class Worktrees {
       const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
       await git.run(worktree.path, ['merge', '--abort']);
       this.deps.log.info('worktree.sync_clash', { worktreeId: id, files: clash.length });
+      this.note(worktree, 'copy', 'synced', `Tried to bring your project's latest commit into the job's copy; it clashes in ${clash.length || 'some'} file${clash.length === 1 ? '' : 's'}`, { outcome: 'failed', detail: clash.join(', ') || null, ref: head.slice(0, 7) });
       return ok({ updated: false, clash: clash.length ? clash : ['(git did not say which files)'] });
     }
     // What the job changed is now measured from the project's state it was just combined with: other
@@ -287,6 +306,7 @@ export class Worktrees {
       await this.deps.changes.pin(worktree.repoRoot, `worktrees/${id}`, base);
     }
     this.deps.log.info('worktree.synced', { worktreeId: id });
+    this.note(worktree, 'copy', 'synced', `Brought your project's latest commit into the job's copy, to test them together`, { ref: head.slice(0, 7) });
     return ok({ updated: true, clash: [] });
   }
 
@@ -320,6 +340,7 @@ export class Worktrees {
       if (committed.code !== 0) {
         return refuse('conflict', 'the run\'s changes could not be committed on its branch');
       }
+      this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
     }
     const ahead = await git.run(worktree.repoRoot, ['rev-list', '--count', `HEAD..${worktree.branch}`]);
     if (Number(ahead.stdout.trim()) === 0) {
@@ -399,6 +420,9 @@ export class Worktrees {
             await git.run(worktree.repoRoot, ['merge', '--abort']);
             const kept = await this.stashDo(worktree.repoRoot, 'pop', stash);
             this.deps.log.warn('worktree.merge_refused', { worktreeId: id, git: gitSaid(again), ownChangesBack: !kept, ...(kept ? { pop: kept } : {}) });
+            this.note(worktree, 'checkout', 'set_aside', `Set aside your changes to ${own.length} file${own.length === 1 ? '' : 's'} in git's stash, to make room for the job's work`, { detail: own.join(', '), ref: stash });
+            this.note(worktree, 'checkout', 'refused', 'Tried to add the job\'s work; git refused, so nothing was merged', { outcome: 'failed', detail: gitSaid(again) });
+            this.note(worktree, 'checkout', kept ? 'not_put_back' : 'put_back', kept ? `Could not put your changes back (${kept}); they are in git's stash` : 'Put your changes back exactly as they were', { outcome: kept ? 'failed' : 'done', ref: stash });
             return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged: ${gitSaid(again)}${kept ? ` Your own changes are kept in git's stash as "${label}"; Relay could not put them back (${kept}).` : ''}`);
           }
           if (carry) {
@@ -408,13 +432,19 @@ export class Worktrees {
             await this.stashDo(worktree.repoRoot, 'drop', stash);
             this.deps.log.info('worktree.own_changes_carried', { worktreeId: id, files: carry.size });
             this.deps.log.info('worktree.merged', { worktreeId: id });
+            await this.noteAdded(worktree, files.ok ? files.value.length : 0);
+            this.note(worktree, 'checkout', 'carried', `Put your changes to ${carry.size} file${carry.size === 1 ? '' : 's'} back on top of it, uncommitted`, { detail: [...carry.keys()].join(', ') });
             return ok({ merged: true, files: files.ok ? files.value : [], carried: [...carry.keys()] });
           }
           this.deps.log.info('worktree.own_changes_set_aside', { worktreeId: id, files: own.length });
           this.deps.log.info('worktree.merged', { worktreeId: id });
+          this.note(worktree, 'checkout', 'set_aside', `Set aside your changes to ${own.length} file${own.length === 1 ? '' : 's'} in git's stash: they overlap the job's, and its chat is asked to combine them`, { detail: own.join(', '), ref: stash });
+          await this.noteAdded(worktree, files.ok ? files.value.length : 0);
           return ok({ merged: true, files: files.ok ? files.value : [], setAside: { stash, label, files: own } });
         }
       }
+      // (refused for good: said in the record with what git said; a first attempt that made way for the user's changes is not)
+      this.note(worktree, 'checkout', 'refused', 'Tried to add the job\'s work; git refused, so nothing was merged', { outcome: 'failed', detail: own.length ? `Your uncommitted changes to ${own.join(', ')} are in the way.` : gitSaid(merged) });
       if (untracked.length) {
         return refuse('conflict', `in the way: ${untracked.join(', ')}. Your project folder already has ${untracked.length === 1 ? 'a file' : 'files'} of your own by ${untracked.length === 1 ? 'that name' : 'those names'}, not in git, that ${untracked.length === 1 ? 'differs' : 'differ'} from the job's.`);
       }
@@ -424,14 +454,21 @@ export class Worktrees {
       return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged: ${gitSaid(merged)}`);
     }
     this.deps.log.info('worktree.merged', { worktreeId: id });
+    await this.noteAdded(worktree, files.ok ? files.value.length : 0);
     return ok({ merged: true, files: files.ok ? files.value : [] });
+  }
+
+  /** Records the job's work going into the user's branch, with the merge it made. */
+  private async noteAdded(worktree: Worktree, files: number): Promise<void> {
+    const branch = (await this.deps.git.run(worktree.repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim();
+    this.note(worktree, 'checkout', 'added', `Added the job's work to ${branch || 'your branch'}, ${files} file${files === 1 ? '' : 's'}`, { ref: await this.headOf(worktree.repoRoot) });
   }
 
   /**
    * Removes a worktree and its branch. Refused while it holds unmerged work, unless `discard` says
    * the user has confirmed that the work is to be thrown away.
    */
-  async remove(id: string, options: { discard?: boolean } = {}): Promise<Outcome<Worktree>> {
+  async remove(id: string, options: { discard?: boolean; byItself?: boolean } = {}): Promise<Outcome<Worktree>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree) {
@@ -453,6 +490,13 @@ export class Worktrees {
     this.deps.core.run('UPDATE worktrees SET removed_at = ? WHERE id = ?', this.deps.core.clock.now(), id);
     this.move(id, 'removed');
     this.deps.log.info('worktree.removed', { worktreeId: id, discarded: !!options.discard });
+    this.note(
+      worktree,
+      'copy',
+      'copy_removed',
+      options.discard ? 'Threw away a job\'s copy of the project and its work, as you asked' : options.byItself ? 'Removed a finished job\'s copy of the project, by itself: it held nothing that is not in your project' : 'Removed the job\'s copy of the project: its work is in your project',
+      { ref: worktree.branch },
+    );
     return ok(this.get(id) as Worktree);
   }
 
@@ -503,7 +547,11 @@ export class Worktrees {
     const { git } = this.deps;
     await git.run(worktree.path, ['add', '-A']);
     for (const inside of this.links(worktree)) {
+      const committedBefore = !!(await git.run(worktree.path, ['ls-tree', 'HEAD', '--', inside])).stdout.trim();
       await git.run(worktree.path, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', inside]);
+      if (committedBefore) {
+        this.note(worktree, 'copy', 'link_left_out', `Took the link to ${inside} out of the job's work: Relay made it so the job could run, and it is not part of the work`, { ref: inside });
+      }
     }
     return (await git.run(worktree.path, ['diff', '--cached', '--quiet'])).code !== 0;
   }

@@ -365,6 +365,39 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const found = await vscode.workspace.findFiles(pattern, undefined, 30);
       return { paths: found.map((uri) => vscode.workspace.asRelativePath(uri, false)).sort((a, b) => a.length - b.length) };
     },
+    'host.git.get': async () => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const view = root ? await runtime.request('git.view', { cwd: root }) : undefined;
+      return view?.ok ? view.value : { repoRoot: null, branch: null, leftovers: [], actions: [] };
+    },
+    'host.git.drop': async ({ stash }: { stash: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const dropped = root ? await runtime.request('git.drop', { cwd: root, stash }) : undefined;
+      return { problem: !dropped ? 'Open a project folder first.' : dropped.ok ? dropped.value.problem : (dropped.error.issues[0] ?? 'It could not be dropped.') };
+    },
+    'host.git.compare': async ({ stash }: { stash: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const read = root ? await runtime.request('git.patch', { cwd: root, stash }) : undefined;
+      if (!read?.ok || read.value.patch === null) {
+        return { problem: 'That stash is gone, or it is not one Relay made.' };
+      }
+      const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: read.value.patch });
+      await vscode.window.showTextDocument(doc, { preview: true });
+      return { problem: null };
+    },
+    'host.git.removeCopy': async ({ worktreeId }: { worktreeId: string }) => {
+      const removed = await runtime.request('worktree.remove', { worktreeId });
+      if (removed.ok) {
+        return { problem: null };
+      }
+      // (it still holds work that was never added: thrown away only once the user says so)
+      const answer = await vscode.window.showWarningMessage('This copy still holds work that was never added to your project. Throw it away?', { modal: true, detail: 'Its branch and folder are removed. This cannot be undone.' }, 'Throw away');
+      if (answer !== 'Throw away') {
+        return { problem: null };
+      }
+      const discarded = await runtime.request('worktree.remove', { worktreeId, discard: true });
+      return { problem: discarded.ok ? null : (discarded.error.issues[0] ?? 'It could not be removed.') };
+    },
     'host.folders': async () => ({ folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => ({ name: folder.name, path: folder.uri.fsPath })) }),
   };
 
@@ -376,7 +409,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     } finally {
       const took = Date.now() - began;
       // (a request that waits on the user, such as a file dialog or a question, or on an agent being started, is not slow)
-      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|health\.copy|openFile|preview)/.test(name)) {
+      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
         health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
       }
     }

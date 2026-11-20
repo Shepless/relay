@@ -6,6 +6,7 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
+import { gitActivitySchema } from './git';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -220,6 +221,12 @@ export const runtimeRequests = {
   'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
   /** Commits what the run left and merges its branch into the checkout it came from. Refused, with nothing merged, on a conflict. */
   'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
+  /** Library › Git for the project a folder is in: what Relay did with git and what it left behind (tidied first). */
+  'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
+  /** Drops one stash Relay made of the user's changes, as they asked. */
+  'git.drop': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** One stash Relay made of the user's changes, as a patch to read. */
+  'git.patch': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ patch: z.string().nullable() }) },
   /** Removes a worktree. Refused while it holds unmerged work unless `discard` carries the user's confirmation. */
   'worktree.remove': { params: z.object({ worktreeId: z.string().min(1), discard: z.boolean().optional() }), result: worktreeSchema },
   /** The answers the user gave once to stand for later, for the settings screen. */

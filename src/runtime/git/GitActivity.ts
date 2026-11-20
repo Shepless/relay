@@ -1,0 +1,177 @@
+import type { GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
+import type { RuntimeLog, StoreCore } from '../store/StoreCore';
+import type { Worktrees } from '../worktrees/Worktrees';
+import type { GitRunner } from './Git';
+
+/** What a stash of Relay's is called (see Worktrees.merge): only these are ever tidied away. */
+const RELAY_STASH = /: Relay: your changes to /;
+
+export interface GitActivityDeps {
+  core: StoreCore;
+  git: GitRunner;
+  log: RuntimeLog;
+  worktrees: () => Worktrees | undefined;
+  /** A job's state, or undefined when there is no such job. Only a copy whose job is over is ever a leftover. */
+  runState: (runId: string) => string | undefined;
+}
+
+/**
+ * Everything Relay does with git, recorded so the user can see it (Library › Git), and what it left
+ * behind. What is certainly safe to remove goes by itself, and is recorded: a stash of the user's
+ * changes that is exactly what their files hold now, and a finished job's copy that holds nothing.
+ */
+export class GitActivity {
+  constructor(private readonly deps: GitActivityDeps) {}
+
+  record(entry: { repoRoot: string; place: GitAction['place']; kind: string; outcome?: GitAction['outcome']; text: string; detail?: string | null; ref?: string | null; runId?: string | null; worktreeId?: string | null }): void {
+    this.deps.core.run(
+      'INSERT INTO git_actions (at, repo_root, place, kind, outcome, text, detail, ref, run_id, worktree_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.deps.core.clock.now(),
+      entry.repoRoot,
+      entry.place,
+      entry.kind,
+      entry.outcome ?? 'done',
+      entry.text,
+      entry.detail ?? null,
+      entry.ref ?? null,
+      entry.runId ?? null,
+      entry.worktreeId ?? null,
+    );
+  }
+
+  list(repoRoot: string, limit = 200): GitAction[] {
+    return this.deps.core.all<GitAction>(
+      'SELECT id, at, place, kind, outcome, text, detail, ref, run_id AS runId, worktree_id AS worktreeId FROM git_actions WHERE repo_root = ? ORDER BY at DESC, id DESC LIMIT ?',
+      repoRoot,
+      limit,
+    );
+  }
+
+  /** The project's git root for a folder in it, or undefined outside git. */
+  async repoOf(cwd: string): Promise<string | undefined> {
+    const top = await this.deps.git.run(cwd, ['rev-parse', '--show-toplevel']);
+    return top.code === 0 ? top.stdout.trim() : undefined;
+  }
+
+  /** Library › Git for the project a folder is in: tidied first, so what is shown as left behind is what needs the user. */
+  async view(cwd: string): Promise<GitActivityView> {
+    const repoRoot = await this.repoOf(cwd);
+    if (!repoRoot) {
+      return { repoRoot: null, branch: null, leftovers: [], actions: [] };
+    }
+    await this.tidy(repoRoot);
+    const branch = await this.deps.git.run(repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD']);
+    return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
+  }
+
+  /** What Relay left behind in this project: stashes of the user's changes, and copies of finished jobs. */
+  async leftovers(repoRoot: string): Promise<GitLeftover[]> {
+    const out: GitLeftover[] = [];
+    for (const stash of await this.stashes(repoRoot)) {
+      out.push({ kind: 'stash', id: stash.sha, at: stash.at, title: `Your changes to ${plural(stash.files.length, 'file')}, in git's stash`, text: stash.differs.length ? `${plural(stash.differs.length, 'file')} differ from yours now` : 'The same as your files now', files: stash.files, differs: stash.differs });
+    }
+    for (const copy of await this.idleCopies(repoRoot)) {
+      out.push({ kind: 'copy', id: copy.id, at: copy.createdAt, title: 'A finished job\'s copy of the project', text: copy.empty ? 'It holds nothing that is not in your project' : 'It still holds work that was never added', files: [], differs: [] });
+    }
+    return out;
+  }
+
+  /**
+   * Removes what is certainly safe to remove, and records it: a stash of Relay's that is exactly what the
+   * user's files hold now, and a finished job's copy with nothing in it. Returns how many went.
+   */
+  async tidy(repoRoot: string): Promise<number> {
+    let gone = 0;
+    for (const stash of await this.stashes(repoRoot)) {
+      if (!stash.differs.length && (await this.drop(repoRoot, stash.sha, true)) === null) {
+        gone++;
+      }
+    }
+    const worktrees = this.deps.worktrees();
+    for (const copy of (await this.idleCopies(repoRoot)).filter((candidate) => candidate.empty)) {
+      if (worktrees && (await worktrees.remove(copy.id, { byItself: true })).ok) {
+        gone++;
+      }
+    }
+    if (gone) {
+      this.deps.log.info('git.tidied', { removed: gone });
+    }
+    return gone;
+  }
+
+  /** Drops one stash of Relay's. Null when it went; else why not. */
+  async drop(repoRoot: string, sha: string, byItself = false): Promise<string | null> {
+    const stash = (await this.stashes(repoRoot)).find((candidate) => candidate.sha === sha);
+    if (!stash) {
+      return 'That is not one of the stashes Relay made, or it is gone already.';
+    }
+    const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', stash.ref]);
+    if (dropped.code !== 0) {
+      return `git would not drop it: ${dropped.stderr.trim().split('\n')[0] || 'no reason given'}`;
+    }
+    this.record({
+      repoRoot,
+      place: 'checkout',
+      kind: 'dropped',
+      text: byItself ? `Dropped a stash of your changes to ${plural(stash.files.length, 'file')} by itself: it was exactly what your files hold now` : `Dropped a stash of your changes to ${plural(stash.files.length, 'file')}, as you asked`,
+      detail: stash.files.join(', '),
+      ref: sha,
+    });
+    return null;
+  }
+
+  /** A stash of Relay's as a patch, to read. */
+  async stashPatch(repoRoot: string, sha: string): Promise<string | undefined> {
+    if (!(await this.stashes(repoRoot)).some((candidate) => candidate.sha === sha)) {
+      return undefined;
+    }
+    return (await this.deps.git.run(repoRoot, ['stash', 'show', '-p', '--include-untracked', sha])).stdout;
+  }
+
+  /** Relay's own stashes in the project, each with its files and which of them differ from the user's now. */
+  private async stashes(repoRoot: string): Promise<{ sha: string; ref: string; at: number; files: string[]; differs: string[] }[]> {
+    const { git } = this.deps;
+    const listed = await git.run(repoRoot, ['stash', 'list', '--format=%H%x09%ct%x09%gs']);
+    if (listed.code !== 0) {
+      return [];
+    }
+    const out: { sha: string; ref: string; at: number; files: string[]; differs: string[] }[] = [];
+    for (const [index, line] of listed.stdout.split('\n').filter(Boolean).entries()) {
+      const [sha, seconds, subject] = line.split('\t');
+      if (!sha || !RELAY_STASH.test(subject ?? '')) {
+        continue;
+      }
+      const tracked = (await git.run(repoRoot, ['stash', 'show', '--name-only', sha])).stdout.split('\n').filter(Boolean);
+      const hasUntracked = (await git.run(repoRoot, ['rev-parse', '-q', '--verify', `${sha}^3`])).code === 0;
+      const untracked = hasUntracked ? (await git.run(repoRoot, ['ls-tree', '-r', '--name-only', `${sha}^3`])).stdout.split('\n').filter(Boolean) : [];
+      // (a file differs when the user's copy is not exactly the stash's: git compares the stash with the files on disk)
+      const differs = tracked.length ? (await git.run(repoRoot, ['diff', '--name-only', sha, '--', ...tracked])).stdout.split('\n').filter(Boolean) : [];
+      for (const file of untracked) {
+        const mine = await git.run(repoRoot, ['hash-object', '--', file]);
+        const theirs = await git.run(repoRoot, ['rev-parse', '-q', '--verify', `${sha}^3:${file}`]);
+        if (mine.code !== 0 || mine.stdout.trim() !== theirs.stdout.trim()) {
+          differs.push(file);
+        }
+      }
+      out.push({ sha, ref: `stash@{${index}}`, at: Number(seconds) * 1000, files: [...tracked, ...untracked], differs });
+    }
+    return out;
+  }
+
+  /** Copies of this project whose job is over (or gone), and whether each holds nothing of its own. */
+  private async idleCopies(repoRoot: string): Promise<{ id: string; branch: string; runId: string | null; createdAt: number; empty: boolean }[]> {
+    const worktrees = this.deps.worktrees();
+    if (!worktrees) {
+      return [];
+    }
+    const out: { id: string; branch: string; runId: string | null; createdAt: number; empty: boolean }[] = [];
+    for (const copy of worktrees.list().filter((candidate) => candidate.state === 'ready' && candidate.repoRoot === repoRoot && !!candidate.runId && !!this.deps.runState(candidate.runId) && this.deps.runState(candidate.runId) !== 'active')) {
+      out.push({ id: copy.id, branch: copy.branch, runId: copy.runId, createdAt: copy.createdAt, empty: !(await worktrees.hasUnmergedWork(copy.id)) });
+    }
+    return out;
+  }
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}

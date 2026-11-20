@@ -43,6 +43,7 @@ import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
 import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
 import { NodeGitRunner, type GitRunner } from './git/Git';
+import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
@@ -163,6 +164,8 @@ export class Runtime {
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
+  /** Everything Relay does with git, and what it left behind (Library › Git). */
+  readonly git: GitActivity;
   readonly tools: ToolContext;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
@@ -308,6 +311,10 @@ export class Runtime {
     this.worktrees = deps.worktreesHome
       ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
       : undefined;
+    this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state });
+    if (this.worktrees) {
+      this.worktrees.activity = this.git;
+    }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
@@ -883,6 +890,15 @@ export class Runtime {
       },
       'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
+      'git.view': (params) => this.git.view(params.cwd),
+      'git.drop': async (params) => {
+        const root = await this.git.repoOf(params.cwd);
+        return { problem: root ? await this.git.drop(root, params.stash) : 'This folder is not in git.' };
+      },
+      'git.patch': async (params) => {
+        const root = await this.git.repoOf(params.cwd);
+        return { patch: (root && (await this.git.stashPatch(root, params.stash))) || null };
+      },
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
       'usage.refresh': async (params) => {
@@ -1127,6 +1143,8 @@ export class Runtime {
         };
       }
       await this.worktrees.remove(worktree.id).catch(() => undefined);
+      // (anything Relay left behind that is now certainly safe to remove goes, and is recorded)
+      void this.git.tidy(worktree.repoRoot).catch(() => undefined);
       // Its receipts go into the project's history with it, rather than staying behind as changes of the user's
       const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
       const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];

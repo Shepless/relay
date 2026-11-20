@@ -13,6 +13,8 @@ import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
+import { byDay, gitNeedsRows, gitSubject } from './GitPanel';
+import type { GitAction, GitActivityView } from '../../../src/shared/contracts/git';
 
 suite('The redesign: one status language', () => {
   test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
@@ -179,6 +181,50 @@ suite('The redesign: the Plan board', () => {
     const unplanned = renderToStaticMarkup(<PlanBoard plan={{ ...plan, total: 0, done: 0, milestones: [{ ...ms('foundation-and-scrapbook', 'idle', []), canPlan: true }, { ...ms('character-voices', 'idle', []), canPlan: true }] }} actions={actions} onSlice={noop} />);
     assert.match(unplanned, /<b>Calculator<\/b><span class="sp-note">2 milestones, none planned yet<\/span>/);
     assert.equal(/pb-dots|not planned yet/.test(unplanned), false);
+  });
+});
+
+suite('Library › Git: what Relay did with git', () => {
+  const noop = () => undefined;
+  const calls: string[] = [];
+  const act = { compare: (id: string) => calls.push(`compare:${id}`), drop: (id: string) => calls.push(`drop:${id}`), removeCopy: (id: string) => calls.push(`remove:${id}`), open: noop };
+  const now = new Date(2026, 10, 20, 16, 30).getTime();
+  const action = (id: number, at: number, kind: string, text: string, more: Partial<GitAction> = {}): GitAction => ({ id, at, place: 'checkout', kind, outcome: 'done', text, detail: null, ref: null, runId: null, worktreeId: null, ...more });
+  const view: GitActivityView = {
+    repoRoot: '/w',
+    branch: 'main',
+    leftovers: [
+      { kind: 'stash', id: 'a'.repeat(40), at: now - 60_000, title: "Your changes to 5 files, in git's stash", text: '3 files differ from yours now', files: ['a', 'b', 'c', 'd', 'e'], differs: ['a', 'b', 'c'] },
+      { kind: 'copy', id: 'w1', at: now - 3_600_000, title: "A finished job's copy of the project", text: 'It still holds work that was never added', files: [], differs: [] },
+    ],
+    actions: [
+      action(3, now - 60_000, 'refused', "Tried to add the job's work; git refused, so nothing was merged", { outcome: 'failed', detail: 'Your local changes would be overwritten.' }),
+      action(2, now - 120_000, 'committed', "Committed the job's work in its copy", { place: 'copy', ref: 'af2a178' }),
+      action(1, now - 86_400_000, 'copy_made', 'Made a copy of the project for a job', { place: 'copy' }),
+    ],
+  };
+
+  test('Home asks about a stash only when it differs from your files; its buttons compare or drop it', () => {
+    calls.length = 0;
+    const rows = gitNeedsRows(view, act);
+    assert.deepEqual(rows.map((row) => [row.status, row.title, row.actions.map((a) => a.label)]), [['needs', "An older set of your changes is in git's stash", ['Compare', 'Drop it']]]);
+    assert.match(rows[0].meta ?? '', /3 of its 5 files differ from yours now\.$/);
+    rows[0].actions[1].run();
+    assert.deepEqual(calls, [`drop:${'a'.repeat(40)}`]);
+    assert.deepEqual(gitNeedsRows({ ...view, leftovers: [] }, act), []);
+  });
+
+  test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {
+    assert.deepEqual(byDay(view.actions, now).map((group) => [group.day, group.actions.length]), [['Today', 2], ['Yesterday', 1]]);
+    const subject = gitSubject(view, act, now);
+    assert.deepEqual([subject.kind, subject.title, subject.status], ['Git · main', 'Git activity', 'needs']);
+    const html = renderToStaticMarkup(<>{subject.body}</>);
+    assert.match(html, /Left behind · 2/);
+    assert.match(html, /Remove copy and branch/);
+    assert.match(html, /git refused, so nothing was merged<span class="git-tag git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
+    assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="git-tag git-copy">job copy<\/span>/);
+    assert.match(html, /Relay never commits your own work, and never pushes\./);
+    assert.match(renderToStaticMarkup(<>{gitSubject({ repoRoot: null, branch: null, leftovers: [], actions: [] }, act, now).body}</>), /not in git/);
   });
 });
 

@@ -5,6 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
+import { gitActivitySchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -79,6 +80,14 @@ export const hostRequests = {
   'host.plan.land': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Hands a slice whose work could not be added (a clash, or tests failing once combined) back to its chat to be fixed. */
   'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Library › Git: what Relay did with git in this project, and what it left behind. */
+  'host.git.get': { params: z.object({}), result: gitActivitySchema },
+  /** Drops a stash Relay made of the user's changes. */
+  'host.git.drop': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens a stash Relay made of the user's changes, as a patch beside the chat. */
+  'host.git.compare': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Removes a finished job's copy of the project; one still holding work is only thrown away once the user says so. */
+  'host.git.removeCopy': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts away the Dashboard's line about a slice that was built and checked. */

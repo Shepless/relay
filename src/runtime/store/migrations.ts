@@ -320,4 +320,25 @@ ALTER TABLE runs ADD COLUMN landing_json TEXT;
 ALTER TABLE runs ADD COLUMN landed_at INTEGER;
 `,
   },
+  {
+    // Everything Relay does with git, in the user's checkout or a job's copy, so the user can see it:
+    // a copy made, work committed, added, refused (with what git said), changes set aside and put back.
+    version: 13,
+    sql: `
+CREATE TABLE git_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  repo_root TEXT NOT NULL,
+  place TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  text TEXT NOT NULL,
+  detail TEXT,
+  ref TEXT,
+  run_id TEXT,
+  worktree_id TEXT
+);
+CREATE INDEX git_actions_repo ON git_actions(repo_root, at);
+`,
+  },
 ];

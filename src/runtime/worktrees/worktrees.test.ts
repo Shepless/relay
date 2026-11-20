@@ -259,6 +259,53 @@ suite('Worktrees', function () {
     assert.equal(git(repo, 'status', '--porcelain').trim(), '');
   });
 
+  test('every git action is recorded for the user; what is certainly safe goes by itself (an identical stash, a finished copy holding nothing), the rest is listed as left behind', async () => {
+    write('node_modules/dep/index.js', 'module.exports = 1;\n');
+    write('notes.txt', '1\n2\n3\n4\n5\n');
+    write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'notes');
+    world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text: '1\njob\n3\n4\n5\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } }];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+
+    // Added with your own (non-overlapping) change carried over: each step is recorded, newest first
+    write('notes.txt', '1\n2\n3\n4\nyours\n');
+    value(await trees().merge(copy.id, 'Notes'));
+    const kinds = () => runtime.git.list(fs.realpathSync(repo)).map((action) => `${action.place}:${action.kind}`);
+    assert.deepEqual(kinds(), ['checkout:carried', 'checkout:added', 'copy:committed', 'copy:copy_made']);
+    assert.match(runtime.git.list(fs.realpathSync(repo))[1].text, /^Added the job's work to main, 1 file$/);
+
+    // Two stashes of Relay's: one exactly what your files hold now goes by itself; the other stays, with what differs
+    const relayStash = (text: string, label: string) => {
+      write('notes.txt', text);
+      git(repo, 'stash', 'push', '-q', '-m', `Relay: your changes to notes.txt, kept aside while adding "${label}"`, '--', 'notes.txt');
+    };
+    relayStash('older\n', 'One');
+    relayStash('1\njob\n3\n4\nyours\n', 'Two');
+    write('scratch.txt', 'a stash of your own\n');
+    git(repo, 'stash', 'push', '-q', '-m', 'mine, not Relay\'s', '--include-untracked');
+    write('notes.txt', '1\njob\n3\n4\nyours\n');
+    // (the finished job's copy holds nothing but Relay's own node_modules link)
+    value(runtime.orchestration.setRunState(job.runId, 'completed'));
+    const view = await runtime.git.view(repo);
+    assert.deepEqual(view.leftovers.map((left) => [left.kind, left.files, left.differs]), [['stash', ['notes.txt'], ['notes.txt']]]);
+    assert.match(git(repo, 'stash', 'list'), /mine, not Relay's/);
+    assert.equal(git(repo, 'stash', 'list').trim().split('\n').length, 2);
+    assert.equal(trees().get(copy.id)?.state, 'removed');
+    assert.deepEqual(view.actions.slice(0, 2).map((action) => [action.kind, action.text]), [
+      ['copy_removed', "Removed a finished job's copy of the project, by itself: it held nothing that is not in your project"],
+      ['dropped', 'Dropped a stash of your changes to 1 file by itself: it was exactly what your files hold now'],
+    ]);
+    // The one that differs goes only when asked, and only if it is Relay's
+    assert.equal(await runtime.git.drop(fs.realpathSync(repo), 'not-a-stash'), 'That is not one of the stashes Relay made, or it is gone already.');
+    assert.equal(await runtime.git.drop(fs.realpathSync(repo), view.leftovers[0].id), null);
+    assert.deepEqual([git(repo, 'stash', 'list').trim().split('\n').length, runtime.git.list(fs.realpathSync(repo))[0].kind], [1, 'dropped']);
+  });
+
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
     const lead = await open('Lead');
     const here = startRun(lead, 'In place', 'current');

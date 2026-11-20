@@ -16,6 +16,7 @@ import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
 import { PlanBoard, SpecText, landingAdvice } from './PlanBoard';
+import { gitActions, gitNeedsRows, gitSubject, useGit } from './GitPanel';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
 import { nextSlices } from '../cockpit/Plan';
@@ -61,7 +62,8 @@ export function Relay({ bridge }: { bridge: Bridge }) {
   const setup = useSetup(bridge);
   const health = useHealth(bridge);
   // What the side panel shows: which thing, not a copy of it, so it is drawn from the latest data and follows the work
-  const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | { kind: 'subs' } | undefined>();
+  const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | { kind: 'subs' } | { kind: 'git' } | undefined>();
+  const git = useGit(bridge);
   // (the subscriptions: their overview in the footer, their detail in the drawer it opens)
   const [reading, setReading] = useState(false);
   const subs = useQuery(bridge, async () => {
@@ -123,8 +125,11 @@ export function Relay({ bridge }: { bridge: Bridge }) {
   const works = [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])];
   const openSlice = opened?.kind === 'slice' ? findSlice(plan.plan, opened.specPath) : undefined;
   const openWork = opened?.kind === 'job' ? works.find((work) => work.sessionId === opened.sessionId) : undefined;
+  const gitAct = gitActions(bridge, feedback.tell, () => setOpened({ kind: 'git' }));
   const subject =
-    opened?.kind === 'subs'
+    opened?.kind === 'git'
+      ? { ...gitSubject(git, gitAct, Math.max(now, minute)), said: feedback.said }
+      : opened?.kind === 'subs'
       ? { ...subsSubject({ subs, now: Math.max(now, minute), reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), said: feedback.said }
       : openSlice
         ? sliceSubject(openSlice.slice, openSlice.milestone, act, bridge)
@@ -132,7 +137,8 @@ export function Relay({ bridge }: { bridge: Bridge }) {
           ? jobSubject(openWork, now, bridge)
           : undefined;
   const closePanel = () => setOpened(undefined);
-  const needs = needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act);
+  // (what Relay left behind with git and the user must decide about, after the rest)
+  const needs = [...needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act), ...gitNeedsRows(git, gitAct)];
   return (
     <div className="relay-next">
       <header className="rn-head">

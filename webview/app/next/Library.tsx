@@ -13,6 +13,7 @@ import { liveStates, useTeam } from '../team/TeamTab';
 import { chatTitle } from '../../../src/shared/title';
 import { Icon, ago } from '../ui';
 import { PanelSection, SidePanel, type PanelSubject } from './SidePanel';
+import { gitActions, gitSubject, needsDeciding, useGit } from './GitPanel';
 import { Mark, statusOfWork, type Status } from './status';
 
 export const KINDS = ['Agent', 'Knowledge', 'AI tool', 'Past chat'] as const;
@@ -105,6 +106,7 @@ export function Library({ bridge, dashboard, now }: { bridge: Bridge; dashboard:
     const answer = await bridge.request('sessions.list', {});
     return answer.ok ? answer.value : undefined;
   }, { tables: ['sessions'], everyMs: 1000 }).value;
+  const git = useGit(bridge);
   const items = libraryItems({ agents: team?.agents ?? [], topics: knowledge?.topics ?? [], subs: subs ?? [], chats: chats ?? [], dashboard, now });
   const shown = filterLibrary(items, query, picking ? 'Past chat' : kind);
   // (a chat deleted meanwhile is no longer picked)
@@ -125,7 +127,7 @@ export function Library({ bridge, dashboard, now }: { bridge: Bridge; dashboard:
         stopPicking();
       }
     });
-  const subject = opened ? subjectOf(opened, { bridge, agents: team?.agents ?? [], topics: knowledge?.topics ?? [], subs: subs ?? [], chats: chats ?? [], tell: feedback.tell }) : undefined;
+  const subject = opened === 'git' ? gitSubject(git, gitActions(bridge, feedback.tell, () => setOpened('git')), now) : opened ? subjectOf(opened, { bridge, agents: team?.agents ?? [], topics: knowledge?.topics ?? [], subs: subs ?? [], chats: chats ?? [], tell: feedback.tell }) : undefined;
   return (
     <div className="library-next">
       <div className="lib-add">
@@ -134,6 +136,9 @@ export function Library({ bridge, dashboard, now }: { bridge: Bridge; dashboard:
         </Button>
         <Button icon="type-hierarchy" title="Who hands work to whom, as a map" onClick={() => void bridge.host('host.team.map', {})}>
           Team map
+        </Button>
+        <Button icon="git-commit" title="Everything Relay did with git in this project, and anything it left behind" onClick={() => setOpened('git')}>
+          Git activity{needsDeciding(git).length ? ` · ${needsDeciding(git).length}` : ''}
         </Button>
         <Button onClick={() => void bridge.host('host.knowledge.create', {})}>
           <Icon name="new-folder" /> New knowledge topic
