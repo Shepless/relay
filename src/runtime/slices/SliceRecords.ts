@@ -198,6 +198,10 @@ export class SliceRecords {
       return;
     }
     const { core, store } = this.deps;
+    // A second build of a slice that is done, still at work when the first was merged, is cleared away once it has come to rest
+    for (const done of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000)) {
+      this.deps.supersede(done.project, done.specPath, done.runId as string);
+    }
     for (const record of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state != 'done' AND run_id IS NOT NULL`)) {
       const runId = record.runId as string;
       const next = this.where(record);

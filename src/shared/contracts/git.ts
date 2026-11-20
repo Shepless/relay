@@ -33,6 +33,8 @@ export const gitLeftoverSchema = z.object({
   files: z.array(z.string()),
   /** For a stash: its files that differ from the user's files now. */
   differs: z.array(z.string()),
+  /** For a copy: the job it was made for, so its work can be added from here. */
+  runId: z.string().nullable().optional(),
 });
 export type GitLeftover = z.infer<typeof gitLeftoverSchema>;
 

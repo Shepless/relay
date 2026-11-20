@@ -54,6 +54,8 @@ export interface ReviewLoopDeps {
     /** Each item ruled from the verifier's reply: met only with evidence that exists in the job's folder and a passing check. */
     rule(input: { root: string; folder: string; specPath: string; reply: string; checkPassed: boolean | undefined }): AcceptanceRuling | undefined;
   };
+  /** Why a build of this slice may not be started by this chat now (it is already being built from another), or undefined when it may. */
+  sliceTaken?(input: { caller: string; specPath: string; runId?: string }): string | undefined;
   /** Told each time a slice's checks are ruled on: after a round of reviews that did not approve it, and when its build is approved. */
   onRuled?(run: Run, ruling: AcceptanceRuling): void;
   /** Told when a spec's sign-off was approved, with the spec as it was read: the host records that it is agreed. */
@@ -135,6 +137,12 @@ export class ReviewLoop {
       }
     }
     let run: Run | undefined;
+    // One build of a slice at a time, whichever chat asks: a second would do the same work twice and leave a copy of it behind
+    const spec = input.specPath ?? (input.runId ? store.getRun(input.runId)?.specPath : undefined);
+    const taken = spec ? this.deps.sliceTaken?.({ caller, specPath: spec, runId: input.runId }) : undefined;
+    if (taken) {
+      return refuse('conflict', taken);
+    }
     if (input.runId) {
       run = store.getRun(input.runId);
       if (!run || run.coordinatorSessionId !== caller || run.state !== 'active') {

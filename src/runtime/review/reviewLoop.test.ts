@@ -612,6 +612,28 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(value((await runtime.request('slice.history', { project: repo, specPath: 'no/such.md' })) as Outcome<SliceEvent[]>), []);
   });
 
+  test('a slice is built once at a time, whichever chat asks: a second build of one under way is refused, and says where the first is', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/parser.md';
+    runtime = await world.start();
+    const first = await open();
+    const other = await open();
+    const { loopId, runId } = start(first, { specPath: spec });
+    // Another chat (the one that planned it, say) asks for the same slice while it is being built
+    const again = runtime.reviewLoop.start(other.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec });
+    assert.deepEqual(again, { ok: false, reason: 'conflict', detail: `this slice is already being built (run ${runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` });
+    assert.equal(runtime.orchestration.listRuns().filter((run) => run.specPath === spec).length, 1, 'no second job, and so no second copy of the project');
+    // A different slice is not held up by it
+    const elsewhere = start(other, { title: 'Notes', builder: 'Coder', specPath: '.relay/milestones/v1/other.md' });
+    await ended(loopId);
+    await ended(elsewhere.loopId);
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
+    // Done: it may be built again when asked
+    assert.equal(runtime.reviewLoop.start(other.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec }).ok, true);
+  });
+
   test('a slice that fails says why in one line; Retry merges approved work again, or says it must be built again', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';

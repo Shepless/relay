@@ -13,6 +13,8 @@ export interface GitActivityDeps {
   worktrees: () => Worktrees | undefined;
   /** A job's state, or undefined when there is no such job. Only a copy whose job is over is ever a leftover. */
   runState: (runId: string) => string | undefined;
+  /** What a job was for, in a line, and the agent whose chat it was run from. */
+  runInfo?: (runId: string) => { title: string; agent: string | null } | undefined;
 }
 
 /**
@@ -80,7 +82,24 @@ export class GitActivity {
       out.push({ kind: 'stash', id: stash.sha, at: stash.at, title: `Your changes to ${plural(stash.files.length, 'file')}, in git's stash`, text: stash.differs.length ? `${plural(stash.differs.length, 'file')} differ from yours now` : 'The same as your files now', files: stash.files, differs: stash.differs });
     }
     for (const copy of await this.idleCopies(repoRoot)) {
-      out.push({ kind: 'copy', id: copy.id, at: copy.createdAt, title: 'A finished job\'s copy of the project', text: copy.empty ? 'It holds nothing that is not in your project' : 'It still holds work that was never added', files: [], differs: [] });
+      // Said so that it can be judged without opening anything: what the job was, how it ended, and the files its work is in
+      const info = copy.runId ? this.deps.runInfo?.(copy.runId) : undefined;
+      const state = copy.runId ? this.deps.runState(copy.runId) : undefined;
+      const ended = state === 'stopped' ? 'was stopped' : state === 'failed' ? 'failed' : 'ended';
+      const changed = copy.empty ? undefined : await this.deps.worktrees()?.diff(copy.id);
+      const files = changed?.ok ? changed.value.map((file) => file.path) : [];
+      out.push({
+        kind: 'copy',
+        id: copy.id,
+        at: copy.createdAt,
+        title: info ? `Work from "${info.title}"${info.agent ? `, a job of ${info.agent}'s` : ''}` : 'Work from a job that is over',
+        text: copy.empty
+          ? 'Its copy of the project holds nothing that is not in your project. It is safe to remove'
+          : `The job ${ended} before its work was added to your project, so the work is only in the job's own copy${files.length ? `: ${plural(files.length, 'file')}` : ''}. Add it to keep it, or remove the copy to throw it away`,
+        files,
+        differs: [],
+        runId: copy.runId,
+      });
     }
     return out;
   }

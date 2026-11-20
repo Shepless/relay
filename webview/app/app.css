@@ -6657,3 +6657,13 @@ body.vscode-high-contrast .rl-linkish {
   color: var(--failed);
   text-decoration: underline;
 }
+
+.git-left-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+}
+.git-left-files code {
+  overflow-wrap: anywhere;
+}

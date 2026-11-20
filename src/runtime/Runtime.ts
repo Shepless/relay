@@ -332,7 +332,7 @@ export class Runtime {
     this.worktrees = deps.worktreesHome
       ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
       : undefined;
-    this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state });
+    this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
       this.worktrees.activity = this.git;
     }
@@ -435,6 +435,13 @@ export class Runtime {
       settled: (sessionId) => this.sessions.settled(sessionId),
       onApproved: (run) => this.upkeep.afterApproved(run),
       acceptance: deps.acceptance,
+      sliceTaken: ({ caller, specPath, runId }) => {
+        const project = this.journal.getSession(caller)?.cwd;
+        const record = project ? this.sliceRecords.get(project, specPath) : undefined;
+        const underWay = record && ['building', 'checking', 'reviewing', 'merging'].includes(record.state);
+        // (its own job carrying on, a fix round or a build started for it by Relay, is not a second build)
+        return underWay && record.runId && record.runId !== runId ? `this slice is already being built (run ${record.runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` : undefined;
+      },
       onRuled: (run, ruling) => {
         const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
         const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];

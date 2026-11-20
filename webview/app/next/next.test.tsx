@@ -163,7 +163,7 @@ suite('Run the product', () => {
 suite('Git: what Relay did with git', () => {
   const noop = () => undefined;
   const calls: string[] = [];
-  const act = { compare: (id: string) => calls.push(`compare:${id}`), drop: (id: string) => calls.push(`drop:${id}`), removeCopy: (id: string) => calls.push(`remove:${id}`), open: noop };
+  const act = { compare: (id: string) => calls.push(`compare:${id}`), drop: (id: string) => calls.push(`drop:${id}`), removeCopy: (id: string) => calls.push(`remove:${id}`), addCopy: (id: string) => calls.push(`add:${id}`), open: noop };
   const now = new Date(2026, 10, 20, 16, 30).getTime();
   const action = (id: number, at: number, kind: string, text: string, more: Partial<GitAction> = {}): GitAction => ({ id, at, place: 'checkout', kind, outcome: 'done', text, detail: null, ref: null, runId: null, worktreeId: null, ...more });
   const view: GitActivityView = {
@@ -171,7 +171,7 @@ suite('Git: what Relay did with git', () => {
     branch: 'main',
     leftovers: [
       { kind: 'stash', id: 'a'.repeat(40), at: now - 60_000, title: "Your changes to 5 files, in git's stash", text: '3 files differ from yours now', files: ['a', 'b', 'c', 'd', 'e'], differs: ['a', 'b', 'c'] },
-      { kind: 'copy', id: 'w1', at: now - 3_600_000, title: "A finished job's copy of the project", text: 'It still holds work that was never added', files: [], differs: [] },
+      { kind: 'copy', id: 'w1', at: now - 3_600_000, title: 'Work from "Scope milestone M4", a job of Lead\'s', text: "The job was stopped before its work was added to your project, so the work is only in the job's own copy: 2 files. Add it to keep it, or remove the copy to throw it away", files: ['.relay/milestones/M4/01-tape.md', 'calculator/tape.js'], differs: [], runId: 'r9' },
     ],
     actions: [
       action(3, now - 60_000, 'refused', "Tried to add the job's work; git refused, so nothing was merged", { outcome: 'failed', detail: 'Your local changes would be overwritten.' }),
@@ -207,7 +207,8 @@ suite('Git: what Relay did with git', () => {
     assert.deepEqual([subject.kind, subject.title, subject.status], ['Git · main', 'Git activity', 'needs']);
     const html = renderToStaticMarkup(<>{subject.body}</>);
     assert.match(html, /Left behind · 2/);
-    assert.match(html, /Remove copy and branch/);
+    // A job's leftover work says what the job was, how it ended and which files it is in, and can be added or thrown away
+    assert.match(html, /<b>Work from &quot;Scope milestone M4&quot;, a job of Lead&#x27;s<\/b>.*The job was stopped before its work was added.*<span class="git-left-files"><code>\.relay\/milestones\/M4\/01-tape\.md<\/code><code>calculator\/tape\.js<\/code><\/span>.*>Add its work to the project<\/button>.*>Throw its work away<\/button>/);
     assert.match(html, /git refused, so nothing was merged<span class="git-tag git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
     assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="git-tag git-copy">job copy<\/span>/);
     assert.match(html, /Relay never commits your own work, and never pushes\./);
