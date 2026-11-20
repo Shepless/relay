@@ -193,7 +193,7 @@ The owner does not read code: they test the product. Relay runs it for them.
   database, uploads). The owner confirms it once, as with the test command. It is saved with the project. From
   then on the engine runs the recipe; no agent is involved in starting or stopping. When the recipe stops
   working, Lead is asked to fix the recipe.
-- **One Start / Stop control, for the whole project**, with a dropdown of what to run: `main`, or any milestone
+- **One Start / Stop control, for the whole project, at the top of Home**, with a dropdown of what to run: `main`, or any milestone
   that has work. The last choice is remembered. One thing runs at a time: starting another stops the first.
 - **It runs from the chosen milestone's worktree**, so with live reload each slice shows up in the running
   product as it is merged.
