@@ -35,6 +35,7 @@ export const hostRequests = {
   'host.openRun': { params: z.object({ runId: z.string().min(1) }), result: z.object({}) },
   /** Deletes a chat for good, after asking. `problem` says why it could not be deleted; `deleted` is false when the user said no. */
   'host.deleteChat': { params: z.object({ sessionId: z.string().min(1) }), result: z.object({ deleted: z.boolean(), problem: z.string().nullable() }) },
+  'host.deleteChats': { params: z.object({ sessionIds: z.array(z.string().min(1)).min(1) }), result: z.object({ deleted: z.number(), kept: z.array(z.string()), problem: z.string().nullable() }) },
   'host.openSettings': { params: z.object({}), result: z.object({}) },
   'host.newChat': { params: z.object({}), result: z.object({}) },
   /** Opens the Cockpit in an editor tab, for when the side bar is too narrow. */

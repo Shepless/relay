@@ -5126,3 +5126,25 @@ button.composer-file {
   gap: 6px;
   margin-top: 6px;
 }
+
+/* The Library: picking past chats to delete */
+.lib-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+.lib-said {
+  margin-bottom: 8px;
+}
+.lib-row.picking {
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+.lib-row.picking .lib-meta {
+  grid-column: 3 / 4;
+}
+.lib-row.picking.busy {
+  opacity: 0.6;
+  cursor: default;
+}

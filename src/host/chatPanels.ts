@@ -198,6 +198,39 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
       return { deleted: true, problem: null };
     },
+    'host.deleteChats': async ({ sessionIds }: { sessionIds: string[] }) => {
+      const chats = sessionIds.map((id) => runtime.journal.getSession(id)).filter((session): session is NonNullable<typeof session> => !!session);
+      if (!chats.length) {
+        return { deleted: 0, kept: [], problem: 'Those chats are no longer here.' };
+      }
+      const answer = await vscode.window.showWarningMessage(
+        chats.length === 1 ? `Delete the chat "${chatTitle(chats[0]) ?? `${chats[0].agentName}'s chat`}"?` : `Delete ${chats.length} chats?`,
+        { modal: true, detail: 'This deletes their messages, the chats of the agents that helped in them, and the records of their jobs. It cannot be undone. Your files are not touched.' },
+        'Delete',
+      );
+      if (answer !== 'Delete') {
+        return { deleted: 0, kept: [], problem: null };
+      }
+      let deleted = 0;
+      const kept: string[] = [];
+      const gone = new Set<string>();
+      for (const chat of chats) {
+        const removed = await runtime.request('session.delete', { sessionId: chat.id });
+        if (removed.ok) {
+          deleted += 1;
+          (removed.value?.sessions ?? []).forEach((id) => gone.add(id));
+        } else {
+          kept.push(`${chatTitle(chat) ?? `${chat.agentName}'s chat`}: ${removed.error.issues[0] || 'it could not be deleted'}`);
+        }
+      }
+      // Their tabs have nothing to show any more
+      for (const [panel, state] of [...panels]) {
+        if (state.sessionId && gone.has(state.sessionId)) {
+          panel.dispose();
+        }
+      }
+      return { deleted, kept, problem: null };
+    },
     'host.openSettings': async () => {
       openPage('settings', {}, 'Relay settings');
       return {};

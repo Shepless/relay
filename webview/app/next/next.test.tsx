@@ -11,7 +11,7 @@ import {
 import { SidePanel, Timeline } from "./SidePanel";
 import { checklistOf } from "../chat/Items";
 import { PlanBoard, cardNote, columnOf, milestoneStatus } from "./PlanBoard";
-import { filterLibrary, libraryItems } from "./Library";
+import { deletedSaid, filterLibrary, libraryItems, oldChats } from "./Library";
 import { matchCommands } from "./CommandBar";
 import { addedNot, commandsOf } from "./Relay";
 import { SubsOverview, subStatus, subsSubject } from "./SubsDrawer";
@@ -1002,5 +1002,22 @@ suite("The redesign: a milestone's mark", () => {
     assert.equal(milestoneStatus(milestone("working", [], "s1")), "work", "its slices being written");
     assert.equal(milestoneStatus(milestone("done", [done])), "done");
     assert.equal(milestoneStatus(milestone("waiting", [])), "needs", "needs planning");
+  });
+});
+
+suite("The redesign: deleting old chats", () => {
+  test("Older than a week picks chats not changed for a week with no agent at work; what deleting did is said", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = 30 * day;
+    const items = [
+      { key: "chat:old", kind: "Past chat", status: "done", title: "Old", meta: "", at: now - 8 * day },
+      { key: "chat:busy", kind: "Past chat", status: "work", title: "Busy", meta: "", at: now - 9 * day },
+      { key: "chat:new", kind: "Past chat", status: "idle", title: "New", meta: "", at: now - day },
+      { key: "agent:Lead", kind: "Agent", status: "idle", title: "Lead", meta: "" },
+    ] as never;
+    assert.deepEqual(oldChats(items, now), ["chat:old"]);
+    assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: "Deleted 3 chats.", bad: false });
+    assert.deepEqual(deletedSaid({ deleted: 1, kept: ["PDF: Writer is still working in this chat. Stop it first."], problem: null }), { text: "Deleted 1 chat. Not deleted: PDF: Writer is still working in this chat. Stop it first.", bad: true });
+    assert.equal(deletedSaid({ deleted: 0, kept: [], problem: null }), undefined, "cancelled: nothing to say");
   });
 });
