@@ -4658,20 +4658,26 @@ button.composer-file {
   border-radius: var(--radius);
   padding: 8px 10px;
   display: grid;
-  gap: 6px;
+  /* one label column for every milestone: as wide as the longest id, up to 40%, so short ids (v1) and long ones (foundation-and-scrapbook) both line up */
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 10px;
 }
 .pb-overview-head {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .pb-dots {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
+  display: contents;
 }
 .pb-ms {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   border: 0;
   background: none;
   color: var(--muted);

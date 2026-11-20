@@ -121,9 +121,7 @@ export function PlanBoard({ plan, actions, onSlice }: { plan: Plan; actions: Pla
       <section className="pb-overview" aria-label="The whole roadmap">
         <div className="pb-overview-head">
           <b>{plan.title}</b>
-          <span className="sp-note">
-            {plan.done} of {plan.total} slices done
-          </span>
+          <span className="sp-note">{plan.total ? `${plan.done} of ${plan.total} slices done` : `${plan.milestones.length} milestone${plan.milestones.length === 1 ? '' : 's'}, none planned yet`}</span>
           <span className="spacer" />
           {actions.map ? (
             <Button variant="link" onClick={() => actions.map?.('', plan.title)}>
@@ -131,7 +129,8 @@ export function PlanBoard({ plan, actions, onSlice }: { plan: Plan; actions: Pla
             </Button>
           ) : null}
         </div>
-        {plan.milestones.map((milestone) => (
+        {/* (nothing planned yet: a row per milestone would only say so again; the milestones are listed below) */}
+        {(plan.total ? plan.milestones : []).map((milestone) => (
           <div key={milestone.id} className="pb-dots">
             <button type="button" className="pb-ms" onClick={() => setOpened((current) => new Set([...current, milestone.id]))} title={milestone.title}>
               {milestone.id}

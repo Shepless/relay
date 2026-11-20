@@ -165,6 +165,10 @@ suite('The redesign: the Plan board', () => {
     assert.match(html, /aria-expanded="false">.*M2 · Graphs/);
     assert.equal((html.match(/pb-columns/g) ?? []).length, 1);
     assert.match(renderToStaticMarkup(<PlanBoard plan={{ ...plan, hasRoadmap: false, milestones: [] }} actions={actions} onSlice={noop} />), /no roadmap yet.*Plan a roadmap with Lead/);
+    // A roadmap with nothing planned yet says so once, not once per milestone
+    const unplanned = renderToStaticMarkup(<PlanBoard plan={{ ...plan, total: 0, done: 0, milestones: [{ ...ms('foundation-and-scrapbook', 'idle', []), canPlan: true }, { ...ms('character-voices', 'idle', []), canPlan: true }] }} actions={actions} onSlice={noop} />);
+    assert.match(unplanned, /<b>Calculator<\/b><span class="sp-note">2 milestones, none planned yet<\/span>/);
+    assert.equal(/pb-dots|not planned yet/.test(unplanned), false);
   });
 });
 
