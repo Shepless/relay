@@ -20,7 +20,7 @@ export function useTeam(bridge: Bridge): Team | undefined {
   useEffect(() => {
     const load = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setTeam(answer.value));
     load();
-    return bridge.onTeam(load);
+    return bridge.on(['team', 'subs'], load);
   }, [bridge]);
   return team;
 }

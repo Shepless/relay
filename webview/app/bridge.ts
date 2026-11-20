@@ -1,5 +1,5 @@
 import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
-import { hostToWebviewSchema, type HostRequestName, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
+import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
 import { validate } from '../../src/shared/validate';
 import type { z } from 'zod';
 
@@ -14,8 +14,8 @@ export interface Bridge {
   request<K extends RuntimeRequestName>(name: K, params: RuntimeParams<K>): Promise<RuntimeResponse<K>>;
   host<K extends HostRequestName>(name: K, params: HostParams<K>): Promise<{ ok: true; value: HostResult<K> } | Failure>;
   onChanges(listener: (events: ChangeEvent[]) => void): () => void;
-  /** Called when the agent files changed. */
-  onTeam(listener: () => void): () => void;
+  /** Called when something a screen shows changed: one topic, or any of several. */
+  on(topics: UpdateTopic | UpdateTopic[], listener: () => void): () => void;
   /** Called when the file a Viewer shows changed. */
   onRefresh(listener: () => void): () => void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
@@ -30,7 +30,7 @@ export function connect(): Bridge {
   const vscode = acquireVsCodeApi();
   const waiting = new Map<number, (response: unknown) => void>();
   const listeners = new Set<(events: ChangeEvent[]) => void>();
-  const teamListeners = new Set<() => void>();
+  const topicListeners = new Set<{ topics: ReadonlySet<UpdateTopic>; listener: () => void }>();
   const refreshListeners = new Set<() => void>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
@@ -44,9 +44,10 @@ export function connect(): Bridge {
     if (message.value.type === 'response') {
       waiting.get(message.value.id)?.(message.value.response);
       waiting.delete(message.value.id);
-    } else if (message.value.type === 'team') {
-      for (const listener of [...teamListeners]) {
-        listener();
+    } else if (message.value.type === 'topic') {
+      const topic = message.value.topic;
+      for (const entry of [...topicListeners].filter((candidate) => candidate.topics.has(topic))) {
+        entry.listener();
       }
     } else if (message.value.type === 'refresh') {
       for (const listener of [...refreshListeners]) {
@@ -75,9 +76,10 @@ export function connect(): Bridge {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    onTeam(listener) {
-      teamListeners.add(listener);
-      return () => teamListeners.delete(listener);
+    on(topics, listener) {
+      const entry = { topics: new Set(Array.isArray(topics) ? topics : [topics]), listener };
+      topicListeners.add(entry);
+      return () => topicListeners.delete(entry);
     },
     onRefresh(listener) {
       refreshListeners.add(listener);

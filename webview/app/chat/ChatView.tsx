@@ -747,7 +747,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
     // (what each AI tool offers, for a plain chat's model and effort)
     const offers = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setCatalog(answer.value.catalog));
     offers();
-    const off = bridge.onTeam(offers);
+    const off = bridge.on(['team', 'subs'], offers);
     void bridge.request('sessions.list', {}).then((answer) => {
       if (answer.ok) {
         setRecent(answer.value.filter((session) => !session.parentSessionId).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5));

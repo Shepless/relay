@@ -207,7 +207,7 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
     const load = () => void bridge.host('host.subs.get', {}).then((answer) => answer.ok && setSubs(answer.value));
     load();
     let waiting = 0;
-    const offTeam = bridge.onTeam(load);
+    const offTeam = bridge.on(['subs', 'team'], load);
     // (usage and open chats change in the store)
     const offChanges = bridge.onChanges((events) => {
       if (events.some((event) => event.table === 'usage_limits' || event.table === 'sessions')) {

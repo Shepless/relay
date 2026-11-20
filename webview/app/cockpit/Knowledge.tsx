@@ -278,7 +278,7 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
     const load = () => void bridge.host('host.knowledge.get', {}).then((answer) => answer.ok && setMap(answer.value));
     load();
     let waiting = 0;
-    const offTeam = bridge.onTeam(load);
+    const offTeam = bridge.on(['knowledge', 'team'], load);
     const offChanges = bridge.onChanges((events) => {
       if (events.some((event) => event.table === 'knowledge_deliveries')) {
         waiting ||= window.setTimeout(() => {

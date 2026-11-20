@@ -138,7 +138,7 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         }
       });
     load(false);
-    const off = bridge.onTeam(() => load(true));
+    const off = bridge.on(['knowledge', 'team'], () => load(true));
     const mark = () => {
       typed = true;
     };

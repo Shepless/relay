@@ -9,7 +9,7 @@ export function useHealth(bridge: Bridge): { report: HealthReport | undefined; c
   useEffect(() => {
     const load = () => void bridge.host('host.health.get', {}).then((answer) => answer.ok && setReport(answer.value));
     load();
-    return bridge.onTeam(load);
+    return bridge.on('health', load);
   }, [bridge]);
   return {
     report,

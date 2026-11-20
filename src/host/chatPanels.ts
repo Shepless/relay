@@ -11,7 +11,7 @@ import type { TopicEdit } from '../shared/contracts/knowledge';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
-import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview } from '../shared/contracts/webviewProtocol';
+import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview, type UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { log } from '../utils/Logger';
@@ -76,17 +76,18 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     }),
   );
 
-  const tellTeam = () => {
+  /** Tells every screen that something it may show changed, by topic: each reads again only what it shows. */
+  const tell = (topic: UpdateTopic) => {
     for (const view of views) {
-      void view.postMessage({ type: 'team' } satisfies HostToWebview);
+      void view.postMessage({ type: 'topic', topic } satisfies HostToWebview);
     }
   };
-  const subs = subscriptionsHost(runtime, tellTeam);
-  const team = teamHost(context, runtime, subs.catalogs, tellTeam);
-  const knowledge = knowledgeHost(context, runtime, tellTeam);
-  const plan = planHost(context, runtime, tellTeam, (sessionId) => open(sessionId));
+  const subs = subscriptionsHost(runtime, () => tell('subs'));
+  const team = teamHost(context, runtime, subs.catalogs, () => tell('team'));
+  const knowledge = knowledgeHost(context, runtime, () => tell('knowledge'));
+  const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => open(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
-  const health = healthHost(context, runtime, tellTeam);
+  const health = healthHost(context, runtime, () => tell('health'));
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
   let setupOpen = false;
   let setupOpenedAt: number | null = null;
@@ -255,7 +256,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         setupOpen = false;
       }
       setupCache = undefined;
-      tellTeam();
+      tell('setup');
       return { problem };
     },
     'host.setup.hide': async () => {
@@ -264,7 +265,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const left = root ? setupOf(root).left : '';
       setupOpen = false;
       await context.workspaceState.update(SETUP_HIDDEN, left);
-      tellTeam();
+      tell('setup');
       return {};
     },
     'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
@@ -678,7 +679,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       setupOpenedAt = Date.now();
       setupCache = undefined;
       await vscode.commands.executeCommand('relay.cockpit.focus');
-      tellTeam();
+      tell('setup');
     }),
     // A slice built from the command palette, by the same rules as the Plan tab's Build button
     vscode.commands.registerCommand('relay.plan.buildSlice', async (specPath: string) => {

@@ -162,11 +162,19 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
 
+/**
+ * What can change under a screen, apart from the store (whose changes come as their own events): the
+ * agent files (team), the AI tools and their usage (subs), knowledge, the plan, the project's setup,
+ * and what Relay noticed about itself (health).
+ */
+export const UPDATE_TOPICS = ['team', 'subs', 'knowledge', 'plan', 'setup', 'health'] as const;
+export type UpdateTopic = (typeof UPDATE_TOPICS)[number];
+
 export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('response'), id: z.number().int(), response: z.looseObject({ ok: z.boolean() }) }),
   z.object({ type: z.literal('changes'), events: z.array(changeEventSchema) }),
-  /** The agent files changed: whoever shows the team reads it again. */
-  z.object({ type: z.literal('team') }),
+  /** Something a screen shows changed, by what it is: each screen reads again only what it shows. */
+  z.object({ type: z.literal('topic'), topic: z.enum(UPDATE_TOPICS) }),
   /** The file a Viewer shows changed on disk: it reads it again. */
   z.object({ type: z.literal('refresh') }),
 ]);

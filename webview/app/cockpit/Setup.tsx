@@ -12,7 +12,7 @@ export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; pro
     // (an old problem is not shown again when the card comes back)
     setProblem(undefined);
     load();
-    return bridge.onTeam(load);
+    return bridge.on(['setup', 'team', 'plan'], load);
   }, [bridge]);
   return {
     setup,

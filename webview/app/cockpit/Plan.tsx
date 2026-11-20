@@ -496,7 +496,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     const load = () => void bridge.host('host.plan.get', {}).then((answer) => answer.ok && setPlan(answer.value));
     load();
     let waiting = 0;
-    const offTeam = bridge.onTeam(load);
+    const offTeam = bridge.on(['plan', 'team'], load);
     // (a job starting or ending changes where its slice stands)
     const offChanges = bridge.onChanges(() => {
       waiting ||= window.setTimeout(() => {
