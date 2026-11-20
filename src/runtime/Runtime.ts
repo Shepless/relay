@@ -1119,7 +1119,10 @@ export class Runtime {
         };
       }
       await this.worktrees.remove(worktree.id).catch(() => undefined);
-      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
+      // Its receipts go into the project's history with it, rather than staying behind as changes of the user's
+      const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
+      const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];
+      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length, receipts: filed.length });
       return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '' };
     }
   }

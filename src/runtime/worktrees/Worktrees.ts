@@ -226,6 +226,37 @@ export class Worktrees {
   }
 
   /**
+   * Commits Relay's own report files (a job's receipts) in the project, on their own: only those
+   * files, whatever else the user has staged or changed, and only ones git does not track yet.
+   * Without this, every job added to the project left its receipt behind as a change of the user's.
+   */
+  async commitReports(repoRoot: string, files: string[], message: string): Promise<string[]> {
+    const { git } = this.deps;
+    const relative = files.map((file) => path.relative(repoRoot, file)).filter((file) => file && !file.startsWith('..') && !path.isAbsolute(file) && fs.existsSync(path.join(repoRoot, file)));
+    const untracked = [];
+    for (const file of relative) {
+      if ((await git.run(repoRoot, ['ls-files', '--error-unmatch', '--', file])).code !== 0) {
+        untracked.push(file);
+      }
+    }
+    if (!untracked.length) {
+      return [];
+    }
+    if ((await git.run(repoRoot, ['add', '--', ...untracked])).code !== 0) {
+      return [];
+    }
+    const named = (await git.run(repoRoot, ['config', 'user.email'])).stdout.trim();
+    // (--only: just these files go in, and what the user has staged stays staged)
+    const committed = await git.run(repoRoot, ['commit', '-q', '--only', '-m', message, '--', ...untracked], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    if (committed.code !== 0) {
+      // (not committed: put back as they were, untracked)
+      await git.run(repoRoot, ['reset', '-q', '--', ...untracked]);
+      return [];
+    }
+    return untracked;
+  }
+
+  /**
    * Brings a job's branch up to date with the checkout it came from, in the job's own copy: what
    * was added to the project since the job began is merged into the job's branch. The project is
    * not touched. A clash is undone and its files named: nothing is left half-merged, nothing guessed.

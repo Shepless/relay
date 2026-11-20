@@ -672,6 +672,11 @@ suite('Review loop, checks and receipts', function () {
     // The second is combined with the first in its own copy, tested again there, and only then added
     const second = await land(two.runId);
     assert.deepEqual([second.state, read('b.txt'), read('a.txt').startsWith('built by ')], ['added', 'second\n', true]);
+    // Their receipts went into the project's history with them: nothing of Relay's is left as a change of the user's
+    // (only the third job's, which is not added yet, is still a loose file)
+    assert.deepEqual(git('status', '--porcelain', '--', '.relay').trim().split('\n').filter(Boolean).map((line) => /receipt-change-a-again-/.test(line)), [true], 'no receipt of an added job left behind, not committed');
+    assert.equal(git('log', '-1', '--format=%s').trim().startsWith("Relay's report: "), true);
+    assert.equal(git('ls-files', '.relay/reports').trim().split('\n').filter(Boolean).length >= 2, true);
     assert.equal(runtime.orchestration.listChecks(two.runId).length, checksBefore + 1);
     // The third changed a file the first also changed: it is stopped, the files are named, and the project is as it was
     const third = await land(three.runId);
