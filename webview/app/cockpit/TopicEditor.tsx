@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
@@ -41,14 +42,12 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
               <div key={index} className="fallback-row">
                 <Icon name="folder" />
                 <input type="text" aria-label={`Path ${index + 1}`} value={covered} placeholder="src/payments" onChange={(event) => set('covers', settings.covers.map((old, at) => (at === index ? event.target.value : old)))} />
-                <button type="button" className="icon-btn" title="Remove this path" aria-label={`Remove path ${index + 1}`} onClick={() => set('covers', settings.covers.filter((_, at) => at !== index))}>
-                  <Icon name="close" />
-                </button>
+                <IconButton icon="close" label={`Remove path ${index + 1}`} title="Remove this path" onClick={() => set('covers', settings.covers.filter((_, at) => at !== index))} />
               </div>
             ))}
-            <button type="button" className="btn sm" onClick={() => set('covers', [...settings.covers, ''])}>
+            <Button onClick={() => set('covers', [...settings.covers, ''])}>
               <Icon name="add" /> Add a path
-            </button>
+            </Button>
           </div>
           <span className="hint">Folders or files, from the project's top folder. An agent whose task names a file under one of these starts with this topic. With none, the topic is only given when a task or an agent names it.</span>
         </div>
@@ -110,9 +109,9 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
         ) : (
           <span className="hint">No files yet.</span>
         )}
-        <button type="button" className="btn sm" onClick={onAddFile}>
+        <Button onClick={onAddFile}>
           <Icon name="new-file" /> Add a file
-        </button>
+        </Button>
       </section>
     </>
   );
@@ -179,23 +178,23 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         onOpenAgent={(name) => void bridge.host('host.openAgent', { name, scope: 'shared' })}
       />
       <footer className="editor-actions">
-        <button type="button" className="btn primary" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
+        <Button variant="primary" size="md" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
           Save
-        </button>
+        </Button>
         {topic.scope === 'project' ? (
           <>
-            <button type="button" className="btn" disabled={busy} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => refresh('quick')}>
+            <Button size="md" disabled={busy} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => refresh('quick')}>
               <Icon name="zap" /> Quick check
-            </button>
-            <button type="button" className="btn" disabled={busy} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => refresh('deep')}>
+            </Button>
+            <Button size="md" disabled={busy} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => refresh('deep')}>
               <Icon name="telescope" /> Research in depth
-            </button>
+            </Button>
           </>
         ) : null}
         <span className="spacer" />
-        <button type="button" className="btn" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
+        <Button size="md" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
           <Icon name="trash" /> Delete this topic
-        </button>
+        </Button>
       </footer>
     </div>
   );

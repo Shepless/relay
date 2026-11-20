@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import type { Dashboard, WorkNode, WorkState } from '../../../src/shared/contracts/dashboard';
 import type { AgentSource, EditScope, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import { useQuery } from '../query';
@@ -198,9 +199,9 @@ export function TeamTab({ bridge, dashboard }: { bridge: Bridge; dashboard: Dash
   return (
     <>
       <div className="top-actions">
-        <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.openAgent', {})}>
+        <Button variant="primary" onClick={() => void bridge.host('host.openAgent', {})}>
           <Icon name="add" /> New agent
-        </button>
+        </Button>
       </div>
       {team.problems.map((problem) => (
         <div key={problem} className="team-check team-problem">

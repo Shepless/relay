@@ -1,6 +1,6 @@
+import { IconButton } from '../Button';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fitTo, zoomAt, type Look, type Placed, type PlacedGroup } from './layout';
-import { Icon } from '../ui';
 
 /**
  * A canvas of boxes and arrows, placed by `layoutGraph` or `layoutGroups`. Drag the background to move around, scroll or
@@ -109,15 +109,9 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
         </div>
       </div>
       <div className="graph-tools" role="toolbar" aria-label="Zoom">
-        <button type="button" className="icon-btn" title="Zoom in" aria-label="Zoom in" onClick={() => setLook((current) => zoomAt(current, centre(), 1.25))}>
-          <Icon name="zoom-in" />
-        </button>
-        <button type="button" className="icon-btn" title="Zoom out" aria-label="Zoom out" onClick={() => setLook((current) => zoomAt(current, centre(), 0.8))}>
-          <Icon name="zoom-out" />
-        </button>
-        <button type="button" className="icon-btn" title="Fit everything in view" aria-label="Fit everything in view" onClick={fit}>
-          <Icon name="screen-full" />
-        </button>
+        <IconButton icon="zoom-in" label="Zoom in" onClick={() => setLook((current) => zoomAt(current, centre(), 1.25))} />
+        <IconButton icon="zoom-out" label="Zoom out" onClick={() => setLook((current) => zoomAt(current, centre(), 0.8))} />
+        <IconButton icon="screen-full" label="Fit everything in view" onClick={fit} />
         <span className="graph-zoom">{Math.round(look.k * 100)}%</span>
       </div>
     </div>

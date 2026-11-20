@@ -59,27 +59,6 @@ summary:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
-button.primary {
-  background: var(--vscode-button-background);
-  color: var(--vscode-button-foreground);
-}
-button.primary:hover:not(:disabled) {
-  background: var(--vscode-button-hoverBackground);
-}
-button.secondary {
-  background: var(--vscode-button-secondaryBackground);
-  color: var(--vscode-button-secondaryForeground);
-}
-button.secondary:hover:not(:disabled) {
-  background: var(--vscode-button-secondaryHoverBackground);
-}
-button.link {
-  padding: 0 var(--s-1);
-  color: var(--vscode-textLink-foreground);
-}
-button.link:hover {
-  text-decoration: underline;
-}
 
 select {
   background: var(--vscode-dropdown-background);
@@ -823,6 +802,17 @@ button.file-ref:hover {
   --idle: var(--vscode-descriptionForeground);
   --done: var(--vscode-charts-green, #89d185);
   --failed: var(--vscode-errorForeground);
+  /* Relay's own colour: its main buttons and focus rings (indigo, as in the approved design) */
+  --accent: #5b5bd6;
+  --accent-hover: #4a4ac4;
+  --accent-fg: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+body.vscode-dark,
+body.vscode-high-contrast {
+  --accent: #8f8fff;
+  --accent-hover: #a6a6ff;
+  --accent-fg: #15152e;
 }
 * {
   box-sizing: border-box;
@@ -850,61 +840,6 @@ button.file-ref:hover {
   flex: 1;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-  padding: 3px 9px;
-  border: 1px solid var(--vscode-button-border, transparent);
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--vscode-button-secondaryForeground);
-  background: var(--vscode-button-secondaryBackground);
-  white-space: nowrap;
-}
-.btn:hover:not(:disabled) {
-  background: var(--vscode-button-secondaryHoverBackground);
-}
-.btn .codicon {
-  font-size: 13px;
-}
-.btn.primary {
-  color: var(--vscode-button-foreground);
-  background: var(--vscode-button-background);
-}
-.btn.primary:hover:not(:disabled) {
-  background: var(--vscode-button-hoverBackground);
-}
-.btn.danger {
-  color: var(--failed);
-  background: color-mix(in srgb, var(--failed) 12%, transparent);
-  border-color: color-mix(in srgb, var(--failed) 40%, transparent);
-}
-.btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--failed) 22%, transparent);
-}
-.btn.sm {
-  padding: 2px 7px;
-  font-size: var(--t-small);
-}
-.btn.sm .codicon {
-  font-size: 12px;
-}
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  color: var(--vscode-icon-foreground, var(--vscode-foreground));
-  flex: none;
-}
-.icon-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground);
-}
 
 .pill {
   display: inline-flex;
@@ -1542,7 +1477,7 @@ button.work-title:hover {
   align-items: stretch;
   font-size: 12px;
 }
-.loop-body > .link {
+.loop-body > .rb-link {
   align-self: flex-start;
 }
 .loop-line {
@@ -2430,17 +2365,6 @@ button.tree-ref:hover {
 .turn > .previews {
   margin-top: 0;
 }
-.btn.preview {
-  color: var(--vscode-foreground);
-  border-color: color-mix(in srgb, var(--handing) 50%, transparent);
-  background: color-mix(in srgb, var(--handing) 12%, transparent);
-}
-.btn.preview:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--handing) 22%, transparent);
-}
-.btn.preview .codicon {
-  color: var(--handing);
-}
 
 .sub-account {
   display: flex;
@@ -3222,7 +3146,7 @@ button.tree-ref:hover {
   align-items: baseline;
   column-gap: 8px;
 }
-.next-text > .link {
+.next-text > .rb-link {
   font-weight: 600;
   text-align: left;
   overflow-wrap: anywhere;
@@ -3693,7 +3617,7 @@ details.pending[open] > summary > .codicon {
   flex: 1 1 20ch;
   min-width: 0;
 }
-.plan-nocheck > .btn {
+.plan-nocheck > .rb {
   flex: none;
 }
 .plan-check {
@@ -3838,7 +3762,7 @@ button.composer-file {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-file .icon-btn {
+.composer-file .rb-icon {
   padding: 0 2px;
 }
 .composer-note {
@@ -3877,7 +3801,7 @@ button.composer-file {
 .dz-head + .setup-row {
   border-top: 0;
 }
-.setup-actions .btn {
+.setup-actions .rb {
   white-space: normal;
   text-align: left;
 }
@@ -5149,19 +5073,151 @@ button.composer-file {
   cursor: default;
 }
 
-/* The side panel's close: red, so it is never taken for VS Code's own close of the whole side bar */
-.icon-btn.sp-close {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+
+/*
+ * ── Buttons: one look everywhere (webview/app/Button.tsx) ─────────────────────
+ * primary: the one main thing (filled indigo) · secondary: any other action (outlined) · danger: red ·
+ * soft: opens something to look at (tinted) · ghost: quiet, in toolbars and rows · link: inside a sentence.
+ * Two sizes: sm (22px, the default in the side bar) and md (28px). Icon-only buttons are square.
+ */
+.rb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+.rb .codicon {
+  font-size: 14px;
+}
+.rb-sm {
+  min-height: 22px;
+  padding: 3px 9px;
+  font-size: var(--t-small);
+}
+.rb-sm .codicon {
+  font-size: 13px;
+}
+.rb-md {
+  min-height: 28px;
+  padding: 5px 12px;
+  font-size: 12px;
+}
+.rb:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rb:focus-visible,
+.rb-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.rb-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.rb-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.rb-secondary {
+  background: var(--card);
+  border-color: var(--line-strong);
+  color: var(--vscode-foreground);
+}
+.rb-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--vscode-foreground);
+}
+.rb-danger {
+  background: color-mix(in srgb, var(--failed) 10%, transparent);
+  border-color: color-mix(in srgb, var(--failed) 45%, transparent);
+  color: var(--failed);
+}
+.rb-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--failed) 20%, transparent);
+  border-color: var(--failed);
+}
+.rb-soft {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--vscode-foreground);
+}
+.rb-soft .codicon {
+  color: var(--accent);
+}
+.rb-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.rb-ghost {
+  background: none;
+  color: var(--vscode-foreground);
+}
+.rb-ghost:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+.rb-link {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  font-weight: inherit;
+  line-height: inherit;
+  white-space: normal;
+  text-align: left;
+}
+.rb-link:hover:not(:disabled) {
+  text-decoration: underline;
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
+}
+.rb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  cursor: pointer;
+  transition: background-color 0.12s, filter 0.12s;
+}
+.rb-icon.rb-sm {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+}
+.rb-icon.rb-md {
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+}
+.rb-icon:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rb-icon-plain:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+.rb-icon-accent {
+  color: var(--accent);
+}
+.rb-icon-accent:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+/* (red, so closing Relay's side panel is never taken for VS Code's own close of the whole side bar) */
+.rb-icon-danger {
   background: var(--failed);
   color: #fff;
 }
-.icon-btn.sp-close:hover {
-  background: var(--failed);
+.rb-icon-danger:hover:not(:disabled) {
   filter: brightness(1.15);
-}
-.icon-btn.sp-close:focus-visible {
-  outline: 2px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
 }

@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode, useRef } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -73,16 +74,12 @@ export function Cockpit({ bridge, onNew }: { bridge: Bridge; popped?: boolean; /
         </div>
         <div className="ck-actions">
           {onNew ? (
-            <button type="button" className="link" title="Relay's new Home, Plan and Library" onClick={onNew}>
+            <Button variant="link" title="Relay's new Home, Plan and Library" onClick={onNew}>
               New view
-            </button>
+            </Button>
           ) : null}
-          <button type="button" className="icon-btn" title="New chat" onClick={() => void bridge.host('host.newChat', {})}>
-            <Icon name="add" />
-          </button>
-          <button type="button" className="icon-btn" title="Settings" onClick={() => void bridge.host('host.openSettings', {})}>
-            <Icon name="gear" />
-          </button>
+          <IconButton icon="add" label="New chat" onClick={() => void bridge.host('host.newChat', {})} />
+          <IconButton icon="gear" label="Settings" onClick={() => void bridge.host('host.openSettings', {})} />
         </div>
       </header>
       <div className="ck-body" role="tabpanel">
@@ -117,19 +114,17 @@ export function NeedsYouRow({ need, onAnswer, onDecide, onContinue, onOpen }: { 
       </span>
       {need.kind === 'answer' || need.kind === 'decision'
         ? need.options.slice(0, 3).map((option) => (
-            <button type="button" key={option.id} className="btn sm" onClick={() => (need.kind === 'answer' ? onAnswer(option.id) : onDecide(option.id))}>
+            <Button key={option.id} onClick={() => (need.kind === 'answer' ? onAnswer(option.id) : onDecide(option.id))}>
               {option.label}
-            </button>
+            </Button>
           ))
         : null}
       {need.kind === 'cut_off' || need.kind === 'failed' ? (
-        <button type="button" className="btn sm primary" onClick={onContinue}>
+        <Button variant="primary" onClick={onContinue}>
           Continue
-        </button>
+        </Button>
       ) : null}
-      <button type="button" className="icon-btn" title="Open the chat" onClick={onOpen}>
-        <Icon name="comment" />
-      </button>
+      <IconButton icon="comment" label="Open the chat" onClick={onOpen} />
     </div>
   );
 }
@@ -268,9 +263,7 @@ export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; 
           <Icon name="clock" /> {elapsed(work.startedAt, work.endedAt ?? now)}
         </span>
         {work.runId ? (
-          <button type="button" className="icon-btn" title="Open the job: every task, test and review" onClick={() => onOpenJob(work.runId as string)}>
-            <Icon name="screen-full" />
-          </button>
+          <IconButton icon="screen-full" label="Open the job: every task, test and review" onClick={() => onOpenJob(work.runId as string)} />
         ) : null}
       </div>
       <div className={`work-now tone-${tone}`}>
@@ -283,12 +276,12 @@ export function WorkCard({ work, now, actions, onOpenJob, turn }: { work: Work; 
             <NeedsYouRow key={`${need.sessionId}:${need.questionId ?? need.gateId ?? index}`} need={need} onAnswer={(optionId) => turn.onAnswer(need, optionId)} onDecide={(option) => turn.onDecide(need, option)} onContinue={() => turn.onContinue(need)} onOpen={() => actions.openChat(need.sessionId)} />
           ))}
           <div className="turn-actions">
-            <button type="button" className="btn sm primary" onClick={() => actions.openChat(work.sessionId)}>
+            <Button variant="primary" onClick={() => actions.openChat(work.sessionId)}>
               <Icon name="reply" /> Reply
-            </button>
-            <button type="button" className="btn sm" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={turn.onDone}>
+            </Button>
+            <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={turn.onDone}>
               <Icon name="check" /> Mark as done
-            </button>
+            </Button>
           </div>
         </>
       ) : null}
@@ -363,9 +356,9 @@ function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Brid
           <div className="dz-quiet">
             <Icon name="pass" />
             <span>{dashboard.yourTurn.length ? 'Nothing is running. The chats above are waiting on you.' : 'All quiet. Nothing is running.'}</span>
-            <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.newChat', {})}>
+            <Button variant="primary" onClick={() => void bridge.host('host.newChat', {})}>
               <Icon name="add" /> New chat
-            </button>
+            </Button>
           </div>
         )}
       </section>
@@ -472,16 +465,16 @@ export function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pendi
           </div>
           {files.map((entry) => file(entry, () => void bridge.host('host.openFile', { path: entry.path, cwd: worktree.path })))}
           <div className="node-actions">
-            <button type="button" className="btn sm primary" disabled={!files.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: worktree.id, message: 'Add a Relay job\'s changes' }).then((answer) => done(answer, 'Added to your project.'))}>
+            <Button variant="primary" disabled={!files.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: worktree.id, message: 'Add a Relay job\'s changes' }).then((answer) => done(answer, 'Added to your project.'))}>
               Add to my project
-            </button>
-            <button type="button" className="btn sm danger" onClick={() => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => done(answer, 'Discarded.'))} title="Throws this job's changes away">
+            </Button>
+            <Button variant="danger" onClick={() => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => done(answer, 'Discarded.'))} title="Throws this job's changes away">
               Discard this job's changes
-            </button>
+            </Button>
             {worktree.runId ? (
-              <button type="button" className="btn sm" onClick={() => void bridge.host('host.openRun', { runId: worktree.runId as string })}>
+              <Button onClick={() => void bridge.host('host.openRun', { runId: worktree.runId as string })}>
                 Open the job
-              </button>
+              </Button>
             ) : null}
           </div>
         </section>
@@ -494,21 +487,21 @@ export function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pendi
               {work.title}
             </button>
             <span className="spacer" />
-            <button type="button" className="btn sm" onClick={() => void bridge.request('session.keep', { sessionId: work.sessionId }).then((answer) => done(answer, 'Kept.'))}>
+            <Button onClick={() => void bridge.request('session.keep', { sessionId: work.sessionId }).then((answer) => done(answer, 'Kept.'))}>
               Keep all
-            </button>
+            </Button>
           </div>
           {files.map((entry) =>
             file(
               entry,
               () => void bridge.host('host.openDiff', { sessionId: work.sessionId, path: entry.path }),
               <>
-                <button type="button" className="link" onClick={() => void bridge.request('session.keep', { sessionId: work.sessionId, path: entry.path }).then((answer) => done(answer, 'Kept.'))}>
+                <Button variant="link" onClick={() => void bridge.request('session.keep', { sessionId: work.sessionId, path: entry.path }).then((answer) => done(answer, 'Kept.'))}>
                   Keep
-                </button>
-                <button type="button" className="link" onClick={() => void bridge.request('session.undo', { sessionId: work.sessionId, path: entry.path }).then((answer) => done(answer, 'Undone.'))}>
+                </Button>
+                <Button variant="link" onClick={() => void bridge.request('session.undo', { sessionId: work.sessionId, path: entry.path }).then((answer) => done(answer, 'Undone.'))}>
                   Undo
-                </button>
+                </Button>
               </>,
             ),
           )}
@@ -536,36 +529,20 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
       }}
     >
       {!helper && helpers > 0 && onToggle ? (
-        <button
-          type="button"
-          className="icon-btn hist-toggle"
-          aria-expanded={expanded}
-          title={expanded ? 'Hide the agents that helped' : `Show the ${helpers} agent chat${helpers === 1 ? '' : 's'} that helped`}
-          onClick={(event) => {
+        <IconButton icon={expanded ? 'chevron-down' : 'chevron-right'} label={expanded ? 'Hide the agents that helped' : `Show the ${helpers} agent chat${helpers === 1 ? '' : 's'} that helped`} className="hist-toggle" aria-expanded={expanded} onClick={(event) => {
             event.stopPropagation();
             onToggle();
-          }}
-        >
-          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-        </button>
+          }} />
       ) : !helper ? (
         <span className="hist-toggle" />
       ) : null}
       <Icon name={helper ? 'arrow-small-right' : 'comment'} />
       {helper ? <span className="node-agent">{session.agentName}</span> : <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={onTitle} />}
       {!helper && onDelete ? (
-        <button
-          type="button"
-          className="icon-btn row-delete"
-          title="Delete this chat"
-          aria-label="Delete this chat"
-          onClick={(event) => {
+        <IconButton icon="trash" label="Delete this chat" className="row-delete" onClick={(event) => {
             event.stopPropagation();
             onDelete();
-          }}
-        >
-          <Icon name="trash" />
-        </button>
+          }} />
       ) : null}
       <span className="spacer" />
       {!helper ? (
@@ -578,17 +555,12 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
         <>
           <span className="pill tone-done">Done</span>
           {onReopen ? (
-            <button
-              type="button"
-              className="link"
-              title="Put this chat back on the Dashboard"
-              onClick={(event) => {
+            <Button variant="link" title="Put this chat back on the Dashboard" onClick={(event) => {
                 event.stopPropagation();
                 onReopen();
-              }}
-            >
+              }}>
               Reopen
-            </button>
+            </Button>
           ) : null}
         </>
       ) : (
@@ -668,9 +640,9 @@ export function UsageFooter({ usage, onOpen }: { usage: UsageRow[]; onOpen(): vo
           </button>
         ))
       ) : (
-        <button type="button" className="link" onClick={onOpen}>
+        <Button variant="link" onClick={onOpen}>
           Usage has not been read yet
-        </button>
+        </Button>
       )}
     </footer>
   );

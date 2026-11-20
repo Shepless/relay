@@ -619,7 +619,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const where = whereOf(file);
       const changed = sessionId ? await changedIn(sessionId, file) : false;
       const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
-      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="btn" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
+      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="rb rb-secondary rb-md" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
       panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'self' about:">
 <link rel="stylesheet" href="${codicons}">
@@ -629,8 +629,9 @@ body{display:flex;flex-direction:column;background:var(--vscode-editor-backgroun
 .bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));flex-wrap:wrap;}
 .name{font-weight:600;}
 .path{color:var(--vscode-descriptionForeground);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;}
-.btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--vscode-button-secondaryBackground,var(--vscode-widget-border));border-radius:4px;background:var(--vscode-button-secondaryBackground,transparent);color:var(--vscode-button-secondaryForeground,var(--vscode-foreground));font:inherit;font-size:12px;cursor:pointer;}
-.btn:hover{background:var(--vscode-button-secondaryHoverBackground,var(--vscode-toolbar-hoverBackground));}
+.rb{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--vscode-foreground) 35%,transparent);border-radius:6px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));color:var(--vscode-foreground);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;}
+.rb:hover{border-color:#5b5bd6;}
+body.vscode-dark .rb:hover,body.vscode-high-contrast .rb:hover{border-color:#8f8fff;}
 .where{padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));font-size:12px;background:color-mix(in srgb,var(--vscode-editorWarning-foreground,#cca700) 12%,transparent);}
 iframe{flex:1;width:100%;border:0;background:#fff;}
 </style></head><body>

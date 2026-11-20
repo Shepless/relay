@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fileLink, isWebLink } from '../links';
 import type { ViewerFile } from '../../../src/shared/contracts/viewer';
@@ -68,18 +69,16 @@ export function ViewerPage({ file, src, line, pdfWorker, onAct, onLink }: { file
         <span className="viewer-path">{file.kind === 'missing' ? '' : file.path}</span>
         <span className="spacer" />
         {file.changed ? (
-          <button type="button" className="btn sm" title="What the chat changed in it, as a diff" onClick={() => onAct('changes')}>
+          <Button title="What the chat changed in it, as a diff" onClick={() => onAct('changes')}>
             <Icon name="diff" /> Show changes
-          </button>
+          </Button>
         ) : null}
         {file.kind !== 'missing' ? (
           <>
-            <button type="button" className="btn sm" title="Open its source in an editor, to change it" onClick={() => onAct(file.kind === 'other' ? 'open' : 'edit')}>
+            <Button title="Open its source in an editor, to change it" onClick={() => onAct(file.kind === 'other' ? 'open' : 'edit')}>
               <Icon name={file.kind === 'other' ? 'link-external' : 'edit'} /> {file.kind === 'other' ? 'Open in VS Code' : 'Edit'}
-            </button>
-            <button type="button" className="icon-btn" title="Show it in the file list" aria-label="Show it in the file list" onClick={() => onAct('reveal')}>
-              <Icon name="folder-opened" />
-            </button>
+            </Button>
+            <IconButton icon="folder-opened" label="Show it in the file list" onClick={() => onAct('reveal')} />
           </>
         ) : null}
       </header>
@@ -143,9 +142,9 @@ function body(file: ViewerFile, src: string, folder: string, line: number | unde
           <div>
             <b>{file.name}</b>
             <p>{size(file.size)}. Relay does not show this kind of file itself.</p>
-            <button type="button" className="btn sm primary" onClick={() => onAct('open')}>
+            <Button variant="primary" onClick={() => onAct('open')}>
               <Icon name="link-external" /> Open in VS Code
-            </button>
+            </Button>
           </div>
         </div>
       );
@@ -385,13 +384,9 @@ function Pdf({ src, worker }: { src: string; worker?: string }) {
   return (
     <div className="viewer-pdf">
       <div className="pdf-tools">
-        <button type="button" className="icon-btn" title="Smaller" aria-label="Smaller" onClick={() => setZoom((value) => Math.max(0.5, value - 0.25))}>
-          <Icon name="zoom-out" />
-        </button>
+        <IconButton icon="zoom-out" label="Smaller" onClick={() => setZoom((value) => Math.max(0.5, value - 0.25))} />
         <span>{Math.round(zoom * 100)}%</span>
-        <button type="button" className="icon-btn" title="Larger" aria-label="Larger" onClick={() => setZoom((value) => Math.min(3, value + 0.25))}>
-          <Icon name="zoom-in" />
-        </button>
+        <IconButton icon="zoom-in" label="Larger" onClick={() => setZoom((value) => Math.min(3, value + 0.25))} />
         {pages ? <span className="hint">{pages > 300 ? `the first 300 of ${pages} pages` : `${pages} page${pages === 1 ? '' : 's'}`}</span> : null}
       </div>
       {problem ? <p className="problem">{problem}</p> : null}

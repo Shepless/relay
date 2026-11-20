@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Graph } from '../graph/Graph';
@@ -40,9 +41,7 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
         {node.attempt > 1 ? <span className="work-pill">try {node.attempt}</span> : null}
         <span className={`pill tone-${node.tone}`}>{node.word}</span>
         <span className="spacer" />
-        <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={onClose}>
-          <Icon name="close" />
-        </button>
+        <IconButton icon="close" label="Close" onClick={onClose} />
       </div>
       {node.activity ? <div className="node-activity tone-working">{node.activity}</div> : null}
       {detail.problem ? (
@@ -122,9 +121,9 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {node.sessionId ? (
         <div className="sub-actions">
-          <button type="button" className="btn sm" onClick={() => onOpenChat(node.sessionId as string)}>
+          <Button onClick={() => onOpenChat(node.sessionId as string)}>
             <Icon name="comment" /> Open its chat
-          </button>
+          </Button>
         </div>
       ) : null}
     </aside>
@@ -139,9 +138,9 @@ export function Timeline({ view, picked, onPick }: { view: JobView; picked?: str
         <li key={index} className={`tone-dot-${line.tone}${line.nodeId && line.nodeId === picked ? ' picked' : ''}`}>
           <span className="job-time">{clock(line.at)}</span>
           {line.nodeId ? (
-            <button type="button" className="link job-line" onClick={() => onPick(line.nodeId as string)}>
+            <Button variant="link" className="job-line" onClick={() => onPick(line.nodeId as string)}>
               {line.text}
-            </button>
+            </Button>
           ) : (
             <span className="job-line">{line.text}</span>
           )}

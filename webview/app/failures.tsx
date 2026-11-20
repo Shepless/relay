@@ -1,3 +1,4 @@
+import { Button } from './Button';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 /**
@@ -61,9 +62,9 @@ export class ScreenGuard extends Component<{ report(facts: FailureFacts, fatal: 
         <p>
           <b>Something on this screen broke.</b> It has been noted in Relay's log (the Relay output channel), without any of your text.
         </p>
-        <button type="button" className="btn" onClick={() => this.setState({ broken: false })}>
+        <Button size="md" onClick={() => this.setState({ broken: false })}>
           Draw it again
-        </button>
+        </Button>
       </div>
     );
   }

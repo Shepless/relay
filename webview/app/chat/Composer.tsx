@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
@@ -186,16 +187,16 @@ export function Composer(props: {
             <span>
               {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
             </span>
-            <button type="button" className="secondary" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
+            <Button size="md" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
               Start it now
-            </button>
+            </Button>
           </>
         ) : (
           <>
             <span>This chat's agent is not running.</span>
-            <button type="button" className="primary" onClick={props.onResume}>
+            <Button variant="primary" size="md" onClick={props.onResume}>
               Resume
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -210,9 +211,9 @@ export function Composer(props: {
           <span>
             {status.queued} queued message{status.queued === 1 ? ' is' : 's are'} waiting.
           </span>
-          <button type="button" className="secondary" onClick={props.onContinue}>
+          <Button size="md" onClick={props.onContinue}>
             Continue
-          </button>
+          </Button>
         </div>
       ) : null}
       {suggest ? (
@@ -246,9 +247,7 @@ export function Composer(props: {
         onPaste={onPaste}
       />
       <div className="composer-bar">
-        <button type="button" className="icon-btn composer-attach" title={ATTACH_HINT} aria-label="Attach files" onClick={attached.pick}>
-          <Icon name="attach" />
-        </button>
+        <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={attached.pick} />
         {props.options.length ? (
           <details className="who-chip">
             {/* Who answers, on which model, how hard it thinks and how careful it is: one chip, its switches one click away */}
@@ -275,18 +274,18 @@ export function Composer(props: {
           </details>
         ) : <span />}
         {status.busy ? (
-          <button type="button" className="secondary" onClick={props.onStop} title="Stop the running turn (Esc)">
+          <Button size="md" onClick={props.onStop} title="Stop the running turn (Esc)">
             Stop
-          </button>
+          </Button>
         ) : null}
         {status.busy && props.onInterrupt ? (
-          <button type="button" className="secondary" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
+          <Button size="md" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
             Interrupt
-          </button>
+          </Button>
         ) : null}
-        <button type="button" className="primary" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
+        <Button variant="primary" size="md" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
           {status.busy ? 'Send next' : 'Send'}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -435,9 +434,7 @@ export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof u
             <span key={file.path} className="composer-file" title={file.path}>
               <Icon name="file" />
               <span className="name">{file.name}</span>
-              <button type="button" className="icon-btn" title={`Remove ${file.name}`} aria-label={`Remove ${file.name}`} onClick={() => attached.setFiles(attached.files.filter((other) => other.path !== file.path))}>
-                <Icon name="close" />
-              </button>
+              <IconButton icon="close" label={`Remove ${file.name}`} onClick={() => attached.setFiles(attached.files.filter((other) => other.path !== file.path))} />
             </span>
           ))}
         </div>
@@ -450,8 +447,6 @@ export function AttachedFiles({ attached }: { attached: Pick<ReturnType<typeof u
 /** The button that attaches files. */
 export function AttachButton({ onPick }: { onPick(): void }) {
   return (
-    <button type="button" className="icon-btn composer-attach" title={ATTACH_HINT} aria-label="Attach files" onClick={onPick}>
-      <Icon name="attach" />
-    </button>
+    <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={onPick} />
   );
 }

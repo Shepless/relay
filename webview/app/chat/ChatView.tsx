@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -267,13 +268,13 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         />
         {!session.parentSessionId ? (
           session.doneAt ? (
-            <button type="button" className="btn sm" title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
+            <Button title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
               Done · Reopen
-            </button>
+            </Button>
           ) : !status.busy ? (
-            <button type="button" className="btn sm" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+            <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
               <Icon name="check" /> Mark as done
-            </button>
+            </Button>
           ) : null
         ) : null}
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
@@ -291,9 +292,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
           }}
           extra={
             tabbed && open ? (
-              <button type="button" className="icon-btn" title={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} aria-label={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} onClick={() => void (open === 'job' && job ? bridge.host('host.openRun', { runId: job.runId }) : bridge.host('host.openChat', { sessionId: open }))}>
-                <Icon name={open === 'job' ? 'screen-full' : 'link-external'} />
-              </button>
+              <IconButton icon={open === 'job' ? 'screen-full' : 'link-external'} label={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} onClick={() => void (open === 'job' && job ? bridge.host('host.openRun', { runId: job.runId }) : bridge.host('host.openChat', { sessionId: open }))} />
             ) : null
           }
         />
@@ -308,9 +307,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       >
         {blocks.length > shown ? (
           <div className="earlier">
-            <button type="button" className="link" onClick={() => setShown((count) => count + SHOWN)}>
+            <Button variant="link" onClick={() => setShown((count) => count + SHOWN)}>
               Show {Math.min(SHOWN, blocks.length - shown)} earlier {Math.min(SHOWN, blocks.length - shown) === 1 ? 'reply' : 'replies'}
-            </button>
+            </Button>
             <span className="hint">
               {' '}
               ({blocks.length - shown} not shown)
@@ -327,9 +326,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
             <span className="label">
               {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to keep or undo
             </span>
-            <button type="button" className="btn sm" onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
+            <Button onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
               Keep all
-            </button>
+            </Button>
           </summary>
           {pending.files.map((file) => (
             <div key={file.path} className="pending-file">
@@ -337,12 +336,12 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
                 {file.path}
               </button>
               <span className="edit-counts">{file.status === 'modified' ? changeCounts(file) : `${file.status} ${changeCounts(file)}`}</span>
-              <button type="button" className="link" onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
+              <Button variant="link" onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
                 Keep
-              </button>
-              <button type="button" className="link" onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
+              </Button>
+              <Button variant="link" onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
                 Undo
-              </button>
+              </Button>
             </div>
           ))}
         </details>
@@ -364,9 +363,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       {!speaking ? (
         <div className="composer composer-resume">
           <span>Read only. Messaging {session.agentName} while it works can change what it does.</span>
-          <button type="button" className="secondary" onClick={() => setSpeaking(true)}>
+          <Button size="md" onClick={() => setSpeaking(true)}>
             Message {session.agentName}
-          </button>
+          </Button>
         </div>
       ) : (
       <Composer
@@ -410,9 +409,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         <aside className="chat-pane" aria-label={tabbed ? 'Chosen in the job strip' : 'Beside this chat'}>
           {tabbed ? null : <div className="pane-head">
             {narrow ? (
-              <button type="button" className="link" onClick={() => setPane(undefined)}>
+              <Button variant="link" onClick={() => setPane(undefined)}>
                 ‹ {session.agentName}'s chat
-              </button>
+              </Button>
             ) : null}
             <div className="pane-tabs" role="tablist">
               {job ? (
@@ -428,18 +427,12 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
             </div>
             <span className="spacer" />
             {open === 'job' && job ? (
-              <button type="button" className="icon-btn" title="Open the job full size" aria-label="Open the job full size" onClick={() => void bridge.host('host.openRun', { runId: job.runId })}>
-                <Icon name="screen-full" />
-              </button>
+              <IconButton icon="screen-full" label="Open the job full size" onClick={() => void bridge.host('host.openRun', { runId: job.runId })} />
             ) : open !== 'job' ? (
-              <button type="button" className="icon-btn" title="Open this chat in its own tab" aria-label="Open this chat in its own tab" onClick={() => void bridge.host('host.openChat', { sessionId: open })}>
-                <Icon name="link-external" />
-              </button>
+              <IconButton icon="link-external" label="Open this chat in its own tab" onClick={() => void bridge.host('host.openChat', { sessionId: open })} />
             ) : null}
             {!narrow ? (
-              <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => setPane(undefined)}>
-                <Icon name="close" />
-              </button>
+              <IconButton icon="close" label="Close" onClick={() => setPane(undefined)} />
             ) : null}
           </div>}
           {open === 'job' && job ? (
@@ -561,9 +554,9 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
         <span className="spacer" />
         {question.options.length ? (
           question.options.map((option) => (
-            <button type="button" key={option.id} className="btn sm" onClick={() => onAnswer(question.id, option.id)}>
+            <Button key={option.id} onClick={() => onAnswer(question.id, option.id)}>
               {option.label}
-            </button>
+            </Button>
           ))
         ) : (
           <span className="hint">Answer it above.</span>
@@ -579,9 +572,9 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
           <b>{first.agent}</b> is waiting for you{first.activity.startsWith('Waiting for you: ') ? `: ${first.activity.slice('Waiting for you: '.length)}` : ''}
         </span>
         <span className="spacer" />
-        <button type="button" className="btn sm" onClick={() => onOpen(first.sessionId)}>
+        <Button onClick={() => onOpen(first.sessionId)}>
           Open {first.agent}'s chat
-        </button>
+        </Button>
       </div>
     );
   }
@@ -594,14 +587,14 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
         </span>
         {onRedirect || onStopSelf ? <span className="spacer" /> : null}
         {onRedirect ? (
-          <button type="button" className="btn sm" title="Write what it should do instead; Interrupt gives it to it now" onClick={onRedirect}>
+          <Button title="Write what it should do instead; Interrupt gives it to it now" onClick={onRedirect}>
             <Icon name="debug-step-over" /> Redirect
-          </button>
+          </Button>
         ) : null}
         {onStopSelf ? (
-          <button type="button" className="btn sm" onClick={onStopSelf}>
+          <Button onClick={onStopSelf}>
             <Icon name="debug-stop" /> Stop
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -616,12 +609,12 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
         </span>
         <span className="hint">{[tries, first.since !== null && now ? elapsed(first.since, now) : '', working.length === 1 ? first.activity : ''].filter(Boolean).join(' · ')}</span>
         <span className="spacer" />
-        <button type="button" className="btn sm" onClick={() => onOpen(first.sessionId)}>
+        <Button onClick={() => onOpen(first.sessionId)}>
           Open {first.agent}'s chat
-        </button>
-        <button type="button" className="btn sm" onClick={() => onStop(first.sessionId)}>
+        </Button>
+        <Button onClick={() => onStop(first.sessionId)}>
           Stop
-        </button>
+        </Button>
       </div>
     );
   }
@@ -731,9 +724,9 @@ export function StartForm(props: {
             <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
           )}
           <span className="spacer" />
-          <button type="button" className="btn primary" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
+          <Button variant="primary" size="md" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
             {props.starting ? 'Starting…' : props.text.trim() || props.attach?.attachedAny ? 'Start' : 'Start without a message'}
-          </button>
+          </Button>
         </div>
       </div>
       <Feedback said={props.problem ? { text: props.problem, bad: true } : undefined} />

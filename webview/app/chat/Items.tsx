@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { stepTitle } from '../../../src/shared/steps';
 import { useState } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -85,9 +86,9 @@ export function Previews({ pages, actions }: { pages: string[]; actions: ItemAct
   return (
     <div className="previews">
       {pages.map((page) => (
-        <button type="button" key={page} className="btn sm preview" title={`Show ${page} as a page`} onClick={() => actions.preview?.(page)}>
+        <Button variant="soft" key={page} title={`Show ${page} as a page`} onClick={() => actions.preview?.(page)}>
           <Icon name="eye" /> Preview {page.split('/').slice(-2).join('/')}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -290,9 +291,9 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
             <div className="question-title">This agent's AI tool needs you to sign in before it can work.</div>
             <div className="question-actions">
               {methods.map((method) => (
-                <button type="button" key={method.id} className="primary" title={method.description} onClick={() => actions.signIn?.(method.id)}>
+                <Button variant="primary" size="md" key={method.id} title={method.description} onClick={() => actions.signIn?.(method.id)}>
                   {method.name}
-                </button>
+                </Button>
               ))}
             </div>
             {!methods.length ? <div className="question-result">It offers no way to sign in from here. Sign in with its own command line tool, then press Continue.</div> : null}
@@ -405,18 +406,16 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
       <div className="question-head">
         <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
         {state === 'open' && own ? (
-          <button type="button" className="icon-btn" title="Dismiss this question" aria-label="Dismiss this question" onClick={() => actions.answer(questionId, { cancel: true })}>
-            <span className="codicon codicon-close" aria-hidden="true" />
-          </button>
+          <IconButton icon="close" label="Dismiss this question" onClick={() => actions.answer(questionId, { cancel: true })} />
         ) : null}
       </div>
       <div className="question-title">{String(item.payload.title ?? '')}</div>
       {state === 'open' ? (
         <div className="question-actions">
           {options.map((option) => (
-            <button type="button" key={option.id} className={option.kind?.startsWith('reject') ? 'secondary' : 'primary'} onClick={() => actions.answer(questionId, { optionId: option.id })}>
+            <Button key={option.id} variant={option.kind?.startsWith('reject') ? 'secondary' : 'primary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
-            </button>
+            </Button>
           ))}
           {!options.length ? (
             <>
@@ -434,9 +433,9 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
                   }
                 }}
               />
-              <button type="button" className="primary" disabled={!typed.trim()} onClick={send}>
+              <Button variant="primary" size="md" disabled={!typed.trim()} onClick={send}>
                 Answer
-              </button>
+              </Button>
             </>
           ) : null}
           {own ? <span className="hint">{options.length ? 'Or reply in the chat below to set this aside.' : 'Or just reply in the chat below.'}</span> : null}
@@ -498,9 +497,9 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
       <div className="worker-body">
         {worker?.lastResult ? <Markdown text={worker.lastResult} onLink={actions.openLink} /> : <span className="hint">No result yet.</span>}
         {sessionId && actions.openChat ? (
-          <button type="button" className="link" onClick={() => actions.openChat?.(sessionId)}>
+          <Button variant="link" onClick={() => actions.openChat?.(sessionId)}>
             Open its chat
-          </button>
+          </Button>
         ) : null}
       </div>
     </details>
@@ -547,14 +546,14 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
         ) : null}
         <div className="ev-actions">
           {actions.openChat ? (
-            <button type="button" className="btn sm" onClick={() => actions.openChat?.(node.sessionId)}>
+            <Button onClick={() => actions.openChat?.(node.sessionId)}>
               <Icon name="comment" /> Open {node.agent}'s chat
-            </button>
+            </Button>
           ) : null}
           {live && actions.stop ? (
-            <button type="button" className="btn sm" onClick={() => actions.stop?.(node.sessionId)}>
+            <Button onClick={() => actions.stop?.(node.sessionId)}>
               <Icon name="debug-stop" /> Stop
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -675,14 +674,14 @@ export function LoopLines({ story, actions }: { story: LoopStory; actions: ItemA
           <span className="ev-who">{LOOP_END[story.state] ?? story.state}</span>
           <span className="ev-what">{story.state === 'approved' ? (story.tries > 1 ? `on try ${story.tries}` : '') : `after ${story.tries} ${story.tries === 1 ? 'try' : 'tries'}`}</span>
           {story.reportPath ? (
-            <button type="button" className="link" onClick={() => actions.openFile(story.reportPath as string)}>
+            <Button variant="link" onClick={() => actions.openFile(story.reportPath as string)}>
               Report
-            </button>
+            </Button>
           ) : null}
           {actions.openJob ? (
-            <button type="button" className="link" onClick={() => actions.openJob?.(story.runId)}>
+            <Button variant="link" onClick={() => actions.openJob?.(story.runId)}>
               Open the job
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}

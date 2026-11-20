@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import { useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
@@ -115,9 +116,9 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
               {topic.upkeep.since && now ? ` Started ${elapsed(topic.upkeep.since, now)} ago.` : ''} Its edits are yours to keep or undo when it finishes.
             </span>
             {topic.upkeep.sessionId ? (
-              <button type="button" className="link" onClick={() => actions.openChat(topic.upkeep.sessionId as string)}>
+              <Button variant="link" onClick={() => actions.openChat(topic.upkeep.sessionId as string)}>
                 Open its chat
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -129,20 +130,20 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
         <div className="sub-actions">
           {topic.scope === 'project' ? (
             <>
-              <button type="button" className="btn sm" disabled={topic.upkeep.state === 'running'} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => actions.refresh(topic.name, 'quick')}>
+              <Button disabled={topic.upkeep.state === 'running'} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => actions.refresh(topic.name, 'quick')}>
                 <Icon name="zap" /> Quick check
-              </button>
-              <button type="button" className="btn sm" disabled={topic.upkeep.state === 'running'} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => actions.refresh(topic.name, 'deep')}>
+              </Button>
+              <Button disabled={topic.upkeep.state === 'running'} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => actions.refresh(topic.name, 'deep')}>
                 <Icon name="telescope" /> Research in depth
-              </button>
+              </Button>
             </>
           ) : null}
-          <button type="button" className="btn sm primary" title="Change what it covers, when agents get it and how it is kept right; and open its files" onClick={() => actions.open(topic.name)}>
+          <Button variant="primary" title="Change what it covers, when agents get it and how it is kept right; and open its files" onClick={() => actions.open(topic.name)}>
             <Icon name="edit" /> Edit
-          </button>
-          <button type="button" className="btn sm" title={topic.everyone ? 'Stop giving its essentials to every agent' : 'Give its essentials to every agent, whatever their task'} onClick={() => actions.everyone(topic.name, !topic.everyone)}>
+          </Button>
+          <Button title={topic.everyone ? 'Stop giving its essentials to every agent' : 'Give its essentials to every agent, whatever their task'} onClick={() => actions.everyone(topic.name, !topic.everyone)}>
             <Icon name={topic.everyone ? 'circle-slash' : 'broadcast'} /> {topic.everyone ? 'Not for everyone' : 'Give to everyone'}
-          </button>
+          </Button>
         </div>
       </div>
     </details>
@@ -184,12 +185,12 @@ export function ToApprove({ proposals, onResolve }: { proposals: Proposal[]; onR
           <div className="proposal-text">{proposal.text}</div>
           {proposal.why ? <div className="hint">Why: {proposal.why}</div> : null}
           <div className="sub-actions">
-            <button type="button" className="btn sm primary" title={proposal.kind === 'note' ? "Adds it to the topic's notes" : 'Creates the topic, ready to be written'} onClick={() => onResolve(proposal.id, true)}>
+            <Button variant="primary" title={proposal.kind === 'note' ? "Adds it to the topic's notes" : 'Creates the topic, ready to be written'} onClick={() => onResolve(proposal.id, true)}>
               <Icon name="check" /> Accept
-            </button>
-            <button type="button" className="btn sm" title="Nothing is written" onClick={() => onResolve(proposal.id, false)}>
+            </Button>
+            <Button title="Nothing is written" onClick={() => onResolve(proposal.id, false)}>
               <Icon name="close" /> Reject
-            </button>
+            </Button>
           </div>
         </div>
       ))}
@@ -215,9 +216,9 @@ export function UpkeepSettings({ map, onChange }: { map: KnowledgeMap; onChange(
           Quick checks run on {map.runsOn.quick || 'the agent\'s own model'}. Deep research runs on {map.runsOn.deep || 'the agent\'s own model'}.
         </div>
       ) : null}
-      <button type="button" className="link" onClick={onChange}>
+      <Button variant="link" onClick={onChange}>
         Change
-      </button>
+      </Button>
     </div>
   );
 }
@@ -285,12 +286,12 @@ export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals:
   return (
     <>
       <div className="top-actions">
-        <button type="button" className="btn sm primary" disabled={!map.hasProject} onClick={() => void bridge.host('host.knowledge.create', {})}>
+        <Button variant="primary" disabled={!map.hasProject} onClick={() => void bridge.host('host.knowledge.create', {})}>
           <Icon name="add" /> New topic
-        </button>
-        <button type="button" className="btn sm" disabled={map.checking} title="Looks for files a topic points to that are gone or changed, and topics past their review date. No AI is used." onClick={() => void bridge.host('host.knowledge.check', {})}>
+        </Button>
+        <Button disabled={map.checking} title="Looks for files a topic points to that are gone or changed, and topics past their review date. No AI is used." onClick={() => void bridge.host('host.knowledge.check', {})}>
           <Icon name="refresh" /> Check now
-        </button>
+        </Button>
         {map.topics.length > 4 ? <input className="filter" type="search" placeholder="Filter topics" aria-label="Filter topics" value={filter} onChange={(event) => setFilter(event.target.value)} /> : null}
       </div>
       <ToApprove proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => feedback.tell(answer, undefined, 'It could not be done.'))} />

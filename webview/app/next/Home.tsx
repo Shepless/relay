@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import type { Dashboard, NeedsYou, Work } from '../../../src/shared/contracts/dashboard';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { HealthReport } from '../../../src/shared/contracts/health';
@@ -180,9 +181,9 @@ export function Row({ row }: { row: InboxRow }) {
       {row.actions.length ? (
         <span className="in-actions">
           {row.actions.map((action, index) => (
-            <button type="button" key={action.label} className={`btn sm${index === 0 && (row.status === 'needs' || row.status === 'prob' || row.status === 'idle') ? ' primary' : ''}`} onClick={action.run}>
+            <Button key={action.label} variant={index === 0 && (row.status === 'needs' || row.status === 'prob' || row.status === 'idle') ? 'primary' : 'secondary'} onClick={action.run}>
               {action.label}
-            </button>
+            </Button>
           ))}
         </span>
       ) : null}
@@ -214,9 +215,9 @@ export function HomeView({ needs, working, next, done, onNewChat }: { needs: Inb
         <div className="home-quiet">
           <Icon name="comment-discussion" />
           <span>All quiet.</span>
-          <button type="button" className="btn sm primary" onClick={onNewChat}>
+          <Button variant="primary" onClick={onNewChat}>
             <Icon name="add" /> New chat
-          </button>
+          </Button>
         </div>
       ) : null}
     </div>

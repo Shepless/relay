@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import { useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Bridge } from '../bridge';
@@ -93,13 +94,13 @@ export function PlanBoard({ plan, actions, onSlice }: { plan: Plan; actions: Pla
       <div className="pb-empty">
         <p>This project has no roadmap yet. Lead asks what you want it to do next, then writes the milestones.</p>
         {plan.planning ? (
-          <button type="button" className="btn sm" onClick={() => actions.openChat(plan.planning as string)}>
+          <Button onClick={() => actions.openChat(plan.planning as string)}>
             <Icon name="comment" /> Being planned: open the chat
-          </button>
+          </Button>
         ) : (
-          <button type="button" className="btn sm primary" onClick={actions.planRoadmap}>
+          <Button variant="primary" onClick={actions.planRoadmap}>
             <Icon name="milestone" /> Plan a roadmap with Lead
-          </button>
+          </Button>
         )}
       </div>
     );
@@ -110,9 +111,9 @@ export function PlanBoard({ plan, actions, onSlice }: { plan: Plan; actions: Pla
         <div className="pb-note">
           <Mark of="needs" /> Relay does not know how to test this project's builds.
           {actions.setCheck ? (
-            <button type="button" className="link" onClick={actions.setCheck}>
+            <Button variant="link" onClick={actions.setCheck}>
               Set the test command
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
@@ -125,9 +126,9 @@ export function PlanBoard({ plan, actions, onSlice }: { plan: Plan; actions: Pla
           </span>
           <span className="spacer" />
           {actions.map ? (
-            <button type="button" className="link" onClick={() => actions.map?.('', plan.title)}>
+            <Button variant="link" onClick={() => actions.map?.('', plan.title)}>
               Show map
-            </button>
+            </Button>
           ) : null}
         </div>
         {plan.milestones.map((milestone) => (
@@ -172,18 +173,18 @@ function Milestone({ milestone, plan, open, onToggle, actions, onSlice }: { mile
         </button>
         <span className="pb-ms-actions">
           {milestone.planning ? (
-            <button type="button" className="btn sm" onClick={() => actions.openChat(milestone.planning as string)}>
+            <Button onClick={() => actions.openChat(milestone.planning as string)}>
               Being planned
-            </button>
+            </Button>
           ) : milestone.canPlan ? (
-            <button type="button" className="btn sm primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
+            <Button variant="primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
               Plan this milestone
-            </button>
+            </Button>
           ) : null}
           {milestone.ready.length > 1 && plan.parallel && actions.buildReady ? (
-            <button type="button" className="btn sm" title={`Builds up to ${plan.limit} at once, each in its own copy of the project`} onClick={() => actions.buildReady?.(milestone.id)}>
+            <Button title={`Builds up to ${plan.limit} at once, each in its own copy of the project`} onClick={() => actions.buildReady?.(milestone.id)}>
               <Icon name="run-all" /> Build all {milestone.ready.length} ready
-            </button>
+            </Button>
           ) : null}
         </span>
       </header>

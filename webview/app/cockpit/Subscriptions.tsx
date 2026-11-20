@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
@@ -79,9 +80,9 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
             <span>Always the newest version, downloaded the moment it is released. If a release is faulty, {sub.name} stops working until it is fixed.</span>
           </div>
           {available ? (
-            <button type="button" className="btn sm primary" onClick={() => actions.update(sub.name, available)}>
+            <Button variant="primary" onClick={() => actions.update(sub.name, available)}>
               <Icon name="shield" /> Stay on {available}, the tested version
-            </button>
+            </Button>
           ) : null}
         </>
       ) : available ? (
@@ -92,9 +93,9 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
               You are on <b>{current}</b>. Version <b>{available}</b> is available.
             </span>
           </div>
-          <button type="button" className="btn sm primary" onClick={() => actions.update(sub.name, available)}>
+          <Button variant="primary" onClick={() => actions.update(sub.name, available)}>
             <Icon name="cloud-download" /> Update to {available}
-          </button>
+          </Button>
           <div className="sub-note spaced">Relay tries the new version first and only switches if it starts. If it does not, nothing changes.</div>
         </>
       ) : (
@@ -110,9 +111,9 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
           <Icon name={note.bad ? 'error' : 'pass'} />
           <span>{note.text}</span>
           {note.undo ? (
-            <button type="button" className="link" onClick={() => actions.update(sub.name, note.undo as string)}>
+            <Button variant="link" onClick={() => actions.update(sub.name, note.undo as string)}>
               Go back to {note.undo === 'latest' ? 'always the newest' : note.undo}
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
@@ -153,9 +154,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           <div className="sub-label">
             Usage
             {sub.usageSupported ? (
-              <button type="button" className="icon-btn" title="Read usage again. This costs nothing." aria-label={`Read the usage of ${sub.name} again`} disabled={reading} onClick={() => actions.refresh(sub.kind)}>
-                <Icon name="refresh" />
-              </button>
+              <IconButton icon="refresh" label={`Read the usage of ${sub.name} again`} title="Read usage again. This costs nothing." disabled={reading} onClick={() => actions.refresh(sub.kind)} />
             ) : null}
           </div>
           {sub.limits.length ? sub.limits.map((row) => <LimitBar key={row.label} row={row} />) : <div className="sub-note">{sub.usageSupported ? (reading ? 'Reading…' : 'Not read yet.') : `${sub.name} does not tell Relay how much is used.`}</div>}
@@ -163,9 +162,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
         <div className="sub-section">
           <div className="sub-label">
             Models
-            <button type="button" className="icon-btn" title="Ask it again what models it offers. This costs nothing." aria-label={`Read the models of ${sub.name} again`} disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)}>
-              <Icon name="refresh" />
-            </button>
+            <IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />
           </div>
           {sub.models.length ? (
             <div className="tags">
@@ -198,15 +195,15 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           <code className="command">{sub.command}</code>
         </div>
         <div className="sub-actions">
-          <button type="button" className="btn sm" onClick={() => actions.signIn(sub.name)}>
+          <Button onClick={() => actions.signIn(sub.name)}>
             <Icon name="key" /> Sign in
-          </button>
-          <button type="button" className="btn sm" onClick={actions.edit}>
+          </Button>
+          <Button onClick={actions.edit}>
             <Icon name="settings-gear" /> Edit
-          </button>
-          <button type="button" className="btn sm danger" onClick={() => actions.remove(sub.name)}>
+          </Button>
+          <Button variant="danger" onClick={() => actions.remove(sub.name)}>
             <Icon name="trash" /> Remove
-          </button>
+          </Button>
         </div>
       </div>
     </details>
@@ -233,12 +230,12 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
   return (
     <>
       <div className="top-actions">
-        <button type="button" className="btn sm primary" onClick={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))}>
+        <Button variant="primary" onClick={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))}>
           <Icon name="add" /> Add subscription
-        </button>
-        <button type="button" className="btn sm" disabled={reading} onClick={() => refresh()}>
+        </Button>
+        <Button disabled={reading} onClick={() => refresh()}>
           <Icon name="refresh" /> {reading ? 'Reading…' : 'Read usage again'}
-        </button>
+        </Button>
       </div>
       <Feedback said={feedback.said} />
       {subs.length ? (

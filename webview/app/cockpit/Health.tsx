@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import type { HealthReport } from '../../../src/shared/contracts/health';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
@@ -31,12 +32,12 @@ export function HealthCard({ report, now, onCopy, onClear }: { report: HealthRep
       <div className="dz-head">
         <h2>{problems ? `Relay noticed ${problems === 1 ? 'a problem' : `${problems} problems`}` : 'Relay noticed something worth a look'}</h2>
         <span className="spacer" />
-        <button type="button" className="btn sm" title="A report with ids, counts and times only, to paste into an issue" onClick={onCopy}>
+        <Button title="A report with ids, counts and times only, to paste into an issue" onClick={onCopy}>
           <Icon name="copy" /> Copy report
-        </button>
-        <button type="button" className="link" onClick={onClear}>
+        </Button>
+        <Button variant="link" onClick={onClear}>
           Dismiss
-        </button>
+        </Button>
       </div>
       {findings.map((finding) => (
         <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`setup-row tone-${finding.severity === 'problem' ? 'failed' : 'waiting'}`}>

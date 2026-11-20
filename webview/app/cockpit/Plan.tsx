@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import { useState } from 'react';
 import { Feedback, useFeedback, type Said } from '../feedback';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -51,21 +52,21 @@ export function SignOff({ slice, why, actions }: { slice: PlanSlice; why: Asking
         <Icon name="warning" /> {why === 'drifted' ? 'This spec was changed after it was agreed.' : 'This spec has not been agreed yet.'} Agents build exactly what it says, so read it first.
       </div>
       <div className="sub-actions">
-        <button type="button" className="btn sm primary" onClick={() => actions.build(slice.specPath, true)}>
+        <Button variant="primary" onClick={() => actions.build(slice.specPath, true)}>
           <Icon name="check" /> Agree and build
-        </button>
-        <button type="button" className="btn sm" title="Reviewers read the spec and say what is missing or unclear. Nothing is built." onClick={() => actions.review(slice.specPath)}>
+        </Button>
+        <Button title="Reviewers read the spec and say what is missing or unclear. Nothing is built." onClick={() => actions.review(slice.specPath)}>
           <Icon name="eye" /> Have it reviewed first
-        </button>
-        <button type="button" className="btn sm" title="Marks the spec as agreed. Nothing is built." onClick={() => actions.agree(slice.specPath)}>
+        </Button>
+        <Button title="Marks the spec as agreed. Nothing is built." onClick={() => actions.agree(slice.specPath)}>
           Agree only
-        </button>
-        <button type="button" className="btn sm" onClick={() => actions.open(slice.specPath)}>
+        </Button>
+        <Button onClick={() => actions.open(slice.specPath)}>
           <Icon name="go-to-file" /> Read the spec
-        </button>
-        <button type="button" className="link" onClick={actions.cancel}>
+        </Button>
+        <Button variant="link" onClick={actions.cancel}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -96,14 +97,14 @@ export function Landing({ slice, actions }: { slice: PlanSlice; actions: PlanAct
         {landing.state === 'blocked' && landing.text ? ` ${landing.text}` : ''}
       </span>
       {(landing.state === 'clash' || landing.state === 'tests_failed') && actions.fixLanding ? (
-        <button type="button" className="btn sm primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy. When that is done, Relay tries adding it again by itself." onClick={() => actions.fixLanding?.(slice.specPath)}>
+        <Button variant="primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy. When that is done, Relay tries adding it again by itself." onClick={() => actions.fixLanding?.(slice.specPath)}>
           Have it fixed
-        </button>
+        </Button>
       ) : null}
       {landing.state !== 'adding' && actions.land ? (
-        <button type="button" className={`btn sm${landing.state === 'waiting' ? ' primary' : ''}`} onClick={() => actions.land?.(slice.specPath)}>
+        <Button variant={landing.state === 'waiting' ? 'primary' : 'secondary'} onClick={() => actions.land?.(slice.specPath)}>
           {landing.state === 'waiting' ? 'Add to my project' : 'Try again'}
-        </button>
+        </Button>
       ) : null}
     </div>
   );
@@ -128,9 +129,9 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           </span>
         ) : null}
         {slice.hasSpec ? (
-          <button type="button" className="plan-slice-title link" title="Open its spec" onClick={() => actions.open(slice.specPath)}>
+          <Button variant="link" className="plan-slice-title" title="Open its spec" onClick={() => actions.open(slice.specPath)}>
             {slice.title}
-          </button>
+          </Button>
         ) : (
           <span className="plan-slice-title">{slice.title}</span>
         )}
@@ -154,24 +155,24 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           </span>
         )}
         {slice.status === 'building' && slice.sessionId ? (
-          <button type="button" className="btn sm" onClick={() => actions.openChat(slice.sessionId as string)}>
+          <Button onClick={() => actions.openChat(slice.sessionId as string)}>
             <Icon name="comment" /> Open its chat
-          </button>
+          </Button>
                 ) : null}
         {!finished && slice.hasSpec && !waiting && (slice.status === 'draft' || slice.status === 'drifted') ? (
-          <button type="button" className="btn sm" title={slice.status === 'drifted' ? 'The spec was changed after it was agreed. Read it, then agree it as it stands now.' : 'Read the spec, then agree it. Agents build exactly what an agreed spec says.'} onClick={() => actions.agree(slice.specPath)}>
+          <Button title={slice.status === 'drifted' ? 'The spec was changed after it was agreed. Read it, then agree it as it stands now.' : 'Read the spec, then agree it. Agents build exactly what an agreed spec says.'} onClick={() => actions.agree(slice.specPath)}>
             <Icon name="check" /> Agree
-          </button>
+          </Button>
         ) : null}
         {slice.status === 'building' && slice.sessionId ? null : !finished && slice.hasSpec && !waiting ? (
-          <button type="button" className={`btn sm${next ? ' primary' : ''}`} title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
+          <Button variant={next ? 'primary' : 'secondary'} title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
             <Icon name="play" /> Build
-          </button>
+          </Button>
         ) : null}
         {slice.report ? (
-          <button type="button" className="btn sm" title={`Job report from ${slice.report.date}: ${slice.report.verdict}, ${slice.report.tries} ${slice.report.tries === 1 ? 'try' : 'tries'}`} onClick={() => actions.open(slice.report?.path ?? '')}>
+          <Button title={`Job report from ${slice.report.date}: ${slice.report.verdict}, ${slice.report.tries} ${slice.report.tries === 1 ? 'try' : 'tries'}`} onClick={() => actions.open(slice.report?.path ?? '')}>
             <Icon name="output" /> Report
-          </button>
+          </Button>
         ) : null}
       </div>
       {slice.landing ? <Landing slice={slice} actions={actions} /> : null}
@@ -224,9 +225,9 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
         {milestone.planning ? (
           <div className="plan-planning">
             <RelayMark /> This milestone is still being planned. Slices and their specs appear here as they are written.
-            <button type="button" className="link" onClick={() => actions.openChat(milestone.planning as string)}>
+            <Button variant="link" onClick={() => actions.openChat(milestone.planning as string)}>
               Open its chat
-            </button>
+            </Button>
           </div>
         ) : null}
         {steps.map((step) => (
@@ -249,9 +250,9 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
         ) : null}
         <div className="sub-actions">
           {milestone.ready.length > 1 && actions.buildReady ? (
-            <button type="button" className="btn sm primary" title="These slices do not need each other, so they are built at the same time, each in its own copy of the project" onClick={() => actions.buildReady?.(milestone.id)}>
+            <Button variant="primary" title="These slices do not need each other, so they are built at the same time, each in its own copy of the project" onClick={() => actions.buildReady?.(milestone.id)}>
               <Icon name="run-all" /> Build all {milestone.ready.length} that are ready
-            </button>
+            </Button>
           ) : null}
           {milestone.serial && milestone.ready.length < 2 ? (
             <span className="hint" title='Slices are built side by side only when each says which files it changes ("lanes:" in the milestone&apos;s list) and those do not meet. Otherwise their work would clash when added to the project.'>
@@ -259,14 +260,14 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
             </span>
           ) : null}
           {milestone.canPlan ? (
-            <button type="button" className="btn sm primary" title="The agent in charge writes the slices and their specs with you, in a chat" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
+            <Button variant="primary" title="The agent in charge writes the slices and their specs with you, in a chat" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
               <Icon name="list-ordered" /> Plan this milestone
-            </button>
+            </Button>
           ) : null}
           {milestone.roadmapPath ? (
-            <button type="button" className="link" title="Opens the file that lists this milestone's slices" onClick={() => actions.open(milestone.roadmapPath as string)}>
+            <Button variant="link" title="Opens the file that lists this milestone's slices" onClick={() => actions.open(milestone.roadmapPath as string)}>
               Open its list
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -283,9 +284,9 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
         </div>
         <span>It appears here as soon as it is written.</span>
         <div className="sub-actions">
-          <button type="button" className="btn sm" onClick={() => actions.openChat(plan.planning as string)}>
+          <Button onClick={() => actions.openChat(plan.planning as string)}>
             <Icon name="comment" /> Open its chat
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -299,9 +300,9 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
         <span>A plan is your project as milestones, each broken into slices: pieces of work small enough for agents to build, review and check in one go.</span>
         <span>It lives in .relay/roadmap.md, so it is yours to read and edit.</span>
         <div className="sub-actions">
-          <button type="button" className="btn sm primary" disabled={!plan.hasProject} title={plan.hasProject ? 'Opens a chat where the agent in charge drafts the plan with you' : 'Open a project folder first'} onClick={actions.planRoadmap}>
+          <Button variant="primary" disabled={!plan.hasProject} title={plan.hasProject ? 'Opens a chat where the agent in charge drafts the plan with you' : 'Open a project folder first'} onClick={actions.planRoadmap}>
             <Icon name="add" /> Plan a roadmap with Lead
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -326,9 +327,9 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
         )}
         <span className="spacer" />
         {actions.map && plan.milestones.length > 1 ? (
-          <button type="button" className="btn sm" title="Opens the whole roadmap as a picture: its milestones in order, each with how far along it is" onClick={() => actions.map?.('', '')}>
+          <Button title="Opens the whole roadmap as a picture: its milestones in order, each with how far along it is" onClick={() => actions.map?.('', '')}>
             <Icon name="type-hierarchy" /> Show map
-          </button>
+          </Button>
         ) : null}
       </div>
       {plan.check === null && plan.total > 0 ? (
@@ -336,17 +337,17 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
           <Icon name="warning" />
           <span>Relay does not know how to run this project's tests, so builds are not tested by Relay.</span>
           {actions.setCheck ? (
-            <button type="button" className="btn sm" onClick={actions.setCheck}>
+            <Button onClick={actions.setCheck}>
               Set the test command
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : plan.check !== null && plan.total > 0 && actions.setCheck ? (
         <div className="plan-check hint">
           Tests: <code>{plan.check}</code>{' '}
-          <button type="button" className="link" onClick={actions.setCheck}>
+          <Button variant="link" onClick={actions.setCheck}>
             Change
-          </button>
+          </Button>
         </div>
       ) : null}
       {plan.problems.length ? (
@@ -402,9 +403,9 @@ export function PlanNext({ plan, actions, said }: { plan: Plan; actions: PlanAct
         <h2>Next</h2>
         <span className="spacer" />
         {together && actions.buildReady ? (
-          <button type="button" className="btn sm" title={`Builds up to ${plan.limit} at the same time, each in its own copy of the project`} onClick={() => actions.buildReady?.(together.id)}>
+          <Button title={`Builds up to ${plan.limit} at the same time, each in its own copy of the project`} onClick={() => actions.buildReady?.(together.id)}>
             <Icon name="run-all" /> Build all {together.ready.length} ready in {together.title}
-          </button>
+          </Button>
         ) : null}
       </div>
       <Feedback said={said} />
@@ -412,19 +413,19 @@ export function PlanNext({ plan, actions, said }: { plan: Plan; actions: PlanAct
         <div key={slice.specPath} className="next-row">
           <Icon name={state === 'agree' ? 'edit' : 'circle-large-outline'} />
           <span className="next-text">
-            <button type="button" className="link" title="Read its spec" onClick={() => actions.open(slice.specPath)}>
+            <Button variant="link" title="Read its spec" onClick={() => actions.open(slice.specPath)}>
               {slice.title}
-            </button>
+            </Button>
             <span className="next-where">{state === 'ready' ? milestone.title : state === 'waiting' ? `${milestone.title} · waits its turn` : `${milestone.title} · spec to agree`}</span>
           </span>
           {state === 'agree' ? (
-            <button type="button" className="btn sm" title="Agents build exactly what an agreed spec says" onClick={() => actions.agree(slice.specPath)}>
+            <Button title="Agents build exactly what an agreed spec says" onClick={() => actions.agree(slice.specPath)}>
               <Icon name="check" /> Agree
-            </button>
+            </Button>
           ) : (
-            <button type="button" className={`btn sm${state === 'ready' ? ' primary' : ''}`} title={state === 'ready' ? 'Agents build it, review it and check it against its spec' : 'Other builds are under way (or may change the same files). Building now says why it has to wait.'} onClick={() => actions.build(slice.specPath, false)}>
+            <Button variant={state === 'ready' ? 'primary' : 'secondary'} title={state === 'ready' ? 'Agents build it, review it and check it against its spec' : 'Other builds are under way (or may change the same files). Building now says why it has to wait.'} onClick={() => actions.build(slice.specPath, false)}>
               <Icon name="play" /> Build
-            </button>
+            </Button>
           )}
         </div>
       ))}
@@ -463,15 +464,15 @@ export function RecentlyCompleted({ items, now, actions }: { items: Completed[];
         <div key={item.sessionId} className="done-row">
           <Icon name="pass-filled" />
           <span className="next-text">
-            <button type="button" className="link" title="Open the chat" onClick={() => actions.openChat(item.sessionId)}>
+            <Button variant="link" title="Open the chat" onClick={() => actions.openChat(item.sessionId)}>
               {item.title}
-            </button>
+            </Button>
             <span className="next-where">{item.slice ? 'Built and checked' : 'Done'} · {ago(item.at, now)}</span>
           </span>
           {item.reportPath ? (
-            <button type="button" className="link" onClick={() => actions.open(item.reportPath as string)}>
+            <Button variant="link" onClick={() => actions.open(item.reportPath as string)}>
               Report
-            </button>
+            </Button>
           ) : null}
         </div>
       ))}

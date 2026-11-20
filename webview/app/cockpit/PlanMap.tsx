@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import { useState } from 'react';
 import { Feedback } from '../feedback';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -103,19 +104,19 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
             <span className="spacer" />
             {/* (with a slice picked, its own row has the button) */}
             {next && !slice ? (
-              <button type="button" className="btn sm primary" title={`Builds the next slice that is ready: ${next.title}`} onClick={() => actions.build(next.specPath, false)}>
+              <Button variant="primary" title={`Builds the next slice that is ready: ${next.title}`} onClick={() => actions.build(next.specPath, false)}>
                 <Icon name="play" /> Build next: {next.title}
-              </button>
+              </Button>
             ) : null}
             {milestone.canPlan ? (
-              <button type="button" className="btn sm primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
+              <Button variant="primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
                 <Icon name="list-ordered" /> Plan this milestone
-              </button>
+              </Button>
             ) : null}
             {milestone.planning ? (
-              <button type="button" className="btn sm" onClick={() => actions.openChat(milestone.planning as string)}>
+              <Button onClick={() => actions.openChat(milestone.planning as string)}>
                 <Icon name="comment" /> Open its chat
-              </button>
+              </Button>
             ) : null}
           </div>
           {slice ? (

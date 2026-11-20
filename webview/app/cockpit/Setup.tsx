@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import { Feedback, useFeedback, type Said } from '../feedback';
 import type { ProjectSetup, SetupItem } from '../../../src/shared/contracts/projectSetup';
 import { useQuery } from '../query';
@@ -44,9 +45,9 @@ export function SetupCard({ setup, said, onFix, onHide, onTeam }: { setup: Proje
       <div className="dz-head">
         <h2>{todo.length ? `Set up this project · ${todo.length} to do` : 'This project is set up'}</h2>
         <span className="spacer" />
-        <button type="button" className="link" onClick={setup.open && !todo.length ? () => onFix('done') : onHide}>
+        <Button variant="link" onClick={setup.open && !todo.length ? () => onFix('done') : onHide}>
           {setup.open && !todo.length ? 'Close' : 'Not now'}
-        </button>
+        </Button>
       </div>
       {[...todo, ...notes].map((item) => (
         <SetupRow key={item.id} item={item} onFix={onFix} onTeam={onTeam} />
@@ -76,9 +77,9 @@ function SetupRow({ item, onFix, onTeam }: { item: SetupItem; onFix(id: string):
       {item.actions.length ? (
         <div className="setup-actions">
           {item.actions.map((action, index) => (
-            <button type="button" key={action.id} className={`btn sm${index === 0 && item.state === 'todo' ? ' primary' : ''}`} onClick={() => (action.id === 'team' ? onTeam() : onFix(action.id))}>
+            <Button key={action.id} variant={index === 0 && item.state === 'todo' ? 'primary' : 'secondary'} onClick={() => (action.id === 'team' ? onTeam() : onFix(action.id))}>
               {action.label}
-            </button>
+            </Button>
           ))}
         </div>
       ) : null}

@@ -1,3 +1,4 @@
+import { Button } from '../Button';
 import type { Bridge } from '../bridge';
 import { useLive } from './BoardView';
 
@@ -39,9 +40,9 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
       ) : (
         <p className="hint">Nothing heard yet. Usage appears after an agent has replied once.</p>
       )}
-      <button type="button" className="link" onClick={() => void bridge.request('usage.refresh', {})}>
+      <Button variant="link" onClick={() => void bridge.request('usage.refresh', {})}>
         Read usage again now
-      </button>
+      </Button>
 
       <h2>Things you have allowed</h2>
       <p className="hint">Things you allowed once for this workspace. Remove one and Relay asks again next time.</p>
@@ -53,9 +54,9 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
                 <td>{answer.label}</td>
                 <td className="state">{answer.value === 'allow' ? 'allowed' : answer.value}</td>
                 <td>
-                  <button type="button" className="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
+                  <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
                     Remove
-                  </button>
+                  </Button>
                 </td>
               </tr>
             ))}
@@ -127,9 +128,9 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
                 <tr key={worktree.id}>
                   <td>
                     {worktree.runId ? (
-                      <button type="button" className="link" onClick={() => void bridge.host('host.openRun', { runId: worktree.runId as string })}>
+                      <Button variant="link" onClick={() => void bridge.host('host.openRun', { runId: worktree.runId as string })}>
                         {worktree.branch}
-                      </button>
+                      </Button>
                     ) : (
                       worktree.branch
                     )}

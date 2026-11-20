@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
@@ -20,16 +21,12 @@ function ChangedLine({ change }: { change: Change }) {
     <span className="changed-line">
       <span className="changed-tag">Changed for this project</span>
       <span className="hint">The shared agent has: {change.shared || 'nothing set'}</span>
-      <button
-        type="button"
-        className="link"
-        onClick={(event) => {
+      <Button variant="link" onClick={(event) => {
           event.preventDefault();
           change.onReset();
-        }}
-      >
+        }}>
         Use the shared agent's
-      </button>
+      </Button>
     </span>
   );
 }
@@ -111,9 +108,7 @@ export function ChangeSummary({ changes, onReset }: { changes: ReturnType<typeof
               </>
             )}
           </span>
-          <button type="button" className="icon-btn" title={`Take this change back: use the shared agent's ${change.label.toLowerCase()}`} aria-label={`Take back the change to ${change.label}`} onClick={() => onReset(change.key)}>
-            <Icon name="discard" />
-          </button>
+          <IconButton icon="discard" label={`Take back the change to ${change.label}`} title={`Take this change back: use the shared agent's ${change.label.toLowerCase()}`} onClick={() => onReset(change.key)} />
         </div>
       ))}
     </div>
@@ -200,14 +195,12 @@ export function Fallbacks({ value, own, team, onChange }: { value: string; own: 
             ))}
           </select>
           <Choice label={`Fallback ${index + 1}: model`} value={row.model} options={team.catalog[row.runner]?.models ?? []} empty="The tool's own choice" onChange={(model) => set(index, { model })} />
-          <button type="button" className="icon-btn" title="Remove this fallback" aria-label={`Remove fallback ${index + 1}`} onClick={() => write(rows.filter((_, at) => at !== index))}>
-            <Icon name="close" />
-          </button>
+          <IconButton icon="close" label={`Remove fallback ${index + 1}`} title="Remove this fallback" onClick={() => write(rows.filter((_, at) => at !== index))} />
         </div>
       ))}
-      <button type="button" className="btn sm" disabled={!team.runners.length} onClick={() => write([...rows, { runner: team.runners.find((runner) => runner !== own) ?? own, model: '' }])}>
+      <Button disabled={!team.runners.length} onClick={() => write([...rows, { runner: team.runners.find((runner) => runner !== own) ?? own, model: '' }])}>
         <Icon name="add" /> Add a fallback
-      </button>
+      </Button>
     </div>
   );
 }
@@ -446,40 +439,37 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
       {isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 
       <footer className="editor-actions">
-        <button type="button" className="btn primary" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
+        <Button variant="primary" size="md" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
           Save
-        </button>
+        </Button>
         {!isNew && edit?.exists ? (
-          <button type="button" className="btn" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
+          <Button size="md" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
             <Icon name="edit" /> Edit the file
-          </button>
+          </Button>
         ) : null}
         <span className="spacer" />
         {edit?.canReset && scope === 'shared' ? (
           confirm === 'reset' ? (
             <>
               <span className="hint">This throws away your changes to {name}.</span>
-              <button type="button" className="btn danger" onClick={() => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1))}>
+              <Button variant="danger" size="md" onClick={() => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1))}>
                 Yes, reset
-              </button>
-              <button type="button" className="btn" onClick={() => setConfirm(undefined)}>
+              </Button>
+              <Button size="md" onClick={() => setConfirm(undefined)}>
                 Keep my changes
-              </button>
+              </Button>
             </>
           ) : (
-            <button type="button" className="btn" onClick={() => setConfirm('reset')}>
+            <Button size="md" onClick={() => setConfirm('reset')}>
               <Icon name="discard" /> Reset to default
-            </button>
+            </Button>
           )
         ) : null}
         {removable ? (
           confirm === 'remove' ? (
             <>
               <span className="hint">{scope === 'project_change' ? `This removes this project's changes to ${name}.` : `This deletes ${name}.`}</span>
-              <button
-                type="button"
-                className="btn danger"
-                onClick={() =>
+              <Button variant="danger" size="md" onClick={() =>
                   void bridge.host('host.team.remove', { name, scope }).then((answer) => {
                     if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted. You can close this tab.`)) {
                       if (scope === 'project_change') {
@@ -489,18 +479,17 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
                       }
                     }
                   })
-                }
-              >
+                }>
                 Yes, {scope === 'project_change' ? 'remove them' : 'delete it'}
-              </button>
-              <button type="button" className="btn" onClick={() => setConfirm(undefined)}>
+              </Button>
+              <Button size="md" onClick={() => setConfirm(undefined)}>
                 Cancel
-              </button>
+              </Button>
             </>
           ) : (
-            <button type="button" className="btn" onClick={() => setConfirm('remove')}>
+            <Button size="md" onClick={() => setConfirm('remove')}>
               <Icon name="trash" /> {scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent'}
-            </button>
+            </Button>
           )
         ) : null}
       </footer>

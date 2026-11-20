@@ -1,6 +1,6 @@
+import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Feedback, type Said } from '../feedback';
-import { Icon } from '../ui';
 import { Mark, type Status } from './status';
 
 /** One thing to show in the side panel: a job, a slice, an agent, a file, a knowledge topic. */
@@ -43,16 +43,14 @@ export function SidePanel({ subject, onClose }: { subject: PanelSubject | undefi
               <div className="sp-kind">{subject.kind}</div>
               <h3>{subject.title}</h3>
             </div>
-            <button type="button" className="icon-btn sp-close" aria-label="Close this panel" title="Close this panel (Esc)" onClick={onClose}>
-              <Icon name="close" />
-            </button>
+            <IconButton icon="close" label="Close this panel" tone="danger" title="Close this panel (Esc)" onClick={onClose} />
           </header>
           {subject.actions.length ? (
             <div className="sp-actions">
               {subject.actions.map((action, index) => (
-                <button type="button" key={action.label} className={`btn sm${index === 0 && !action.danger ? ' primary' : ''}${action.danger ? ' danger' : ''}`} onClick={action.run}>
-                  {action.icon ? <Icon name={action.icon} /> : null} {action.label}
-                </button>
+                <Button key={action.label} variant={action.danger ? 'danger' : index === 0 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
+                  {action.label}
+                </Button>
               ))}
             </div>
           ) : null}

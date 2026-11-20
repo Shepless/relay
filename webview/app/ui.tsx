@@ -1,3 +1,4 @@
+import { Button } from './Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { LoopStory, WorkNode, WorkState } from '../../src/shared/contracts/dashboard';
 import { Markdown } from './Markdown';
@@ -102,13 +103,13 @@ export function AgentNode({ node, from, now, actions, open: startOpen = false, l
           ) : null}
           {node.result ? <Markdown text={node.result} onLink={actions.openLink} /> : <span className="hint">No result yet.</span>}
           <div className="node-actions">
-            <button type="button" className="btn sm" onClick={() => actions.openChat(node.sessionId)}>
+            <Button onClick={() => actions.openChat(node.sessionId)}>
               <Icon name="comment" /> Open its chat
-            </button>
+            </Button>
             {busy && actions.stop ? (
-              <button type="button" className="btn sm danger" onClick={() => actions.stop?.(node.sessionId)}>
+              <Button variant="danger" onClick={() => actions.stop?.(node.sessionId)}>
                 <Icon name="debug-stop" /> Stop
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
@@ -206,9 +207,9 @@ export function LoopCard({ story, onOpenJob, children }: { story: LoopStory; onO
         {!story.lines.length ? <span className="hint">Starting…</span> : null}
         {children}
         {onOpenJob ? (
-          <button type="button" className="link" onClick={onOpenJob}>
+          <Button variant="link" onClick={onOpenJob}>
             Open the job
-          </button>
+          </Button>
         ) : null}
       </div>
     </details>
@@ -260,7 +261,7 @@ export function TitleEdit({ title, fallback, onSave }: { title: string | undefin
       <span
         role="button"
         tabIndex={0}
-        className="icon-btn title-pencil"
+        className="rb-icon rb-icon-plain rb-sm title-pencil"
         title="Name this chat"
         aria-label="Name this chat"
         onClick={(event) => {
