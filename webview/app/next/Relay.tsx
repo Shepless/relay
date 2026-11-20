@@ -290,6 +290,7 @@ export function commandsOf(input: { plan: Plan | undefined; works: Work[]; act: 
     { label: 'Library: agents, knowledge, AI tools, past chats', hint: 'Go to', icon: 'library', run: () => input.go('library') },
     ...(input.subs ? [{ label: 'Subscriptions: usage in detail', hint: 'AI tools', icon: 'plug', run: input.subs }] : []),
     { label: 'New agent', hint: 'Library', icon: 'person-add', run: () => void input.bridge.host('host.openAgent', {}) },
+    { label: 'Team map: who hands work to whom', hint: 'Agents', icon: 'type-hierarchy', run: () => void input.bridge.host('host.team.map', {}) },
     { label: 'Settings', hint: 'Relay', icon: 'gear', run: () => void input.bridge.host('host.openSettings', {}) },
   ];
 }

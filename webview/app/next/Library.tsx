@@ -132,6 +132,9 @@ export function Library({ bridge, dashboard, now }: { bridge: Bridge; dashboard:
         <Button onClick={() => void bridge.host('host.openAgent', {})}>
           <Icon name="person-add" /> New agent
         </Button>
+        <Button icon="type-hierarchy" title="Who hands work to whom, as a map" onClick={() => void bridge.host('host.team.map', {})}>
+          Team map
+        </Button>
         <Button onClick={() => void bridge.host('host.knowledge.create', {})}>
           <Icon name="new-folder" /> New knowledge topic
         </Button>
@@ -218,7 +221,10 @@ function subjectOf(key: string, data: { bridge: Bridge; agents: TeamAgent[]; top
           kind: 'Agent',
           title: agent.name,
           status: 'idle',
-          actions: [{ label: 'Edit', icon: 'edit', run: () => void bridge.host('host.openAgent', { name: agent.name }) }],
+          actions: [
+            { label: 'Edit', icon: 'edit', run: () => void bridge.host('host.openAgent', { name: agent.name }) },
+            { label: 'Show on map', icon: 'type-hierarchy', run: () => void bridge.host('host.team.map', { name: agent.name }) },
+          ],
           body: (
             <>
               {agent.description ? <PanelSection title="What it does">{agent.description}</PanelSection> : null}

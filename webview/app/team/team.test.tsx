@@ -4,6 +4,7 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import { AgentForm, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
 import { AgentCard, TeamTree, liveStates, scopeOf, teamTree } from './TeamTab';
+import { TeamNode, teamPicture } from './TeamMap';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
 const team: Team = {
@@ -155,5 +156,36 @@ suite('Team tab and agent editor', () => {
     assert.match(render(undefined, true), /<option value="true" selected="">Yes<\/option>/);
     assert.match(render('false', true), /<option value="false" selected="">No<\/option>/);
     assert.match(render(undefined, false, 'true'), /<option value="" selected="">Same as the shared agent \(yes\)<\/option>/);
+  });
+});
+
+suite('The team map', () => {
+  test('an arrow for each hand-off from the agent in charge down; a missing agent, a loop and an agent nothing reaches are each shown and named', () => {
+    const team = { agents: [agent('Lead', { isDefault: true, handoffs: ['Coder', 'Writer', 'Ghost'] }), agent('Coder', { handoffs: ['Critic'] }), agent('Critic', { handoffs: ['Coder'], access: 'read' }), agent('Writer'), agent('Loner')] };
+    const picture = teamPicture(team, { live: new Map([['Coder', 'working']]) });
+    assert.deepEqual(
+      picture.nodes.map((node) => node.id),
+      ['agent:Lead', 'agent:Coder', 'agent:Critic', 'agent:Writer', 'agent:Loner', 'missing:Ghost'],
+    );
+    assert.deepEqual(
+      picture.edges.map((edge) => `${edge.from}>${edge.to}:${edge.kind}`),
+      ['agent:Lead>agent:Coder:then', 'agent:Lead>agent:Writer:then', 'agent:Lead>missing:Ghost:then', 'agent:Coder>agent:Critic:back', 'agent:Critic>agent:Coder:back'],
+    );
+    assert.deepEqual(picture.missing, ['Lead → Ghost']);
+    assert.deepEqual(picture.loops, ['Coder → Critic → Coder'], 'a loop is named once, whichever agent it is found from');
+    assert.deepEqual(picture.loose, ['Loner']);
+    const coder = picture.nodes.find((node) => node.id === 'agent:Coder')?.data;
+    assert.equal(coder?.kind === 'agent' && coder.status, 'work', 'an agent at work shows it');
+    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[2].data} />), /Read only/);
+    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[0].data} />), /in charge/);
+    assert.match(renderToStaticMarkup(<TeamNode box={picture.nodes[5].data} />), /No agent has this name/);
+  });
+
+  test('fallbacks are hidden until asked for; then each AI tool an agent falls back to is a box with a dotted arrow to it', () => {
+    const team = { agents: [agent('Lead', { isDefault: true, fallbacks: ['Codex/gpt-5', 'Codex/'] }), agent('Coder', { fallbacks: ['Antigravity/'] })] };
+    assert.equal(teamPicture(team).edges.length, 0);
+    const shown = teamPicture(team, { fallbacks: true });
+    assert.deepEqual(shown.nodes.filter((node) => node.data.kind === 'tool').map((node) => node.id), ['tool:Codex', 'tool:Antigravity']);
+    assert.deepEqual(shown.edges.map((edge) => `${edge.from}>${edge.to}:${edge.kind}`), ['agent:Lead>tool:Codex:fallback', 'agent:Coder>tool:Antigravity:fallback'], 'one arrow per tool, however many of its models');
   });
 });

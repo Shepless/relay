@@ -92,6 +92,7 @@ export const hostRequests = {
   'host.plan.roadmap': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Opens the roadmap as a map in its own tab: every milestone, with one opened to its slices when `id` names it. */
   'host.plan.map': { params: z.object({ id: z.string(), title: z.string() }), result: z.object({}) },
+  'host.team.map': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
   /** Opens a roadmap file, a spec or a job report from the project's .relay folder. */
   'host.plan.open': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
   /** A slice's spec, as text, to be read where it is agreed. */

@@ -10,6 +10,7 @@ import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';
 import { PlanMap } from './cockpit/PlanMap';
+import { TeamMap } from './team/TeamMap';
 import { Viewer } from './viewer/Viewer';
 
 /** The one webview application for every Relay surface (brief, section 11.1), routed by what the host booted it with. */
@@ -51,6 +52,8 @@ if (container) {
         <TopicEditor bridge={bridge} topicName={topicName} />
       ) : route === 'map' ? (
         <PlanMap bridge={bridge} milestoneId={milestoneId} />
+      ) : route === 'teammap' ? (
+        <TeamMap bridge={bridge} agentName={agentName} />
       ) : route === 'agent' ? (
         <AgentEditor bridge={bridge} agentName={agentName} scope={scope} />
       ) : route === 'run' && runId ? (

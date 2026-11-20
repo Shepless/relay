@@ -91,14 +91,14 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
           ))}
           <svg className="graph-lines" width={placed.width} height={placed.height} aria-hidden="true">
             <defs>
-              {['gave', 'then', 'back', 'next'].map((kind) => (
+              {['gave', 'then', 'back', 'next', 'fallback'].map((kind) => (
                 <marker key={kind} id={`graph-arrow-${kind}`} className={`graph-arrow kind-${kind}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
                   <path d="M0 0 L8 4 L0 8 z" />
                 </marker>
               ))}
             </defs>
             {placed.edges.map((edge) => (
-              <path key={`${edge.from}>${edge.to}`} className={`graph-line kind-${edge.kind}${picked && (edge.from === picked || edge.to === picked) ? ' picked' : ''}`} d={edge.path} markerEnd={`url(#graph-arrow-${['gave', 'then', 'back', 'next'].includes(edge.kind) ? edge.kind : 'then'})`} />
+              <path key={`${edge.from}>${edge.to}`} className={`graph-line kind-${edge.kind}${picked && (edge.from === picked || edge.to === picked) ? ' picked' : ''}`} d={edge.path} markerEnd={`url(#graph-arrow-${['gave', 'then', 'back', 'next', 'fallback'].includes(edge.kind) ? edge.kind : 'then'})`} />
             ))}
           </svg>
           {placed.nodes.map((node) => (
