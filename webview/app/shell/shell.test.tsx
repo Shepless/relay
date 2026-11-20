@@ -112,10 +112,16 @@ suite('The full layout: the Slices list and the slice page', () => {
     const picked = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} showDone={false} onShowDone={noop} others={others} need="milestone:v1" now={NOW} />);
     assert.equal((picked.match(/aria-current="true"/g) ?? []).length, 1, 'the open one is marked, and the slice is not');
     assert.match(picked, /class="rl-item rl-item-need" aria-current="true"/);
-    const did: string[] = [];
-    const page = renderToStaticMarkup(<NeedPage row={{ key: 'need:1', status: 'needs', title: 'Lead asks', meta: 'M4 plan is drafted.\nHow do you want to proceed?', actions: [{ label: 'Approve as written', run: () => did.push('a') }, { label: 'I want to change some of the decisions first', run: noop }], open: noop }} />);
-    assert.match(page, /<span class="rl-badge rl-b-needs">Needs you<\/span>.*<h1>Lead asks<\/h1>.*<p class="rl-need-text">M4 plan is drafted\.\nHow do you want to proceed\?<\/p><div class="rl-answers"><button type="button" class="rb rb-primary rb-md">Approve as written<\/button><button type="button" class="rb rb-secondary rb-md">I want to change some of the decisions first<\/button><\/div>.*>Open its chat<\/button>/);
-    assert.match(renderToStaticMarkup(<NeedPage row={{ key: 'x', status: 'prob', title: 'Lead was cut off', actions: [{ label: 'Carry on', run: noop }] }} />), /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
+    // Its page: what is asked, every answer, the files it is about, and the chat it was asked in, to read before answering
+    const opened: string[] = [];
+    const page = renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'need:1', status: 'needs', title: 'Lead asks', meta: 'M4 plan is drafted.\nHow do you want to proceed?', actions: ['Approve as written', 'Get a mock-up first', 'Change some decisions', 'Find another way'].map((label) => ({ label, run: noop })), open: noop, chat: { sessionId: 's1', questionId: 'q1', agent: 'Lead' }, files: [{ path: '.relay/milestones/M4/01-tape-model.md', open: () => opened.push('01') }] }} />);
+    assert.match(page, /<span class="rl-badge rl-b-needs">Needs you<\/span>.*<h1>Lead asks<\/h1>.*<p class="rl-need-text">M4 plan is drafted\.\nHow do you want to proceed\?<\/p><div class="rl-answers"><button type="button" class="rb rb-primary rb-md">Approve as written<\/button><button type="button" class="rb rb-secondary rb-md">Get a mock-up first<\/button>/);
+    assert.equal((page.match(/class="rb rb-(primary|secondary) rb-md"/g) ?? []).length, 4, 'every answer, not the first three');
+    assert.match(page, /The files · click one to read it<\/span><b>1<\/b>.*<button type="button" class="rl-file"><code>\.relay\/milestones\/M4\/01-tape-model\.md<\/code><\/button>/);
+    assert.match(page, /What Lead wrote · files it names open when clicked<\/span><button type="button" class="rl-link">Open the chat<\/button><\/div><div class="rl-need-chat">/);
+    const plain = renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'x', status: 'prob', title: 'Foundation could not be merged', actions: [{ label: 'Retry', run: noop }] }} />);
+    assert.match(plain, /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
+    assert.doesNotMatch(plain, /rl-need-chat|rl-file/);
     assert.match(html, /Active<\/span><span class="rl-c">2<\/span>.*Up next<\/span><span class="rl-c">1<\/span>/);
     assert.match(html, />Show done · 1<\/button>$/);
     const withDone = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} showDone onShowDone={noop} others={[]} now={NOW} />);
@@ -316,9 +322,11 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
       ['copy:w2', 'needs', "Add a job's work to your project?", ['Add to project', 'Throw away']],
     ]);
+    assert.deepEqual([rows[1].chat, rows[2].files?.map((file) => file.path)], [{ sessionId: 's2', questionId: 'q1', agent: 'Coder' }, ['b.ts']]);
+    rows[2].files?.[0].open();
     rows[1].actions[0].run();
     rows[1].open?.();
-    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
+    assert.deepEqual(calls, ['openCopyFile:…,b.ts', 'answer:…,deg', 'openChat:s1']);
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {

@@ -242,6 +242,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
       });
     },
     discardCopy: (worktree) => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => told(answer, 'Thrown away.')),
+    openCopyFile: (worktree, path) => void bridge.host('host.openFile', { path: `${worktree.path}/${path}` }).then((answer) => feedback.tell(answer)),
   };
   const roadmap: RoadmapActions = {
     retry: (specPath) => void bridge.host('host.plan.retry', { specPath }).then((answer) => feedback.tell(answer, 'Trying again.')),
@@ -364,7 +365,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   let centre: ReactNode;
   if (place.section === 'slices') {
     centre = openNeed ? (
-      <NeedPage row={openNeed} />
+      <NeedPage bridge={bridge} row={openNeed} />
     ) : !selected ? (
       <p className="rl-muted rl-mid">{plan.plan ? (plan.plan.hasRoadmap ? 'This roadmap has no slices yet. Milestones are broken into slices on the Roadmap.' : 'No roadmap yet. New chat starts one with Lead.') : 'Loading…'}</p>
     ) : chat ? (

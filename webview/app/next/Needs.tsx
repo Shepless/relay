@@ -17,6 +17,10 @@ export interface InboxRow {
   open?(): void;
   /** Waits on something else first. */
   locked?: boolean;
+  /** The chat it was asked in, shown under it so what the agent wrote can be read before answering; and the question's own id there. */
+  chat?: { sessionId: string; questionId: string | null; agent: string };
+  /** The files it is about, each opened by a click. */
+  files?: { path: string; open(): void }[];
 }
 
 /** What those rows can do. Each is one request to the host or the engine. */
@@ -29,6 +33,8 @@ export interface InboxActions {
   keepAll(sessionId: string): void;
   addCopy(worktree: Worktree): void;
   discardCopy(worktree: Worktree): void;
+  /** Opens a file of a job's own copy of the project, to read it. */
+  openCopyFile(worktree: Worktree, path: string): void;
 }
 
 const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision: 'needs your decision', cut_off: 'was cut off', failed: 'has a problem' };
@@ -50,11 +56,12 @@ export function chatNeeds(input: { dashboard?: Dashboard; chats: { work: Work; f
       meta: need.text,
       actions:
         need.kind === 'answer'
-          ? need.options.slice(0, 3).map((option) => ({ label: option.label, run: () => act.answer(need, option.id) }))
+          ? need.options.map((option) => ({ label: option.label, run: () => act.answer(need, option.id) }))
           : need.kind === 'decision'
-            ? need.options.slice(0, 3).map((option) => ({ label: option.label, run: () => act.decide(need, option.id) }))
+            ? need.options.map((option) => ({ label: option.label, run: () => act.decide(need, option.id) }))
             : [{ label: 'Carry on', run: () => act.carryOn(need) }],
       open: () => act.openChat(need.chatId),
+      chat: { sessionId: need.sessionId, questionId: need.questionId, agent: need.agent },
     });
   }
   // (a chat that asks something is already above, by its question)
@@ -66,7 +73,7 @@ export function chatNeeds(input: { dashboard?: Dashboard; chats: { work: Work; f
     rows.push({ key: `keep:${work.sessionId}`, status: 'needs', title: `${plural(files.length, 'change')} to keep or undo`, meta: `${work.title} · ${files.slice(0, 3).map((file) => file.path).join(', ')}${files.length > 3 ? '…' : ''}`, actions: [{ label: 'Keep all', run: () => act.keepAll(work.sessionId) }, { label: 'Review', run: () => act.openChat(work.sessionId) }], open: () => act.openChat(work.sessionId) });
   }
   for (const { worktree, files } of input.copies.filter((copy) => copy.files.length && !(copy.worktree.runId && input.sliceRuns?.has(copy.worktree.runId)))) {
-    rows.push({ key: `copy:${worktree.id}`, status: 'needs', title: `Add a job's work to your project?`, meta: `${plural(files.length, 'file')} in its own copy: ${files.slice(0, 3).map((file) => file.path).join(', ')}${files.length > 3 ? '…' : ''}`, actions: [{ label: 'Add to project', run: () => act.addCopy(worktree) }, { label: 'Throw away', run: () => act.discardCopy(worktree) }] });
+    rows.push({ key: `copy:${worktree.id}`, status: 'needs', title: `Add a job's work to your project?`, meta: `${plural(files.length, 'file')} in its own copy: ${files.slice(0, 3).map((file) => file.path).join(', ')}${files.length > 3 ? '…' : ''}`, actions: [{ label: 'Add to project', run: () => act.addCopy(worktree) }, { label: 'Throw away', run: () => act.discardCopy(worktree) }], files: files.map((file) => ({ path: file.path, open: () => act.openCopyFile(worktree, file.path) })) });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];
 }

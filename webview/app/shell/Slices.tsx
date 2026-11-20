@@ -3,6 +3,7 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
+import { ChatView } from '../chat/ChatView';
 import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
@@ -120,23 +121,37 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
   );
 }
 
-/** Something that needs the owner and is not a slice, open in the middle: what it says in full, and everything that can be done about it. */
-export function NeedPage({ row }: { row: InboxRow }) {
+/**
+ * Something that needs the owner and is not a slice, open in the middle: what it says in full, everything
+ * that can be done about it, the files it is about (each opens to be read), and the chat it was asked in,
+ * so what the agent wrote can be read before answering.
+ */
+export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
+  const bad = row.status === 'prob';
+  // (the list is given a short form of a question; here it is read whole, from the chat it was asked in)
+  const asked = useQuery(bridge, async () => {
+    if (!row.chat?.questionId) {
+      return null;
+    }
+    const answer = await bridge.request('session.transcript', { sessionId: row.chat.sessionId });
+    const item = answer.ok ? answer.value.items.find((candidate) => candidate.kind === 'question' && candidate.payload.questionId === row.chat?.questionId) : undefined;
+    return typeof item?.payload.title === 'string' ? item.payload.title : null;
+  }, { key: [row.chat?.sessionId, row.chat?.questionId] }).value;
   return (
     <>
       <div className="rl-top">
-        <span className={`rl-badge ${row.status === 'prob' ? 'rl-b-bad' : 'rl-b-needs'}`}>{row.status === 'prob' ? 'Problem' : 'Needs you'}</span>
+        <span className={`rl-badge ${bad ? 'rl-b-bad' : 'rl-b-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>
       </div>
       <div className="rl-head">
-        <Num big bad={row.status === 'prob'}>
-          {row.status === 'prob' ? '!' : '?'}
+        <Num big bad={bad}>
+          {bad ? '!' : '?'}
         </Num>
         <div>
           <h1>{row.title}</h1>
         </div>
       </div>
-      <section className={`rl-box${row.status === 'prob' ? ' rl-box-bad' : ''}`}>
-        {row.meta ? <p className="rl-need-text">{row.meta}</p> : null}
+      <section className={`rl-box${bad ? ' rl-box-bad' : ''}`}>
+        {asked || row.meta ? <p className="rl-need-text">{asked || row.meta}</p> : null}
         <div className="rl-answers">
           {row.actions.map((action, index) => (
             <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={action.run}>
@@ -144,14 +159,37 @@ export function NeedPage({ row }: { row: InboxRow }) {
             </Button>
           ))}
         </div>
-        {row.open ? (
-          <div className="rl-row">
-            <Button variant="link" onClick={row.open}>
-              Open its chat
-            </Button>
-          </div>
-        ) : null}
       </section>
+      {row.files?.length ? (
+        <>
+          <div className="rl-h rl-h-row">
+            <span>The files · click one to read it</span>
+            <b>{row.files.length}</b>
+          </div>
+          <div className="rl-stack">
+            {row.files.map((file) => (
+              <button type="button" key={file.path} className="rl-file" onClick={file.open}>
+                <code>{file.path}</code>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {row.chat ? (
+        <>
+          <div className="rl-h rl-h-row">
+            <span>What {row.chat.agent} wrote · files it names open when clicked</span>
+            {row.open ? (
+              <button type="button" className="rl-link" onClick={row.open}>
+                Open the chat
+              </button>
+            ) : null}
+          </div>
+          <div className="rl-need-chat">
+            <ChatView key={row.chat.sessionId} bridge={bridge} sessionId={row.chat.sessionId} embedded />
+          </div>
+        </>
+      ) : null}
     </>
   );
 }

@@ -6602,3 +6602,45 @@ body.vscode-high-contrast .rl-linkish {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* A thing that needs the owner: the files it is about, and the chat it was asked in, to read before answering */
+.rl-file {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  overflow-wrap: anywhere;
+}
+.rl-file:hover {
+  border-color: var(--rl-accent-line);
+}
+.rl-need-chat {
+  flex: 1 0 460px;
+  min-height: 460px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.rl-need-chat > .chat {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  max-width: none;
+  margin: 0;
+  width: 100%;
+}
+.rl-h .rl-link {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+}
+/* (the question and its answers are at the top of the page: not drawn again in the chat under it) */
+.rl-need-chat .now-strip.now-question,
+.rl-need-chat .question.question-open {
+  display: none;
+}
