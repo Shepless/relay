@@ -17,6 +17,7 @@ import { log } from '../utils/Logger';
 import { knowledgeHost } from './knowledge';
 import { openToEdit, openToRead } from './openFile';
 import { planHost } from './plan';
+import { SLOW_MS, healthHost } from './health';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
@@ -82,6 +83,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const team = teamHost(context, runtime, subs.catalogs, tellTeam);
   const knowledge = knowledgeHost(context, runtime, tellTeam);
   const plan = planHost(context, runtime, tellTeam, (sessionId) => open(sessionId));
+  // Relay watching itself: looks every few minutes; kept on this machine
+  const health = healthHost(context, runtime, tellTeam);
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
   let setupOpen = false;
   const SETUP_HIDDEN = 'relay.setup.hidden';
@@ -195,6 +198,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.plan.get': async () => plan.get(),
+    'host.health.get': async () => health.get(),
+    'host.health.look': async () => health.look(),
+    'host.health.copy': async () => (await health.copy(), {}),
+    'host.health.clear': async () => (health.clear(), {}),
     'host.setup.get': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
       if (!root) {
@@ -315,7 +322,21 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.folders': async () => ({ folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => ({ name: folder.name, path: folder.uri.fsPath })) }),
   };
 
+  /** A screen's request, answered; one that is slow, or that fails in Relay's own code, is noted for the health check. */
   async function answer(name: string, params: unknown): Promise<unknown> {
+    const began = Date.now();
+    try {
+      return await answerNow(name, params);
+    } finally {
+      const took = Date.now() - began;
+      // (a request that waits on the user, such as a file dialog or a question, is not slow)
+      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove)|subs\.|team\.|health\.copy|openFile|preview)/.test(name)) {
+        health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
+      }
+    }
+  }
+
+  async function answerNow(name: string, params: unknown): Promise<unknown> {
     if (Object.hasOwn(hostRequests, name)) {
       const contract = hostRequests[name as HostRequestName];
       const checked = validate(contract.params, params);
@@ -325,7 +346,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       try {
         const value = await host[name as HostRequestName](checked.value);
         return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
-      } catch {
+      } catch (error) {
+        // (said in the log and noted, not only swallowed: a request that throws is a bug in Relay)
+        log(`[host] request_failed ${JSON.stringify({ name, kind: error instanceof Error ? error.name : typeof error })}`);
+        health.note({ kind: 'failed_request', severity: 'problem', what: `Relay's own code failed answering ${name}.`, count: 1, ids: [name] });
         return { ok: false, error: { code: 'failed', issues: [] } };
       }
     }
@@ -358,6 +382,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       } else if (message.value.type === 'failed') {
         const failed = message.value;
         log(`[webview] ${failed.fatal ? 'screen_broke' : 'error'} ${JSON.stringify({ route: failed.route, kind: failed.kind, where: failed.where, fingerprint: failed.fingerprint })}`);
+        health.note({ kind: 'screen_broke', severity: failed.fatal ? 'problem' : 'warning', what: failed.fatal ? `The ${failed.route} screen broke (${failed.kind} at ${failed.where}).` : `An error on the ${failed.route} screen (${failed.kind} at ${failed.where}).`, count: 1, ids: [failed.fingerprint] });
       }
     });
     return { dispose: () => (views.delete(webview), listening.dispose()) };

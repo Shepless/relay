@@ -137,6 +137,11 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
 - Relay sends nothing anywhere of its own. Your AI tools talk to their own services, as they do without Relay.
 - Relay's log (the **Relay** output channel) holds ids, counts, states and file paths, never what you or an agent
   wrote. If a Relay screen breaks, it says so and the log records where, without any of your text.
+- Relay watches itself for signs of bugs: work stuck in a running state, an agent silent mid-reply, jobs never
+  closed, copies of your project or processes left behind, screens that break or are slow, warnings that keep
+  coming back. What it finds shows on the Dashboard and is kept on this computer as ids, counts and times.
+  **Copy report** puts it on the clipboard for you to paste into an issue; nothing is sent by Relay.
+  `relay.health.watch` turns it off.
 
 ## Install
 

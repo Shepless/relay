@@ -10,6 +10,7 @@ import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
 import { KnowledgeTab } from './Knowledge';
 import { PlanNext, PlanTab, RecentlyCompleted, completedWork, usePlan } from './Plan';
+import { HealthCard, useHealth } from './Health';
 import { SetupCard, setupShown, useSetup } from './Setup';
 import { SubscriptionsTab, tightest } from './Subscriptions';
 import { chatTitle } from '../../../src/shared/title';
@@ -48,6 +49,8 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const planState = usePlan(bridge);
   // What is left to set up in this project: asked for by its command, it brings the Dashboard forward
   const setup = useSetup(bridge);
+  // What Relay noticed about itself
+  const health = useHealth(bridge);
   useEffect(() => {
     if (setup.setup?.open) {
       setTab('dashboard');
@@ -76,7 +79,12 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
         </div>
       </header>
       <div className="ck-body" role="tabpanel">
-        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} setup={setupShown(setup.setup) && setup.setup ? <SetupCard setup={setup.setup} problem={setup.problem} onFix={setup.fix} onHide={setup.hide} onTeam={() => setTab('team')} /> : null} /> : <p className="empty">Loading…</p> : null}
+        {tab === 'dashboard' ? dashboard ? <DashboardTab bridge={bridge} dashboard={dashboard} plan={planState} onPlan={() => setTab('plan')} setup={
+              <>
+                {health.report ? <HealthCard report={health.report} now={Date.now()} onCopy={health.copy} onClear={health.clear} /> : null}
+                {setupShown(setup.setup) && setup.setup ? <SetupCard setup={setup.setup} problem={setup.problem} onFix={setup.fix} onHide={setup.hide} onTeam={() => setTab('team')} /> : null}
+              </>
+            } /> : <p className="empty">Loading…</p> : null}
         {tab === 'changes' ? <ChangesTab bridge={bridge} pending={pending} /> : null}
         {tab === 'team' ? <TeamTab bridge={bridge} dashboard={dashboard} /> : null}
         {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} proposals={proposals} /> : null}

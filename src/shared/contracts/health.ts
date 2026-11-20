@@ -1,0 +1,44 @@
+import { z } from 'zod';
+
+export const HEALTH_KINDS = [
+  'lost_reply',
+  'silent_agent',
+  'unattended_task',
+  'stalled_build',
+  'open_job',
+  'missing_copy',
+  'leftover_copy',
+  'lost_process',
+  'repeated_warning',
+  'screen_broke',
+  'slow_screen',
+  'failed_landing',
+  'failed_request',
+] as const;
+
+/**
+ * Something Relay noticed about itself that looks like a bug. Ids, counts and times only: never what
+ * the user or an agent wrote. Kept on this machine; nothing is sent anywhere.
+ */
+export const healthFindingSchema = z.object({
+  kind: z.enum(HEALTH_KINDS),
+  /** problem: something is stuck or broken. warning: worth a look. */
+  severity: z.enum(['problem', 'warning']),
+  /** In plain words. */
+  what: z.string(),
+  count: z.number(),
+  /** Short ids (the first part of each), or an event name, to find it in the log. */
+  ids: z.array(z.string()),
+  at: z.number(),
+});
+export type HealthFinding = z.infer<typeof healthFindingSchema>;
+
+export const healthReportSchema = z.object({
+  /** What is wrong now (the last look), and what was seen before in this window, newest first. */
+  now: z.array(healthFindingSchema),
+  earlier: z.array(healthFindingSchema),
+  checkedAt: z.number().nullable(),
+  /** Where the record is kept on this machine. */
+  file: z.string().nullable(),
+});
+export type HealthReport = z.infer<typeof healthReportSchema>;

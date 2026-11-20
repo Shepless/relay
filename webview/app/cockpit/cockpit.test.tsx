@@ -6,6 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { AgentNode, LoopCard, elapsed } from '../ui';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Session } from '../../../src/shared/contracts/journal';
+import { HealthCard } from './Health';
 import { SetupCard, setupShown } from './Setup';
 import { HistoryRow, NeedsYouRow, UsageFooter, WorkCard, pendingCount, showsChanges, stepStatus, stepsOf } from './Cockpit';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
@@ -501,6 +502,17 @@ suite('Cockpit and agent cards', () => {
   test('the Changes tab counts every changed file still waiting for a keep or an undo, across chats', () => {
     assert.deepEqual([pendingCount([]), pendingCount([{ files: ['a', 'b', 'c'] }, { files: ['d'] }])], [0, 4]);
   });
+  test('what Relay noticed about itself: problems first, in plain words, with a report to copy; nothing when all is well', () => {
+    const finding = (kind: 'open_job' | 'lost_reply', severity: 'problem' | 'warning', what: string) => ({ kind, severity, what, count: 1, ids: ['ab12cd34'], at: 0 });
+    const report = { now: [finding('open_job', 'warning', 'A job is still marked as under way.'), finding('lost_reply', 'problem', 'A reply is marked as under way, but no agent is running for it.')], earlier: [], checkedAt: 0, file: null };
+    const html = renderToStaticMarkup(<HealthCard report={report} now={120_000} onCopy={() => undefined} onClear={() => undefined} />);
+    assert.match(html, /<h2>Relay noticed a problem<\/h2>.*Copy report<\/button><button type="button" class="link">Dismiss<\/button>/);
+    assert.ok(html.indexOf('no agent is running') < html.indexOf('still marked as under way'));
+    assert.match(html, /2 min ago · ab12cd34/);
+    assert.match(html, /Kept on this computer only/);
+    assert.equal(renderToStaticMarkup(<HealthCard report={{ ...report, now: [] }} now={0} onCopy={() => undefined} onClear={() => undefined} />), '');
+  });
+
   test('the setup card: what is left first, each with its button; what is right folded away; shown only while something is left or it was asked for', () => {
     const items = [
       { id: 'check' as const, state: 'todo' as const, title: 'Tests', detail: 'Relay does not know how to test this project.', actions: [{ id: 'useCheck', label: 'Use scripts/dev/ship-checks.sh' }, { id: 'setCheck', label: 'Something else…' }] },

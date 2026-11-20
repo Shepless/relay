@@ -1,4 +1,5 @@
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
+import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
@@ -143,6 +144,8 @@ export class Runtime {
   readonly reviewLoop: ReviewLoop;
   readonly workflows: Workflows;
   readonly upkeep: Upkeep;
+  /** Relay watching itself for the kinds of trouble it has had (see `Health`). */
+  readonly health: Health;
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
@@ -156,7 +159,11 @@ export class Runtime {
 
   constructor(deps: RuntimeDeps) {
     this.carryOn = deps.continueAfterRestart !== false;
-    this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: deps.log });
+    const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
+    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
+    // (every warning Relay logs is counted, so one that keeps coming back is noticed)
+    const watched = this.health.watch(deps.log ?? silentLog);
+    this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
@@ -164,7 +171,7 @@ export class Runtime {
       this.core.log.info('runtime.recovered', { ...this.recovery });
     }
 
-    const log = deps.log ?? silentLog;
+    const log = watched;
     const clock = this.core.clock;
     const spawner = deps.spawner ?? new NodeProcessSpawner();
     this.processes = new ProcessRegistry(this.orchestration, deps.inspector ?? new NodeProcessInspector(), clock, log, {

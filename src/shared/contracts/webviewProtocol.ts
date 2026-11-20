@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { projectSetupSchema } from './projectSetup';
+import { healthReportSchema } from './health';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
@@ -44,6 +45,14 @@ export const hostRequests = {
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
   /** The project's roadmap: its milestones and slices, with where each slice stands. */
   'host.plan.get': { params: z.object({}), result: planSchema },
+  /** What Relay noticed about itself that looks like a bug (kept on this machine only). */
+  'host.health.get': { params: z.object({}), result: healthReportSchema },
+  /** Looks now rather than at the next turn. */
+  'host.health.look': { params: z.object({}), result: healthReportSchema },
+  /** Copies a report to paste into an issue: ids, counts and times, nothing anyone wrote. */
+  'host.health.copy': { params: z.object({}), result: z.object({}) },
+  /** Puts what was found away until something is found again. */
+  'host.health.clear': { params: z.object({}), result: z.object({}) },
   /** What Relay checks when it starts working in a project, and what is left to set up. */
   'host.setup.get': { params: z.object({}), result: projectSetupSchema },
   /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */

@@ -3930,3 +3930,19 @@ button.composer-file {
     padding-left: 24px;
   }
 }
+
+/* What Relay noticed about itself */
+.health {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--failed, #f85149);
+  border-radius: 8px;
+  padding: var(--s-2) var(--s-3);
+}
+.setup-row.tone-failed > .codicon {
+  color: var(--failed, #f85149);
+}
+.health > .hint {
+  margin: 4px 0 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
