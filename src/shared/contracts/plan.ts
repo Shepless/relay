@@ -67,6 +67,11 @@ export const planMilestoneSchema = z.object({
   /** The chat in which it is being planned right now. */
   planning: z.string().nullable(),
   slices: z.array(planSliceSchema),
+  /** The engine's record of the milestone, once its first slice has started: its branch, and how merging it into the project went. */
+  record: z
+    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable() })
+    .nullable()
+    .optional(),
 });
 export type PlanMilestone = z.infer<typeof planMilestoneSchema>;
 

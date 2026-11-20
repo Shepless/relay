@@ -34,6 +34,8 @@ import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
+import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
+import type { SliceRecord } from '../shared/contracts/slices';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
@@ -183,9 +185,14 @@ export class Runtime {
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
+  private readonly gitRunner: GitRunner;
+  /** A spec's acceptance items, when the host can read them. */
+  private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
   private readonly handlers: Handlers;
 
   constructor(deps: RuntimeDeps) {
+    this.gitRunner = deps.git ?? new NodeGitRunner();
+    this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
@@ -453,6 +460,7 @@ export class Runtime {
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      ended: (record) => void this.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
         for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
@@ -1145,6 +1153,58 @@ export class Runtime {
       () => this.sliceRecords.sync(),
     );
     return next;
+  }
+
+  /**
+   * A slice has just become done, or failed. Its one line is said in the chat that built it, and its
+   * receipt is written: one per slice, in the same short form, replacing the one from an earlier try,
+   * and committed by Relay as its own file.
+   */
+  private async sliceEnded(record: SliceRecord): Promise<void> {
+    if (record.state !== 'done' && record.state !== 'failed') {
+      return;
+    }
+    const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
+    const name = nodePath.posix.basename(record.specPath).replace(/\.md$/i, '');
+    const title = this.milestones.forSpec(record.project, record.specPath)?.titles?.[record.specPath] ?? name;
+    const loop = run
+      ? this.orchestration
+          .listLoops(run.id)
+          .filter((candidate) => candidate.kind === 'review_loop')
+          .at(-1)
+      : undefined;
+    const check = run ? this.orchestration.listChecks(run.id).filter((candidate) => candidate.state === 'passed' || candidate.state === 'failed').at(-1) : undefined;
+    const lastRound = run ? Math.max(0, ...this.orchestration.listReviews(run.id).map((review) => review.round)) : 0;
+    const reviews = run ? [...new Map(this.orchestration.listReviews(run.id).filter((review) => review.round === lastRound).map((review) => [review.reviewerAgent, { reviewer: review.reviewerAgent, verdict: String(review.verdict) }])).values()] : [];
+    // What the merge changed, counted from the merge itself
+    const stat = record.mergeCommit ? await this.gitRunner.run(record.project, ['diff', '--shortstat', `${record.mergeCommit}^1`, record.mergeCommit]) : undefined;
+    const counted = stat?.code === 0 ? /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(stat.stdout) : null;
+    const facts: SliceReceiptFacts = {
+      title,
+      state: record.state,
+      reason: record.reason,
+      mergeCommit: record.mergeCommit,
+      mergedInto: record.mergedInto,
+      at: record.mergedAt ?? record.updatedAt,
+      specPath: record.specPath,
+      acceptance: this.acceptanceItems?.({ root: record.project, specPath: record.specPath })?.items.length ?? null,
+      changed: counted ? { files: Number(counted[1]), added: Number(counted[2] ?? 0), removed: Number(counted[3] ?? 0) } : null,
+      tests: check ? { command: check.command, passed: check.state === 'passed', passCount: check.passCount } : null,
+      reviews,
+      tries: loop ? { n: loop.round, of: loop.maxRounds } : null,
+    };
+    const receipt = nodePath.posix.join('.relay', 'reports', `slice-${name}.md`);
+    try {
+      fs.mkdirSync(nodePath.join(record.project, '.relay', 'reports'), { recursive: true });
+      fs.writeFileSync(nodePath.join(record.project, receipt), sliceReceipt(facts));
+      await this.worktrees?.commitOwn(record.project, [receipt], `Relay: receipt for ${title}`);
+    } catch {
+      this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
+    }
+    if (run && this.journal.getSession(run.coordinatorSessionId)) {
+      this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
+    }
+    this.core.log.info('slice.ended', { sliceId: record.id, state: record.state });
   }
 
   /** The agent that built a job's work (the builder of its last build, check and review). */

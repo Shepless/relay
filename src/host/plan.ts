@@ -308,17 +308,31 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             next: next?.specPath ?? null,
             ready: ready.map((slice) => slice.specPath),
             serial: inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
+            record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt } : null))(runtime.milestones.get(root, milestone.id)),
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
               const report = slice.receipt;
               const record = records.get(slice.specPath) ?? null;
+              const waitsFor = slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency);
+              // Its one status line: from its record once it has been started; before that, what it is waiting on
+              const line = record
+                ? sliceLine(record)
+                : slice.checked
+                  ? 'Done'
+                  : waitsFor.length
+                    ? `Planned · waits for ${waitsFor.join(', ')}`
+                    : !slice.spec
+                      ? 'Planned · its spec is not written yet'
+                      : slice.status === 'draft' || slice.status === 'drifted'
+                        ? 'Planned · its spec is to be agreed'
+                        : 'Planned';
               return {
                 specPath: slice.specPath,
                 specFile: slice.specFile,
                 title: slice.title,
                 record,
-                line: sliceLine(record),
+                line,
                 hasSpec: !!slice.spec,
                 step: steps.get(slice.specPath)?.step ?? 1,
                 needs: steps.get(slice.specPath)?.needs ?? [],
@@ -529,6 +543,40 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       await landNow(entry);
       return null;
+    },
+    /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
+    async retry(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const tried = await runtime.request('slice.retry', { project: root, specPath });
+      if (!tried.ok || !tried.value.did) {
+        return 'This slice has not failed, so there is nothing to retry.';
+      }
+      changed();
+      return tried.value.did === 'build' ? ((await this.build(specPath, false)).problem ?? null) : null;
+    },
+    /** Tries again to merge a milestone that could not be merged. */
+    async retryMilestone(id: string): Promise<string | null> {
+      const root = rootOf();
+      const retried = root ? await runtime.request('milestone.retry', { project: root, key: id }) : undefined;
+      changed();
+      return retried?.ok && retried.value.retried ? null : 'This milestone is not waiting to be merged again.';
+    },
+    /** "Commit first": the user's message, then their uncommitted changes are committed and the merge that waited carries on. */
+    async commitFirst(): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const message = await vscode.window.showInputBox({ title: 'Commit your changes', prompt: 'Everything uncommitted in your project is committed with this message, then the merge carries on.', value: 'Changes before merging a milestone', validateInput: (value) => (value.trim() ? undefined : 'Give the commit a message.') });
+      if (message === undefined) {
+        return null;
+      }
+      const committed = await runtime.request('project.commitFirst', { project: root, message });
+      changed();
+      return committed.ok ? committed.value.problem : (committed.error.issues[0] ?? 'It could not be committed.');
     },
     /** Hands work that could not be added back to the chat that built it, with what stopped it. */
     async fixLanding(specPath: string): Promise<string | null> {

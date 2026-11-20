@@ -31,6 +31,8 @@ export interface SliceRecordsDeps {
   autoMerge(): boolean;
   /** An earlier build of a slice that is now merged from a newer one: its unmerged copy is removed. */
   supersede(project: string, specPath: string, keepRunId: string): void;
+  /** A slice has just become done, or failed: its one line is said in its chat and its receipt written. */
+  ended?(record: SliceRecord): void;
 }
 
 /**
@@ -278,6 +280,10 @@ export class SliceRecords {
     this.deps.log.info('slice.state', { sliceId: record.id, runId: record.runId, from: record.state, to: state, ...(reason ? { reason } : {}) });
     if (state === 'done' && record.runId) {
       this.deps.supersede(record.project, record.specPath, record.runId);
+    }
+    if (state === 'done' || state === 'failed') {
+      // (as it stands now: with its merge, when it has one)
+      this.deps.ended?.(this.get(record.project, record.specPath) as SliceRecord);
     }
   }
 }

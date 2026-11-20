@@ -94,6 +94,12 @@ export const hostRequests = {
   'host.git.compare': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Removes a finished job's copy of the project; one still holding work is only thrown away once the user says so. */
   'host.git.removeCopy': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Retry of a failed slice: its approved work is merged again, or it is built again. */
+  'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Tries again to merge a milestone that could not be merged. */
+  'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
+  'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts away the Dashboard's line about a slice that was built and checked. */

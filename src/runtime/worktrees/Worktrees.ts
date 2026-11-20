@@ -282,6 +282,10 @@ export class Worktrees {
    * Without this, every job added to the project left its receipt behind as a change of the user's.
    */
   async commitReports(repoRoot: string, files: string[], message: string): Promise<string[]> {
+    return this.queued(repoRoot, () => this.commitReportsNow(repoRoot, files, message));
+  }
+
+  private async commitReportsNow(repoRoot: string, files: string[], message: string): Promise<string[]> {
     const { git } = this.deps;
     const relative = files.map((file) => path.relative(repoRoot, file)).filter((file) => file && !file.startsWith('..') && !path.isAbsolute(file) && fs.existsSync(path.join(repoRoot, file)));
     const untracked = [];
@@ -315,11 +319,12 @@ export class Worktrees {
    * what was committed; nothing when the folder is not in git or git would not commit.
    */
   async commitOwn(folder: string, files: string[], message: string): Promise<string[]> {
-    const { git } = this.deps;
     const repoRoot = files.length ? await this.repoRootOf(folder) : undefined;
-    if (!repoRoot) {
-      return [];
-    }
+    return repoRoot ? this.queued(repoRoot, () => this.commitOwnNow(repoRoot, folder, files, message)) : [];
+  }
+
+  private async commitOwnNow(repoRoot: string, folder: string, files: string[], message: string): Promise<string[]> {
+    const { git } = this.deps;
     if ((await git.run(folder, ['add', '-A', '--', ...files])).code !== 0) {
       return [];
     }
@@ -445,6 +450,12 @@ export class Worktrees {
    * kept in git's stash under a plain name, and that stash is returned so they can be brought back.
    */
   async merge(id: string, message: string, options: { setAside?: boolean; /** Never make way for the user's uncommitted changes (not carried over, not set aside): refused, named, with nothing touched. A milestone is merged this way. */ strict?: boolean } = {}): Promise<Outcome<{ merged: boolean; files: FileChange[]; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string }>> {
+    // One git operation at a time on the checkout it is merged into (a receipt or a knowledge commit there waits its turn)
+    const worktree = this.get(id);
+    return this.queued(worktree ? this.into(worktree) : id, () => this.mergeNow(id, message, options));
+  }
+
+  private async mergeNow(id: string, message: string, options: { setAside?: boolean; strict?: boolean }): Promise<Outcome<{ merged: boolean; files: FileChange[]; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string }>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
@@ -786,6 +797,11 @@ export class Worktrees {
 
   private async ignored(repoRoot: string, file: string): Promise<boolean> {
     return (await this.deps.git.run(repoRoot, ['check-ignore', '-q', '--', file])).code === 0;
+  }
+
+  /** Runs one piece of git work on a folder when everything asked of it before has finished: git's own locks never collide. */
+  exclusive<T>(folder: string, work: () => Promise<T>): Promise<T> {
+    return this.queued(folder, work);
   }
 
   private queued<T>(repoRoot: string, work: () => Promise<T>): Promise<T> {

@@ -512,7 +512,30 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(record.runId, runId);
     assert.equal(record.mergedInto, 'main');
     assert.match(record.mergeCommit ?? '', /^[0-9a-f]{7,}$/);
-    assert.match(git('log', '--format=%h %s', '-3'), new RegExp(`^${record.mergeCommit} Add the parser$`, 'm'));
+    assert.match(git('log', '--format=%h %s', '-6'), new RegExp(`^${record.mergeCommit} Add the parser$`, 'm'));
+    // It ends with one line in its chat, and one receipt in a fixed form, committed by Relay
+    const receiptFile = path.join(repo, '.relay', 'reports', 'slice-parser.md');
+    await waitFor('its receipt', () => fs.existsSync(receiptFile) && git('status', '--porcelain', '--', '.relay/reports/slice-parser.md').trim() === '' && git('log', '--format=%s', '-1').trim() === 'Relay: receipt for parser');
+    const said = runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'slice_result');
+    assert.deepEqual(said.map((item) => [item.payload.state, item.payload.title, item.payload.text]), [['done', 'parser', `Done. Merged into main as ${record.mergeCommit}.`]]);
+    assert.match(
+      fs.readFileSync(receiptFile, 'utf8'),
+      new RegExp(
+        [
+          '^# parser',
+          '',
+          '```',
+          `Result:   Done, merged into main as ${record.mergeCommit} on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d`,
+          'Asked:    \\.relay/milestones/v1/parser\\.md',
+          'Changed:  1 file \\(\\+1 −1\\)',
+          'Tests:    \\./run-checks passed',
+          'Review:   Critic approved',
+          'Tries:    1 of 3',
+          '```',
+          '$',
+        ].join('\n'),
+      ),
+    );
     assert.match(read('a.txt'), /^built by /);
     assert.equal(sliceLine(runtime.sliceRecords.view(record)), `Done · merged into main as ${record.mergeCommit}`);
     assert.equal(runtime.holdsWork(runId), false);

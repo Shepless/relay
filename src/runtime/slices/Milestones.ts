@@ -11,6 +11,8 @@ export interface RoadmapMilestone {
   key: string;
   title: string;
   slices: string[];
+  /** Each slice's title, by its spec's path. */
+  titles?: Record<string, string>;
 }
 
 export type MilestoneState = 'open' | 'merging' | 'done' | 'failed';
@@ -209,14 +211,20 @@ export class Milestones {
     if (!repoRoot) {
       return 'This project is not in git.';
     }
-    await git.run(repoRoot, ['add', '-A']);
-    const committed = await git.run(repoRoot, ['commit', '-m', message.trim() || 'Changes before merging a milestone']);
-    if (committed.code !== 0 && (await git.run(repoRoot, ['status', '--porcelain'])).stdout.trim()) {
-      return `git would not commit: ${`${committed.stderr}\n${committed.stdout}`.trim().split('\n')[0] || 'no reason given'}`;
-    }
-    if (committed.code === 0) {
-      const commit = (await git.run(repoRoot, ['rev-parse', '--short', 'HEAD'])).stdout.trim();
-      this.deps.activity().record({ repoRoot, place: 'checkout', kind: 'committed', text: 'Committed your uncommitted changes, as you asked, so the milestone could be merged', ref: commit });
+    const problem = await (this.deps.worktrees() as Worktrees).exclusive(repoRoot, async () => {
+      await git.run(repoRoot, ['add', '-A']);
+      const committed = await git.run(repoRoot, ['commit', '-m', message.trim() || 'Changes before merging a milestone']);
+      if (committed.code !== 0 && (await git.run(repoRoot, ['status', '--porcelain'])).stdout.trim()) {
+        return `git would not commit: ${`${committed.stderr}\n${committed.stdout}`.trim().split('\n')[0] || 'no reason given'}`;
+      }
+      if (committed.code === 0) {
+        const commit = (await git.run(repoRoot, ['rev-parse', '--short', 'HEAD'])).stdout.trim();
+        this.deps.activity().record({ repoRoot, place: 'checkout', kind: 'committed', text: 'Committed your uncommitted changes, as you asked, so the milestone could be merged', ref: commit });
+      }
+      return null;
+    });
+    if (problem) {
+      return problem;
     }
     for (const record of this.list(project).filter((candidate) => candidate.state === 'failed')) {
       await this.retry(project, record.key);
