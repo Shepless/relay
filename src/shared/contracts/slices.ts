@@ -4,7 +4,8 @@ import { z } from 'zod';
  * Where a roadmap slice is. A slice with no record is planned. "done" means its work is merged, and
  * nothing else; "failed" always comes with one reason.
  */
-export const SLICE_STATES = ['building', 'checking', 'merging', 'done', 'failed'] as const;
+/** building → checking (Relay runs the tests) → reviewing (the reviewers read the code) → merging → done; any of them → failed. */
+export const SLICE_STATES = ['building', 'checking', 'reviewing', 'merging', 'done', 'failed'] as const;
 export const sliceStateSchema = z.enum(SLICE_STATES);
 export type SliceState = z.infer<typeof sliceStateSchema>;
 
@@ -71,7 +72,7 @@ export const sliceCheckSchema = z.object({
 export type SliceCheck = z.infer<typeof sliceCheckSchema>;
 
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
-export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test & review', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Code Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
 
 /** The one status line of a slice, the same wherever it is shown: "Failed · the tests still fail after 3 tries". */
 export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> | null | undefined): string {

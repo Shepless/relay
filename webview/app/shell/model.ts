@@ -7,20 +7,22 @@ import { chatTitle } from '../../../src/shared/title';
 
 /**
  * The phases of a slice, and the only words for where it is (docs/design/relay-full-layout.md). Review, the
- * owner's own look at the outcome, is not among them yet: it comes with the outcome review.
+ * owner's own look at the outcome, is not among them yet: it comes with the outcome review. "Code Review" is
+ * the agents' reading of the code.
  */
-export type Phase = 'plan' | 'build' | 'test' | 'merging' | 'done' | 'failed';
-export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'merging', 'done'];
-export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test & review', merging: 'Merging', done: 'Done', failed: 'Failed' };
+export type Phase = 'plan' | 'build' | 'test' | 'review' | 'merging' | 'done' | 'failed';
+export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
+export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', review: 'Code Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
 export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
-  test: 'Relay runs the tests, then the reviewers read the code',
+  test: "Relay runs the project's tests on exactly what was built",
+  review: 'The reviewers read the code and rule on each check; what they find goes back to Build',
   merging: "Merged into its milestone's branch by Relay; a clash is settled by its builder",
   done: 'Merged. Done means merged, nothing else',
 };
 
-const STATE_PHASE = { building: 'build', checking: 'test', merging: 'merging', done: 'done', failed: 'failed' } as const;
+const STATE_PHASE = { building: 'build', checking: 'test', reviewing: 'review', merging: 'merging', done: 'done', failed: 'failed' } as const;
 
 export function phaseOf(slice: Pick<PlanSlice, 'record' | 'checked'>): Phase {
   return slice.record ? STATE_PHASE[slice.record.state] : slice.checked ? 'done' : 'plan';

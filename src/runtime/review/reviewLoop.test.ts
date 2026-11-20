@@ -549,7 +549,7 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.warnings('session.read_only_broken').length, 0);
   });
 
-  test('a slice has one record, and one path: building, checking, merging, done. Approved work is merged by the engine itself, and done means merged', async () => {
+  test('a slice has one record, and one path: building, checking, reviewing, merging, done. Approved work is merged by the engine itself, and done means merged', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
     world.autoMerge = true;
@@ -566,8 +566,9 @@ suite('Review loop, checks and receipts', function () {
     const { loopId, runId } = start(lead, { specPath: spec });
     await ended(loopId);
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
-    // It went down the one path, and nothing but the engine asked for the merge
-    assert.deepEqual(seen, ['building', 'checking', 'merging', 'done']);
+    // It went down the one path, and nothing but the engine asked for the merge (a test run that is over at once is not seen as a state of its own, but is in its history)
+    assert.deepEqual(seen.filter((state) => state !== 'checking'), ['building', 'reviewing', 'merging', 'done']);
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).map((event) => event.state), ['building', 'checking', 'reviewing', 'merging', 'done']);
     const record = runtime.sliceRecords.get(repo, spec) as SliceRecord;
     assert.equal(record.runId, runId);
     assert.equal(record.mergedInto, 'main');

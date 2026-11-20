@@ -5,7 +5,7 @@ import type { PlanActions } from '../cockpit/Plan';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
-export type SliceStep = 'planned' | 'building' | 'checking' | 'merging' | 'done' | 'failed';
+export type SliceStep = 'planned' | 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed';
 
 
 export function stepOf(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceStep {

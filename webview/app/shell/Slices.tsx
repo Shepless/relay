@@ -312,9 +312,9 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
     <section className="rl-box">
       <div className="rl-row">
         <span className="rl-spin" aria-hidden="true" />
-        <b>{phase === 'merging' ? <>Merging into <code>{into}</code>{detail ? `: ${detail}` : ''}</> : phase === 'test' ? sentence(detail || 'being tested and reviewed') : sentence(detail && detail !== 'starting' ? `Being built, ${detail}` : 'Being built')}</b>
+        <b>{phase === 'merging' ? <>Merging into <code>{into}</code>{detail ? `: ${detail}` : ''}</> : phase === 'test' ? sentence(detail || 'tests running') : phase === 'review' ? sentence(detail || 'the reviewers are reading the code') : sentence(detail && detail !== 'starting' ? `Being built, ${detail}` : 'Being built')}</b>
       </div>
-      <span className="rl-muted">Nothing is waiting on you. {phase === 'build' ? 'Next, by itself: the tests, then the reviewers.' : phase === 'test' ? 'Next, by itself: merged the moment it is approved.' : 'Brought up to date and tested first.'}</span>
+      <span className="rl-muted">Nothing is waiting on you. {phase === 'build' ? 'Next, by itself: the tests, then the code review.' : phase === 'test' ? 'Next, by itself: the reviewers read the code.' : phase === 'review' ? 'Next, by itself: merged the moment it is approved.' : 'Brought up to date and tested first.'}</span>
     </section>
   );
 }
@@ -371,7 +371,7 @@ function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act:
 function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
   const { phase, slice } = entry;
   // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building or testing)
-  const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
+  const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'reviewing') ? 'review' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
   const at = PHASES.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
   const reached = reachedAt(history);
   return (
@@ -391,7 +391,7 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
           </div>
         );
       })}
-      <p className="rl-muted">Your own review of the outcome, between Test and Merging, is not part of Relay yet. Until it is, the reviewers' approval is what merges a slice.</p>
+      <p className="rl-muted">Your own review of the outcome, between Code Review and Merging, is not part of Relay yet. Until it is, the reviewers' approval is what merges a slice.</p>
     </div>
   );
 }

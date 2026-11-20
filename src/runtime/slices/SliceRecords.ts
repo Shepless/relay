@@ -41,7 +41,7 @@ export interface SliceRecordsDeps {
  * is also what moves an approved slice on to merging: by itself, at once, and again after a restart,
  * so approved work is never left waiting for a screen to notice it.
  *
- *   building → checking → merging → done        (done = merged, nothing else)
+ *   building → checking → reviewing → merging → done        (done = merged, nothing else)
  *        any of them → failed, with one reason  (retried: merged again, or built again)
  */
 export class SliceRecords {
@@ -273,13 +273,13 @@ export class SliceRecords {
             : ''
           : 'starting'
         : record.state === 'checking'
-          ? phase === 'check'
-            ? 'tests running'
-            : phase === 'accept'
-              ? 'reviewed, checking what done means'
+          ? 'tests running'
+          : record.state === 'reviewing'
+            ? phase === 'accept'
+              ? 'approved, ruling on its checks'
               : check?.state === 'passed'
-                ? 'tests passed, being reviewed'
-                : 'being reviewed'
+                ? 'tests passed, the reviewers are reading the code'
+                : 'the reviewers are reading the code'
           : record.state === 'merging'
             ? record.runId && store.landingOf(record.runId)?.state === 'adding'
               ? (store.landingOf(record.runId)?.text ?? '')
@@ -332,7 +332,8 @@ export class SliceRecords {
     }
     if (loop.state === 'running') {
       const phase = (loop.config.progress as { phase?: string } | undefined)?.phase;
-      return { state: !phase || phase === 'build' ? 'building' : 'checking', reason: null };
+      // (its tests are run first; then its reviewers read the code, and what done means is ruled on)
+      return { state: !phase || phase === 'build' ? 'building' : phase === 'check' ? 'checking' : 'reviewing', reason: null };
     }
     if (loop.state !== 'approved') {
       return failed(whyNotApproved(loop, store.listChecks(runId).at(-1)));
@@ -352,6 +353,10 @@ export class SliceRecords {
     const { core } = this.deps;
     core.run('UPDATE slices SET state = ?, reason = ?, updated_at = ? WHERE id = ?', state, reason, core.clock.now(), record.id);
     if (state !== record.state) {
+      // (its tests ran and passed faster than this looked: the step is in its history all the same)
+      if (record.state === 'building' && state === 'reviewing' && record.runId && this.deps.store.listChecks(record.runId).length) {
+        this.note(record, 'state', 'checking', '');
+      }
       const now = this.get(record.project, record.specPath) as SliceRecord;
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
       this.note(record, 'state', state, reason ?? merged);

@@ -72,7 +72,8 @@ A slice goes through these phases, and these are the only words for where it is:
 | --- | --- | --- |
 | Plan | Its outcome and its checks are written, before any code. | The owner agrees the plan (when plan review is on). |
 | Build | Built on its own branch, in its own worktree. | The builder reports. |
-| Test & review | Relay runs the tests, then the reviewers read the code (named "Test" until the owner asked for this on 2026-11-20). | Every check is met. |
+| Test | Relay runs the project's tests on exactly what was built. | The tests pass. |
+| Code Review | The reviewers read the code and rule on each check (split from Test, and named, by the owner on 2026-11-20). | The reviewers approve; what they find goes back to Build. |
 | Review | A revision is put up with its evidence. | The owner approves, or asks for changes (back to Build). |
 | Merging | Merged into its milestone's branch by the engine; a clash is settled by its builder. | The merge is in. |
 | Done | Merged. Done means merged, nothing else. | |
