@@ -1,254 +1,991 @@
-import * as assert from 'node:assert/strict';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { Mark, Pip, slicePip, sliceStatus, statusOfLoop, statusOfWork } from './status';
-import { SidePanel, Timeline } from './SidePanel';
-import { checklistOf } from '../chat/Items';
-import { PlanBoard, cardNote, columnOf } from './PlanBoard';
-import { filterLibrary, libraryItems } from './Library';
-import { matchCommands } from './CommandBar';
-import { Meters, addedNot, commandsOf } from './Relay';
-import { subStatus, subsSubject } from './SubsDrawer';
-import { outlineOf } from '../chat/ChatView';
-import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
-import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import type { Dashboard } from '../../../src/shared/contracts/dashboard';
+import * as assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  Mark,
+  Pip,
+  slicePip,
+  sliceStatus,
+  statusOfLoop,
+  statusOfWork,
+} from "./status";
+import { SidePanel, Timeline } from "./SidePanel";
+import { checklistOf } from "../chat/Items";
+import { PlanBoard, cardNote, columnOf } from "./PlanBoard";
+import { filterLibrary, libraryItems } from "./Library";
+import { matchCommands } from "./CommandBar";
+import { addedNot, commandsOf } from "./Relay";
+import { SubsOverview, subStatus, subsSubject } from "./SubsDrawer";
+import { outlineOf } from "../chat/ChatView";
+import {
+  HomeView,
+  doneRows,
+  needsYouRows,
+  nextRows,
+  Row,
+  type InboxActions,
+} from "./Home";
+import type {
+  Plan,
+  PlanMilestone,
+  PlanSlice,
+} from "../../../src/shared/contracts/plan";
+import type { Dashboard } from "../../../src/shared/contracts/dashboard";
 
-suite('The redesign: one status language', () => {
-  test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
+suite("The redesign: one status language", () => {
+  test("every state the engine reports is one of five: needs you, working, done, problem, not started", () => {
     assert.deepEqual(
-      (['starting', 'working', 'waiting', 'done', 'idle', 'failed', 'stopped', 'cut_off', 'unknown'] as const).map(statusOfWork),
-      ['work', 'work', 'needs', 'done', 'idle', 'prob', 'idle', 'prob', 'needs'],
+      (
+        [
+          "starting",
+          "working",
+          "waiting",
+          "done",
+          "idle",
+          "failed",
+          "stopped",
+          "cut_off",
+          "unknown",
+        ] as const
+      ).map(statusOfWork),
+      [
+        "work",
+        "work",
+        "needs",
+        "done",
+        "idle",
+        "prob",
+        "idle",
+        "prob",
+        "needs",
+      ],
     );
-    assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'needs', 'prob', 'idle', 'prob']);
-    assert.match(renderToStaticMarkup(<Mark of="needs" />), /^<span class="mk mk-needs" role="img" aria-label="Needs you" title="Needs you"><span class="codicon codicon-bell"/);
-    assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="mk-spin"><\/span>/);
-    assert.equal(renderToStaticMarkup(<Pip steps={['done', 'work', '', '']} label="Built" />), '<span class="pip" role="img" aria-label="Built"><i class="pip-done"></i><i class="pip-work"></i><i class=""></i><i class=""></i></span>');
+    assert.deepEqual(
+      (
+        [
+          "running",
+          "approved",
+          "changes_needed",
+          "failed",
+          "stopped",
+          "interrupted",
+        ] as const
+      ).map((state) => statusOfLoop({ state })),
+      ["work", "done", "needs", "prob", "idle", "prob"],
+    );
+    assert.match(
+      renderToStaticMarkup(<Mark of="needs" />),
+      /^<span class="mk mk-needs" role="img" aria-label="Needs you" title="Needs you"><span class="codicon codicon-bell"/,
+    );
+    assert.match(
+      renderToStaticMarkup(<Mark of="work" title="Writer is working" />),
+      /aria-label="Writer is working".*<span class="mk-spin"><\/span>/,
+    );
+    assert.equal(
+      renderToStaticMarkup(
+        <Pip steps={["done", "work", "", ""]} label="Built" />,
+      ),
+      '<span class="pip" role="img" aria-label="Built"><i class="pip-done"></i><i class="pip-work"></i><i class=""></i><i class=""></i></span>',
+    );
   });
 
-  test('a slice goes Agreed · Built · Checked · In project, and its one mark follows', () => {
-    const slice = (more: Partial<Parameters<typeof slicePip>[0]> & { blockedOn?: string[] }) => ({ status: 'draft' as const, checked: false, landing: null, runId: null, blockedOn: [], ...more });
+  test("a slice goes Agreed · Built · Checked · In project, and its one mark follows", () => {
+    const slice = (
+      more: Partial<Parameters<typeof slicePip>[0]> & { blockedOn?: string[] },
+    ) => ({
+      status: "draft" as const,
+      checked: false,
+      landing: null,
+      runId: null,
+      blockedOn: [],
+      ...more,
+    });
     const cases = [
       slice({}),
-      slice({ blockedOn: ['Trig'] }),
-      slice({ status: 'agreed' }),
-      slice({ status: 'building', runId: 'r1' }),
-      slice({ status: 'verified' }),
-      slice({ status: 'verified', landing: { state: 'adding', files: [], text: '' } }),
-      slice({ status: 'verified', landing: { state: 'clash', files: ['a.js'], text: '' } }),
-      slice({ status: 'shipped' }),
+      slice({ blockedOn: ["Trig"] }),
+      slice({ status: "agreed" }),
+      slice({ status: "building", runId: "r1" }),
+      slice({ status: "verified" }),
+      slice({
+        status: "verified",
+        landing: { state: "adding", files: [], text: "" },
+      }),
+      slice({
+        status: "verified",
+        landing: { state: "clash", files: ["a.js"], text: "" },
+      }),
+      slice({ status: "shipped" }),
       slice({ checked: true }),
     ];
     assert.deepEqual(cases.map(slicePip), [
-      ['needs', '', '', ''],
-      ['needs', '', '', ''],
-      ['done', '', '', ''],
-      ['done', 'work', '', ''],
-      ['done', 'done', 'done', ''],
-      ['done', 'done', 'done', 'work'],
-      ['done', 'done', 'done', 'prob'],
-      ['done', 'done', 'done', 'done'],
-      ['done', 'done', 'done', 'done'],
+      ["needs", "", "", ""],
+      ["needs", "", "", ""],
+      ["done", "", "", ""],
+      ["done", "work", "", ""],
+      ["done", "done", "done", ""],
+      ["done", "done", "done", "work"],
+      ["done", "done", "done", "prob"],
+      ["done", "done", "done", "done"],
+      ["done", "done", "done", "done"],
     ]);
-    assert.deepEqual(cases.map(sliceStatus), ['needs', 'idle', 'idle', 'work', 'idle', 'work', 'prob', 'done', 'done']);
+    assert.deepEqual(cases.map(sliceStatus), [
+      "needs",
+      "idle",
+      "idle",
+      "work",
+      "idle",
+      "work",
+      "prob",
+      "done",
+      "done",
+    ]);
   });
 
-  test('the side panel: its kind, title and status, the main action first, then what it is and what happened', () => {
+  test("the side panel: its kind, title and status, the main action first, then what it is and what happened", () => {
     const html = renderToStaticMarkup(
       <SidePanel
-        subject={{ kind: 'Slice · M1', title: 'Trigonometry', status: 'prob', actions: [{ label: 'Have it fixed', run: () => undefined }, { label: 'Stop', danger: true, run: () => undefined }], body: <Timeline entries={[{ status: 'done', text: 'Built', when: '10:12' }]} />, said: { text: 'Sent to the chat.', bad: false } }}
+        subject={{
+          kind: "Slice · M1",
+          title: "Trigonometry",
+          status: "prob",
+          actions: [
+            { label: "Have it fixed", run: () => undefined },
+            { label: "Stop", danger: true, run: () => undefined },
+          ],
+          body: (
+            <Timeline
+              entries={[{ status: "done", text: "Built", when: "10:12" }]}
+            />
+          ),
+          said: { text: "Sent to the chat.", bad: false },
+        }}
         onClose={() => undefined}
       />,
     );
-    assert.match(html, /^<section class="side-panel open" aria-label="Details" aria-hidden="false"><header class="sp-head"><span class="mk mk-prob"/);
-    assert.match(html, /<div class="sp-kind">Slice · M1<\/div><h3>Trigonometry<\/h3>/);
-    assert.match(html, /<div class="sp-actions"><button type="button" class="btn sm primary">[^<]*Have it fixed<\/button><button type="button" class="btn sm danger">[^<]*Stop<\/button><\/div><div class="said" role="status">Sent to the chat\.<\/div>/);
-    assert.match(html, /<li><span class="mk mk-done"[^>]*>.*<\/span><span class="tln-text">Built<\/span><span class="tln-when">10:12<\/span><\/li>/);
-    assert.equal(renderToStaticMarkup(<SidePanel subject={undefined} onClose={() => undefined} />), '<section class="side-panel" aria-label="Details" aria-hidden="true"></section>');
+    assert.match(
+      html,
+      /^<section class="side-panel open" aria-label="Details" aria-hidden="false"><header class="sp-head"><span class="mk mk-prob"/,
+    );
+    assert.match(
+      html,
+      /<div class="sp-kind">Slice · M1<\/div><h3>Trigonometry<\/h3>/,
+    );
+    assert.match(
+      html,
+      /<div class="sp-actions"><button type="button" class="btn sm primary">[^<]*Have it fixed<\/button><button type="button" class="btn sm danger">[^<]*Stop<\/button><\/div><div class="said" role="status">Sent to the chat\.<\/div>/,
+    );
+    assert.match(
+      html,
+      /<li><span class="mk mk-done"[^>]*>.*<\/span><span class="tln-text">Built<\/span><span class="tln-when">10:12<\/span><\/li>/,
+    );
+    assert.equal(
+      renderToStaticMarkup(
+        <SidePanel subject={undefined} onClose={() => undefined} />,
+      ),
+      '<section class="side-panel" aria-label="Details" aria-hidden="true"></section>',
+    );
   });
 });
 
-suite('The redesign: Home', () => {
+suite("The redesign: Home", () => {
   const calls: string[] = [];
-  const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : (a as { id?: string; specPath?: string })?.id ?? '')).join(',')}`) }) as unknown as InboxActions;
-  const slice = (more: Partial<PlanSlice>): PlanSlice => ({ specPath: 'm1/a.md', specFile: 'a.md', title: 'A', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
-  const milestone = (slices: PlanSlice[], more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'M1', title: 'Full scientific', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 0, canPlan: false, next: null, ready: slices.filter((s) => s.status === 'agreed').map((s) => s.specPath), serial: false, planning: null, slices, ...more });
-  const plan = (slices: PlanSlice[]): Plan => ({ title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], milestones: [milestone(slices)], total: slices.length, done: 0, problems: [] });
-  const dashboard = (more: Partial<Dashboard> = {}): Dashboard => ({ needsYou: [], yourTurn: [], now: [], recent: [], usage: [], ...more });
+  const act = new Proxy(
+    {},
+    {
+      get:
+        (_t, name) =>
+        (...args: unknown[]) =>
+          calls.push(
+            `${String(name)}:${args.map((a) => (typeof a === "string" ? a : ((a as { id?: string; specPath?: string })?.id ?? ""))).join(",")}`,
+          ),
+    },
+  ) as unknown as InboxActions;
+  const slice = (more: Partial<PlanSlice>): PlanSlice => ({
+    specPath: "m1/a.md",
+    specFile: "a.md",
+    title: "A",
+    hasSpec: true,
+    step: 1,
+    needs: [],
+    unlocks: [],
+    status: "agreed",
+    checked: false,
+    blockedOn: [],
+    acceptance: { total: 3, met: null },
+    report: null,
+    noTests: false,
+    landing: null,
+    runId: null,
+    sessionId: null,
+    ...more,
+  });
+  const milestone = (
+    slices: PlanSlice[],
+    more: Partial<PlanMilestone> = {},
+  ): PlanMilestone => ({
+    id: "M1",
+    title: "Full scientific",
+    status: "In progress",
+    tone: "working",
+    hint: "",
+    summary: [],
+    roadmapPath: "r.md",
+    total: slices.length,
+    done: 0,
+    canPlan: false,
+    next: null,
+    ready: slices.filter((s) => s.status === "agreed").map((s) => s.specPath),
+    serial: false,
+    planning: null,
+    slices,
+    ...more,
+  });
+  const plan = (slices: PlanSlice[]): Plan => ({
+    title: "Calc",
+    hasRoadmap: true,
+    hasProject: true,
+    planning: null,
+    parallel: true,
+    limit: 3,
+    check: "npm test",
+    news: [],
+    recent: [],
+    milestones: [milestone(slices)],
+    total: slices.length,
+    done: 0,
+    problems: [],
+  });
+  const dashboard = (more: Partial<Dashboard> = {}): Dashboard => ({
+    needsYou: [],
+    yourTurn: [],
+    now: [],
+    recent: [],
+    usage: [],
+    ...more,
+  });
 
-  test('Needs you holds everything that needs the user, problems first, each with its buttons', () => {
-    const p = plan([slice({ specPath: 'm1/trig.md', title: 'Trigonometry', status: 'verified', landing: { state: 'clash', files: ['calculator/app.js'], text: '' } }), slice({ specPath: 'm1/ee.md', title: 'EE entry', status: 'draft' }), slice({ specPath: 'm1/mem.md', title: 'Memory' })]);
+  test("Needs you holds everything that needs the user, problems first, each with its buttons", () => {
+    const p = plan([
+      slice({
+        specPath: "m1/trig.md",
+        title: "Trigonometry",
+        status: "verified",
+        landing: { state: "clash", files: ["calculator/app.js"], text: "" },
+      }),
+      slice({ specPath: "m1/ee.md", title: "EE entry", status: "draft" }),
+      slice({ specPath: "m1/mem.md", title: "Memory" }),
+    ]);
     const rows = needsYouRows(
       {
-        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }] }),
+        dashboard: dashboard({
+          needsYou: [
+            {
+              kind: "answer",
+              text: "Which angle mode by default?",
+              agent: "Coder",
+              sessionId: "s2",
+              chatId: "s1",
+              runId: null,
+              questionId: "q1",
+              gateId: null,
+              options: [
+                { id: "deg", label: "Degrees" },
+                { id: "rad", label: "Radians" },
+              ],
+            },
+          ],
+        }),
         plan: p,
-        setup: { root: '/w', open: false, openedAt: null, hidden: false, items: [{ id: 'check', state: 'todo', title: 'Tests', detail: 'Relay does not know how to test builds.', actions: [{ id: 'useCheck', label: 'Use npm test' }] }, { id: 'agents', state: 'ok', title: 'Agents', detail: '', actions: [] }] },
-        health: { now: [{ kind: 'lost_reply', severity: 'problem', what: 'A reply is marked as under way, but no agent is running for it.', count: 1, ids: ['ab12'], at: 0 }], earlier: [], checkedAt: 0, file: null },
+        setup: {
+          root: "/w",
+          open: false,
+          openedAt: null,
+          hidden: false,
+          items: [
+            {
+              id: "check",
+              state: "todo",
+              title: "Tests",
+              detail: "Relay does not know how to test builds.",
+              actions: [{ id: "useCheck", label: "Use npm test" }],
+            },
+            {
+              id: "agents",
+              state: "ok",
+              title: "Agents",
+              detail: "",
+              actions: [],
+            },
+          ],
+        },
+        health: {
+          now: [
+            {
+              kind: "lost_reply",
+              severity: "problem",
+              what: "A reply is marked as under way, but no agent is running for it.",
+              count: 1,
+              ids: ["ab12"],
+              at: 0,
+            },
+          ],
+          earlier: [],
+          checkedAt: 0,
+          file: null,
+        },
         chats: [],
-        copies: [{ worktree: { id: 'w1', runId: 'r9' } as never, files: [{ path: 'docs/features.pdf' } as never] }],
+        copies: [
+          {
+            worktree: { id: "w1", runId: "r9" } as never,
+            files: [{ path: "docs/features.pdf" } as never],
+          },
+        ],
         proposals: [],
       },
       act,
     );
-    assert.deepEqual(rows.map((row) => [row.status, row.title]), [
-      ['prob', 'Trigonometry could not be added'],
-      ['prob', 'Relay noticed: A reply is marked as under way, but no agent is running for it.'],
-      ['needs', 'Coder asks'],
-      ["needs", "Add a job's work to your project?"],
-      ['needs', 'Agree the spec: EE entry'],
-      ['needs', 'Set up: Tests'],
-    ]);
+    assert.deepEqual(
+      rows.map((row) => [row.status, row.title]),
+      [
+        ["prob", "Trigonometry could not be added"],
+        [
+          "prob",
+          "Relay noticed: A reply is marked as under way, but no agent is running for it.",
+        ],
+        ["needs", "Coder asks"],
+        ["needs", "Add a job's work to your project?"],
+        ["needs", "Agree the spec: EE entry"],
+        ["needs", "Set up: Tests"],
+      ],
+    );
     calls.length = 0;
     rows[0].actions[0].run();
     rows[2].actions[1].run();
     rows[3].actions[0].run();
     rows[4].actions[1].run();
-    assert.deepEqual(calls, ['fixLanding:m1/trig.md', 'answer:,rad', 'addCopy:w1', 'agree:m1/ee.md']);
+    assert.deepEqual(calls, [
+      "fixLanding:m1/trig.md",
+      "answer:,rad",
+      "addCopy:w1",
+      "agree:m1/ee.md",
+    ]);
     const html = renderToStaticMarkup(<Row row={rows[2]} />);
-    assert.match(html, /^<div class="in-row in-needs"><span class="mk mk-needs".*<span class="in-title">Coder asks<\/span><span class="in-meta"> Which angle mode by default\?<\/span><\/button><span class="in-actions"><button type="button" class="btn sm primary">Degrees<\/button><button type="button" class="btn sm">Radians<\/button><\/span><\/div>$/);
+    assert.match(
+      html,
+      /^<div class="in-row in-needs"><span class="mk mk-needs".*<span class="in-title">Coder asks<\/span><span class="in-meta"> Which angle mode by default\?<\/span><\/button><span class="in-actions"><button type="button" class="btn sm primary">Degrees<\/button><button type="button" class="btn sm">Radians<\/button><\/span><\/div>$/,
+    );
   });
 
-  test('Up next has what can be built (specs to agree are in Needs you); Done has what was finished; a quiet Home says so', () => {
-    const p = plan([slice({ specPath: 'm1/mem.md', title: 'Memory' }), slice({ specPath: 'm1/ee.md', title: 'EE entry', status: 'draft' })]);
+  test("Up next has what can be built (specs to agree are in Needs you); Done has what was finished; a quiet Home says so", () => {
+    const p = plan([
+      slice({ specPath: "m1/mem.md", title: "Memory" }),
+      slice({ specPath: "m1/ee.md", title: "EE entry", status: "draft" }),
+    ]);
     const next = nextRows(p, act);
-    assert.deepEqual(next.map((row) => [row.title, row.pip, row.actions.map((a) => a.label)]), [['Memory', ['done', '', '', ''], ['Build']]]);
-    const done = doneRows({ ...p, recent: [{ specPath: 'm1/x.md', title: 'Percentages', at: 0, sessionId: 's9', reportPath: '.relay/reports/r.md' }] }, dashboard(), 120_000, act);
-    assert.deepEqual(done.map((row) => [row.status, row.title, row.meta, row.actions.map((a) => a.label)]), [['done', 'Percentages', 'Built and checked · 2 min ago', ['Report']]]);
-    const quiet = renderToStaticMarkup(<HomeView needs={[]} working={[]} next={[]} done={[]} onNewChat={() => undefined} />);
-    assert.match(quiet, /<p class="lane-empty">Nothing needs you\.<\/p>.*<p class="lane-empty">No agent is working\.<\/p>.*All quiet\..*New chat/);
+    assert.deepEqual(
+      next.map((row) => [row.title, row.pip, row.actions.map((a) => a.label)]),
+      [["Memory", ["done", "", "", ""], ["Build"]]],
+    );
+    const done = doneRows(
+      {
+        ...p,
+        recent: [
+          {
+            specPath: "m1/x.md",
+            title: "Percentages",
+            at: 0,
+            sessionId: "s9",
+            reportPath: ".relay/reports/r.md",
+          },
+        ],
+      },
+      dashboard(),
+      120_000,
+      act,
+    );
+    assert.deepEqual(
+      done.map((row) => [
+        row.status,
+        row.title,
+        row.meta,
+        row.actions.map((a) => a.label),
+      ]),
+      [["done", "Percentages", "Built and checked · 2 min ago", ["Report"]]],
+    );
+    const quiet = renderToStaticMarkup(
+      <HomeView
+        needs={[]}
+        working={[]}
+        next={[]}
+        done={[]}
+        onNewChat={() => undefined}
+      />,
+    );
+    assert.match(
+      quiet,
+      /<p class="lane-empty">Nothing needs you\.<\/p>.*<p class="lane-empty">No agent is working\.<\/p>.*All quiet\..*New chat/,
+    );
   });
 });
 
-suite('The redesign: the chat', () => {
+suite("The redesign: the chat", () => {
   test('"Requested → Done" becomes a checklist: done, a problem when it failed or was blocked, what is left open needs you; any other summary is left as written', () => {
-    const summary = '**Requested → Done**\n- **Build the PDF** → done: docs/calculator-features.pdf\n- **Check the knowledge** → Failed (blocked): its folder was gone\n- **Left open**: re-run the check\n\nCannot verify it.';
-    assert.deepEqual(checklistOf(summary).map((row) => row.status), ['done', 'prob', 'needs']);
-    assert.deepEqual(checklistOf('Just a reply with\n- a list'), []);
+    const summary =
+      "**Requested → Done**\n- **Build the PDF** → done: docs/calculator-features.pdf\n- **Check the knowledge** → Failed (blocked): its folder was gone\n- **Left open**: re-run the check\n\nCannot verify it.";
+    assert.deepEqual(
+      checklistOf(summary).map((row) => row.status),
+      ["done", "prob", "needs"],
+    );
+    assert.deepEqual(checklistOf("Just a reply with\n- a list"), []);
   });
 
-  test('the outline lists what you asked, each job, each problem and each summary, in order', () => {
-    const turn = (id: string, state = 'ended') => ({ id, state }) as never;
+  test("the outline lists what you asked, each job, each problem and each summary, in order", () => {
+    const turn = (id: string, state = "ended") => ({ id, state }) as never;
     const blocks = [
-      { turn: turn('t1'), opening: { payload: { text: 'Make me a PDF\nplease' } }, entries: [], summary: undefined, edits: [] },
-      { turn: turn('t2'), opening: undefined, entries: [{ kind: 'notice', payload: { noticeKind: 'loop', loopId: 'l1' } }], summary: { payload: { text: 'x' } }, edits: [] },
-      { turn: turn('t3', 'failed'), opening: { payload: { text: 'From Lead', source: 'mail' } }, entries: [], summary: undefined, edits: [] },
+      {
+        turn: turn("t1"),
+        opening: { payload: { text: "Make me a PDF\nplease" } },
+        entries: [],
+        summary: undefined,
+        edits: [],
+      },
+      {
+        turn: turn("t2"),
+        opening: undefined,
+        entries: [
+          { kind: "notice", payload: { noticeKind: "loop", loopId: "l1" } },
+        ],
+        summary: { payload: { text: "x" } },
+        edits: [],
+      },
+      {
+        turn: turn("t3", "failed"),
+        opening: { payload: { text: "From Lead", source: "mail" } },
+        entries: [],
+        summary: undefined,
+        edits: [],
+      },
     ] as never;
-    const loops = new Map([['l1', { title: 'Build: Trigonometry', state: 'running' }]]) as never;
-    assert.deepEqual(outlineOf(blocks, loops).map((entry) => [entry.turnId, entry.status, entry.text]), [
-      ['t1', 'idle', 'You: Make me a PDF'],
-      ['t2', 'work', 'Build: Trigonometry'],
-      ['t2', 'done', 'Requested → Done'],
-      ['t3', 'prob', 'A reply that did not finish'],
+    const loops = new Map([
+      ["l1", { title: "Build: Trigonometry", state: "running" }],
+    ]) as never;
+    assert.deepEqual(
+      outlineOf(blocks, loops).map((entry) => [
+        entry.turnId,
+        entry.status,
+        entry.text,
+      ]),
+      [
+        ["t1", "idle", "You: Make me a PDF"],
+        ["t2", "work", "Build: Trigonometry"],
+        ["t2", "done", "Requested → Done"],
+        ["t3", "prob", "A reply that did not finish"],
+      ],
+    );
+  });
+});
+
+suite("The redesign: the Plan board", () => {
+  const slice = (more: Partial<PlanSlice>): PlanSlice => ({
+    specPath: "m1/a.md",
+    specFile: "a.md",
+    title: "A",
+    hasSpec: true,
+    step: 1,
+    needs: [],
+    unlocks: [],
+    status: "agreed",
+    checked: false,
+    blockedOn: [],
+    acceptance: { total: 3, met: null },
+    report: null,
+    noTests: false,
+    landing: null,
+    runId: null,
+    sessionId: null,
+    ...more,
+  });
+  const noop = () => undefined;
+  const actions = {
+    build: noop,
+    review: noop,
+    agree: noop,
+    tick: noop,
+    open: noop,
+    openChat: noop,
+    planMilestone: noop,
+    planRoadmap: noop,
+    cancel: noop,
+    map: noop,
+    buildReady: noop,
+  };
+
+  test("a slice is in one of four columns, with a note on where it stands or what it waits for", () => {
+    const cases = [
+      slice({ status: "draft" }),
+      slice({ blockedOn: ["Trig"] }),
+      slice({ status: "building", runId: "r" }),
+      slice({
+        status: "verified",
+        landing: { state: "clash", files: ["a"], text: "" },
+      }),
+      slice({ status: "shipped" }),
+      slice({ checked: true, status: "draft" }),
+    ];
+    assert.deepEqual(cases.map(columnOf), [
+      "Up next",
+      "Up next",
+      "Building",
+      "Checking",
+      "In project",
+      "In project",
+    ]);
+    assert.deepEqual(cases.map(cardNote), [
+      "Spec to agree",
+      "Waits for Trig",
+      "Being built",
+      "Clashes with newer work",
+      "In the project",
+      "Spec to agree",
     ]);
   });
-});
 
-suite('The redesign: the Plan board', () => {
-  const slice = (more: Partial<PlanSlice>): PlanSlice => ({ specPath: 'm1/a.md', specFile: 'a.md', title: 'A', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
-  const noop = () => undefined;
-  const actions = { build: noop, review: noop, agree: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop, cancel: noop, map: noop, buildReady: noop };
-
-  test('a slice is in one of four columns, with a note on where it stands or what it waits for', () => {
-    const cases = [slice({ status: 'draft' }), slice({ blockedOn: ['Trig'] }), slice({ status: 'building', runId: 'r' }), slice({ status: 'verified', landing: { state: 'clash', files: ['a'], text: '' } }), slice({ status: 'shipped' }), slice({ checked: true, status: 'draft' })];
-    assert.deepEqual(cases.map(columnOf), ['Up next', 'Up next', 'Building', 'Checking', 'In project', 'In project']);
-    assert.deepEqual(cases.map(cardNote), ['Spec to agree', 'Waits for Trig', 'Being built', 'Clashes with newer work', 'In the project', 'Spec to agree']);
-  });
-
-  test('the board: the whole roadmap as dots, then the milestone being worked on open with its four columns; the others folded', () => {
-    const ms = (id: string, tone: 'working' | 'idle', slices: PlanSlice[]) => ({ id, title: id === 'M1' ? 'Full scientific' : 'Graphs', status: tone === 'working' ? 'In progress' : 'Later', tone, hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 0, canPlan: false, next: null, ready: [], serial: false, planning: null, slices });
-    const plan: Plan = { title: 'Calculator', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: 3, done: 1, milestones: [ms('M1', 'working', [slice({ specPath: 'm1/a.md', title: 'Trig', status: 'building', runId: 'r' }), slice({ specPath: 'm1/b.md', title: 'Memory', status: 'shipped' })]), ms('M2', 'idle', [slice({ specPath: 'm2/a.md', title: 'Window', blockedOn: ['Engine'] })])] };
-    const html = renderToStaticMarkup(<PlanBoard plan={plan} actions={actions} onSlice={noop} />);
-    assert.match(html, /<b>Calculator<\/b><span class="sp-note">1 of 3 slices done<\/span>.*Show map/);
-    assert.match(html, /<button type="button" class="pb-dot dot-work" title="Trig: Being built"/);
-    assert.match(html, /aria-expanded="true">.*M1 · Full scientific.*<div class="pb-columns"><div class="pb-col"><h4>Up next <span class="lane-n"><\/span><\/h4><\/div><div class="pb-col"><h4>Building <span class="lane-n">1<\/span><\/h4><button type="button" class="pb-card">/);
+  test("the board: the whole roadmap as dots, then the milestone being worked on open with its four columns; the others folded", () => {
+    const ms = (id: string, tone: "working" | "idle", slices: PlanSlice[]) => ({
+      id,
+      title: id === "M1" ? "Full scientific" : "Graphs",
+      status: tone === "working" ? "In progress" : "Later",
+      tone,
+      hint: "",
+      summary: [],
+      roadmapPath: "r.md",
+      total: slices.length,
+      done: 0,
+      canPlan: false,
+      next: null,
+      ready: [],
+      serial: false,
+      planning: null,
+      slices,
+    });
+    const plan: Plan = {
+      title: "Calculator",
+      hasRoadmap: true,
+      hasProject: true,
+      planning: null,
+      parallel: true,
+      limit: 3,
+      check: "npm test",
+      news: [],
+      recent: [],
+      problems: [],
+      total: 3,
+      done: 1,
+      milestones: [
+        ms("M1", "working", [
+          slice({
+            specPath: "m1/a.md",
+            title: "Trig",
+            status: "building",
+            runId: "r",
+          }),
+          slice({ specPath: "m1/b.md", title: "Memory", status: "shipped" }),
+        ]),
+        ms("M2", "idle", [
+          slice({
+            specPath: "m2/a.md",
+            title: "Window",
+            blockedOn: ["Engine"],
+          }),
+        ]),
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <PlanBoard plan={plan} actions={actions} onSlice={noop} />,
+    );
+    assert.match(
+      html,
+      /<b>Calculator<\/b><span class="sp-note">1 of 3 slices done<\/span>.*Show map/,
+    );
+    assert.match(
+      html,
+      /<button type="button" class="pb-dot dot-work" title="Trig: Being built"/,
+    );
+    assert.match(
+      html,
+      /aria-expanded="true">.*M1 · Full scientific.*<div class="pb-columns"><div class="pb-col"><h4>Up next <span class="lane-n"><\/span><\/h4><\/div><div class="pb-col"><h4>Building <span class="lane-n">1<\/span><\/h4><button type="button" class="pb-card">/,
+    );
     assert.match(html, /aria-expanded="false">.*M2 · Graphs/);
     assert.equal((html.match(/pb-columns/g) ?? []).length, 1);
-    assert.match(renderToStaticMarkup(<PlanBoard plan={{ ...plan, hasRoadmap: false, milestones: [] }} actions={actions} onSlice={noop} />), /no roadmap yet.*Plan a roadmap with Lead/);
+    assert.match(
+      renderToStaticMarkup(
+        <PlanBoard
+          plan={{ ...plan, hasRoadmap: false, milestones: [] }}
+          actions={actions}
+          onSlice={noop}
+        />,
+      ),
+      /no roadmap yet.*Plan a roadmap with Lead/,
+    );
   });
 });
 
-suite('The redesign: Library and the command bar', () => {
-  test('the Library lists agents, knowledge, AI tools and past chats in one list, each with its status; search and kind narrow it', () => {
+suite("The redesign: Library and the command bar", () => {
+  test("the Library lists agents, knowledge, AI tools and past chats in one list, each with its status; search and kind narrow it", () => {
     const items = libraryItems({
-      agents: [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'Gemini 4 Carbon', access: 'auto' } as never, { name: 'Reviewer', description: null, runsOn: 'Antigravity', model: null, access: 'read' } as never],
-      topics: [{ name: 'maths', title: 'Basic Mathematics', toCheck: [{ kind: 'changed-ref', text: 'calculator/app.js changed.', file: null }], upkeep: { state: 'none' }, owners: [], verified: null } as never],
-      subs: [{ name: 'Claude Code', working: 0, limits: [{ label: 'Current week', usedPercent: 92, resetsAt: null }] } as never],
-      chats: [{ id: 's1', agentName: 'Lead', parentSessionId: null, doneAt: 5, state: 'stopped', updatedAt: 0, runner: { title: 'Make a features PDF' } } as never, { id: 's2', parentSessionId: 's1' } as never],
+      agents: [
+        {
+          name: "Lead",
+          description: "Plans the work",
+          runsOn: "Antigravity",
+          model: "Gemini 4 Carbon",
+          access: "auto",
+        } as never,
+        {
+          name: "Reviewer",
+          description: null,
+          runsOn: "Antigravity",
+          model: null,
+          access: "read",
+        } as never,
+      ],
+      topics: [
+        {
+          name: "maths",
+          title: "Basic Mathematics",
+          toCheck: [
+            {
+              kind: "changed-ref",
+              text: "calculator/app.js changed.",
+              file: null,
+            },
+          ],
+          upkeep: { state: "none" },
+          owners: [],
+          verified: null,
+        } as never,
+      ],
+      subs: [
+        {
+          name: "Claude Code",
+          working: 0,
+          limits: [{ label: "Current week", usedPercent: 92, resetsAt: null }],
+        } as never,
+      ],
+      chats: [
+        {
+          id: "s1",
+          agentName: "Lead",
+          parentSessionId: null,
+          doneAt: 5,
+          state: "stopped",
+          updatedAt: 0,
+          runner: { title: "Make a features PDF" },
+        } as never,
+        { id: "s2", parentSessionId: "s1" } as never,
+      ],
       now: 120_000,
     });
-    assert.deepEqual(items.map((item) => [item.kind, item.status, item.title]), [
-      ['Agent', 'idle', 'Lead'],
-      ['Agent', 'idle', 'Reviewer'],
-      ['Knowledge', 'needs', 'Basic Mathematics'],
-      ['AI tool', 'needs', 'Claude Code'],
-      ['Past chat', 'done', 'Make a features PDF'],
-    ]);
-    assert.equal(items[1].meta, 'Antigravity · read only');
-    assert.equal(items[3].meta, '92% of current week used');
-    assert.deepEqual(filterLibrary(items, 'gemini', 'All').map((item) => item.title), ['Lead']);
-    assert.deepEqual(filterLibrary(items, '', 'Knowledge').map((item) => item.title), ['Basic Mathematics']);
-    assert.deepEqual(filterLibrary(items, 'pdf lead', 'All').map((item) => item.title), ['Make a features PDF']);
+    assert.deepEqual(
+      items.map((item) => [item.kind, item.status, item.title]),
+      [
+        ["Agent", "idle", "Lead"],
+        ["Agent", "idle", "Reviewer"],
+        ["Knowledge", "needs", "Basic Mathematics"],
+        ["AI tool", "needs", "Claude Code"],
+        ["Past chat", "done", "Make a features PDF"],
+      ],
+    );
+    assert.equal(items[1].meta, "Antigravity · read only");
+    assert.equal(items[3].meta, "92% of current week used");
+    assert.deepEqual(
+      filterLibrary(items, "gemini", "All").map((item) => item.title),
+      ["Lead"],
+    );
+    assert.deepEqual(
+      filterLibrary(items, "", "Knowledge").map((item) => item.title),
+      ["Basic Mathematics"],
+    );
+    assert.deepEqual(
+      filterLibrary(items, "pdf lead", "All").map((item) => item.title),
+      ["Make a features PDF"],
+    );
   });
 
-  test('the command bar offers what can be done now, then where to go; typing narrows it', () => {
+  test("the command bar offers what can be done now, then where to go; typing narrows it", () => {
     const noop = () => undefined;
     const act = new Proxy({}, { get: () => noop }) as never;
-    const slice = (specPath: string, title: string, status: 'agreed' | 'draft') => ({ specPath, specFile: 'x.md', title, hasSpec: true, step: 1, needs: [], unlocks: [], status, checked: false, blockedOn: [], acceptance: { total: 1, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null });
-    const plan = { title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: null, news: [], recent: [], problems: [], total: 2, done: 0, milestones: [{ id: 'M1', title: 'Full scientific', status: '', tone: 'working', hint: '', summary: [], roadmapPath: 'r', total: 2, done: 0, canPlan: false, next: null, ready: ['m/mem.md'], serial: false, planning: null, slices: [slice('m/mem.md', 'Memory keys', 'agreed'), slice('m/ee.md', 'EE entry', 'draft')] }] } as never;
-    const commands = commandsOf({ plan, works: [{ sessionId: 's1', title: 'Features PDF', stage: 'working' } as never], act, go: noop, bridge: { host: noop } as never, onClassic: noop });
-    assert.deepEqual(commands.slice(0, 4).map((command) => command.label), ['New chat', 'Build: Memory keys', 'Agree the spec: EE entry', 'Open chat: Features PDF']);
-    assert.deepEqual(matchCommands(commands, 'build mem').map((command) => command.label), ['Build: Memory keys']);
-    assert.deepEqual(matchCommands(commands, 'classic').map((command) => command.label), ['Classic view']);
+    const slice = (
+      specPath: string,
+      title: string,
+      status: "agreed" | "draft",
+    ) => ({
+      specPath,
+      specFile: "x.md",
+      title,
+      hasSpec: true,
+      step: 1,
+      needs: [],
+      unlocks: [],
+      status,
+      checked: false,
+      blockedOn: [],
+      acceptance: { total: 1, met: null },
+      report: null,
+      noTests: false,
+      landing: null,
+      runId: null,
+      sessionId: null,
+    });
+    const plan = {
+      title: "Calc",
+      hasRoadmap: true,
+      hasProject: true,
+      planning: null,
+      parallel: true,
+      limit: 3,
+      check: null,
+      news: [],
+      recent: [],
+      problems: [],
+      total: 2,
+      done: 0,
+      milestones: [
+        {
+          id: "M1",
+          title: "Full scientific",
+          status: "",
+          tone: "working",
+          hint: "",
+          summary: [],
+          roadmapPath: "r",
+          total: 2,
+          done: 0,
+          canPlan: false,
+          next: null,
+          ready: ["m/mem.md"],
+          serial: false,
+          planning: null,
+          slices: [
+            slice("m/mem.md", "Memory keys", "agreed"),
+            slice("m/ee.md", "EE entry", "draft"),
+          ],
+        },
+      ],
+    } as never;
+    const commands = commandsOf({
+      plan,
+      works: [
+        { sessionId: "s1", title: "Features PDF", stage: "working" } as never,
+      ],
+      act,
+      go: noop,
+      bridge: { host: noop } as never,
+      subs: noop,
+    });
+    assert.deepEqual(
+      commands.slice(0, 4).map((command) => command.label),
+      [
+        "New chat",
+        "Build: Memory keys",
+        "Agree the spec: EE entry",
+        "Open chat: Features PDF",
+      ],
+    );
+    assert.deepEqual(
+      matchCommands(commands, "build mem").map((command) => command.label),
+      ["Build: Memory keys"],
+    );
+    assert.deepEqual(
+      matchCommands(commands, "classic").map((command) => command.label),
+      [],
+      "the classic view is gone",
+    );
+    assert.deepEqual(
+      matchCommands(commands, "subscriptions").map((command) => command.label),
+      ["Subscriptions: usage in detail"],
+    );
   });
 });
 
-suite('The redesign: adding a job\'s work', () => {
-  test('a refusal names the files concerned and says what to do', () => {
+suite("The redesign: adding a job's work", () => {
+  test("a refusal names the files concerned and says what to do", () => {
     assert.equal(
-      addedNot({ state: 'blocked', files: ['docs/calculator-features.pdf'], text: "Your project folder already has this file, not in git, and the job's work would replace it. Move or delete your copy (or commit it), then try again." }),
+      addedNot({
+        state: "blocked",
+        files: ["docs/calculator-features.pdf"],
+        text: "Your project folder already has this file, not in git, and the job's work would replace it. Move or delete your copy (or commit it), then try again.",
+      }),
       "It was not added because of docs/calculator-features.pdf. Your project folder already has this file, not in git, and the job's work would replace it. Move or delete your copy (or commit it), then try again.",
     );
-    assert.equal(addedNot({ state: 'clash', files: ['calculator/app.js'] }), 'It was not added: it clashes with newer work in calculator/app.js.');
-    assert.equal(addedNot({ state: 'blocked', files: [], text: 'Your project has a merge of its own under way.' }), 'It was not added. Your project has a merge of its own under way.');
+    assert.equal(
+      addedNot({ state: "clash", files: ["calculator/app.js"] }),
+      "It was not added: it clashes with newer work in calculator/app.js.",
+    );
+    assert.equal(
+      addedNot({
+        state: "blocked",
+        files: [],
+        text: "Your project has a merge of its own under way.",
+      }),
+      "It was not added. Your project has a merge of its own under way.",
+    );
   });
 });
 
-suite('The redesign: the subscriptions drawer', () => {
-  const sub = (name: string, limits: { label: string; usedPercent: number; status?: string }[], more: Record<string, unknown> = {}) =>
-    ({ name, kind: 'claude', command: name.toLowerCase(), account: { label: null, email: null, plan: 'Max' }, working: 0, limits: limits.map((row) => ({ runnerKind: 'claude', resetsAt: null, status: null, updatedAt: 1_000, ...row })), usageSupported: true, models: [], modelsState: 'unknown', version: { kind: 'own', current: null, available: null, trying: null, note: null }, agents: ['Lead'], ...more }) as never;
+suite("The redesign: the subscriptions drawer", () => {
+  const sub = (
+    name: string,
+    limits: { label: string; usedPercent: number; status?: string }[],
+    more: Record<string, unknown> = {},
+  ) =>
+    ({
+      name,
+      kind: "claude",
+      command: name.toLowerCase(),
+      account: { label: null, email: null, plan: "Max" },
+      working: 0,
+      limits: limits.map((row) => ({
+        runnerKind: "claude",
+        resetsAt: null,
+        status: null,
+        updatedAt: 1_000,
+        ...row,
+      })),
+      usageSupported: true,
+      models: [],
+      modelsState: "unknown",
+      version: {
+        kind: "own",
+        current: null,
+        available: null,
+        trying: null,
+        note: null,
+      },
+      agents: ["Lead"],
+      ...more,
+    }) as never;
   const actions = new Proxy({}, { get: () => () => undefined }) as never;
   const noop = () => undefined;
 
-  test('the meters open it; it lists every AI tool, closest to its limit first, each with all its limits, who is signed in and who runs on it', () => {
-    let opened = 0;
-    const meters = renderToStaticMarkup(<Meters dashboard={{ usage: [] } as never} onOpen={() => (opened += 1)} />);
-    assert.match(meters, /aria-label="Subscriptions: usage in detail"/);
-    assert.match(meters, /Subscriptions/, 'with no usage read yet, it still says what it opens');
-    const subject = subsSubject({ subs: [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })], now: 61_000, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(subject.kind, 'Subscriptions');
-    assert.equal(subject.title, '2 AI tools · 2 agents at work');
-    assert.equal(subject.status, 'needs', 'one is near its limit');
-    assert.deepEqual(subject.actions.map((action) => action.label), ['Read usage again', 'Add an AI tool']);
-    const html = renderToStaticMarkup(<SidePanel subject={subject} onClose={noop} />);
-    assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
-    assert.equal((html.match(/<details class="sd-sub"/g) ?? []).length, 2, 'each folded until opened');
+  test("the footer gives each AI tool at a glance and opens it; it lists every AI tool, closest to its limit first, each with all its limits, who is signed in and who runs on it", () => {
+    const empty = renderToStaticMarkup(
+      <SubsOverview subs={[]} open={false} onOpen={noop} />,
+    );
+    assert.match(empty, /aria-label="Subscriptions: usage in detail"/);
+    assert.match(
+      empty,
+      /No AI tools yet/,
+      "with none, it still says what it opens",
+    );
+    const subject = subsSubject({
+      subs: [
+        sub("Codex", [{ label: "Weekly", usedPercent: 20 }]),
+        sub(
+          "Claude Code",
+          [
+            { label: "Five-hour", usedPercent: 40 },
+            { label: "Weekly", usedPercent: 88 },
+          ],
+          { working: 2 },
+        ),
+      ],
+      now: 61_000,
+      reading: false,
+      actions,
+      add: noop,
+      readAll: noop,
+    });
+    assert.equal(subject.kind, "Subscriptions");
+    assert.equal(subject.title, "2 AI tools · 2 agents at work");
+    assert.equal(subject.status, "needs", "one is near its limit");
+    assert.deepEqual(
+      subject.actions.map((action) => action.label),
+      ["Read usage again", "Add an AI tool"],
+    );
+    const html = renderToStaticMarkup(
+      <SidePanel subject={subject} onClose={noop} />,
+    );
+    assert.ok(
+      html.indexOf('aria-label="Claude Code"') <
+        html.indexOf('aria-label="Codex"'),
+      "the closest to its limit first",
+    );
+    assert.equal(
+      (html.match(/<details class="sd-sub"/g) ?? []).length,
+      2,
+      "each folded until opened",
+    );
     assert.doesNotMatch(html, /<details class="sd-sub"[^>]* open/);
-    assert.match(html, /<b>Claude Code<\/b>.*?<b>88%<\/b><\/span><\/summary>/, 'folded, it shows its fullest limit');
-    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
+    assert.match(
+      html,
+      /<b>Claude Code<\/b>.*?<b>88%<\/b><\/span><\/summary>/,
+      "folded, it shows its fullest limit",
+    );
+    assert.ok(
+      html.indexOf("Weekly") < html.indexOf("Five-hour"),
+      "its fullest limit first",
+    );
     assert.match(html, /Max plan/);
     assert.match(html, /2 working/);
     assert.match(html, /Read 1 min ago/);
     assert.match(html, /<span class="tag">Lead<\/span>/);
     assert.match(html, /Version, models and sign-in/);
-    assert.equal(opened, 0);
+    const footer = renderToStaticMarkup(
+      <SubsOverview
+        subs={[
+          sub("Claude Code", [{ label: "Weekly", usedPercent: 88 }]),
+          sub("Codex", [], { kind: "codex" }),
+          sub(
+            "Spare",
+            [{ label: "Weekly", usedPercent: 100, status: "rejected" }],
+            { kind: "generic" },
+          ),
+        ]}
+        open
+        onOpen={noop}
+      />,
+    );
+    assert.match(footer, /aria-expanded="true"/);
+    assert.match(
+      footer,
+      /<span class="rn-sub hot"[^>]*><span class="mk mk-needs"[^]*?Claude<span class="rn-bar"><i style="width:88%"><\/i><\/span>88%<\/span>/,
+      "near its limit: amber, with its short name",
+    );
+    assert.match(footer, /Codex<span class="sp-note">not read<\/span>/);
+    assert.match(footer, /<span class="rn-sub used"/, "used up: red");
   });
 
-  test('a limit used up is a problem, and said; no AI tools says what one is', () => {
-    const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
-    assert.equal(subStatus(used), 'prob');
-    const html = renderToStaticMarkup(<SidePanel subject={subsSubject({ subs: [used], now: 0, reading: false, actions, add: noop, readAll: noop })} onClose={noop} />);
+  test("a limit used up is a problem, and said; no AI tools says what one is", () => {
+    const used = sub("Claude Code", [
+      { label: "Weekly", usedPercent: 100, status: "rejected" },
+    ]);
+    assert.equal(subStatus(used), "prob");
+    const html = renderToStaticMarkup(
+      <SidePanel
+        subject={subsSubject({
+          subs: [used],
+          now: 0,
+          reading: false,
+          actions,
+          add: noop,
+          readAll: noop,
+        })}
+        onClose={noop}
+      />,
+    );
     assert.match(html, /Weekly used up\./);
-    const none = subsSubject({ subs: [], now: 0, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(none.title, 'No AI tools yet');
-    assert.match(renderToStaticMarkup(<>{none.body}</>), /A subscription is an AI tool/);
+    const none = subsSubject({
+      subs: [],
+      now: 0,
+      reading: false,
+      actions,
+      add: noop,
+      readAll: noop,
+    });
+    assert.equal(none.title, "No AI tools yet");
+    assert.match(
+      renderToStaticMarkup(<>{none.body}</>),
+      /A subscription is an AI tool/,
+    );
   });
 });

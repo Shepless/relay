@@ -277,3 +277,72 @@ export function subsSubject(input: {
     ),
   };
 }
+
+const SHORT: Record<string, string> = {
+  claude: "Claude",
+  antigravity: "Antigravity",
+  codex: "Codex",
+};
+
+/**
+ * The subscriptions at a glance, in the footer: each AI tool with its status and its fullest limit
+ * (amber near the limit, red when used up). A click opens the drawer with the detail.
+ */
+export function SubsOverview({
+  subs,
+  open,
+  onOpen,
+}: {
+  subs: Subscription[] | undefined;
+  open: boolean;
+  onOpen(): void;
+}) {
+  return (
+    <button
+      type="button"
+      className="rn-subs"
+      aria-expanded={open}
+      aria-label="Subscriptions: usage in detail"
+      title="How much of each AI tool's allowance is used. Click for the detail."
+      onClick={onOpen}
+    >
+      {!subs ? <span className="sp-note">Reading subscriptions…</span> : null}
+      {subs && !subs.length ? (
+        <span className="rn-sub">
+          <Icon name="plug" /> No AI tools yet: add one
+        </span>
+      ) : null}
+      {(subs ?? []).map((sub) => {
+        const top = tightest(sub.limits);
+        const used = Math.round(top?.usedPercent ?? 0);
+        const status = subStatus(sub);
+        return (
+          <span
+            key={sub.name}
+            className={`rn-sub${status === "prob" ? " used" : status === "needs" ? " hot" : ""}`}
+            title={top ? `${sub.name}: ${top.label} ${used}% used` : sub.name}
+          >
+            <Mark of={status} />
+            {(subs ?? []).filter((other) => other.kind === sub.kind).length > 1
+              ? sub.name
+              : (SHORT[sub.kind] ?? sub.name)}
+            {top ? (
+              <>
+                <span className="rn-bar">
+                  <i style={{ width: `${Math.min(100, used)}%` }} />
+                </span>
+                {used}%
+              </>
+            ) : (
+              <span className="sp-note">
+                {sub.usageSupported ? "not read" : "—"}
+              </span>
+            )}
+          </span>
+        );
+      })}
+      <span className="spacer" />
+      <Icon name={open ? "chevron-down" : "chevron-up"} />
+    </button>
+  );
+}

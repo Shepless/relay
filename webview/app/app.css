@@ -4335,21 +4335,6 @@ button.composer-file {
 .rn-brand {
   font-weight: 700;
 }
-.rn-meters {
-  display: inline-flex;
-  gap: 8px;
-  border: 0;
-  background: none;
-  padding: 2px 4px;
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 11px;
-}
-.rn-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 .rn-bar {
   width: 28px;
   height: 5px;
@@ -4362,12 +4347,6 @@ button.composer-file {
   display: block;
   height: 100%;
   background: var(--done);
-}
-.rn-meter.hot .rn-bar i {
-  background: var(--waiting);
-}
-.rn-meter.hot {
-  color: var(--waiting);
 }
 .rn-places {
   display: flex;
@@ -4416,11 +4395,43 @@ button.composer-file {
   padding: 10px;
 }
 .rn-foot {
-  padding: 4px 10px 6px;
   border-top: 1px solid var(--line);
   display: flex;
-  justify-content: flex-end;
   font-size: 11px;
+}
+.rn-subs {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  padding: 5px 10px 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.rn-subs:hover {
+  background: var(--card-hover);
+}
+.rn-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rn-sub.hot {
+  color: var(--waiting);
+}
+.rn-sub.hot .rn-bar i {
+  background: var(--waiting);
+}
+.rn-sub.used {
+  color: var(--failed);
+}
+.rn-sub.used .rn-bar i {
+  background: var(--failed);
 }
 .rn-shelves {
   display: flex;
