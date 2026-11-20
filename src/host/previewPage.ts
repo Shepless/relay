@@ -81,3 +81,13 @@ export function clean(target: string): string {
   }
   return text.replace(/^~(?=[\\/])/, os.homedir());
 }
+
+/**
+ * An agent's web page with Relay's rules put first in its own <head> (never a <header>; a page without
+ * one is wrapped in one), and without any instruction to reload itself somewhere else.
+ */
+export function sealedPage(page: string, rules: string): string {
+  const own = page.replace(/<meta[^>]+http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
+  const opening = /<head(\s[^>]*)?>/i;
+  return opening.test(own) ? own.replace(opening, (found) => `${found}${rules}`) : `<!doctype html><html><head>${rules}</head><body>${own}</body></html>`;
+}

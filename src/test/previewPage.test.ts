@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { clean, findPage, type PageFinder } from '../host/previewPage';
+import { clean, findPage, sealedPage, type PageFinder } from '../host/previewPage';
 
 /** A pretend disk: file paths and when each last changed. */
 const disk = (files: Record<string, number>): PageFinder => ({
@@ -43,5 +43,11 @@ suite('Preview finds the page a chat names', () => {
       [clean('file:///a/b%20c/index.html#top'), clean('`calculator/index.html`'), clean('<page.html?x=1>')],
       ['/a/b c/index.html', 'calculator/index.html', 'page.html'],
     );
+  });
+
+  test('a page gets the rules of Relay in its own head, never in a header; a page without a head is wrapped; reloads elsewhere are taken out', () => {
+    assert.equal(sealedPage('<html><head lang="en"><title>x</title></head><body>hi</body></html>', '<R>'), '<html><head lang="en"><R><title>x</title></head><body>hi</body></html>');
+    assert.equal(sealedPage('<header>Top</header><p>hi</p>', '<R>'), '<!doctype html><html><head><R></head><body><header>Top</header><p>hi</p></body></html>');
+    assert.equal(sealedPage('<head><meta http-equiv="refresh" content="0;url=https://x.test"></head>', '<R>'), '<head><R></head>');
   });
 });

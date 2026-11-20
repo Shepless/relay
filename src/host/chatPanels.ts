@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { attach as attachFiles } from './attachments';
-import { clean, findPage } from './previewPage';
+import { clean, findPage, sealedPage } from './previewPage';
 import { describe, kindOf } from './viewer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -504,7 +504,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   function openViewer(file: string, options: { line?: number; sessionId?: string }): void {
     // A web page is shown as a live page, its own scripts running with no network (see showPreview)
     if (!viewerLooked.has(file) && kindOf(file) === 'html') {
-      return showPreview(file);
+      return showPreview(file, options.sessionId);
     }
     const open = viewers.get(file);
     if (open) {
@@ -542,19 +542,24 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     });
   }
 
-  function showPreview(file: string): void {
+  /**
+   * A web page, in the Viewer: the Viewer's bar at the top (Edit, Show changes, show it in the file list,
+   * open it in the browser), and the page itself live under it. The page runs in a sealed frame: its own
+   * scripts run, so its buttons do something, but it reaches nothing outside: no network, no links
+   * followed, no windows, and nothing of the bar's or VS Code's (it cannot reach the page around it).
+   */
+  function showPreview(file: string, sessionId?: string): void {
     const open = previews.get(file);
     if (open) {
-      return open.reveal();
+      return open.reveal(undefined, true);
     }
     const dir = vscode.Uri.file(path.dirname(file));
     // (a page may load what sits beside it or elsewhere in its project: "../shared/style.css")
-    const roots = [dir, ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri), ...(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').map((copy) => vscode.Uri.file(copy.path)) ?? [])];
-    // A page made by an agent works as a page: its own scripts run, so its buttons do something. It reaches
-    // nothing outside: no network, and nothing of VS Code's (Relay listens to no message from it).
-    const panel = vscode.window.createWebviewPanel('relay.preview', `Preview: ${path.basename(file)}`, vscode.ViewColumn.Beside, { enableScripts: true, localResourceRoots: roots });
+    const roots = [dir, icons, ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri), ...(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').map((copy) => vscode.Uri.file(copy.path)) ?? [])];
+    const panel = vscode.window.createWebviewPanel('relay.preview', path.basename(file), { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false }, { enableScripts: true, localResourceRoots: roots });
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.svg');
-    const draw = () => {
+    const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const draw = async () => {
       let page: string;
       try {
         page = fs.readFileSync(file, 'utf8');
@@ -562,29 +567,58 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         page = '<p style="font-family: sans-serif; padding: 16px">This file is no longer there.</p>';
       }
       const source = panel.webview.cspSource;
-      const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data: blob:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data: blob:; script-src ${source} 'unsafe-inline'; connect-src 'none'; frame-src 'none'; form-action 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
+      // The rules for the page and the frame it is in: its own files, inline scripts and styles; no network, no forms sent
+      const rules = `default-src 'none'; img-src ${source} data: blob:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data: blob:; script-src ${source} 'unsafe-inline'; connect-src 'none'; form-action 'none'`;
+      const head = `<meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
       // Nothing leaves it: no web links followed, no windows opened, no page reloading itself somewhere else
       const guard = `<script>document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')||'')){e.preventDefault();}},true);window.open=function(){return null;};</script>`;
-      const own = page.replace(/<meta[^>]+http-equiv\s*=\s*["']?refresh[^>]*>/gi, '');
-      // (a mock-up has its own colours: it is shown on a plain page, not on the editor's theme. The rules go in its
-      // own <head>, never a <header>; a page without one is wrapped in one)
-      const opening = /<head(\s[^>]*)?>/i;
-      panel.webview.html = opening.test(own) ? own.replace(opening, (found) => `${found}${head}${guard}`) : `<!doctype html><html><head>${head}${guard}</head><body>${own}</body></html>`;
+      const inner = sealedPage(page, `${head}${guard}`);
+      const where = whereOf(file);
+      const changed = sessionId ? await changedIn(sessionId, file) : false;
+      const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
+      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="btn" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
+      panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'self' about:">
+<link rel="stylesheet" href="${codicons}">
+<style>
+html,body{margin:0;height:100%;}
+body{display:flex;flex-direction:column;background:var(--vscode-editor-background);color:var(--vscode-foreground);font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);}
+.bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));flex-wrap:wrap;}
+.name{font-weight:600;}
+.path{color:var(--vscode-descriptionForeground);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;}
+.btn{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--vscode-button-secondaryBackground,var(--vscode-widget-border));border-radius:4px;background:var(--vscode-button-secondaryBackground,transparent);color:var(--vscode-button-secondaryForeground,var(--vscode-foreground));font:inherit;font-size:12px;cursor:pointer;}
+.btn:hover{background:var(--vscode-button-secondaryHoverBackground,var(--vscode-toolbar-hoverBackground));}
+.where{padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));font-size:12px;background:color-mix(in srgb,var(--vscode-editorWarning-foreground,#cca700) 12%,transparent);}
+iframe{flex:1;width:100%;border:0;background:#fff;}
+</style></head><body>
+<header class="bar"><span class="codicon codicon-globe"></span><span class="name">${escape(path.basename(file))}</span><span class="path">${escape(file)}</span>
+${changed ? button('changes', 'diff', 'Show changes', 'What the chat changed in it, as a diff') : ''}${button('browser', 'link-external', 'Open in browser', 'Open it in your web browser')}${button('edit', 'edit', 'Edit', 'Open its source in an editor, to change it')}${button('reveal', 'folder-opened', '', 'Show it in the file list')}</header>
+${where ? `<div class="where">${escape(where)}</div>` : ''}
+<iframe sandbox="allow-scripts allow-modals" title="${escape(path.basename(file))}" srcdoc="${escape(inner)}"></iframe>
+<script>(function(){var api=acquireVsCodeApi();document.querySelectorAll('[data-act]').forEach(function(b){b.addEventListener('click',function(){api.postMessage({act:b.getAttribute('data-act')});});});})();</script>
+</body></html>`;
     };
-    draw();
+    void draw();
+    // (the bar's buttons: the same four things the Viewer's bar does, for this file only)
+    const listening = panel.webview.onDidReceiveMessage((message: unknown) => {
+      const act = (message as { act?: unknown })?.act;
+      if (act === 'edit' || act === 'reveal' || act === 'browser' || (act === 'changes' && sessionId)) {
+        void host['host.viewer.act']({ file, action: act, sessionId });
+      }
+    });
     let timer: NodeJS.Timeout | undefined;
     let watcher: fs.FSWatcher | undefined;
     try {
       watcher = fs.watch(path.dirname(file), (_event, name) => {
         if (!name || name === path.basename(file)) {
-          timer ??= setTimeout(() => ((timer = undefined), draw()), 150);
+          timer ??= setTimeout(() => ((timer = undefined), void draw()), 150);
         }
       });
     } catch {
       // (not watched: the page shows the file as it was when opened)
     }
     previews.set(file, panel);
-    panel.onDidDispose(() => (previews.delete(file), watcher?.close(), clearTimeout(timer)));
+    panel.onDidDispose(() => (previews.delete(file), watcher?.close(), clearTimeout(timer), listening.dispose()));
   }
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
