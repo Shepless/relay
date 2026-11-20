@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 (2026-11-20)
+
+- A git row you act on (such as "Drop it") goes away at once, instead of up to five seconds later; and
+  dropping a stash that is already gone is no longer reported as an error.
+
 ## 0.7.0 (2026-11-20)
 
 **See what Relay does with git.**
