@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { fileLink, isWebLink } from '../links';
 import type { ViewerFile } from '../../../src/shared/contracts/viewer';
 import type { Bridge } from '../bridge';
 import { Markdown } from '../Markdown';
@@ -44,16 +45,13 @@ export function Viewer({ bridge, file, src, line, sessionId, pdfWorker }: { brid
 
 /** A link in a markdown file: a web page in the browser, a file (from the file's own folder) in the Viewer. */
 function openLink(bridge: Bridge, href: string, from: string, sessionId: string | undefined): void {
-  if (/^(https?|mailto):/i.test(href)) {
+  if (isWebLink(href)) {
     void bridge.host('host.openExternal', { url: href });
     return;
   }
-  if (href.startsWith('#')) {
-    return;
-  }
-  const [, target, at] = /^(?:file:\/\/)?([^#]+?)(?:#L?(\d+))?$/.exec(href) ?? [];
-  if (target) {
-    void bridge.host('host.openFile', { path: target, cwd: from.replace(/[\\/][^\\/]*$/, ''), line: at ? Number(at) : undefined, sessionId });
+  const file = fileLink(href);
+  if (file) {
+    void bridge.host('host.openFile', { path: file.path, cwd: from.replace(/[\\/][^\\/]*$/, ''), line: file.line, sessionId });
   }
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
@@ -8,7 +9,7 @@ import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
-import { Icon, RelayMark, TitleEdit, ago, elapsed, safeDecode, useNow } from '../ui';
+import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
 import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
@@ -193,13 +194,13 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const actions: ItemActions = {
     cwd: session.cwd,
     openLink: (href) => {
-      if (/^(https?|mailto):/i.test(href)) {
+      if (isWebLink(href)) {
         void bridge.host('host.openExternal', { url: href });
-      } else {
-        const [, file, line] = /^(?:file:\/\/)?([^#]+?)(?:[#:]L?(\d+))?$/.exec(href) ?? [];
-        if (file) {
-          void bridge.host('host.openFile', { path: safeDecode(file), cwd: session.cwd ?? undefined, line: line ? Number(line) : undefined, sessionId });
-        }
+        return;
+      }
+      const file = fileLink(href);
+      if (file) {
+        void bridge.host('host.openFile', { path: file.path, cwd: session.cwd ?? undefined, line: file.line, sessionId });
       }
     },
     openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }),

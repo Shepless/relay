@@ -6,7 +6,8 @@ import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
 import { factsOf, fingerprintOf } from '../failures';
-import { Composer, droppedPaths } from './Composer';
+import { Composer } from './Composer';
+import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
@@ -96,6 +97,13 @@ suite('Chat rendering from journal fixtures', () => {
 
   test('Preview buttons for anything that can be looked at: pages, PDFs, pictures and videos, not code', () => {
     assert.deepEqual(pagesIn('Wrote [the report](file:///w/out/report.pdf), docs/shot.png, a clip at media/demo.mp4, and src/app.ts.'), ['/w/out/report.pdf', 'docs/shot.png', 'media/demo.mp4']);
+  });
+
+  test('file links are read one way everywhere: paths, file:// links, a line on the end, Windows drives; web links and anchors are not files', () => {
+    assert.deepEqual(
+      [fileLink('src/a.ts'), fileLink('file:///w/a%20b.md#L12'), fileLink('src/a.ts:40'), fileLink('file:///C:/w/x.md'), fileLink('docs/50%_report.html#12'), fileLink('https://x.test/a'), fileLink('#top'), fileLink('mailto:a@b.c')],
+      [{ path: 'src/a.ts' }, { path: '/w/a b.md', line: 12 }, { path: 'src/a.ts', line: 40 }, { path: 'C:/w/x.md' }, { path: 'docs/50%_report.html', line: 12 }, undefined, undefined, undefined],
+    );
   });
 
   test('a link with a bare % does not break the chat: the page it names is still found', () => {

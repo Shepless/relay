@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
-import { Icon, safeDecode } from '../ui';
+import { Icon } from '../ui';
+import { droppedPaths } from '../links';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
@@ -312,21 +313,6 @@ export interface Attachment {
   name: string;
 }
 
-/** The files in a dropped list of addresses (one per line, `file://…`). */
-export function droppedPaths(list: string): string[] {
-  return list
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => /^file:\/\//i.test(line))
-    .map((line) => {
-      try {
-        return safeDecode(new URL(line).pathname).replace(/^\/([a-zA-Z]:\/)/, '$1');
-      } catch {
-        return '';
-      }
-    })
-    .filter(Boolean);
-}
 
 /** A file's contents, as base64. */
 function readBase64(file: File): Promise<string> {
