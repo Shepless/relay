@@ -32,6 +32,10 @@ suite('The redesign: the chat', () => {
     const summary = '**Requested → Done**\n- **Build the PDF** → done: docs/calculator-features.pdf\n- **Check the knowledge** → Failed (blocked): its folder was gone\n- **Left open**: re-run the check\n\nCannot verify it.';
     assert.deepEqual(checklistOf(summary).map((row) => row.status), ['done', 'prob', 'needs']);
     assert.deepEqual(checklistOf('Just a reply with\n- a list'), []);
+    // Skipped on purpose is its own mark, not a failure; skipped because something failed is still a problem
+    const skipped = '**Requested → Done**\n- **Checks**: skipped, because the change is documentation under `.relay/` only. The 202 existing tests still passed.\n- **Lint**: not run\n- **Deploy**: skipped because the build failed\n- **Tests**: nothing skipped, all passed';
+    assert.deepEqual(checklistOf(skipped).map((row) => row.status), ['skip', 'skip', 'prob', 'done']);
+    assert.match(renderToStaticMarkup(<Mark of="skip" />), /^<span class="mk mk-skip" role="img" aria-label="Skipped" title="Skipped"><span class="codicon codicon-circle-slash"/);
     // Good news is not a failure; sub-points stay with their point; nothing left open is not "needs you"
     const real = [
       '**Requested → Done**',

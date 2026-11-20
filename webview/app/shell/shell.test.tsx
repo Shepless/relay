@@ -8,7 +8,7 @@ import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
 import { AgentList, ChatList, TopicList } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow } from './Shell';
-import { SliceList, SlicePage, SliceSide, receiptOf } from './Slices';
+import { NeedPage, SliceList, SlicePage, SliceSide, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, tasksFor, tasksOf, timelineOf, worksOn } from './model';
 
 const noop = () => undefined;
@@ -106,7 +106,16 @@ suite('The full layout: the Slices list and the slice page', () => {
       ['07', 'Timeline', '5m ago', 'Build · try 2 of 3', false, false],
       ['04', 'Prompts', '', 'Plan · agreed, ready to build', false, false],
     ]);
-    assert.match(html, /Foundation is ready to merge: commit first.*Commit and carry on/);
+    // Something that needs you and is not a slice is one plain item; its buttons are on its own page, in the middle
+    assert.match(html, /<button type="button" class="rl-item rl-item-need"><span class="rl-ico">\?<\/span><b>Foundation is ready to merge: commit first<\/b><span class="rl-ago"><\/span><span class="rl-sub">Commit first: your uncommitted changes to notes\.txt are in the way\.<\/span><\/button>/);
+    assert.doesNotMatch(html, /Commit and carry on/);
+    const picked = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} showDone={false} onShowDone={noop} others={others} need="milestone:v1" now={NOW} />);
+    assert.equal((picked.match(/aria-current="true"/g) ?? []).length, 1, 'the open one is marked, and the slice is not');
+    assert.match(picked, /class="rl-item rl-item-need" aria-current="true"/);
+    const did: string[] = [];
+    const page = renderToStaticMarkup(<NeedPage row={{ key: 'need:1', status: 'needs', title: 'Lead asks', meta: 'M4 plan is drafted.\nHow do you want to proceed?', actions: [{ label: 'Approve as written', run: () => did.push('a') }, { label: 'I want to change some of the decisions first', run: noop }], open: noop }} />);
+    assert.match(page, /<span class="rl-badge rl-b-needs">Needs you<\/span>.*<h1>Lead asks<\/h1>.*<p class="rl-need-text">M4 plan is drafted\.\nHow do you want to proceed\?<\/p><div class="rl-answers"><button type="button" class="rb rb-primary rb-md">Approve as written<\/button><button type="button" class="rb rb-secondary rb-md">I want to change some of the decisions first<\/button><\/div>.*>Open its chat<\/button>/);
+    assert.match(renderToStaticMarkup(<NeedPage row={{ key: 'x', status: 'prob', title: 'Lead was cut off', actions: [{ label: 'Carry on', run: noop }] }} />), /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
     assert.match(html, /Active<\/span><span class="rl-c">2<\/span>.*Up next<\/span><span class="rl-c">1<\/span>/);
     assert.match(html, />Show done · 1<\/button>$/);
     const withDone = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} showDone onShowDone={noop} others={[]} now={NOW} />);
@@ -253,6 +262,9 @@ suite('The full layout: getting around', () => {
     const away = go.section(go.agent(fresh, 'Coder'), 'slices');
     assert.deepEqual([away.section, away.slice, away.agent, away.chat, away.opened, away.sliceChat], ['slices', 'a.md', 'Coder', 'new', false, false]);
     assert.deepEqual([go.topic(at, 'queue').section, go.topic(at, 'queue').topic], ['knowledge', 'queue']);
+    // Something else that needs you opens in the slice's place; picking a slice puts the slice back
+    const need = go.need(inChat, 'need:1');
+    assert.deepEqual([need.section, need.need, need.sliceChat, need.opened, go.slice(need, 'b.md').need, go.sliceChat(need, 'a.md').need], ['slices', 'need:1', false, true, undefined, undefined]);
   });
 
   test('the command bar: New chat, the slices under way, chats, every section, and the window', () => {

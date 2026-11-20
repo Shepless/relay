@@ -4,7 +4,7 @@ import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { JobGit } from '../next/GitPanel';
-import { Row, type InboxRow } from '../next/Needs';
+import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
 import { KIND_WORD, PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
@@ -78,12 +78,12 @@ function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' |
  * started and, when asked for, what is done. Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, now, empty }: { entries: SliceEntry[]; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, need, onNeed, now, empty }: { entries: SliceEntry[]; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
   const done = inGroup(entries, 'done');
-  const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={entry.slice.specPath === selected} onPick={onPick} now={now} />;
+  const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
   return (
     <>
       <div className="rl-lh">
@@ -93,8 +93,14 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
       {empty}
       <Group title="Needs you" ring="needs" count={needs.length + others.length} />
       {needs.map(item)}
+      {/* (each is one plain item: what it says in full, and what can be done about it, open in the middle) */}
       {others.map((row) => (
-        <Row key={row.key} row={row} />
+        <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
+          <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
+          <b>{row.title}</b>
+          <span className="rl-ago" />
+          {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
+        </button>
       ))}
       {!needs.length && !others.length ? <p className="rl-none">Nothing needs you.</p> : null}
       <Group title="Active" ring="work" count={active.length} />
@@ -110,6 +116,42 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
           {showDone ? 'Hide done' : `Show done · ${done.length}`}
         </button>
       ) : null}
+    </>
+  );
+}
+
+/** Something that needs the owner and is not a slice, open in the middle: what it says in full, and everything that can be done about it. */
+export function NeedPage({ row }: { row: InboxRow }) {
+  return (
+    <>
+      <div className="rl-top">
+        <span className={`rl-badge ${row.status === 'prob' ? 'rl-b-bad' : 'rl-b-needs'}`}>{row.status === 'prob' ? 'Problem' : 'Needs you'}</span>
+      </div>
+      <div className="rl-head">
+        <Num big bad={row.status === 'prob'}>
+          {row.status === 'prob' ? '!' : '?'}
+        </Num>
+        <div>
+          <h1>{row.title}</h1>
+        </div>
+      </div>
+      <section className={`rl-box${row.status === 'prob' ? ' rl-box-bad' : ''}`}>
+        {row.meta ? <p className="rl-need-text">{row.meta}</p> : null}
+        <div className="rl-answers">
+          {row.actions.map((action, index) => (
+            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={action.run}>
+              {action.label}
+            </Button>
+          ))}
+        </div>
+        {row.open ? (
+          <div className="rl-row">
+            <Button variant="link" onClick={row.open}>
+              Open its chat
+            </Button>
+          </div>
+        ) : null}
+      </section>
     </>
   );
 }

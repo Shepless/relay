@@ -429,8 +429,9 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
       <div className="question-title">{String(item.payload.title ?? '')}</div>
       {state === 'open' ? (
         <div className="question-actions">
-          {options.map((option) => (
-            <Button key={option.id} variant={option.kind?.startsWith('reject') ? 'secondary' : 'primary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+          {/* (one main answer, the first; a row of equally loud buttons reads as no recommendation at all) */}
+          {options.map((option, index) => (
+            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
             </Button>
           ))}
@@ -637,7 +638,7 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
 }
 
 /** The items of a "Requested → Done" summary: its top-level points, each with how it came out. */
-export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs'; text: string }[] {
+export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs' | 'skip'; text: string }[] {
   if (!/requested\s*(→|->)\s*done/i.test(summary)) {
     return [];
   }
@@ -671,21 +672,21 @@ export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs
  * with nothing under it, or "none"). A problem word counts only when it is not denied or zero:
  * "0 failed", "no errors", "did not fail" and "without failures" are good news.
  */
-function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' {
+function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' | 'skip' {
   const open = /^\**(left open|still open|open|next|to do)\b\**:?\**\s*(.*)$/i.exec(head);
   if (open) {
     const rest = `${open[2]} ${below}`.replace(/\*/g, '').trim();
     return !rest || /^(none|nothing|n\/a|no|-)\.?$/i.test(rest) ? 'done' : 'needs';
   }
   const text = `${head}\n${below}`;
-  const problem = /\b(fail(ed|s|ures?|ing)?|blocked|could not|couldn't|not done|skipped|errors?|broke(n)?)\b/gi;
-  for (const match of text.matchAll(problem)) {
-    const before = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index).toLowerCase();
-    if (!/(\b0|\bno|\bzero|\bnone|\bwithout|\bnot|\bnever|n't|\bnothing)\s+(\w+\s+)?$/.test(before)) {
-      return 'prob';
-    }
+  const denied = (match: RegExpMatchArray) => /(\b0|\bno|\bzero|\bnone|\bwithout|\bnot|\bnever|n't|\bnothing)\s+(\w+\s+)?$/.test(text.slice(Math.max(0, (match.index ?? 0) - 24), match.index).toLowerCase());
+  const problem = /\b(fail(ed|s|ures?|ing)?|blocked|could not|couldn't|not done|errors?|broke(n)?)\b/gi;
+  if ([...text.matchAll(problem)].some((match) => !denied(match))) {
+    return 'prob';
   }
-  return 'done';
+  // Left out on purpose is neither done nor a problem: it has a mark of its own
+  const skipped = /\b(skipped|not (run|needed|applicable)|n\/a)\b/gi;
+  return [...text.matchAll(skipped)].some((match) => !denied(match)) ? 'skip' : 'done';
 }
 
 const LOOP_END: Record<string, string> = { approved: 'Approved', changes_needed: 'Still needs changes', failed: 'Failed', stopped: 'Stopped', interrupted: 'Cut off when the window closed' };

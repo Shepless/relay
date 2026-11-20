@@ -5,15 +5,15 @@ import { Icon } from '../ui';
  * The one status language, the same on every screen: something needs you, something is working, it is
  * done, there is a problem, or it has not started. Each has one shape and one colour.
  */
-export type Status = 'needs' | 'work' | 'done' | 'prob' | 'idle';
+export type Status = 'needs' | 'work' | 'done' | 'prob' | 'idle' | 'skip';
 
-export const STATUS_WORD: Record<Status, string> = { needs: 'Needs you', work: 'Working', done: 'Done', prob: 'Problem', idle: 'Not started' };
+export const STATUS_WORD: Record<Status, string> = { needs: 'Needs you', work: 'Working', done: 'Done', prob: 'Problem', idle: 'Not started', skip: 'Skipped' };
 
 /** The mark for a status: amber bell, blue moving ring, green tick, red !, grey ring. */
 export function Mark({ of, title }: { of: Status; title?: string }) {
   return (
     <span className={`mk mk-${of}`} role="img" aria-label={title ?? STATUS_WORD[of]} title={title ?? STATUS_WORD[of]}>
-      {of === 'work' ? <span className="mk-spin" /> : of === 'needs' ? <Icon name="bell" /> : of === 'done' ? <Icon name="check" /> : of === 'prob' ? <Icon name="close" /> : null}
+      {of === 'work' ? <span className="mk-spin" /> : of === 'needs' ? <Icon name="bell" /> : of === 'done' ? <Icon name="check" /> : of === 'prob' ? <Icon name="close" /> : of === 'skip' ? <Icon name="circle-slash" /> : null}
     </span>
   );
 }

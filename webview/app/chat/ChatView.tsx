@@ -547,17 +547,18 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
   const now = fixed ?? live;
   if (question) {
     return (
-      <div className="now-strip ask" role="status">
+      <div className="now-strip ask now-question" role="status">
         <span className="now-text">
           <b>{agent}</b> asked: {question.title.split('\n')[0] || 'a question'}
         </span>
-        <span className="spacer" />
         {question.options.length ? (
-          question.options.map((option) => (
-            <Button key={option.id} onClick={() => onAnswer(question.id, option.id)}>
-              {option.label}
-            </Button>
-          ))
+          <span className="now-answers">
+            {question.options.map((option, index) => (
+              <Button key={option.id} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => onAnswer(question.id, option.id)}>
+                {option.label}
+              </Button>
+            ))}
+          </span>
         ) : (
           <span className="hint">Answer it above.</span>
         )}

@@ -4100,6 +4100,10 @@ button.composer-file {
   background: var(--failed);
   color: var(--vscode-editor-background, #1e1e1e);
 }
+.mk-skip {
+  background: color-mix(in srgb, var(--muted) 24%, transparent);
+  color: var(--muted);
+}
 .mk-idle {
   box-shadow: inset 0 0 0 1.5px var(--muted);
   opacity: 0.8;
@@ -6562,4 +6566,39 @@ body.vscode-high-contrast .rl-linkish {
 }
 .rl-fold[open] > summary {
   margin-bottom: 6px;
+}
+
+/* What an agent asks, above the message box: the question, then its answers in a row of their own */
+.now-strip.now-question {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-2);
+  padding: 10px var(--s-4) 12px;
+}
+.now-answers,
+.rl-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.now-answers > .rb,
+.rl-answers > .rb {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  min-height: 30px;
+}
+/* A thing that needs the owner, as a plain item of the list: its words are cut to two lines; all of it opens in the middle */
+.rl-item-need .rl-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rl-need-text {
+  margin: 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

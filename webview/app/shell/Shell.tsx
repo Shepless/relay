@@ -20,7 +20,7 @@ import { useQuery } from '../query';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentPage, ChatList, RoadmapSection, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage } from './Sections';
-import { Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -120,6 +120,8 @@ export interface Place {
   /** The slice shown under Slices (none: the first that needs the owner). */
   slice?: string;
   tab: SliceTab;
+  /** Under Slices: something else that needs the owner is shown in the slice's place, by its key. */
+  need?: string;
   /** Under Slices: the slice's chat is shown in its place. */
   sliceChat: boolean;
   /** The chat shown under Chats: a session, or 'new'. */
@@ -136,12 +138,14 @@ export const START: Place = { section: 'slices', tab: 'overview', sliceChat: fal
 /** Where each thing the owner can ask for leads. */
 export const go = {
   section: (place: Place, section: Section): Place => ({ ...place, section, sliceChat: false, opened: false }),
-  slice: (place: Place, specPath: string, tab: SliceTab = 'overview'): Place => ({ ...place, section: 'slices', slice: specPath, tab, sliceChat: false, opened: true }),
+  slice: (place: Place, specPath: string, tab: SliceTab = 'overview'): Place => ({ ...place, section: 'slices', slice: specPath, tab, sliceChat: false, need: undefined, opened: true }),
+  /** Something that needs the owner and is not a slice: shown in the middle, with what can be done about it. */
+  need: (place: Place, key: string): Place => ({ ...place, section: 'slices', need: key, sliceChat: false, opened: true }),
   tab: (place: Place, tab: SliceTab): Place => ({ ...place, tab }),
   /** A chat, under Chats. */
   chat: (place: Place, sessionId: string): Place => ({ ...place, section: 'chats', chat: sessionId, sliceChat: false, opened: true }),
   /** A slice's own chat, shown in the slice's place with its list and its context kept around it. */
-  sliceChat: (place: Place, specPath: string): Place => ({ ...place, section: 'slices', slice: specPath, sliceChat: true, opened: true }),
+  sliceChat: (place: Place, specPath: string): Place => ({ ...place, section: 'slices', slice: specPath, sliceChat: true, need: undefined, opened: true }),
   newChat: (place: Place): Place => ({ ...place, section: 'chats', chat: 'new', sliceChat: false, opened: true }),
   agent: (place: Place, name: string): Place => ({ ...place, section: 'agents', agent: name, sliceChat: false, opened: true }),
   topic: (place: Place, name: string): Place => ({ ...place, section: 'knowledge', topic: name, opened: true }),
@@ -281,6 +285,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     ...overlapRows(previews, plan.plan, { combine: (specPath) => plan.actions.fixLanding?.(specPath), show: (worktreeId, path) => void bridge.host('host.git.showOverlap', { worktreeId, path }).then((answer) => feedback.tell(answer)), openSlice: (specPath) => setPlace((current) => go.slice(current, specPath)) }),
     ...gitNeedsRows(git, gitAct),
   ];
+  // (one that was dealt with is gone from the list, and the slice is shown again)
+  const openNeed = place.section === 'slices' ? others.find((row) => row.key === place.need) : undefined;
   const chats = chatRows(sessions ?? [], entries, dashboard);
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
@@ -297,9 +303,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const agent = agents.find((candidate) => candidate.name === place.agent) ?? agents[0];
   const topics = knowledge?.topics ?? [];
   const topic = place.topic === '' ? undefined : (topics.find((candidate) => candidate.name === place.topic) ?? (proposals.length ? undefined : topics[0]));
-  const chat = place.section === 'slices' ? (place.sliceChat ? (selected?.slice.chatId ?? selected?.slice.sessionId ?? undefined) : undefined) : place.chat;
+  const chat = place.section === 'slices' ? (place.sliceChat && !openNeed ? (selected?.slice.chatId ?? selected?.slice.sessionId ?? undefined) : undefined) : place.chat;
   const chatSlice = place.section === 'chats' ? chats.find((row) => row.id === place.chat)?.slice : undefined;
-  const sideEntry = place.section === 'slices' ? selected : chatSlice;
+  const sideEntry = place.section === 'slices' ? (openNeed ? undefined : selected) : chatSlice;
   const side = useSlice(bridge, place.section === 'chats' ? chatSlice : undefined);
   const deleteOld = () =>
     void bridge.host('host.deleteChats', { sessionIds: old }).then((answer) => {
@@ -320,6 +326,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         onShowDone={setShowDone}
         top={<RunControl view={product} actions={runActions(bridge, feedback.tell)} />}
         others={others}
+        need={openNeed?.key}
+        onNeed={(key) => setPlace((current) => go.need(current, key))}
         now={now}
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
@@ -355,7 +363,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
 
   let centre: ReactNode;
   if (place.section === 'slices') {
-    centre = !selected ? (
+    centre = openNeed ? (
+      <NeedPage row={openNeed} />
+    ) : !selected ? (
       <p className="rl-muted rl-mid">{plan.plan ? (plan.plan.hasRoadmap ? 'This roadmap has no slices yet. Milestones are broken into slices on the Roadmap.' : 'No roadmap yet. New chat starts one with Lead.') : 'Loading…'}</p>
     ) : chat ? (
       chatView(
