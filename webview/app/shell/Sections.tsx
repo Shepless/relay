@@ -314,8 +314,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="rl-stack">
           {(
             [
-              ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks; building starts when you do."],
-              ['off', 'No', 'A slice is built from its plan as written. Its checks are still there to read.'],
+              ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
+              ['off', 'No', 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.'],
             ] as const
           ).map(([value, title, detail]) => (
             <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>

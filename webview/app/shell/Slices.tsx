@@ -14,8 +14,10 @@ export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['pha
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
-  build(specPath: string): void;
+  /** Agrees the plan as it stands. It does not start a build. */
   agree(specPath: string): void;
+  /** Goes to the Roadmap, where building is started. */
+  roadmap(): void;
   retry(specPath: string): void;
   openChat(sessionId: string): void;
   openFile(path: string): void;
@@ -231,7 +233,7 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
             <h3>Are these the right checks?</h3>
             <p className="rl-muted">
               {slice.acceptance.total ? `${slice.acceptance.total} check${slice.acceptance.total === 1 ? '' : 's'}, written before any code.` : 'Its plan lists no checks yet.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
-              Building starts when you agree them.
+              Agreeing does not start anything: you start the build from the Roadmap.
             </p>
             <div className="rl-row">
               <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
@@ -247,10 +249,10 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
       return (
         <section className="rl-box">
           <h3>Ready to build</h3>
-          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. It is built on its own branch, tested, reviewed and merged by itself.</p>
+          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. You start it from the Roadmap; from there it is built on its own branch, tested, reviewed and merged by itself.</p>
           <div className="rl-row">
-            <Button variant="primary" onClick={() => act.build(slice.specPath)}>
-              Build it
+            <Button variant="primary" onClick={act.roadmap}>
+              Go to the Roadmap
             </Button>
             <Button onClick={() => onTab('plan')}>Read the plan</Button>
           </div>

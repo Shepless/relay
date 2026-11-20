@@ -119,7 +119,7 @@ the click-through, until the later stages exist:
 - **No Review phase.** The phases shown are Plan, Build, Test, Merging, Done. The owner's own review comes
   with D; until then the reviewers' approval merges a slice, and the Phases tab says so.
 - **"Up next"** is a fourth group in the Slices list: slices whose plan is agreed and which can be started.
-  Building is still started by the owner ("Build it").
+  Building is started by the owner, from the Roadmap.
 - **Needs you** also holds what is not a slice: a milestone waiting on "commit first", a question in a chat,
   edits that overlap a job's work, a stash left behind. Suggestions for knowledge are under Knowledge, and
   what is left to set up under Settings; each has its count on the rail.
@@ -173,8 +173,10 @@ Built on 2026-11-20. How it works, and what it leaves for the later stages:
 - **Tasks** are ticked by the builder with a tool (`task_done`, by the task's number), not by editing the
   file: the builder works in its own worktree and may not have the plan file there.
 - **Plan review** is the setting `relay.plan.review` (Settings, "Do you agree each plan?"): required (the
-  default) or off. "Agree the plan" agrees it and starts its build when nothing stands in the way; with the
-  setting off, a plan is taken as written and its slice is listed under "Up next".
+  default) or off. With it off, a plan is taken as written and its slice is listed under "Up next".
+- **Agreeing is not building** (the owner, 2026-11-20: "Approval doesn't mean build"). "Agree the plan" only
+  agrees it. A build is started by the owner, from the Roadmap, with the slice's Build button there; a ready
+  slice's own page points to the Roadmap.
 - **The receipt** has a line for the checks: how many were met of how many.
 
 ### C. Evidence and revisions

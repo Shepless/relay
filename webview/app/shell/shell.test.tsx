@@ -34,7 +34,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts')], edges: [] } as unknown as JobView;
-const sliceAct = { build: noop, agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
+const sliceAct = { agree: noop, roadmap: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -141,7 +141,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(html, /On the way here<\/span><\/div>A clash in index\.ts was settled by its builder\. Retried once\./);
   });
 
-  test('Overview says what waits on the owner, with the one thing to do: Retry, Agree the plan, or Build it', () => {
+  test('Overview says what waits on the owner, with the one thing to do: Retry, or Agree the plan; a ready slice points to the Roadmap', () => {
     const failed = page('03');
     assert.match(failed, /<span class="rl-badge rl-b-bad">Failed<\/span>/);
     assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="rl-box rl-box-bad">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3><p class="rl-muted">Retry builds it again, with what went wrong told to its builder\.<\/p>.*>Retry<\/button>.*>Open its chat<\/button>.*>Its receipt<\/button>/);
@@ -149,10 +149,12 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(merge, /Retry merges the same work again; nothing is built again\./);
     const agree = page('05');
     assert.match(agree, /<span class="rl-badge rl-b-needs">Plan<\/span>/);
-    assert.match(agree, /Waiting on you<\/h2>.*Plan to agree.*<h3>Are these the right checks\?<\/h3>.*4 checks, written before any code\..*Building starts when you agree them\..*>Agree the plan<\/button>.*>Read the plan<\/button>/);
+    assert.match(agree, /Waiting on you<\/h2>.*Plan to agree.*<h3>Are these the right checks\?<\/h3>.*4 checks, written before any code\..*Agreeing does not start anything: you start the build from the Roadmap\..*>Agree the plan<\/button>.*>Read the plan<\/button>/);
     assert.doesNotMatch(agree, /Open its chat/, 'it has no chat yet');
     const ready = page('04');
-    assert.match(ready, /<h3>Ready to build<\/h3>.*>Build it<\/button>/);
+    // Building is started from the Roadmap: never from here, and never by agreeing
+    assert.match(ready, /<h3>Ready to build<\/h3>.*You start it from the Roadmap.*>Go to the Roadmap<\/button>/);
+    assert.doesNotMatch(ready, /Build it/);
     assert.doesNotMatch(ready, /Waiting on you/);
     assert.match(page('06'), /Waits for Prompts\..*Nothing is waiting on you\./);
     assert.match(page('07'), /Being built, try 2 of 3\..*Next, by itself: the tests, then the reviewers\./);

@@ -249,18 +249,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   // (the plan's own actions, with chats opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat };
   const sliceAct: SliceActions = {
-    build: (specPath) => plan.actions.build(specPath, false),
-    // Agreeing a plan starts its build, when nothing stands in the way of building it now
-    agree: (specPath) =>
-      void bridge.host('host.plan.agree', { specPath }).then(async (agreed) => {
-        if (!agreed.ok || agreed.value.problem) {
-          feedback.tell(agreed);
-          return;
-        }
-        const built = await bridge.host('host.plan.build', { specPath, agree: false });
-        const problem = built.ok ? built.value.problem : null;
-        feedback.done(problem ? `Plan agreed. It is not being built yet: ${problem}` : built.ok ? 'Plan agreed. Building has started.' : 'Plan agreed.');
-      }),
+    // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
+    agree: (specPath) => void bridge.host('host.plan.agree', { specPath }).then((answer) => feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.')),
+    roadmap: () => setPlace((current) => go.section(current, 'roadmap')),
     retry: roadmap.retry,
     // (its own chat, in its place: the list and its agents, tasks and timeline stay around it)
     openChat: (sessionId) => setPlace((current) => (selected && (selected.slice.chatId ?? selected.slice.sessionId) === sessionId ? go.sliceChat(current, selected.slice.specPath) : go.chat(current, sessionId))),
