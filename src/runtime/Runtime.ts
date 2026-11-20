@@ -1123,7 +1123,7 @@ export class Runtime {
           // (the user's own changes, overlapping the job's: Relay proposes setting them aside and combining them after)
           state: inWay ? ('in_the_way' as const) : ('blocked' as const),
           files: inWay ? inWay[1].split(', ') : [],
-          text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
+          text: /did not apply cleanly/.test(merged.detail) ? `Git would not add it to your project: ${merged.detail.replace(/^.*?did not apply cleanly, so nothing was merged: /, '')}` : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
         };
       }
       await this.worktrees.remove(worktree.id).catch(() => undefined);

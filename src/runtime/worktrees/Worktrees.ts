@@ -215,11 +215,9 @@ export class Worktrees {
     if (!worktree || worktree.state !== 'ready') {
       return refuse('not_found', `worktree ${id} is not ready`);
     }
-    const dirty = await git.run(worktree.path, ['status', '--porcelain']);
-    if (!dirty.stdout.trim()) {
+    if (!(await this.stage(worktree))) {
       return ok({ committed: false });
     }
-    await git.run(worktree.path, ['add', '-A']);
     // (the user's own git identity when they have one; Relay's only as a fallback)
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
     const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
@@ -315,9 +313,7 @@ export class Worktrees {
     }
     const files = await this.diff(id);
     const identity = { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' };
-    const dirty = await git.run(worktree.path, ['status', '--porcelain']);
-    if (dirty.stdout.trim()) {
-      await git.run(worktree.path, ['add', '-A']);
+    if (await this.stage(worktree)) {
       // (the user's own git identity when they have one; Relay's only as a fallback)
       const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
       const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: identity });
@@ -378,7 +374,7 @@ export class Worktrees {
     if (merged.code !== 0) {
       // (only a merge Relay itself just started is undone)
       await git.run(worktree.repoRoot, ['merge', '--abort']);
-      this.deps.log.info('worktree.merge_refused', { worktreeId: id });
+      this.deps.log.info('worktree.merge_refused', { worktreeId: id, git: gitSaid(merged) });
       // Files of the user's own in the way: git names them, one per line, under what it would do to them
       const inWay = (heading: RegExp) => {
         const lines = `${merged.stderr}\n${merged.stdout}`.split('\n');
@@ -399,10 +395,11 @@ export class Worktrees {
         if (stash) {
           const again = await mergeOnce();
           if (again.code !== 0) {
-            // (it failed for another reason: their changes are put back exactly as they were)
+            // (it failed for another reason: their changes are put back exactly as they were, or said to be in the stash)
             await git.run(worktree.repoRoot, ['merge', '--abort']);
-            await this.stashDo(worktree.repoRoot, 'pop', stash);
-            return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);
+            const kept = await this.stashDo(worktree.repoRoot, 'pop', stash);
+            this.deps.log.warn('worktree.merge_refused', { worktreeId: id, git: gitSaid(again), ownChangesBack: !kept, ...(kept ? { pop: kept } : {}) });
+            return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged: ${gitSaid(again)}${kept ? ` Your own changes are kept in git's stash as "${label}"; Relay could not put them back (${kept}).` : ''}`);
           }
           if (carry) {
             for (const [file, bytes] of carry) {
@@ -424,7 +421,7 @@ export class Worktrees {
       if (changed.length) {
         return refuse('conflict', `in the way: ${changed.join(', ')}. Your uncommitted changes to ${changed.length === 1 ? 'it' : 'them'} overlap the job's own changes, so Relay cannot simply put yours back on top.`);
       }
-      return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);
+      return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged: ${gitSaid(merged)}`);
     }
     this.deps.log.info('worktree.merged', { worktreeId: id });
     return ok({ merged: true, files: files.ok ? files.value : [] });
@@ -495,12 +492,49 @@ export class Worktrees {
     }
   }
 
-  /** Pops or drops one stash of Relay's, wherever it is in the list now (others may have been added on top); never another. */
-  private async stashDo(repoRoot: string, action: 'pop' | 'drop', stash: string): Promise<void> {
-    const at = (await this.deps.git.run(repoRoot, ['stash', 'list', '--format=%H'])).stdout.split('\n').map((line) => line.trim()).indexOf(stash);
-    if (at >= 0) {
-      await this.deps.git.run(repoRoot, ['stash', action, ...(action === 'pop' ? ['--index'] : []), `stash@{${at}}`]);
+  /**
+   * Stages the copy's work for a commit, leaving out what Relay linked into it (a `node_modules`): a
+   * link is there so the job can run things, and is never part of its work. A `node_modules/` line in
+   * .gitignore does not cover a link (git takes it for a file), so without this the link was committed,
+   * and adding the work would have put a link to itself in place of the user's own folder. One committed
+   * before is taken out again here. True when there is anything to commit.
+   */
+  private async stage(worktree: Worktree): Promise<boolean> {
+    const { git } = this.deps;
+    await git.run(worktree.path, ['add', '-A']);
+    for (const inside of this.links(worktree)) {
+      await git.run(worktree.path, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', inside]);
     }
+    return (await git.run(worktree.path, ['diff', '--cached', '--quiet'])).code !== 0;
+  }
+
+  /** The links Relay made in a copy (see create), where they still are. */
+  private links(worktree: Worktree): string[] {
+    return this.settingsOf(worktree.repoRoot)
+      .link.map((shared) => relativeInside(worktree.repoRoot, shared))
+      .filter((inside): inside is string => {
+        try {
+          const at = path.join(worktree.path, inside ?? '');
+          return !!inside && fs.lstatSync(at).isSymbolicLink() && path.resolve(path.dirname(at), fs.readlinkSync(at)) === path.join(worktree.repoRoot, inside);
+        } catch {
+          return false;
+        }
+      });
+  }
+
+  /** Pops or drops one stash of Relay's, wherever it is in the list now (others may have been added on top); never another. */
+  private async stashDo(repoRoot: string, action: 'pop' | 'drop', stash: string): Promise<string | null> {
+    const { git } = this.deps;
+    const where = async () => `stash@{${(await git.run(repoRoot, ['stash', 'list', '--format=%H'])).stdout.split('\n').map((line) => line.trim()).indexOf(stash)}}`;
+    if ((await where()) === 'stash@{-1}') {
+      return null;
+    }
+    let done = await git.run(repoRoot, ['stash', action, ...(action === 'pop' ? ['--index'] : []), await where()]);
+    if (done.code !== 0 && action === 'pop') {
+      // (what was staged cannot be staged again: the changes themselves are what matter)
+      done = await git.run(repoRoot, ['stash', 'pop', await where()]);
+    }
+    return done.code === 0 ? null : gitSaid(done);
   }
 
   private async ignored(repoRoot: string, file: string): Promise<boolean> {
@@ -523,4 +557,11 @@ export class Worktrees {
   private move(id: string, to: Worktree['state']): void {
     this.deps.core.move({ table: 'worktrees', id, to, map: WORKTREE_TRANSITIONS, read: (key) => this.get(key), event: (worktree) => ({ id: worktree.id, runId: worktree.runId ?? undefined }) });
   }
+}
+
+/** What git said when it refused, in a line: its first error, else its first line. */
+function gitSaid(result: { stdout: string; stderr: string }): string {
+  const lines = `${result.stderr}\n${result.stdout}`.split('\n').map((line) => line.trim()).filter(Boolean);
+  const said = lines.find((line) => /^(error|fatal):/i.test(line)) ?? lines[0] ?? 'git gave no reason';
+  return `${said.replace(/^(error|fatal):\s*/i, '').replace(/\.$/, '').slice(0, 300)}.`;
 }

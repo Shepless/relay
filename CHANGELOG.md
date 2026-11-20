@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.3 (2026-11-20)
+
+- **A folder Relay links into a job's copy (such as `node_modules`) is never part of the job's work.** A
+  `node_modules/` line in .gitignore does not cover a link, so the link was committed with the work, and adding it
+  would have replaced your own folder with a link to itself. One committed by an earlier version is taken out
+  before the work is added.
+- **When adding a job's work is refused, you are told what git said**, instead of "changes of its own in the
+  way", and it is in Relay's log.
+- **Your own changes set aside while adding are always put back, or you are told where they are.**
+
 ## 0.6.2 (2026-11-20)
 
 - **Your own uncommitted changes no longer stop a job's work going in.** When they change other lines than the

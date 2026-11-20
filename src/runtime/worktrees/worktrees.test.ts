@@ -170,6 +170,8 @@ suite('Worktrees', function () {
     const before = git(repo, 'rev-parse', 'HEAD');
     const refused = await trees().merge(clash.id, 'Run two');
     assert.equal(refused.ok, false);
+    // (with what git said, rather than a guess)
+    assert.match(refused.ok ? '' : refused.detail, /nothing was merged: .+\.$/);
     assert.deepEqual([git(repo, 'rev-parse', 'HEAD'), git(repo, 'status', '--porcelain'), fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')], [before, '', `from ${one.taskId}\n`]);
     assert.equal(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), false);
     // Its work is still there, on its branch, until the user says to throw it away
@@ -177,6 +179,39 @@ suite('Worktrees', function () {
     assert.equal(value(await trees().remove(clash.id, { discard: true })).state, 'removed');
     assert.deepEqual(trees().list().map((worktree) => worktree.state), ['removed', 'removed']);
     assert.equal(git(repo, 'worktree', 'list').trim().split('\n').length, 1);
+  });
+
+  test('a folder Relay linked into a copy (node_modules) is never part of the job\'s work, even where .gitignore does not cover a link; one committed by an older Relay is taken out', async () => {
+    write('node_modules/dep/index.js', 'module.exports = 1;\n');
+    write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'settings');
+    const lead = await open('Lead');
+    const linked = async () => {
+      const run = startRun(lead, 'With deps');
+      await done(run.taskId);
+      await runtime.orchestrator.quiet();
+      const copy = trees().get(runtime.orchestration.getRun(run.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+      assert.equal(fs.lstatSync(path.join(copy.path, 'node_modules')).isSymbolicLink(), true);
+      return copy;
+    };
+    // (".gitignore" says node_modules/, which git does not apply to a link)
+    const first = await linked();
+    value(await trees().commit(first.id, 'With deps'));
+    assert.equal(git(first.path, 'ls-tree', '-r', '--name-only', first.branch, '--', 'node_modules').trim(), '');
+    value(await trees().merge(first.id, 'With deps'));
+    assert.equal(fs.lstatSync(path.join(repo, 'node_modules')).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(path.join(repo, 'node_modules', 'dep', 'index.js'), 'utf8'), 'module.exports = 1;\n');
+
+    // A copy whose branch already has the link committed (as older Relays did): it is taken out before adding
+    const second = await linked();
+    git(second.path, 'add', '-A', '--force');
+    git(second.path, 'commit', '-q', '-m', 'work, with the link');
+    assert.notEqual(git(second.path, 'ls-tree', second.branch, '--', 'node_modules').trim(), '');
+    value(await trees().merge(second.id, 'With deps again'));
+    assert.equal(git(repo, 'ls-tree', 'HEAD', '--', 'node_modules').trim(), '');
+    assert.equal(fs.lstatSync(path.join(repo, 'node_modules')).isSymbolicLink(), false);
+    assert.equal(fs.existsSync(path.join(repo, 'node_modules', 'dep', 'index.js')), true);
   });
 
   test('your own uncommitted changes in the way: carried over on top when they do not overlap the job\'s; named when they do; set aside in a named stash when asked', async () => {
