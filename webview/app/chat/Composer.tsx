@@ -249,46 +249,31 @@ export function Composer(props: {
         <button type="button" className="icon-btn composer-attach" title={ATTACH_HINT} aria-label="Attach files" onClick={attached.pick}>
           <Icon name="attach" />
         </button>
-        <div className="composer-options">
-          {/* What matters for the next message is in reach; the tool's other switches are one click away, with their names */}
-          {props.options
-            .filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful')
-            .map((option) => (
-              <label key={option.id} className="opt" title={option.label}>
-                <span className={`codicon codicon-${option.id === 'relay:careful' ? 'shield' : MAIN_OPTIONS[option.category]}`} aria-hidden="true" />
-                <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
-                  {option.values.map((choice) => (
-                    <option key={choice.id} value={choice.id}>
-                      {choice.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          {props.options.some((option) => !MAIN_OPTIONS[option.category] && option.id !== 'relay:careful') ? (
-            <details className="opt-more">
-              <summary title="More settings of this AI tool">
-                <span className="codicon codicon-settings" aria-hidden="true" /> More
-              </summary>
-              <div className="opt-more-panel">
-                {props.options
-                  .filter((option) => !MAIN_OPTIONS[option.category] && option.id !== 'relay:careful')
-                  .map((option) => (
-                    <label key={option.id} className="opt-row">
-                      <span>{option.category === 'permission_mode' ? 'Mode' : option.label}</span>
-                      <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
-                        {option.values.map((choice) => (
-                          <option key={choice.id} value={choice.id}>
-                            {choice.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ))}
-              </div>
-            </details>
-          ) : null}
-        </div>
+        {props.options.length ? (
+          <details className="who-chip">
+            {/* Who answers, on which model, how hard it thinks and how careful it is: one chip, its switches one click away */}
+            <summary title="Who answers, on which model, how hard it thinks, and how careful">
+              <span className="codicon codicon-account" aria-hidden="true" />
+              {[props.agent, ...[...props.options].sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful')).filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful').map((option) => option.values.find((choice) => choice.id === option.current)?.label ?? option.current)].filter(Boolean).join(' · ')}
+            </summary>
+            <div className="who-panel">
+              {[...props.options]
+                .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
+                .map((option) => (
+                  <label key={option.id} className="opt-row" title={option.label}>
+                    <span>{option.id === 'relay:careful' ? 'How careful' : option.category === 'permission_mode' ? 'Mode' : option.category === 'model' ? 'Model' : option.category === 'thought_level' || option.category === 'effort' ? 'Effort' : option.label}</span>
+                    <select aria-label={option.label} value={option.current ?? ''} onChange={(event) => props.onOption(option.id, event.target.value)}>
+                      {option.values.map((choice) => (
+                        <option key={choice.id} value={choice.id}>
+                          {choice.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+            </div>
+          </details>
+        ) : <span />}
         {status.busy ? (
           <button type="button" className="secondary" onClick={props.onStop} title="Stop the running turn (Esc)">
             Stop

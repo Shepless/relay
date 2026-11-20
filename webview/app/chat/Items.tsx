@@ -6,6 +6,7 @@ import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
+import { Mark as NextMark, Pip, statusOfLoop, statusOfWork, type Step } from '../next/status';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -174,7 +175,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
           {parts.map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
           {block.summary ? (
             <div className="summary">
-              <Markdown text={shortIds(text(block.summary))} onLink={actions.openLink} />
+              <Checklist summary={text(block.summary)} actions={actions} />
               <Previews pages={pagesIn(text(block.summary))} actions={actions} />
             </div>
           ) : null}
@@ -300,7 +301,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
       }
       if (item.payload.noticeKind === 'loop') {
         const story = actions.loops?.get(String(item.payload.loopId));
-        return story ? <LoopLines story={story} actions={actions} /> : null;
+        return story ? <JobCard story={story} actions={actions} /> : null;
       }
       if (item.payload.noticeKind === 'worker') {
         const dispatchId = String(item.payload.dispatchId);
@@ -308,7 +309,13 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
           return null;
         }
         const node = actions.nodes?.get(dispatchId);
-        return node ? <HandoverLine node={node} actions={actions} /> : <WorkerCard item={item} actions={actions} />;
+        return node ? (
+          <div className={`job-card jc-single jc-${statusOfWork(node.state)}`}>
+            <HandoverLine node={node} actions={actions} />
+          </div>
+        ) : (
+          <WorkerCard item={item} actions={actions} />
+        );
       }
       return <Notice item={item} />;
     case 'user_message':
@@ -553,6 +560,81 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
       </div>
     </details>
   );
+}
+
+/**
+ * A build, check and review as one card that updates in place: its status, title, who is on it and which
+ * try, with a pip of each agent's step. Open while it runs; its steps inside.
+ */
+export function JobCard({ story, actions }: { story: LoopStory; actions: ItemActions }) {
+  const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
+  const status = statusOfLoop(story);
+  const now = useNow(story.state === 'running');
+  const pip: Step[] = nodes.map((node) => (node.verdict === 'changes_needed' ? 'needs' : statusOfWork(node.state)));
+  return (
+    <details className={`job-card jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
+      <summary>
+        <NextMark of={status} />
+        <span className="jc-titles">
+          <span className="jc-title">{story.title}</span>
+          <span className="jc-sub">
+            {nodes.map((node) => node.agent).join(' · ') || 'Starting'}
+            {story.maxTries > 1 ? ` · try ${story.tries} of ${story.maxTries}` : ''} · {elapsed(story.startedAt, story.endedAt ?? now)}
+          </span>
+        </span>
+        {pip.length ? <Pip steps={pip} /> : null}
+      </summary>
+      <div className="jc-body">
+        <LoopLines story={story} actions={actions} />
+      </div>
+    </details>
+  );
+}
+
+/**
+ * An agent's closing "Requested → Done" as a checklist: each thing asked for with its mark (done, or a
+ * problem when it says it failed or was blocked; what is left open needs you). The summary as written is
+ * one click away. A summary in any other shape is shown as written.
+ */
+export function Checklist({ summary, actions }: { summary: string; actions: ItemActions }) {
+  const rows = checklistOf(summary);
+  if (!rows.length) {
+    return <Markdown text={shortIds(summary)} onLink={actions.openLink} />;
+  }
+  return (
+    <div className="checklist">
+      <div className="cl-head">Requested → Done</div>
+      {rows.map((row, index) => (
+        <div key={index} className="cl-row">
+          <NextMark of={row.status} />
+          <span className="cl-text">
+            <Markdown text={shortIds(row.text)} onLink={actions.openLink} />
+          </span>
+        </div>
+      ))}
+      <details className="cl-full">
+        <summary>The summary as written</summary>
+        <Markdown text={shortIds(summary)} onLink={actions.openLink} />
+      </details>
+    </div>
+  );
+}
+
+/** The items of a "Requested → Done" summary: its top-level points, each with how it came out. */
+export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs'; text: string }[] {
+  if (!/requested\s*(→|->)\s*done/i.test(summary)) {
+    return [];
+  }
+  return summary
+    .split('\n')
+    .filter((line) => /^[-*] /.test(line))
+    .map((line) => line.replace(/^[-*] /, '').trim())
+    .filter(Boolean)
+    .slice(0, 12)
+    .map((text) => ({
+      text,
+      status: /^\**(left open|still open|open|next|to do)\b/i.test(text) ? 'needs' : /\b(fail(ed|s)?|blocked|could not|couldn't|not done|skipped|error|broke)\b/i.test(text) ? 'prob' : 'done',
+    }));
 }
 
 const LOOP_END: Record<string, string> = { approved: 'Approved', changes_needed: 'Still needs changes', failed: 'Failed', stopped: 'Stopped', interrupted: 'Cut off when the window closed' };

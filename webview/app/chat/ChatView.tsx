@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent,
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
-import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { LoopStory, Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
@@ -11,6 +11,8 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
 import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
+import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
+import type { TurnBlock } from './model';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
 import { buildTranscript, changeCounts, chatStatus } from './model';
 
@@ -259,6 +261,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
           </span>
         ) : null}
         <span className="spacer" />
+        <Outline
+          entries={outlineOf(latest(blocks, shown), helping.loops)}
+          onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+        />
         {!session.parentSessionId ? (
           session.doneAt ? (
             <button type="button" className="btn sm" title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
@@ -351,6 +357,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         onAnswer={(questionId, optionId) => actions.answer(questionId, { optionId })}
         onOpen={(id) => actions.openChat?.(id)}
         onStop={(id) => actions.stop?.(id)}
+        onRedirect={() => (setSpeaking(true), requestAnimationFrame(() => frame.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()))}
+        onStopSelf={() => void bridge.request('session.stop', { sessionId }).then(say)}
       />
       <Feedback said={feedback.said} />
       {!speaking ? (
@@ -481,11 +489,67 @@ export function JobStrip({ view, tries, onPick, chosen, extra }: { view: JobView
   );
 }
 
+/** A place in a long chat worth jumping to: what you asked, each job, each problem, each summary. */
+export interface OutlineEntry {
+  turnId: string;
+  status: Status;
+  text: string;
+}
+
+/** The places in a chat worth jumping to, in order. */
+export function outlineOf(blocks: TurnBlock[], loops: Map<string, LoopStory>): OutlineEntry[] {
+  const entries: OutlineEntry[] = [];
+  for (const block of blocks) {
+    const turnId = block.turn?.id;
+    if (!turnId) {
+      continue;
+    }
+    if (block.opening && (block.opening.payload.source ?? 'user') === 'user') {
+      entries.push({ turnId, status: 'idle', text: `You: ${String(block.opening.payload.text ?? '').split('\n')[0].slice(0, 60)}` });
+    }
+    for (const item of block.entries.filter((entry) => entry.kind === 'notice' && entry.payload.noticeKind === 'loop')) {
+      const story = loops.get(String(item.payload.loopId));
+      if (story) {
+        entries.push({ turnId, status: statusOfLoop(story), text: story.title });
+      }
+    }
+    if (block.turn?.state === 'failed') {
+      entries.push({ turnId, status: 'prob', text: 'A reply that did not finish' });
+    }
+    if (block.summary) {
+      entries.push({ turnId, status: 'done', text: 'Requested → Done' });
+    }
+  }
+  return entries;
+}
+
+/** The outline of a long chat: a button that lists its places, and jumps to one. */
+export function Outline({ entries, onJump }: { entries: OutlineEntry[]; onJump(turnId: string): void }) {
+  if (entries.length < 4) {
+    return null;
+  }
+  return (
+    <details className="chat-outline">
+      <summary title="Jump to a part of this chat">
+        <Icon name="list-tree" /> Outline
+      </summary>
+      <div className="outline-panel">
+        {entries.map((entry, index) => (
+          <button type="button" key={`${entry.turnId}:${index}`} onClick={(event) => (onJump(entry.turnId), (event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'))}>
+            <NextMark of={entry.status} />
+            <span>{entry.text}</span>
+          </button>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 /**
  * Pinned above the message box: the one thing that matters now. Something asked of the user (with
  * the buttons to answer it), else who is working and for how long, else nothing.
  */
-export function NowStrip({ agent, busy, working, needing, question, tries, onAnswer, onOpen, onStop, now: fixed }: { agent: string; busy: boolean; working: WorkNode[]; needing: WorkNode[]; question: { id: string; title: string; options: { id: string; label: string }[] } | undefined; tries: string; onAnswer(questionId: string, optionId: string): void; onOpen(sessionId: string): void; onStop(sessionId: string): void; now?: number }) {
+export function NowStrip({ agent, busy, working, needing, question, tries, onAnswer, onOpen, onStop, onRedirect, onStopSelf, now: fixed }: { agent: string; busy: boolean; working: WorkNode[]; needing: WorkNode[]; question: { id: string; title: string; options: { id: string; label: string }[] } | undefined; tries: string; onAnswer(questionId: string, optionId: string): void; onOpen(sessionId: string): void; onStop(sessionId: string): void; /** Into the message box, to give this chat's agent a new direction now. */ onRedirect?(): void; onStopSelf?(): void; now?: number }) {
   const live = useNow(fixed === undefined && working.length > 0);
   const now = fixed ?? live;
   if (question) {
@@ -528,6 +592,17 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
         <span className="now-text">
           <b>{agent}</b> is working
         </span>
+        {onRedirect || onStopSelf ? <span className="spacer" /> : null}
+        {onRedirect ? (
+          <button type="button" className="btn sm" title="Write what it should do instead; Interrupt gives it to it now" onClick={onRedirect}>
+            <Icon name="debug-step-over" /> Redirect
+          </button>
+        ) : null}
+        {onStopSelf ? (
+          <button type="button" className="btn sm" onClick={onStopSelf}>
+            <Icon name="debug-stop" /> Stop
+          </button>
+        ) : null}
       </div>
     );
   }

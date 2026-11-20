@@ -305,7 +305,8 @@ suite('Chat rendering from journal fixtures', () => {
     );
     const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
     assert.match(html, /<details class="reasoning"><summary>Thinking<\/summary><div class="reasoning-text">hmm<\/div><\/details><div class="summary">/);
-    assert.match(html, /<div class="summary"><div class="md"><p><strong>Requested → Done<\/strong><\/p><ul><li><span>do it → done<\/span><\/li><\/ul><\/div><\/div>/);
+    // ("Requested → Done" is a checklist, the summary as written one click away)
+    assert.match(html, /<div class="summary"><div class="checklist"><div class="cl-head">Requested → Done<\/div><div class="cl-row"><span class="mk mk-done"[^>]*>.*?<\/span><span class="cl-text"><div class="md"><p>do it → done<\/p><\/div><\/span><\/div><details class="cl-full"><summary>The summary as written<\/summary>/);
     assert.match(html, /<div class="label">2 files changed<\/div>/);
     assert.match(html, /<span class="edit-path">src\/a\.ts<\/span><span class="edit-status"><\/span><span class="edit-counts">\+3 −1<\/span>/);
     assert.match(html, /<span class="edit-path">pic\.png<\/span><span class="edit-status">added<\/span><span class="edit-counts">binary<\/span>/);

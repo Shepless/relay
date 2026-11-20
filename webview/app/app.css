@@ -4532,3 +4532,161 @@ button.composer-file {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* ---- The redesign: the chat ---- */
+.job-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  margin: 6px 0;
+}
+.job-card.jc-work {
+  border-color: color-mix(in srgb, var(--working) 45%, var(--line));
+}
+.job-card.jc-prob {
+  border-left: 3px solid var(--failed);
+}
+.job-card.jc-needs {
+  border-left: 3px solid var(--waiting);
+}
+.job-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.job-card > summary::-webkit-details-marker {
+  display: none;
+}
+.jc-titles {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.jc-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.jc-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+.jc-body {
+  border-top: 1px solid var(--line);
+  padding: 6px 10px 8px;
+}
+.job-card.jc-single {
+  padding: 0 4px;
+}
+.checklist {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+}
+.cl-head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.cl-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+.cl-text > .md > p {
+  margin: 0;
+}
+.cl-full > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.who-chip {
+  position: relative;
+}
+.who-chip > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.who-chip > summary::-webkit-details-marker {
+  display: none;
+}
+.who-panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 15;
+  min-width: 260px;
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.chat-outline {
+  position: relative;
+}
+.chat-outline > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 6px;
+  border-radius: var(--radius);
+}
+.chat-outline > summary::-webkit-details-marker {
+  display: none;
+}
+.outline-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 15;
+  width: min(300px, 80vw);
+  max-height: 60vh;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.outline-panel button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 5px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.outline-panel button:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+}

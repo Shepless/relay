@@ -2,6 +2,8 @@ import * as assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, slicePip, sliceStatus, statusOfLoop, statusOfWork } from './status';
 import { SidePanel, Timeline } from './SidePanel';
+import { checklistOf } from '../chat/Items';
+import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -108,5 +110,29 @@ suite('The redesign: Home', () => {
     assert.deepEqual(done.map((row) => [row.status, row.title, row.meta, row.actions.map((a) => a.label)]), [['done', 'Percentages', 'Built and checked · 2 min ago', ['Report']]]);
     const quiet = renderToStaticMarkup(<HomeView needs={[]} working={[]} next={[]} done={[]} onNewChat={() => undefined} />);
     assert.match(quiet, /<p class="lane-empty">Nothing needs you\.<\/p>.*<p class="lane-empty">No agent is working\.<\/p>.*All quiet\..*New chat/);
+  });
+});
+
+suite('The redesign: the chat', () => {
+  test('"Requested → Done" becomes a checklist: done, a problem when it failed or was blocked, what is left open needs you; any other summary is left as written', () => {
+    const summary = '**Requested → Done**\n- **Build the PDF** → done: docs/calculator-features.pdf\n- **Check the knowledge** → Failed (blocked): its folder was gone\n- **Left open**: re-run the check\n\nCannot verify it.';
+    assert.deepEqual(checklistOf(summary).map((row) => row.status), ['done', 'prob', 'needs']);
+    assert.deepEqual(checklistOf('Just a reply with\n- a list'), []);
+  });
+
+  test('the outline lists what you asked, each job, each problem and each summary, in order', () => {
+    const turn = (id: string, state = 'ended') => ({ id, state }) as never;
+    const blocks = [
+      { turn: turn('t1'), opening: { payload: { text: 'Make me a PDF\nplease' } }, entries: [], summary: undefined, edits: [] },
+      { turn: turn('t2'), opening: undefined, entries: [{ kind: 'notice', payload: { noticeKind: 'loop', loopId: 'l1' } }], summary: { payload: { text: 'x' } }, edits: [] },
+      { turn: turn('t3', 'failed'), opening: { payload: { text: 'From Lead', source: 'mail' } }, entries: [], summary: undefined, edits: [] },
+    ] as never;
+    const loops = new Map([['l1', { title: 'Build: Trigonometry', state: 'running' }]]) as never;
+    assert.deepEqual(outlineOf(blocks, loops).map((entry) => [entry.turnId, entry.status, entry.text]), [
+      ['t1', 'idle', 'You: Make me a PDF'],
+      ['t2', 'work', 'Build: Trigonometry'],
+      ['t2', 'done', 'Requested → Done'],
+      ['t3', 'prob', 'A reply that did not finish'],
+    ]);
   });
 });
