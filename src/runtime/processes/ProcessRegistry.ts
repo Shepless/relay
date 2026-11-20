@@ -30,7 +30,7 @@ export class ProcessRegistry {
     private readonly inspector: ProcessInspector,
     private readonly clock: Clock,
     private readonly log: RuntimeLog,
-    private readonly timing: { termGraceMs: number; killGraceMs: number; pollMs: number } = { termGraceMs: 3000, killGraceMs: 2000, pollMs: 50 },
+    private readonly timing: { termGraceMs: number; killGraceMs: number; pollMs: number; /** How long a group is watched after its leader exits (30 minutes). */ groupWatchMs?: number } = { termGraceMs: 3000, killGraceMs: 2000, pollMs: 50, groupWatchMs: 30 * 60_000 },
   ) {}
 
   /** Records a process by pid for a session. Use `track` for a child the runtime spawned itself. */
@@ -55,9 +55,21 @@ export class ProcessRegistry {
   track(child: ChildHandle, sessionId: string | null): ProcessRecord | undefined {
     const record = this.record(child.pid, sessionId);
     if (record) {
-      void child.exited.then(({ code, signal }) => {
-        // Its group may hold helpers it started; the leader's exit does not prove theirs
-        if (this.gone(record)) {
+      void child.exited.then(async ({ code, signal }) => {
+        // Its group may hold helpers it started; the leader's exit does not prove theirs. Watched until
+        // they have gone too (an npm or a test runner's helpers finish a moment later): left unwatched,
+        // the record said "running" until the window was next opened, reported every few minutes as lost.
+        const deadline = Date.now() + (this.timing.groupWatchMs ?? 30 * 60_000);
+        let wait = Math.max(this.timing.pollMs, 50);
+        while (!this.gone(record)) {
+          if (Date.now() > deadline || this.store.getProcess(record.id)?.state === 'exited') {
+            return;
+          }
+          // (never what keeps the window's extension host, or a test run, from ending)
+          await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
+          wait = Math.min(wait * 2, 5000);
+        }
+        if (this.store.getProcess(record.id)?.state !== 'exited') {
           this.markExited(record.id, { code, signal });
         }
       });

@@ -1,3 +1,4 @@
+import type { ChildHandle } from './ProcessSpawner';
 import * as assert from 'node:assert/strict';
 import { TestWorld } from '../testing/harness';
 import { ProcessRegistry } from './ProcessRegistry';
@@ -14,8 +15,10 @@ class FakeProcesses implements ProcessInspector {
     const found = this.table.get(pid);
     return found && { startedAt: found.startedAt, command: found.command };
   }
+  /** Groups whose leader has gone while a helper it started lives on. */
+  readonly helpers = new Set<number>();
   groupAlive(pid: number) {
-    return this.table.has(pid);
+    return this.table.has(pid) || this.helpers.has(pid);
   }
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL') {
     this.signals.push([pid, signal]);
@@ -40,6 +43,28 @@ suite('Process ownership', function () {
     const session = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
     return { runtime, registry, session };
   };
+
+  test('a process that exits before the helpers it started is closed once they have gone too, not left "running" until the window is next opened', async () => {
+    const fake = new FakeProcesses();
+    const { runtime, registry } = fakeRegistry(fake);
+    fake.table.set(500, { startedAt: 7000, command: 'npm test', obeys: true });
+    let exit: (value: { code: number | null; signal: string | null }) => void = () => undefined;
+    const child = { pid: 500, exited: new Promise<{ code: number | null; signal: string | null }>((resolve) => (exit = resolve)) } as unknown as ChildHandle;
+    const record = registry.track(child, null) as NonNullable<ReturnType<ProcessRegistry['track']>>;
+    // The leader goes; a helper in its group is still finishing
+    fake.table.delete(500);
+    fake.helpers.add(500);
+    exit({ code: 0, signal: null });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'running');
+    // The helper goes too: the record closes by itself, with the leader's exit code
+    fake.helpers.delete(500);
+    const deadline = Date.now() + 3000;
+    while (runtime.orchestration.getProcess(record.id)?.state !== 'exited' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'exited');
+  });
 
   test('on activation only a process whose pid and start time match is killed, though it renamed itself as it started', async () => {
     const fake = new FakeProcesses();
