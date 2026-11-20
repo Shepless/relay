@@ -7,15 +7,16 @@ import { ChangesTab, Cockpit, HistoryTab, stepStatus, stepsOf, usePending } from
 import { tightest } from '../cockpit/Subscriptions';
 import { useHealth } from '../cockpit/Health';
 import { KnowledgeTab } from '../cockpit/Knowledge';
-import { PlanTab, usePlan } from '../cockpit/Plan';
+import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { SubscriptionsTab } from '../cockpit/Subscriptions';
 import { useFeedback, Feedback } from '../feedback';
 import { TeamTab } from '../team/TeamTab';
 import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
-import { PanelSection, SidePanel, Timeline, usePanel, type PanelSubject } from './SidePanel';
-import { Pip, SLICE_STEPS, slicePip, sliceStatus, statusOfWork, type Status } from './status';
+import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
+import { PlanBoard, SpecText } from './PlanBoard';
+import { Mark, Pip, SLICE_STEPS, slicePip, sliceStatus, statusOfWork, type Status } from './status';
 
 type Place = 'home' | 'plan' | 'library';
 type Shelf = 'team' | 'knowledge' | 'subs' | 'history' | 'changes';
@@ -65,7 +66,8 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
   const plan = usePlan(bridge);
   const setup = useSetup(bridge);
   const health = useHealth(bridge);
-  const panel = usePanel();
+  // What the side panel shows: which thing, not a copy of it, so it is drawn from the latest data and follows the work
+  const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | undefined>();
   const feedback = useFeedback();
   const now = useNow(!!dashboard?.now.length);
   const minute = useNow(true, 60_000);
@@ -98,14 +100,14 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
     dismissHealth: health.clear,
     resolveProposal: (id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => told(answer)),
     stop: (sessionId) => void bridge.request('session.stop', { sessionId }).then((answer) => told(answer)),
-    openJob: (work) => panel.open(jobSubject(work, now, bridge)),
-    openSlice: (specPath) => {
-      const found = findSlice(plan.plan, specPath);
-      if (found) {
-        panel.open(sliceSubject(found.slice, found.milestone, act));
-      }
-    },
+    openJob: (work) => setOpened({ kind: 'job', sessionId: work.sessionId }),
+    openSlice: (specPath) => setOpened({ kind: 'slice', specPath }),
   };
+  const works = [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])];
+  const openSlice = opened?.kind === 'slice' ? findSlice(plan.plan, opened.specPath) : undefined;
+  const openWork = opened?.kind === 'job' ? works.find((work) => work.sessionId === opened.sessionId) : undefined;
+  const subject = openSlice ? sliceSubject(openSlice.slice, openSlice.milestone, act, bridge) : openWork ? jobSubject(openWork, now, bridge) : undefined;
+  const closePanel = () => setOpened(undefined);
   const needs = needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act);
   return (
     <div className="relay-next">
@@ -122,7 +124,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
       </header>
       <nav className="rn-places" role="tablist">
         {(['home', 'plan', 'library'] as Place[]).map((id) => (
-          <button type="button" key={id} role="tab" aria-selected={place === id} onClick={() => (setPlace(id), panel.close())}>
+          <button type="button" key={id} role="tab" aria-selected={place === id} onClick={() => (setPlace(id), closePanel())}>
             <Icon name={{ home: 'home', plan: 'milestone', library: 'library' }[id]} />
             {{ home: 'Home', plan: 'Plan', library: 'Library' }[id]}
             {id === 'home' && needs.length ? <span className="rn-badge">{needs.length}</span> : null}
@@ -132,7 +134,19 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
       <Feedback said={feedback.said ?? plan.said} />
       <div className="rn-body">
         {place === 'home' ? <HomeView needs={needs} working={workingRows(dashboard, now, act)} next={nextRows(plan.plan, act)} done={doneRows(plan.plan, dashboard, Math.max(now, minute), act)} onNewChat={() => void bridge.host('host.newChat', {})} /> : null}
-        {place === 'plan' ? <PlanTab state={plan} /> : null}
+        {plan.asking ? (
+          <div className="pb-ask" role="alert">
+            <Mark of="needs" />
+            <span>{plan.asking.why === 'drifted' ? 'This spec changed after it was agreed. Agents build exactly what an agreed spec says.' : 'This spec is not agreed yet. Agents build exactly what an agreed spec says.'}</span>
+            <button type="button" className="btn sm primary" onClick={() => plan.actions.build((plan.asking as { specPath: string }).specPath, true)}>
+              Agree it and build
+            </button>
+            <button type="button" className="btn sm" onClick={() => plan.actions.cancel?.()}>
+              Not now
+            </button>
+          </div>
+        ) : null}
+        {place === 'plan' ? plan.plan ? <PlanBoard plan={plan.plan} actions={plan.actions} onSlice={(slice) => setOpened({ kind: 'slice', specPath: slice.specPath })} /> : <p className="empty">Loading…</p> : null}
         {place === 'library' ? (
           <div className="rn-library">
             <div className="rn-shelves" role="tablist">
@@ -155,7 +169,7 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
           Classic view
         </button>
       </footer>
-      <SidePanel subject={panel.subject} onClose={panel.close} />
+      <SidePanel subject={subject} onClose={closePanel} />
     </div>
   );
 }
@@ -227,7 +241,7 @@ export function jobSubject(work: Work, now: number, bridge: Pick<Bridge, 'host' 
 }
 
 /** A slice in the side panel: its four steps, what it needs and unlocks, and the one thing to do next. */
-export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pick<InboxActions, 'agree' | 'build' | 'openSpec' | 'fixLanding' | 'land' | 'openChat'>): PanelSubject {
+export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pick<InboxActions, 'agree' | 'build' | 'openSpec' | 'fixLanding' | 'land' | 'openChat'>, bridge?: Bridge): PanelSubject {
   const status = sliceStatus(slice);
   const pip = slicePip(slice);
   const landing = slice.landing;
@@ -263,6 +277,11 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
         ) : null}
         {slice.blockedOn.length ? <PanelSection title="Waits for">{slice.blockedOn.join(', ')}</PanelSection> : null}
         <PanelSection title="Done means">{slice.acceptance.total ? `${slice.acceptance.total} acceptance item${slice.acceptance.total === 1 ? '' : 's'}${slice.acceptance.met !== null ? `, ${slice.acceptance.met} met in its last report` : ''}` : 'Its spec lists no acceptance items yet.'}</PanelSection>
+        {bridge && slice.hasSpec ? (
+          <PanelSection title={slice.status === 'draft' || slice.status === 'drifted' ? 'The spec, to read before agreeing' : 'The spec'}>
+            <SpecText bridge={bridge} specPath={slice.specPath} />
+          </PanelSection>
+        ) : null}
       </>
     ),
   };

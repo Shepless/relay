@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, slicePip, sliceStatus, statusOfLoop, statusOfWork } from './status';
 import { SidePanel, Timeline } from './SidePanel';
 import { checklistOf } from '../chat/Items';
+import { PlanBoard, cardNote, columnOf } from './PlanBoard';
 import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
@@ -134,5 +135,29 @@ suite('The redesign: the chat', () => {
       ['t2', 'done', 'Requested → Done'],
       ['t3', 'prob', 'A reply that did not finish'],
     ]);
+  });
+});
+
+suite('The redesign: the Plan board', () => {
+  const slice = (more: Partial<PlanSlice>): PlanSlice => ({ specPath: 'm1/a.md', specFile: 'a.md', title: 'A', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
+  const noop = () => undefined;
+  const actions = { build: noop, review: noop, agree: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop, cancel: noop, map: noop, buildReady: noop };
+
+  test('a slice is in one of four columns, with a note on where it stands or what it waits for', () => {
+    const cases = [slice({ status: 'draft' }), slice({ blockedOn: ['Trig'] }), slice({ status: 'building', runId: 'r' }), slice({ status: 'verified', landing: { state: 'clash', files: ['a'], text: '' } }), slice({ status: 'shipped' }), slice({ checked: true, status: 'draft' })];
+    assert.deepEqual(cases.map(columnOf), ['Up next', 'Up next', 'Building', 'Checking', 'In project', 'In project']);
+    assert.deepEqual(cases.map(cardNote), ['Spec to agree', 'Waits for Trig', 'Being built', 'Clashes with newer work', 'In the project', 'Spec to agree']);
+  });
+
+  test('the board: the whole roadmap as dots, then the milestone being worked on open with its four columns; the others folded', () => {
+    const ms = (id: string, tone: 'working' | 'idle', slices: PlanSlice[]) => ({ id, title: id === 'M1' ? 'Full scientific' : 'Graphs', status: tone === 'working' ? 'In progress' : 'Later', tone, hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 0, canPlan: false, next: null, ready: [], serial: false, planning: null, slices });
+    const plan: Plan = { title: 'Calculator', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: 3, done: 1, milestones: [ms('M1', 'working', [slice({ specPath: 'm1/a.md', title: 'Trig', status: 'building', runId: 'r' }), slice({ specPath: 'm1/b.md', title: 'Memory', status: 'shipped' })]), ms('M2', 'idle', [slice({ specPath: 'm2/a.md', title: 'Window', blockedOn: ['Engine'] })])] };
+    const html = renderToStaticMarkup(<PlanBoard plan={plan} actions={actions} onSlice={noop} />);
+    assert.match(html, /<b>Calculator<\/b><span class="sp-note">1 of 3 slices done<\/span>.*Show map/);
+    assert.match(html, /<button type="button" class="pb-dot dot-work" title="Trig: Being built"/);
+    assert.match(html, /aria-expanded="true">.*M1 · Full scientific.*<div class="pb-columns"><div class="pb-col"><h4>Up next <span class="lane-n"><\/span><\/h4><\/div><div class="pb-col"><h4>Building <span class="lane-n">1<\/span><\/h4><button type="button" class="pb-card">/);
+    assert.match(html, /aria-expanded="false">.*M2 · Graphs/);
+    assert.equal((html.match(/pb-columns/g) ?? []).length, 1);
+    assert.match(renderToStaticMarkup(<PlanBoard plan={{ ...plan, hasRoadmap: false, milestones: [] }} actions={actions} onSlice={noop} />), /no roadmap yet.*Plan a roadmap with Lead/);
   });
 });

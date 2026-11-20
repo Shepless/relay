@@ -626,5 +626,19 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         await openToRead(file);
       }
     },
+    /** A spec's text, to be read where it is agreed (only a file inside the project's .relay folder). */
+    spec(relative: string): string | null {
+      const root = rootOf();
+      const file = root ? path.resolve(root, relative) : undefined;
+      if (!root || !file || !file.startsWith(path.join(root, '.relay') + path.sep)) {
+        return null;
+      }
+      try {
+        // (the front matter Relay keeps, such as its agreed-hash, is not part of what is read)
+        return fs.readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '');
+      } catch {
+        return null;
+      }
+    },
   };
 }

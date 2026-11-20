@@ -93,6 +93,8 @@ export const hostRequests = {
   'host.plan.map': { params: z.object({ id: z.string(), title: z.string() }), result: z.object({}) },
   /** Opens a roadmap file, a spec or a job report from the project's .relay folder. */
   'host.plan.open': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
+  /** A slice's spec, as text, to be read where it is agreed. */
+  'host.plan.spec': { params: z.object({ path: z.string().min(1) }), result: z.object({ text: z.string().nullable() }) },
   /** The project's knowledge topics, with their health and how much use each gets. */
   'host.knowledge.get': { params: z.object({}), result: knowledgeMapSchema },
   /** Checks every topic's health again now. No model is used. */

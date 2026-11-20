@@ -4690,3 +4690,173 @@ button.composer-file {
 .outline-panel button:hover {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
 }
+
+/* ---- The redesign: the Plan board ---- */
+.plan-board {
+  display: grid;
+  gap: 12px;
+}
+.pb-empty {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  color: var(--muted);
+}
+.pb-note,
+.pb-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pb-ask {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--waiting);
+  border-radius: var(--radius);
+  color: var(--vscode-foreground);
+}
+.pb-overview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+}
+.pb-overview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pb-dots {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.pb-ms {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+.pb-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.pb-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--line-strong);
+}
+.pb-dot.dot-done {
+  background: var(--done);
+}
+.pb-dot.dot-work {
+  background: var(--working);
+}
+.pb-dot.dot-needs {
+  background: var(--waiting);
+}
+.pb-dot.dot-prob {
+  background: var(--failed);
+}
+.pb-milestone {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.pb-ms-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.pb-ms-toggle {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  padding: 2px 0;
+}
+.pb-ms-title {
+  font-weight: 600;
+}
+.pb-ms-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pb-columns {
+  display: grid;
+  gap: 8px;
+  padding: 0 8px 8px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  align-items: start;
+}
+.pb-col {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 6px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  min-height: 48px;
+}
+.pb-col h4 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.pb-card {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  color: inherit;
+  cursor: pointer;
+}
+.pb-card:hover {
+  border-color: var(--line-strong);
+}
+.pb-card.locked {
+  opacity: 0.6;
+}
+.pb-card-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.pb-card-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.pb-spec {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  max-height: 50vh;
+  overflow-y: auto;
+}

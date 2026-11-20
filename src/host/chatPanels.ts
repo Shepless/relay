@@ -279,6 +279,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
     'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', id ? { milestoneId: id } : {}, id ? `${title || id} (map)` : 'Roadmap (map)'), {}),
     'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
+    'host.plan.spec': async ({ path: target }: { path: string }) => ({ text: plan.spec(target) }),
     'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
       openPage('topic', { topicName: name }, `${name} (knowledge)`);
