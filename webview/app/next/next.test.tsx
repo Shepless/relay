@@ -137,6 +137,25 @@ suite('The redesign: the chat', () => {
     const summary = '**Requested → Done**\n- **Build the PDF** → done: docs/calculator-features.pdf\n- **Check the knowledge** → Failed (blocked): its folder was gone\n- **Left open**: re-run the check\n\nCannot verify it.';
     assert.deepEqual(checklistOf(summary).map((row) => row.status), ['done', 'prob', 'needs']);
     assert.deepEqual(checklistOf('Just a reply with\n- a list'), []);
+    // Good news is not a failure; sub-points stay with their point; nothing left open is not "needs you"
+    const real = [
+      '**Requested → Done**',
+      '- **Build slice 03 through the review loop:** approved in one round of two by Reviewer, Tester and Security.',
+      '- **What changed:** five files, the same set as the earlier unmerged build:',
+      '  - `backend/a.ts`',
+      '  - `backend/b.ts`',
+      '- **Checks:** Relay ran `bash ship-checks.sh` and it passed (exit 0). My own run gave 14 passed, 0 failed.',
+      '- **Still open:**',
+      '',
+      'Thanks.',
+    ].join('\n');
+    assert.deepEqual(checklistOf(real).map((row) => row.status), ['done', 'done', 'done', 'done']);
+    assert.equal(checklistOf(real)[3].text, '**Still open:** nothing');
+    assert.equal(checklistOf(real)[1].text, '**What changed:** five files, the same set as the earlier unmerged build:\n- `backend/a.ts`\n- `backend/b.ts`');
+    const words = (line: string) => checklistOf(`Requested → Done\n- ${line}`)[0].status;
+    assert.deepEqual(['No errors, no tests failed.', 'It did not fail this time.', 'Done without failures.', '3 failed, 11 passed.', 'Blocked on the API key.', 'Could not reach the server.'].map(words), ['done', 'done', 'done', 'prob', 'prob', 'prob']);
+    assert.deepEqual(['**Still open:** none.', 'Still open: nothing', 'Left open: re-run the check'].map(words), ['done', 'done', 'needs']);
+    assert.equal(checklistOf('Requested → Done\n- **Still open:**\n  - decide the port')[0].status, 'needs');
   });
 
   test('the outline lists what you asked, each job, each problem and each summary, in order', () => {

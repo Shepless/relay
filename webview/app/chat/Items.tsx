@@ -624,16 +624,51 @@ export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs
   if (!/requested\s*(→|->)\s*done/i.test(summary)) {
     return [];
   }
-  return summary
-    .split('\n')
-    .filter((line) => /^[-*] /.test(line))
-    .map((line) => line.replace(/^[-*] /, '').trim())
-    .filter(Boolean)
+  // A top-level point, and what is indented under it (its own sub-points), which stay with it
+  const items: { head: string; under: string[] }[] = [];
+  for (const line of summary.split('\n')) {
+    if (/^[-*] /.test(line)) {
+      items.push({ head: line.replace(/^[-*] /, '').trim(), under: [] });
+    } else if (items.length && /^\s+\S/.test(line)) {
+      items[items.length - 1].under.push(line);
+    } else if (items.length && line.trim()) {
+      // (a paragraph after the list ends the last point)
+      items.push({ head: '', under: [] });
+    }
+  }
+  return items
+    .filter((item) => item.head)
     .slice(0, 12)
-    .map((text) => ({
-      text,
-      status: /^\**(left open|still open|open|next|to do)\b/i.test(text) ? 'needs' : /\b(fail(ed|s)?|blocked|could not|couldn't|not done|skipped|error|broke)\b/i.test(text) ? 'prob' : 'done',
-    }));
+    .map(({ head, under }) => {
+      const indent = Math.min(...under.map((line) => line.match(/^\s*/)?.[0].length ?? 0));
+      const below = under.map((line) => line.slice(indent)).join('\n');
+      // ("Still open:" with nothing after it says so, rather than trailing off)
+      const said = !below && /^\**(left open|still open|open|next|to do)\b[^a-z0-9]*$/i.test(head) ? `${head} nothing` : head;
+      const text = below ? `${said}\n${below}` : said;
+      return { text, status: statusOfPoint(head, below) };
+    });
+}
+
+/**
+ * How one point came out. What is left open needs the user, unless nothing is left ("Still open:"
+ * with nothing under it, or "none"). A problem word counts only when it is not denied or zero:
+ * "0 failed", "no errors", "did not fail" and "without failures" are good news.
+ */
+function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' {
+  const open = /^\**(left open|still open|open|next|to do)\b\**:?\**\s*(.*)$/i.exec(head);
+  if (open) {
+    const rest = `${open[2]} ${below}`.replace(/\*/g, '').trim();
+    return !rest || /^(none|nothing|n\/a|no|-)\.?$/i.test(rest) ? 'done' : 'needs';
+  }
+  const text = `${head}\n${below}`;
+  const problem = /\b(fail(ed|s|ures?|ing)?|blocked|could not|couldn't|not done|skipped|errors?|broke(n)?)\b/gi;
+  for (const match of text.matchAll(problem)) {
+    const before = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index).toLowerCase();
+    if (!/(\b0|\bno|\bzero|\bnone|\bwithout|\bnot|\bnever|n't|\bnothing)\s+(\w+\s+)?$/.test(before)) {
+      return 'prob';
+    }
+  }
+  return 'done';
 }
 
 const LOOP_END: Record<string, string> = { approved: 'Approved', changes_needed: 'Still needs changes', failed: 'Failed', stopped: 'Stopped', interrupted: 'Cut off when the window closed' };
