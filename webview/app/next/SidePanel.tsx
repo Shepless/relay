@@ -43,7 +43,7 @@ export function SidePanel({ subject, onClose }: { subject: PanelSubject | undefi
               <div className="sp-kind">{subject.kind}</div>
               <h3>{subject.title}</h3>
             </div>
-            <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={onClose}>
+            <button type="button" className="icon-btn sp-close" aria-label="Close this panel" title="Close this panel (Esc)" onClick={onClose}>
               <Icon name="close" />
             </button>
           </header>

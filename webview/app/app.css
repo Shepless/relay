@@ -5148,3 +5148,20 @@ button.composer-file {
   opacity: 0.6;
   cursor: default;
 }
+
+/* The side panel's close: red, so it is never taken for VS Code's own close of the whole side bar */
+.icon-btn.sp-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--failed);
+  color: #fff;
+}
+.icon-btn.sp-close:hover {
+  background: var(--failed);
+  filter: brightness(1.15);
+}
+.icon-btn.sp-close:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
