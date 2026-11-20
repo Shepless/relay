@@ -10,7 +10,7 @@ import {
 } from "./status";
 import { SidePanel, Timeline } from "./SidePanel";
 import { checklistOf } from "../chat/Items";
-import { PlanBoard, cardNote, columnOf } from "./PlanBoard";
+import { PlanBoard, cardNote, columnOf, milestoneStatus } from "./PlanBoard";
 import { filterLibrary, libraryItems } from "./Library";
 import { matchCommands } from "./CommandBar";
 import { addedNot, commandsOf } from "./Relay";
@@ -987,5 +987,20 @@ suite("The redesign: the subscriptions drawer", () => {
       renderToStaticMarkup(<>{none.body}</>),
       /A subscription is an AI tool/,
     );
+  });
+});
+
+suite("The redesign: a milestone's mark", () => {
+  test("it moves only while something in it is under way; in progress with nothing building is still", () => {
+    const slice = (more: Record<string, unknown>) => ({ status: "agreed", checked: false, landing: null, runId: null, blockedOn: [], ...more }) as never;
+    const done = slice({ checked: true, status: "shipped" });
+    const milestone = (tone: string, slices: never[], planning: string | null = null) => ({ tone, slices, planning }) as never;
+    assert.equal(milestoneStatus(milestone("working", [done, done, slice({})])), "idle", "6 of 9 done, nothing building: not spinning");
+    assert.equal(milestoneStatus(milestone("working", [done, slice({ status: "building", runId: "r1" })])), "work");
+    assert.equal(milestoneStatus(milestone("working", [done, slice({ status: "verified", landing: { state: "adding" } })])), "work", "being added counts");
+    assert.equal(milestoneStatus(milestone("working", [done, slice({ status: "verified", landing: { state: "clash" } })])), "prob");
+    assert.equal(milestoneStatus(milestone("working", [], "s1")), "work", "its slices being written");
+    assert.equal(milestoneStatus(milestone("done", [done])), "done");
+    assert.equal(milestoneStatus(milestone("waiting", [])), "needs", "needs planning");
   });
 });

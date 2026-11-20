@@ -64,7 +64,20 @@ export function cardNote(slice: PlanSlice): string {
   return slice.status === 'agreed' ? 'Ready to build' : 'In the project';
 }
 
-const TONE: Record<PlanMilestone['tone'], Status> = { done: 'done', working: 'work', waiting: 'needs', idle: 'idle' };
+/**
+ * A milestone's mark, from its slices: it moves only while something in it is being built, checked or
+ * added (or its slices are being written). "In progress" with nothing under way is still, not working.
+ */
+export function milestoneStatus(milestone: Pick<PlanMilestone, 'tone' | 'planning' | 'slices'>): Status {
+  if (milestone.planning) {
+    return 'work';
+  }
+  if (milestone.tone === 'done') {
+    return 'done';
+  }
+  const slices = milestone.slices.map(sliceStatus);
+  return (['prob', 'work', 'needs'] as const).find((status) => slices.includes(status)) ?? (milestone.tone === 'waiting' ? 'needs' : 'idle');
+}
 
 /**
  * The Plan: the whole roadmap at a glance (a dot per slice, in its status), then a board per milestone
@@ -148,7 +161,7 @@ function Milestone({ milestone, plan, open, onToggle, actions, onSlice }: { mile
       <header className="pb-ms-head">
         <button type="button" className="pb-ms-toggle" aria-expanded={open} onClick={onToggle}>
           <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-          <Mark of={TONE[milestone.tone]} title={milestone.status} />
+          <Mark of={milestoneStatus(milestone)} title={milestone.status} />
           <span className="pb-ms-title">
             {milestone.id} · {milestone.title}
           </span>
