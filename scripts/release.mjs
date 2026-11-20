@@ -72,7 +72,8 @@ try {
 
   if (install) {
     step('Installing');
-    show('node', [path.join(ROOT, 'scripts', 'install.mjs'), '--vsix', vsix]);
+    // An ordinary extension now: installed with VS Code's own command line, no start-up flags needed
+    show('/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code', ['--install-extension', vsix, '--force']);
   }
   fs.rmSync(vsix, { force: true });
   console.log(`\nReleased ${tag}.${install ? ' In each VS Code window: Developer: Restart Extensions (or reload the window) to use it.' : ''}`);

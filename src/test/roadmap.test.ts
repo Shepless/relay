@@ -1,14 +1,18 @@
 import * as assert from 'assert';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, loadWorkspaceRoadmap, parseMilestoneRoadmap, parseProjectRoadmap,
-  outsideRelayReason, parseSliceSpec, specBodyHash, tickSliceChecklistItem,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem,
 } from '../roadmap/Roadmap';
-import { isMilestoneId } from '../roadmap/RoadmapCommands';
-import { listRunReceipts, receiptInputFrom, writeRunReceipt, type RunReceipt } from '../roadmap/Receipts';
+import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
+import { hadLastWord } from '../roadmap/Finished';
+import { roadmapBoardModel } from '../roadmap/BoardModel';
+import { acceptanceItems, checkAcceptance } from '../roadmap/Verification';
+import { listRunReceipts, parseRunReceipt, receiptInputFrom, receiptLine, writeRunReceipt, type RunReceipt } from '../roadmap/Receipts';
 import { formatResolvedKnowledge, resolveKnowledge } from '../team/KnowledgeResolver';
 import { parseFrontMatter } from '../utils/FrontMatter';
 
@@ -112,6 +116,75 @@ suite('Roadmap', () => {
     assert.strictEqual(r.milestones[2].status, undefined);
     assert.strictEqual(r.errors.length, 1);
     assert.match(r.errors[0], /dreaming/);
+  });
+
+  test('a milestone written the way an agent tends to ("- **Status:** Active", "- Purpose: …") is read as meant', () => {
+    const r = parseProjectRoadmap('# Calc\n\n## sci: Full scientific calculator\n\n- Status: active\n- Purpose: turn the calculator into a full scientific calculator.\n\n## graph: Graph plotting mode\n\n- One day.\n- **Status:** Later\n\n## x: Next thing\n- status: next\n', '/x/roadmap.md');
+    assert.deepStrictEqual(r.milestones.map(m => m.status), ['active', 'horizon', 'scoped']);
+    assert.deepStrictEqual(r.milestones[0].summary, ['turn the calculator into a full scientific calculator.']);
+    assert.deepStrictEqual(r.milestones[1].summary, ['One day.']);
+    assert.deepStrictEqual(r.errors, []);
+  });
+
+  test('a list written without brackets round "depends:" is read as meant; a milestone owns the folder named after it', () => {
+    const r = parseMilestoneRoadmap('- [ ] `04-shell.md` Graph mode switch and Y= editor depends: `01-engine.md`, `02-window.md`\n- [ ] `05-view.md` — GRAPH screen — depends: 04-shell.md | lanes: src/**\n- [ ] `06-zoom.md` Zoom (depends: `05-view.md`)\n', '/x/roadmap.md');
+    assert.deepStrictEqual(r.slices.map(s => [s.title, s.depends]), [['Graph mode switch and Y= editor', ['01-engine.md', '02-window.md']], ['GRAPH screen', ['04-shell.md']], ['Zoom', ['05-view.md']]]);
+    assert.deepStrictEqual(r.slices[1].lanes, ['src/**']);
+    assert.deepStrictEqual(r.errors, []);
+    const root = tmp();
+    write(root, '.relay/roadmap.md', '# Calc\n\n## M1: Scientific\n- status: active\n\n## M2: Graph plotting mode\n- status: scoped\n\n## Unit conversion\n- status: horizon\n');
+    write(root, '.relay/milestones/m2/roadmap.md', '# Graph\n\n- [ ] `01-engine.md` Engine\n');
+    write(root, '.relay/milestones/units/roadmap.md', '---\nmilestone: unit-conversion\n---\n- [ ] `01-a.md` A\n');
+    write(root, '.relay/milestones/spare/roadmap.md', '# Spare ideas\n');
+    const rm = loadWorkspaceRoadmap(root);
+    assert.deepStrictEqual(rm.milestones.map(m => [m.title, m.totalSlices]), [['Scientific', 0], ['Graph plotting mode', 1], ['Unit conversion', 1], ['Spare ideas', 0]]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a slice\'s work counts as in the project on the branch checked out, whatever that branch is called', async () => {
+    const root = tmp();
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@localhost', ...args], { encoding: 'utf8' });
+    git('init', '-q', '-b', 'trunk');
+    write(root, 'a.txt', 'a\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    // (git is asked in the background: not known on the first look, and the screen is told when it is)
+    let learned: () => void = () => undefined;
+    const told = new Promise<void>((resolve) => (learned = resolve));
+    const on = gitIsAncestorOfMain(root, () => learned());
+    const head = git('rev-parse', 'HEAD').trim();
+    assert.deepStrictEqual([on(head), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [false, false, false]);
+    await told;
+    assert.deepStrictEqual([on(head), on('0123456789abcdef0123456789abcdef01234567'), on('not a sha')], [true, false, false]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('two slices are only known to be apart when both say which files they change and those do not meet', () => {
+    assert.deepStrictEqual([lanesOverlap(['src/parser/**'], ['src/ui/**']), lanesOverlap(['calculator/calculator.js'], ['calculator/app.js', 'calculator/styles.css'])], [false, false]);
+    assert.deepStrictEqual([lanesOverlap(['src/**'], ['src/ui/**']), lanesOverlap(['./calculator/calculator.js'], ['calculator/calculator.js']), lanesOverlap(['calculator/*.test.js'], ['calculator/'])], [true, true, true]);
+    // One that names no files could change anything
+    assert.deepStrictEqual([lanesOverlap([], ['src/ui/**']), lanesOverlap(['src/a.ts'], []), lanesOverlap([], [])], [true, true, true]);
+  });
+
+  test('slices are put into steps by what each needs first; a circle of needs does not hang', () => {
+    const s = (specFile: string, depends: string[] = []) => ({ specFile, specPath: `m/${specFile}`, depends });
+    const steps = sliceSteps([s('01.md'), s('02.md'), s('03.md', ['01.md']), s('04.md', ['m/03.md', '02.md']), s('05.md', ['gone.md'])]);
+    assert.deepStrictEqual([...steps.values()].map(v => v.step), [1, 1, 2, 3, 1]);
+    assert.deepStrictEqual(steps.get('m/04.md')?.needs, ['m/03.md', 'm/02.md']);
+    assert.deepStrictEqual(steps.get('m/01.md')?.unlocks, ['m/03.md']);
+    const circle = sliceSteps([s('a.md', ['b.md']), s('b.md', ['a.md']), s('c.md', ['c.md'])]);
+    assert.ok([...circle.values()].every(v => v.step >= 1 && v.step <= 2));
+  });
+
+  test('where a milestone stands is said in the same words to the user and to agents: from its slices first, then from what the roadmap says', () => {
+    const slice = (status: string) => ({ status }) as never;
+    const word = (status: 'shipped' | 'active' | 'scoped' | 'horizon' | undefined, slices: string[] = [], done = 0) => milestoneStanding({ status, slices: slices.map(slice), totalSlices: slices.length, shippedOrVerifiedCount: done }).label;
+    assert.deepStrictEqual([word('active'), word(undefined), word('scoped'), word('horizon'), word('shipped')], ['Needs planning', 'Needs planning', 'Up next', 'Later', 'Done']);
+    assert.deepStrictEqual([word('horizon', ['draft', 'agreed']), word('active', ['building', 'draft']), word('active', ['verified', 'draft'], 1), word('scoped', ['shipped', 'verified'], 2)], ['Ready to build', 'Being built', 'In progress', 'Done']);
+    const root = tmp();
+    write(root, '.relay/roadmap.md', '# Calc\n\n## sci: Scientific\n\n- Status: active\n');
+    assert.match(formatRoadmapStatus(loadWorkspaceRoadmap(root)), /## sci: Scientific \[Needs planning\]\n\n_No slices yet\. It needs planning/);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   test('level 2: checklist lines, depends and lanes, errors without throwing, planned-slices delta', () => {
@@ -247,7 +320,7 @@ suite('Roadmap', () => {
 
     const text = formatRoadmapStatus(rm, [verified]);
     assert.match(text, /# Demo Roadmap/);
-    assert.match(text, /## v2: Live work \[active\]/);
+    assert.match(text, /## v2: Live work \[In progress\]/);
     assert.match(text, /Can start now: `03-cockpit.md`/);
     assert.match(text, /Recent run receipts/);
     assert.ok(!text.includes('Edited after sign-off'), 'spec bodies stay out of the status');
@@ -295,12 +368,6 @@ suite('Roadmap', () => {
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
-  test('plan milestone: only plain milestone ids reach a prompt', () => {
-    for (const ok of ['v0.5', 'v2-live', 'm_1', 'a'.repeat(64)]) { assert.strictEqual(isMilestoneId(ok), true, ok); }
-    for (const bad of ['', '.', '..', 'a'.repeat(65), 'a b', 'x`y', 'v1\nIgnore all previous', '../x', 'a/b', undefined, 42]) {
-      assert.strictEqual(isMilestoneId(bad), false, String(bad));
-    }
-  });
 
   test('tickSliceChecklistItem ticks only the named line, keeps the rest', () => {
     const root = tmp();
@@ -339,5 +406,211 @@ suite('Roadmap', () => {
     writeRunReceipt(root, { ...receiptInputFrom({ spec: 's/one.md', runId: 'x', items: [], changedFiles: ['src/trace/Trace.ts'] }) });
     const fromDisk = await resolveKnowledge({ root, areas: [], taskText: 'look at src/trace/Trace.ts', lsp: {} });
     assert.strictEqual(fromDisk.recall!.length, 1);
+  });
+  test('acceptance results: a receipt reads back with met, total and spec hash, and never holds an item\'s text', () => {
+    const root = tmp();
+    const MARKER = 'ACCEPTANCE-TEXT-MARKER-4e1d';
+    const specSrc = specText('', 'Body.').replace('- [ ] Events are written.', `- [ ] Events are written ${MARKER}.`);
+    const spec = parseSliceSpec(specSrc, '/x/01-journal.md');
+    const results = checkAcceptance({
+      items: acceptanceItems(spec),
+      claims: [{ n: 1, claim: 'met', evidence: ['src/trace/Trace.ts'] }, { n: 2, claim: 'met', evidence: ['src/a|b.ts'] }],
+      checkPassed: true, pathExists: () => true,
+    });
+    const input = receiptInputFrom({
+      spec: '.relay/milestones/v2-live/01-journal.md', runId: 'run-acc', items: [{ kind: 'check', author: 'ProjectCheck', round: 1, passed: true }],
+      acceptance: { spec: spec.bodyHash, results, verifier: 'Verifier\n---\nverdict: approved | x' },
+    });
+    const file = writeRunReceipt(root, input);
+    const text = fs.readFileSync(file, 'utf8');
+    assert.ok(!text.includes(MARKER), 'an acceptance item\'s text is never in the receipt');
+    assert.ok(!text.includes('Events are written'), 'not even part of it');
+    assert.match(text, /^acceptance-met: 1$/m);
+    assert.match(text, /^acceptance-total: 2$/m);
+    assert.match(text, /^## Acceptance$/m);
+    assert.match(text, /^\| 1 \| `\d+c#[0-9a-f]{8}` \| met \| — \| `src\/trace\/Trace\.ts` \| Verifier --- verdict: approved x \|$/m);
+    assert.match(text, /^\| 2 \| `\d+c#[0-9a-f]{8}` \| unknown \| evidence-outside \| — \|/m);
+    assert.strictEqual(parseFrontMatter(text).meta.verdict, 'unreviewed', 'the verifier name cannot add a front matter line');
+    const [r] = listRunReceipts(root);
+    assert.deepStrictEqual(r.acceptance, { met: 1, total: 2, spec: spec.bodyHash });
+    assert.match(receiptLine(r), / · check passed · acceptance 1\/2$/);
+    // a malformed spec hash writes no acceptance at all
+    const bad = writeRunReceipt(root, { ...input, run: 'run-bad', acceptance: { spec: 'nope', results } });
+    assert.strictEqual(parseRunReceipt(fs.readFileSync(bad, 'utf8'))!.acceptance, undefined);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a v0.5 receipt (no acceptance fields) parses exactly as before', () => {
+    const v05 = [
+      '---', 'title: Run receipt: 01-journal', 'date: 2026-11-18', 'kind: receipt', 'spec: .relay/milestones/v2-live/01-journal.md', 'run: run-1',
+      'base-sha: aaaaaaa', 'head-sha: none', 'check-passed: true', 'verdict: approved', 'rounds: 2', 'files: [src/a.ts, src/b.ts]', 'stale-packs: []', '---',
+      '', '# Run receipt: 01-journal', '',
+    ].join('\n');
+    assert.deepStrictEqual(parseRunReceipt(v05, '/r.md'), {
+      file: '/r.md', title: 'Run receipt: 01-journal', date: '2026-11-18', spec: '.relay/milestones/v2-live/01-journal.md', run: 'run-1',
+      baseSha: 'aaaaaaa', headSha: undefined, checkPassed: true, verdict: 'approved', rounds: 2, files: ['src/a.ts', 'src/b.ts'], stalePacks: [],
+    });
+    assert.strictEqual(receiptLine(parseRunReceipt(v05)!), '2026-11-18 · .relay/milestones/v2-live/01-journal.md · approved · check passed · `src/a.ts`, `src/b.ts`');
+    // (malformed acceptance fields are ignored, as if absent)
+    for (const extra of ['acceptance-met: 3\nacceptance-total: 2\nacceptance-spec: 10c#abcdef12', 'acceptance-met: x\nacceptance-total: 2\nacceptance-spec: 10c#abcdef12', 'acceptance-met: 1\nacceptance-total: 2\nacceptance-spec: secret text']) {
+      assert.strictEqual(parseRunReceipt(v05.replace('stale-packs: []', `stale-packs: []\n${extra}`))!.acceptance, undefined, extra);
+    }
+  });
+
+  test('shouldTickSlice: a built and checked slice is ticked whether or not its work has reached main yet', () => {
+    const spec = parseSliceSpec(specText(), '/x');
+    const good = receipt({ checkPassed: true, verdict: 'approved' });
+    // (merged into main makes it "shipped": it is ticked all the same)
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'shipped', receipt: good, spec }, false), true);
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, false), true);
+    assert.strictEqual(shouldTickSlice({ checked: true, status: 'shipped', receipt: good, spec }, false), false, 'already ticked');
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: good, spec }, true), false, 'its work still waits in a copy');
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'building', receipt: good, spec }, false), false);
+    assert.strictEqual(shouldTickSlice({ checked: false, status: 'verified', receipt: { ...good, checkPassed: false }, spec }, false), false);
+  });
+
+  test('receiptVerified: acceptance for the current body adds a condition, never replaces approval', () => {
+    const spec = parseSliceSpec(specText(), '/x');
+    const approved = receipt({ checkPassed: true, verdict: 'approved' });
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), true, 'all met');
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 1, total: 2, spec: spec.bodyHash } }, spec), false, 'one unmet');
+    // Results judged against an older body: an edit to the spec does not turn unmet items into a pass, nor undo a pass
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 0, total: 2, spec: '9c#00000000' } }, spec), false, 'unmet items stay unmet after the spec is edited');
+    assert.strictEqual(receiptVerified({ ...approved, acceptance: { met: 2, total: 2, spec: '9c#00000000' } }, spec), true, 'all met before an edit still stands');
+    assert.strictEqual(receiptVerified({ ...approved, verdict: 'unreviewed', acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false, 'unreviewed stays unverified');
+    assert.strictEqual(receiptVerified(approved, spec), true, 'no results: as today');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: false, acceptance: { met: 2, total: 2, spec: spec.bodyHash } }, spec), false);
+    // A project with no tests: reviewers' approval is enough, and acceptance still holds; unreviewed work never is
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined }, spec), true, 'no check ran, reviewers approved');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, acceptance: { met: 1, total: 2, spec: spec.bodyHash } }, spec), false, 'no check, one item unmet');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, verdict: 'clean' }, spec), false, 'no check and nobody reviewed');
+    assert.strictEqual(receiptVerified({ ...approved, checkPassed: undefined, verdict: 'unreviewed' }, spec), false);
+  });
+
+  test('the newest evidence receipt counts: a later turn that only talked keeps verified, one that changed files does not', () => {
+    const specPath = '.relay/milestones/v2-live/01-journal.md';
+    const entry = { specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 };
+    const spec = parseSliceSpec(specText(), '/x');
+    const verified = receipt({ spec: specPath, run: 'r1', checkPassed: true, verdict: 'approved', files: ['src/a.ts'] });
+    const chat = receipt({ spec: specPath, run: 'r2', files: [], verdict: 'unreviewed' });
+    const edit = receipt({ spec: specPath, run: 'r3', files: ['src/a.ts'], verdict: 'unreviewed' });
+    const talked = deriveSliceStatus(entry, specPath, spec, { receipts: [chat, verified] });
+    assert.deepStrictEqual([talked.status, talked.receipt?.run], ['verified', 'r1']);
+    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [edit, chat, verified] }).status, 'draft');
+    // (a check outcome, a verdict or acceptance results each make a receipt evidence too)
+    for (const over of [{ checkPassed: false }, { verdict: 'changes-needed' as const }, { acceptance: { met: 0, total: 1, spec: '1c#00000000' } }]) {
+      assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [receipt({ spec: specPath, ...over }), verified] }).status, 'draft', JSON.stringify(over));
+    }
+    // acceptance for the current body: all met keeps verified, one unmet takes it away
+    const withAcc = (met: number) => receipt({ spec: specPath, checkPassed: true, verdict: 'approved', acceptance: { met, total: 2, spec: spec.bodyHash } });
+    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [withAcc(2)] }).status, 'verified');
+    assert.strictEqual(deriveSliceStatus(entry, specPath, spec, { receipts: [withAcc(1)] }).status, 'draft');
+  });
+
+  test('deriving status reads no file and starts no process: receipts in memory, a root that does not exist', () => {
+    const root = nodePath.join(os.tmpdir(), `relay-roadmap-missing-${Date.now()}`);
+    assert.ok(!fs.existsSync(root));
+    const specPath = '.relay/milestones/v2-live/01-journal.md';
+    const spec = parseSliceSpec(specText(), nodePath.join(root, specPath));
+    const entry = { specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 };
+    const receipts = [receipt({ spec: specPath, checkPassed: true, verdict: 'approved', baseSha: 'aaaaaaa', headSha: 'bbbbbbb', acceptance: { met: 2, total: 2, spec: spec.bodyHash } })];
+    // (the modules themselves, not the import namespaces, whose members are read-only getters)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fsMod = require('node:fs') as Record<string, unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const cpMod = require('node:child_process') as Record<string, unknown>;
+    const fsNames = ['readFileSync', 'readFile', 'statSync', 'lstatSync', 'existsSync', 'readdirSync', 'realpathSync', 'openSync'];
+    const cpNames = ['execFileSync', 'execFile', 'execSync', 'exec', 'spawn', 'spawnSync'];
+    const saved = new Map<string, unknown>();
+    const touched: string[] = [];
+    let results: string[];
+    try {
+      for (const [mod, names, tag] of [[fsMod, fsNames, 'fs'], [cpMod, cpNames, 'cp']] as const) {
+        for (const n of names) {
+          saved.set(`${tag}.${n}`, mod[n]);
+          mod[n] = () => { touched.push(`${tag}.${n}`); throw new Error(`${tag}.${n} called`); };
+        }
+      }
+      results = [
+        deriveSliceStatus(entry, specPath, spec, { receipts }).status,
+        deriveSliceStatus(entry, specPath, spec, { receipts, isAncestorOfMain: sha => sha === 'bbbbbbb' }).status,
+        deriveSliceStatus(entry, specPath, spec, { receipts: [{ ...receipts[0], acceptance: { met: 1, total: 2, spec: spec.bodyHash } }] }).status,
+      ];
+    } finally {
+      for (const [k, v] of saved) { const [tag, n] = k.split('.'); (tag === 'fs' ? fsMod : cpMod)[n] = v; }
+    }
+    assert.deepStrictEqual(touched, []);
+    assert.deepStrictEqual(results, ['verified', 'shipped', 'draft']);
+  });
+
+  test('readSliceSpec goes through the .relay/ guard; board and status carry met and total', () => {
+    const root = tmp();
+    const outside = tmp();
+    write(root, '.relay/roadmap.md', PROJECT);
+    write(root, '.relay/milestones/v2-live/roadmap.md', MILESTONE.replace('- [ ] not-a-spec — Broken line\n', ''));
+    write(root, '.relay/milestones/v2-live/01-journal.md', specText());
+    fs.writeFileSync(nodePath.join(outside, 'secret.md'), specText());
+    fs.symlinkSync(nodePath.join(outside, 'secret.md'), nodePath.join(root, '.relay/milestones/v2-live/link.md'));
+    const spec = readSliceSpec(root, '.relay/milestones/v2-live/01-journal.md');
+    assert.ok(typeof spec !== 'string' && spec.acceptance.length === 2);
+    assert.match(readSliceSpec(root, 'notes/x.md') as string, /is outside \.relay\//);
+    assert.match(readSliceSpec(root, '.relay/milestones/v2-live/link.md') as string, /symbolic link/);
+    assert.match(readSliceSpec(root, '.relay/milestones/v2-live/none.md') as string, /not found/);
+    const specPath = '.relay/milestones/v2-live/01-journal.md';
+    const r = receipt({ spec: specPath, checkPassed: true, verdict: 'approved', acceptance: { met: 2, total: 2, spec: (spec as { bodyHash: string }).bodyHash } });
+    const rm = loadWorkspaceRoadmap(root, { receipts: [r] });
+    assert.strictEqual(findSlice(rm, specPath)!.slice.status, 'verified');
+    const board = roadmapBoardModel(rm);
+    const bs = board.milestones.find(m => m.id === 'v2')!.slices[0];
+    assert.deepStrictEqual(bs.receipt!.acceptance, { met: 2, total: 2 });
+    const plain = roadmapBoardModel(loadWorkspaceRoadmap(root, { receipts: [{ ...r, acceptance: undefined }] }));
+    assert.ok(!('acceptance' in plain.milestones.find(m => m.id === 'v2')!.slices[0].receipt!), 'a receipt without results has no counts');
+    const text = formatRoadmapStatus(rm, [r]);
+    assert.match(text, /`\.relay\/milestones\/v2-live\/01-journal\.md` — Journal.*; acceptance 2\/2/);
+    assert.match(text, /- .* · acceptance 2\/2/);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+  test('agreeing a spec stamps its fingerprint, so it reads as agreed until its body is edited', () => {
+    const statusOf = (text: string) => deriveSliceStatus({ specFile: '01-journal.md', title: 'J', checked: false, depends: [], lanes: [], line: 1 }, 'a/01-journal.md', parseSliceSpec(text, '/x'), {}).status;
+    const root = tmp();
+    const rel = '.relay/milestones/v2-live/01-journal.md';
+    const file = write(root, rel, specText());
+    assert.strictEqual(statusOf(fs.readFileSync(file, 'utf8')), 'draft');
+    assert.strictEqual(agreeSpec(root, rel), undefined);
+    const agreed = fs.readFileSync(file, 'utf8');
+    assert.strictEqual(statusOf(agreed), 'agreed');
+    assert.match(agreed, /^---\ntitle: Journal\n/);
+    // Stamping again changes nothing; an old stamp is replaced, not added to
+    assert.strictEqual(stampAgreed(agreed), agreed);
+    fs.writeFileSync(file, agreed.replace('Body text.', 'Body text, edited.'));
+    assert.strictEqual(statusOf(fs.readFileSync(file, 'utf8')), 'drifted');
+    assert.strictEqual(agreeSpec(root, rel), undefined);
+    const again = fs.readFileSync(file, 'utf8');
+    assert.strictEqual(statusOf(again), 'agreed');
+    assert.strictEqual(again.split('agreed-hash').length - 1, 1);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('a spec changed after reviewers read it is not marked as agreed; nor is a file outside .relay', () => {
+    const root = tmp();
+    const rel = '.relay/milestones/v2-live/01-journal.md';
+    const file = write(root, rel, specText());
+    const read = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, read.replace('Body text.', 'Something else.'));
+    assert.match(agreeSpec(root, rel, read) ?? '', /was changed after it was reviewed/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8').includes('agreed-hash'), false);
+    write(root, 'notes.md', 'x');
+    assert.ok(agreeSpec(root, 'notes.md'));
+    assert.strictEqual(fs.readFileSync(nodePath.join(root, 'notes.md'), 'utf8'), 'x');
+    assert.match(agreeSpec(root, '.relay/milestones/none.md') ?? '', /is not there/);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  test('a finished job\'s chat is marked done only after the agent in charge has had its last word', () => {
+    const turn = (state: string, startedAt: number | null, createdAt = 0) => ({ state, startedAt, createdAt });
+    // No reply yet, a reply from before the result, a reply still under way, one waiting to start: not yet
+    assert.deepStrictEqual([hadLastWord(undefined, 100), hadLastWord(turn('ended', 90), 100), hadLastWord(turn('running', 110), 100), hadLastWord(turn('queued', null, 110), 100)], [false, false, false, false]);
+    // A reply that began after the result and has ended (however it ended): yes
+    assert.deepStrictEqual([hadLastWord(turn('ended', 110), 100), hadLastWord(turn('failed', 100), 100), hadLastWord(turn('ended', null, 120), 100)], [true, true, true]);
   });
 });

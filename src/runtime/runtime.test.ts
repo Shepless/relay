@@ -1,0 +1,206 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import type { ChangeEvent } from '../shared/contracts/runtimeApi';
+import { runtimeRequests } from '../shared/contracts/runtimeApi';
+import { TestWorld } from './testing/harness';
+import { StoreCore, StoreTooNewError, type Outcome } from './store/StoreCore';
+
+suite('Runtime', () => {
+  let world: TestWorld;
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true);
+    return (outcome as { ok: true; value: T }).value;
+  };
+
+  setup(() => {
+    world = new TestWorld();
+  });
+  teardown(() => world.dispose());
+
+  test('after a restart, what was in flight is interrupted or unknown, never done; the rest is untouched', () => {
+    const first = world.open();
+    const { journal, orchestration } = first;
+    const lead = journal.createSession({ agentName: 'Lead', runnerKind: 'fake' });
+    const worker = journal.createSession({ agentName: 'Coder', runnerKind: 'fake', parentSessionId: lead.id });
+    const asking = journal.createSession({ agentName: 'Critic', runnerKind: 'fake' });
+    const idle = journal.createSession({ agentName: 'Idle', runnerKind: 'fake' });
+    const starting = journal.createSession({ agentName: 'New', runnerKind: 'fake' });
+    for (const session of [lead, worker, asking, idle]) {
+      value(journal.setSessionState(session.id, 'idle'));
+    }
+    const done = value(journal.createTurn({ sessionId: lead.id, source: 'user' }));
+    value(journal.setTurnState(done.id, 'running'));
+    value(journal.setTurnState(done.id, 'ended'));
+    const running = value(journal.createTurn({ sessionId: worker.id, source: 'dispatch' }));
+    value(journal.setTurnState(running.id, 'running'));
+    value(journal.setSessionState(worker.id, 'working'));
+    const queued = value(journal.createTurn({ sessionId: worker.id, source: 'mail' }));
+    value(journal.setSessionState(asking.id, 'working'));
+    value(journal.setSessionState(asking.id, 'needs_user'));
+    journal.upsertItem({ sessionId: worker.id, itemId: 'call-1', turnId: running.id, kind: 'tool_call', payload: { state: 'running' } });
+
+    const run = orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
+    const mk = (title: string) => value(orchestration.createDispatch({ taskId: orchestration.createTask({ runId: run.id, title, spec: 's', role: 'build' }).id, agentName: 'Coder' }));
+    const dStarting = mk('a');
+    const dReady = mk('b');
+    value(orchestration.setDispatchState(dReady.id, 'ready'));
+    const dStopping = mk('c');
+    value(orchestration.setDispatchState(dStopping.id, 'stopping'));
+    const dSucceeded = mk('d');
+    value(orchestration.setDispatchState(dSucceeded.id, 'ready'));
+    value(orchestration.setDispatchState(dSucceeded.id, 'succeeded', { outcome: 'succeeded' }));
+    const check = orchestration.startCheck({ runId: run.id, command: 'npm test', treeStamp: 's1' });
+    first.close();
+
+    world.time = 7000;
+    const second = world.open();
+    assert.deepEqual(second.recovery, { turnsInterrupted: 1, sessionsInterrupted: 3, sessionsClosed: 2, dispatchesUnknown: 2, checksInterrupted: 1 });
+    assert.deepEqual(
+      second.journal.listSessions().map((session) => [session.agentName, session.state]),
+      [
+        // (an idle chat has no runner after a restart either: closed, not shown as ready)
+        ['Lead', 'stopped'],
+        ['Coder', 'interrupted'],
+        ['Critic', 'interrupted'],
+        ['Idle', 'stopped'],
+        ['New', 'interrupted'],
+      ],
+    );
+    assert.equal(starting.state, 'starting');
+    const interrupted = second.journal.getTurn(running.id);
+    assert.deepEqual([interrupted?.state, interrupted?.stopReason, interrupted?.endedAt], ['interrupted', 'host_restart', 7000]);
+    assert.equal(second.journal.getTurn(done.id)?.state, 'ended');
+    assert.equal(second.journal.getTurn(queued.id)?.state, 'queued');
+    // The transcript is intact
+    assert.deepEqual(second.journal.getItem(worker.id, 'call-1')?.payload, { state: 'running' });
+    assert.deepEqual(
+      [dStarting, dReady, dStopping, dSucceeded].map((dispatch) => second.orchestration.getDispatch(dispatch.id)?.state),
+      ['start_unknown', 'ready', 'stop_unknown', 'succeeded'],
+    );
+    assert.equal(second.orchestration.getCheck(check.id)?.state, 'interrupted');
+    assert.equal(second.orchestration.getRun(run.id)?.state, 'active');
+    second.close();
+
+    // A third open finds nothing more to recover
+    assert.deepEqual(world.open().recovery, { turnsInterrupted: 0, sessionsInterrupted: 0, sessionsClosed: 0, dispatchesUnknown: 0, checksInterrupted: 0 });
+  });
+
+  test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
+    const first = world.open();
+    assert.equal(first.schemaVersion, 12);
+    first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
+    first.close();
+    const second = world.open();
+    assert.equal(second.schemaVersion, 12);
+    assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 12);
+    assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
+  });
+
+  test('a store written by a newer Relay is refused and left as it was', () => {
+    const migrations = [{ version: 1, sql: 'CREATE TABLE a (x)' }];
+    new StoreCore({ path: world.storePath, migrations: [...migrations, { version: 2, sql: 'CREATE TABLE b (x)' }] }).close();
+    assert.throws(
+      () => new StoreCore({ path: world.storePath, migrations }),
+      (error: unknown) => error instanceof StoreTooNewError && error.found === 2 && error.known === 1,
+    );
+    const again = new StoreCore({ path: world.storePath, migrations: [...migrations, { version: 2, sql: 'CREATE TABLE b (x)' }] });
+    assert.equal(again.schemaVersion, 2);
+    again.close();
+  });
+
+  test('a migration that fails changes nothing: the version and the tables stay where they were', () => {
+    const good = { version: 1, sql: 'CREATE TABLE a (x)' };
+    new StoreCore({ path: world.storePath, migrations: [good] }).close();
+    assert.throws(() => new StoreCore({ path: world.storePath, migrations: [good, { version: 2, sql: 'CREATE TABLE b (x); CREATE TABLE a (x);' }] }));
+    const after = new StoreCore({ path: world.storePath, migrations: [good] });
+    assert.equal(after.schemaVersion, 1);
+    assert.deepEqual(after.all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).map((row) => row.name), ['a']);
+    after.close();
+  });
+
+  test('change events carry ids only, come after the commit, and are dropped by a rollback', () => {
+    const runtime = world.open();
+    const events: ChangeEvent[] = [];
+    const visibleWhenTold: boolean[] = [];
+    const stop = runtime.onChange((event) => {
+      events.push(event);
+      visibleWhenTold.push(event.table !== 'sessions' || runtime.journal.getSession(event.id) !== undefined);
+    });
+    const session = runtime.journal.createSession({ id: 's1', agentName: 'Lead', runnerKind: 'fake' });
+    runtime.journal.setSessionState(session.id, 'idle');
+    runtime.journal.setSessionState(session.id, 'interrupted'); // refused: no event
+    runtime.journal.upsertItem({ sessionId: 's1', itemId: 'i1', kind: 'user_message', payload: { text: 'private words' } });
+    runtime.journal.upsertItem({ sessionId: 's1', itemId: 'i1', kind: 'user_message', payload: { text: 'more private words' } });
+    assert.deepEqual(events, [
+      { table: 'sessions', op: 'insert', id: 's1', sessionId: 's1' },
+      { table: 'sessions', op: 'update', id: 's1', sessionId: 's1' },
+      { table: 'items', op: 'insert', id: 'i1', sessionId: 's1' },
+      { table: 'items', op: 'update', id: 'i1', sessionId: 's1' },
+    ]);
+    assert.deepEqual(visibleWhenTold, [true, true, true, true]);
+
+    // A failed write (the run's coordinator does not exist) announces nothing
+    assert.throws(() => runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: 'nope' }));
+    assert.equal(events.length, 4);
+    assert.deepEqual(runtime.orchestration.listRuns(), []);
+
+    stop();
+    runtime.journal.createSession({ agentName: 'Other', runnerKind: 'fake' });
+    assert.equal(events.length, 4);
+  });
+
+  test('requests check their parameters and answer with rows that match the published contract', async () => {
+    const runtime = world.open();
+    const { journal, orchestration } = runtime;
+    const lead = journal.createSession({ id: 'lead', agentName: 'Lead', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: lead.id, source: 'user' }));
+    journal.upsertItem({ sessionId: lead.id, itemId: 'm1', turnId: turn.id, kind: 'user_message', payload: { text: 'hi' } });
+    journal.upsertItem({ sessionId: lead.id, itemId: 'm2', turnId: turn.id, kind: 'assistant_message', payload: { text: 'hello' }, hidden: true });
+    const run = orchestration.createRun({ id: 'run', objective: 'o', coordinatorSessionId: lead.id, specPath: '.relay/milestones/x.md' });
+    const task = orchestration.createTask({ runId: run.id, title: 't', spec: 's', role: 'review' });
+    const dispatch = value(orchestration.createDispatch({ taskId: task.id, agentName: 'Critic' }));
+    value(orchestration.createGate({ taskId: task.id, question: 'q', options: ['a'] }));
+    orchestration.startCheck({ runId: run.id, command: 'npm test', treeStamp: 's1' });
+    orchestration.recordReview({ runId: run.id, dispatchId: dispatch.id, reviewerAgent: 'Critic', shard: 'ui', round: 1, verdict: 'changes_needed', treeStamp: 's1' });
+    orchestration.sendMessage({ runId: run.id, from: 'Critic', to: 'lead', type: 'worker_done', subject: 'done', body: 'b' });
+
+    const transcript = await runtime.request('session.transcript', { sessionId: 'lead', afterOrdinal: 1 });
+    assert.equal(transcript.ok, true);
+    if (transcript.ok) {
+      assert.deepEqual(transcript.value.items.map((item) => [item.itemId, item.hidden]), [['m2', true]]);
+      assert.equal(transcript.value.turns.length, 1);
+    }
+    const got = await runtime.request('run.get', { runId: 'run' });
+    assert.equal(got.ok, true);
+    if (got.ok) {
+      assert.deepEqual(
+        [got.value.tasks.length, got.value.dispatches.length, got.value.gates.length, got.value.checks.length, got.value.reviews.length],
+        [1, 1, 1, 1, 1],
+      );
+      assert.deepEqual([got.value.reviews[0].shard, got.value.reviews[0].verdict, got.value.run.specPath], ['ui', 'changes_needed', '.relay/milestones/x.md']);
+    }
+    // Every answer parses against the schema its clients validate with
+    const answers = {
+      'sessions.list': await runtime.request('sessions.list', {}),
+      'session.transcript': transcript,
+      'runs.list': await runtime.request('runs.list', {}),
+      'run.get': got,
+      'inbox.list': await runtime.request('inbox.list', { to: 'lead', unreadOnly: true }),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      assert.equal(answer.ok, true, name);
+      if (answer.ok) {
+        const parsed = runtimeRequests[name as keyof typeof answers].result.safeParse(answer.value);
+        assert.equal(parsed.success, true, name);
+        // (parsing strips fields the contract does not list, so equality also proves nothing extra is sent)
+        assert.deepEqual(parsed.data, answer.value, name);
+      }
+    }
+
+    assert.deepEqual(await runtime.request('run.get', { runId: 'nope' }), { ok: false, error: { code: 'not_found', issues: [] } });
+    assert.deepEqual(await runtime.request('run.get', { runId: 7 }), { ok: false, error: { code: 'invalid_params', issues: ['runId: invalid_type'] } });
+    assert.deepEqual(await runtime.request('session.transcript', {}), { ok: false, error: { code: 'invalid_params', issues: ['sessionId: invalid_type'] } });
+    assert.deepEqual(await runtime.request('toString' as never, {}), { ok: false, error: { code: 'unknown_request', issues: [] } });
+  });
+});

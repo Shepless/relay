@@ -1,0 +1,290 @@
+import { jobViewSchema } from './jobView';
+import { z } from 'zod';
+import { boardSchema, measuresSchema } from './board';
+import { fileChangeSchema } from './changes';
+import { dashboardSchema, workSchema } from './dashboard';
+import { questionAnswerSchema } from './items';
+import { usageRowSchema } from './usage';
+import { worktreeSchema } from './worktrees';
+import { itemSchema, sessionSchema, turnSchema } from './journal';
+import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
+
+/**
+ * The runtime's one typed API (brief, section 6): requests, and a stream of change events. The host
+ * and the MCP server are both clients of it. Every screen renders a request's result and asks again,
+ * or patches, when a change event names what it shows.
+ */
+
+export const STORE_TABLES = [
+  'proposals',
+  'sessions',
+  'turns',
+  'items',
+  'runs',
+  'tasks',
+  'dispatches',
+  'messages',
+  'gates',
+  'checks',
+  'reviews',
+  'processes',
+  'knowledge_deliveries',
+  'worktrees',
+  'standing_answers',
+  'loops',
+  'usage_limits',
+] as const;
+
+/** One committed change. It carries ids only, never content; a client re-queries what it needs. */
+export const changeEventSchema = z.object({
+  table: z.enum(STORE_TABLES),
+  op: z.enum(['insert', 'update']),
+  id: z.string(),
+  sessionId: z.string().optional(),
+  runId: z.string().optional(),
+});
+export type ChangeEvent = z.infer<typeof changeEventSchema>;
+
+/**
+ * Something an agent suggests be added to the project's knowledge: a note for a topic that exists,
+ * or a new topic. It waits for the user; nothing is written until they accept it.
+ */
+export const proposalSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['note', 'topic']),
+  /** The agent that suggested it. */
+  agent: z.string(),
+  sessionId: z.string().nullable(),
+  /** For a note: the topic it belongs to. */
+  topic: z.string().nullable(),
+  /** For a new topic: its name. */
+  title: z.string().nullable(),
+  /** The note itself, or one line on what the new topic covers. */
+  text: z.string(),
+  /** Why the agent thinks it is worth keeping. */
+  why: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type Proposal = z.infer<typeof proposalSchema>;
+
+/** An agent the user can start a chat with. */
+export const agentInfoSchema = z.object({
+  name: z.string(),
+  runnerKind: z.string(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  /** True for an AI tool itself (a subscription), with no agent file: a plain chat with that tool. */
+  plain: z.boolean().optional(),
+  /** What an agent runs on, in a few words: "Claude Code · fable · medium". */
+  runsOn: z.string().optional(),
+  /** The agent new chats start with. */
+  isDefault: z.boolean().optional(),
+  /** The agents it may give work to. Left out for an agent with no file: it may ask anyone. */
+  handoffs: z.array(z.string()).optional(),
+  /** How many tries a build, check and review it starts gets, unless it says otherwise. */
+  maxRounds: z.number().optional(),
+});
+export type AgentInfo = z.infer<typeof agentInfoSchema>;
+
+const sessionId = z.string().min(1);
+const sessionOnly = z.object({ sessionId });
+
+export const runtimeRequests = {
+  'agents.list': {
+    params: z.object({}),
+    result: z.array(agentInfoSchema),
+  },
+  'sessions.list': {
+    params: z.object({}),
+    result: z.array(sessionSchema),
+  },
+  'session.transcript': {
+    params: z.object({ sessionId, afterOrdinal: z.number().int().optional() }),
+    result: z.object({ session: sessionSchema, turns: z.array(turnSchema), items: z.array(itemSchema), draft: z.string() }),
+  },
+  /** Starts a chat with an agent in a folder. */
+  'session.open': {
+    /** `model` and `effort` are for a plain chat with an AI tool: an agent's chat takes them from its file. */
+    params: z.object({ agentName: z.string().min(1), cwd: z.string().min(1), model: z.string().optional(), effort: z.string().optional() }),
+    result: sessionSchema,
+  },
+  /** The user's message. Runs at once, or is queued behind the running turn. */
+  'session.send': {
+    params: z.object({
+      sessionId,
+      text: z.string(),
+      images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
+      /** Files attached to the message, by where they are on disk: the agent is given each as a link to read. */
+      files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional(),
+    }),
+    result: turnSchema,
+  },
+  /** The workflows a chat can start with /command: the user's shared ones and the project's own. */
+  'workflows.list': { params: z.object({ sessionId }), result: z.array(z.object({ command: z.string(), name: z.string(), description: z.string(), stages: z.array(z.string()) })) },
+  /** Starts a workflow from a chat: its stages run in order, each by its agent, with its gates as cards in that chat. */
+  'workflow.start': { params: z.object({ sessionId, command: z.string().min(1), request: z.string() }), result: z.object({ runId: z.string(), name: z.string() }) },
+  /** Interrupts a working agent with a message: it stops where it is, reads the message next, and carries on with its task. */
+  'session.interrupt': { params: z.object({ sessionId, text: z.string(), images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(), files: z.array(z.object({ path: z.string().min(1), name: z.string().min(1) })).max(20).optional() }), result: turnSchema },
+  'session.stop': { params: sessionOnly, result: z.object({ stopped: z.boolean() }) },
+  /** Lets turns that a stop or a restart left queued run. */
+  'session.continue': { params: sessionOnly, result: z.object({ waiting: z.number() }) },
+  'session.answer': {
+    params: z.object({ sessionId, questionId: z.string().min(1), answer: questionAnswerSchema }),
+    result: itemSchema,
+  },
+  'session.setOption': {
+    params: z.object({ sessionId, optionId: z.string().min(1), value: z.string() }),
+    result: sessionSchema,
+  },
+  /** Deletes a chat for good, with the chats of the agents that helped in it and the records of its jobs. Refused while any of them is working. */
+  'session.delete': { params: sessionOnly, result: z.object({ sessions: z.array(z.string()) }) },
+  /**
+   * Starts one piece of knowledge upkeep in a chat of its own: a quick check of a topic, or
+   * researching it properly. The agent is held to the knowledge folder. Returns once the chat is open.
+   */
+  'knowledge.upkeep': {
+    params: z.object({
+      cwd: z.string().min(1),
+      task: z.object({
+        topic: z.string().min(1),
+        kind: z.enum(['quick', 'deep']),
+        agent: z.string().min(1),
+        title: z.string().min(1),
+        spec: z.string().min(1),
+        dir: z.string().min(1),
+        route: z.object({ runner: z.string(), runnerKind: z.string(), model: z.string().optional(), effort: z.string().optional(), why: z.string(), tag: z.string() }).optional(),
+      }),
+    }),
+    result: z.object({ sessionId: z.string() }),
+  },
+  /** What agents have suggested be added to the project's knowledge, waiting for the user. */
+  'proposals.list': { params: z.object({}), result: z.array(proposalSchema) },
+  /** Accepts a suggestion (it is written to the knowledge files) or rejects it (nothing is written). */
+  'proposals.resolve': { params: z.object({ id: z.string().min(1), accept: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Marks a chat the user started as done, or opens it again. Refused while an agent in it is working. It stops and removes nothing. */
+  'session.setDone': { params: z.object({ sessionId, done: z.boolean() }), result: sessionSchema },
+  /** Names a chat, so it can be told from the others. An empty title goes back to what was first asked. */
+  'session.setTitle': { params: z.object({ sessionId, title: z.string().max(200) }), result: sessionSchema },
+  /** How thoughtful work started from this chat is: quick (built and tested), balanced (and reviewed), thoughtful (and a second opinion). */
+  'session.setCareful': { params: z.object({ sessionId, level: z.enum(['fast', 'balanced', 'thorough']) }), result: sessionSchema },
+  'session.close': { params: sessionOnly, result: sessionSchema },
+  'session.resume': { params: sessionOnly, result: sessionSchema },
+  /** Signs in to the chat's AI tool with the method chosen on its sign-in card, then starts the chat. */
+  'session.signIn': { params: z.object({ sessionId, methodId: z.string().min(1) }), result: sessionSchema },
+  'session.setDraft': { params: z.object({ sessionId, text: z.string() }), result: z.object({}) },
+  /** The files that differ from the session's base snapshot: what there is to keep or undo. */
+  'session.changes': { params: sessionOnly, result: z.object({ tracked: z.boolean(), files: z.array(fileChangeSchema) }) },
+  /** Keep one file's changes (or all, without a path): they stop counting as pending. */
+  'session.keep': { params: z.object({ sessionId, path: z.string().optional() }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** Undo one file's pending changes: the file goes back to the base snapshot. */
+  'session.undo': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** A file's text in the base snapshot, for the diff editor's left side. */
+  'session.fileAtBase': { params: z.object({ sessionId, path: z.string().min(1) }), result: z.object({ text: z.string().nullable() }) },
+  /** The workers a session has started, newest state included: what the chat nests under the turn that started each. */
+  'session.workers': {
+    params: sessionOnly,
+    result: z.array(
+      z.object({
+        dispatchId: z.string(),
+        taskId: z.string(),
+        runId: z.string(),
+        title: z.string(),
+        agent: z.string(),
+        sessionId: z.string().nullable(),
+        dispatchState: z.string(),
+        taskState: z.string(),
+        sessionState: z.string().nullable(),
+        /** The worker's last Requested → Done summary, or its report. */
+        lastResult: z.string().nullable(),
+      }),
+    ),
+  },
+  /** What a run has cost so far, from the store: time, replies, and how much text Relay sent. Counts only. */
+  'run.measures': { params: z.object({ runId: z.string().min(1) }), result: measuresSchema },
+  /** Stops a run and every worker in it. */
+  'run.stop': { params: z.object({ runId: z.string().min(1) }), result: runSchema },
+  /** The Dashboard: what needs the user, what is happening now as trees of agents, what finished lately, and usage. */
+  'dashboard.get': { params: z.object({}), result: dashboardSchema },
+  /** One chat's own tree: the agents helping it, and its build, check and review stories. For the chat's cards. */
+  'session.work': { params: z.object({ sessionId: z.string().min(1) }), result: workSchema },
+  /** Every session as a card in its column, and every run with its counters. */
+  'board.get': { params: z.object({}), result: boardSchema },
+  /** The user's answer to a decision gate, from the run view. */
+  'gate.resolve': { params: z.object({ gateId: z.string().min(1), resolution: z.string().min(1) }), result: z.object({ gateId: z.string(), state: z.string() }) },
+  /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
+  'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
+  /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
+  'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
+  'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
+  /** What a run changed: its worktree against where it started, untracked files included. */
+  'worktree.changes': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ files: z.array(fileChangeSchema) }) },
+  /** Commits what the run left and merges its branch into the checkout it came from. Refused, with nothing merged, on a conflict. */
+  'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
+  /** Removes a worktree. Refused while it holds unmerged work unless `discard` carries the user's confirmation. */
+  'worktree.remove': { params: z.object({ worktreeId: z.string().min(1), discard: z.boolean().optional() }), result: worktreeSchema },
+  /** The answers the user gave once to stand for later, for the settings screen. */
+  /** Every runner's usage limits, as last heard. */
+  /**
+   * Asks an AI tool what it offers (models, effort levels, modes) by starting it and closing it
+   * again, in a chat of Relay's own that no list shows. No message is sent, so it uses none of the
+   * tool's allowance. `name` is the tool as the host starts it.
+   */
+  'runners.probe': {
+    params: z.object({
+      name: z.string().min(1),
+      runnerKind: z.string().min(1),
+      cwd: z.string().min(1),
+      /** Try this start command instead of the tool's usual one: how a new version is tested before it is switched to. */
+      launch: z.object({ command: z.string().min(1), args: z.array(z.string()), env: z.record(z.string(), z.string()).optional() }).optional(),
+    }),
+    result: z.object({ read: z.boolean() }),
+  },
+  'usage.get': { params: z.object({}), result: z.object({ limits: z.array(usageRowSchema) }) },
+  /** Reads the limits again now, for one runner or for all. Costs no model call. */
+  'usage.refresh': { params: z.object({ runnerKind: z.string().optional() }), result: z.object({ limits: z.array(usageRowSchema) }) },
+  'answers.list': { params: z.object({}), result: z.array(z.object({ key: z.string(), label: z.string(), value: z.string(), createdAt: z.number() })) },
+  'answers.remove': { params: z.object({ key: z.string().min(1) }), result: z.object({}) },
+  'runs.list': {
+    params: z.object({}),
+    result: z.array(runSchema),
+  },
+  /**
+   * Adds a finished job's work to the project. In the job's own copy first: the project's latest
+   * state is merged in and the tests run on the result. Only then is the project touched. A clash,
+   * or tests that fail on the combined work, stops it with the project as it was.
+   */
+  'run.land': {
+    params: z.object({ runId: z.string().min(1) }),
+    result: z.object({ state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked']), files: z.array(z.string()), text: z.string() }),
+  },
+  /** One job as a graph of who was given what, with its story in plain words. */
+  'job.view': { params: z.object({ runId: z.string().min(1) }), result: jobViewSchema },
+  'run.get': {
+    params: z.object({ runId: z.string().min(1) }),
+    result: z.object({
+      run: runSchema,
+      tasks: z.array(taskSchema),
+      dispatches: z.array(dispatchSchema),
+      gates: z.array(gateSchema),
+      checks: z.array(checkSchema),
+      reviews: z.array(reviewSchema),
+      loops: z.array(loopSchema),
+      worktree: worktreeSchema.nullable(),
+    }),
+  },
+  'inbox.list': {
+    params: z.object({ to: z.string().min(1), unreadOnly: z.boolean().optional(), afterSequence: z.number().int().optional() }),
+    result: z.array(messageSchema),
+  },
+} as const;
+
+export type RuntimeRequestName = keyof typeof runtimeRequests;
+export type RuntimeParams<K extends RuntimeRequestName> = z.infer<(typeof runtimeRequests)[K]['params']>;
+export type RuntimeResult<K extends RuntimeRequestName> = z.infer<(typeof runtimeRequests)[K]['result']>;
+
+export type RuntimeResponse<K extends RuntimeRequestName> =
+  | { ok: true; value: RuntimeResult<K> }
+  | { ok: false; error: { code: 'unknown_request' | 'invalid_params' | 'not_found' | 'refused' | 'failed'; issues: string[] } };
+
+/** The names of every request, for a client that must check one it was handed. */
+export const RUNTIME_REQUEST_NAMES = Object.keys(runtimeRequests) as RuntimeRequestName[];

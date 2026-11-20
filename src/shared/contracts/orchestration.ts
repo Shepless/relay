@@ -1,0 +1,207 @@
+import { z } from 'zod';
+
+/** The orchestration store: runs, tasks, dispatches, mail, gates and evidence (brief, section 7.2). */
+
+export const RUN_STATES = ['active', 'completed', 'failed', 'stopped'] as const;
+export const runStateSchema = z.enum(RUN_STATES);
+export type RunState = z.infer<typeof runStateSchema>;
+
+export const TASK_ROLES = ['build', 'check', 'review', 'other'] as const;
+export const taskRoleSchema = z.enum(TASK_ROLES);
+export type TaskRole = z.infer<typeof taskRoleSchema>;
+
+export const TASK_STATES = ['pending', 'ready', 'dispatched', 'completed', 'failed', 'blocked'] as const;
+export const taskStateSchema = z.enum(TASK_STATES);
+export type TaskState = z.infer<typeof taskStateSchema>;
+
+export const DISPATCH_STATES = [
+  'starting',
+  'ready',
+  'succeeded',
+  'failed',
+  'stopping',
+  'stopped',
+  'abandoned',
+  'start_unknown',
+  'stop_unknown',
+] as const;
+export const dispatchStateSchema = z.enum(DISPATCH_STATES);
+export type DispatchState = z.infer<typeof dispatchStateSchema>;
+
+/** What the worker itself reported, as opposed to the state the runtime observed. */
+export const DISPATCH_OUTCOMES = ['succeeded', 'failed'] as const;
+export const dispatchOutcomeSchema = z.enum(DISPATCH_OUTCOMES);
+export type DispatchOutcome = z.infer<typeof dispatchOutcomeSchema>;
+
+export const MESSAGE_TYPES = ['dispatch', 'worker_done', 'question', 'answer', 'status', 'escalation', 'decision_gate'] as const;
+export const messageTypeSchema = z.enum(MESSAGE_TYPES);
+export type MessageType = z.infer<typeof messageTypeSchema>;
+
+export const GATE_STATES = ['open', 'resolved'] as const;
+export const gateStateSchema = z.enum(GATE_STATES);
+export type GateState = z.infer<typeof gateStateSchema>;
+
+export const CHECK_STATES = ['running', 'passed', 'failed', 'errored', 'interrupted'] as const;
+export const checkStateSchema = z.enum(CHECK_STATES);
+export type CheckState = z.infer<typeof checkStateSchema>;
+
+export const REVIEW_VERDICTS = ['approved', 'changes_needed', 'failed'] as const;
+export const reviewVerdictSchema = z.enum(REVIEW_VERDICTS);
+export type ReviewVerdict = z.infer<typeof reviewVerdictSchema>;
+
+export const PROCESS_STATES = ['running', 'exited', 'exit_unknown'] as const;
+export const processStateSchema = z.enum(PROCESS_STATES);
+export type ProcessState = z.infer<typeof processStateSchema>;
+
+const json = z.record(z.string(), z.unknown());
+
+export const runSchema = z.object({
+  id: z.string(),
+  objective: z.string(),
+  coordinatorSessionId: z.string(),
+  /** Set when the run is a roadmap slice. */
+  specPath: z.string().nullable(),
+  worktreeId: z.string().nullable(),
+  state: runStateSchema,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type Run = z.infer<typeof runSchema>;
+
+export const taskSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  title: z.string(),
+  spec: z.string(),
+  role: taskRoleSchema,
+  dependsOn: z.array(z.string()),
+  state: taskStateSchema,
+  result: json.nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type Task = z.infer<typeof taskSchema>;
+
+export const dispatchSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  /** 1 for the first attempt at the task. */
+  attempt: z.number(),
+  agentName: z.string(),
+  sessionId: z.string().nullable(),
+  worktreeId: z.string().nullable(),
+  state: dispatchStateSchema,
+  outcome: dispatchOutcomeSchema.nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type Dispatch = z.infer<typeof dispatchSchema>;
+
+export const messageSchema = z.object({
+  /** Order of arrival in the store; never reused. */
+  sequence: z.number(),
+  id: z.string(),
+  runId: z.string(),
+  from: z.string(),
+  to: z.string(),
+  type: messageTypeSchema,
+  subject: z.string(),
+  body: z.string(),
+  payload: json.nullable(),
+  threadId: z.string().nullable(),
+  read: z.boolean(),
+  createdAt: z.number(),
+  deliveredAt: z.number().nullable(),
+});
+export type Message = z.infer<typeof messageSchema>;
+
+export const gateSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  question: z.string(),
+  options: z.array(z.string()),
+  state: gateStateSchema,
+  resolution: z.string().nullable(),
+  resolvedBy: z.string().nullable(),
+  createdAt: z.number(),
+  resolvedAt: z.number().nullable(),
+});
+export type Gate = z.infer<typeof gateSchema>;
+
+export const checkSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  command: z.string(),
+  /** Hash of the worktree state the check ran against. */
+  treeStamp: z.string(),
+  state: checkStateSchema,
+  exitCode: z.number().nullable(),
+  passCount: z.number().nullable(),
+  failCount: z.number().nullable(),
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type Check = z.infer<typeof checkSchema>;
+
+export const reviewSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  dispatchId: z.string().nullable(),
+  reviewerAgent: z.string(),
+  /** Which part of the change this reviewer looked at; '' when the review was not split. */
+  shard: z.string(),
+  round: z.number(),
+  verdict: reviewVerdictSchema,
+  treeStamp: z.string(),
+  /** Why this reviewer was asked: named by the caller, or required by a path rule. */
+  reason: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type Review = z.infer<typeof reviewSchema>;
+
+export const processSchema = z.object({
+  id: z.string(),
+  pid: z.number(),
+  /** The process's own start time; with the pid and command hash it tells our process from a reused pid. */
+  startedAt: z.number(),
+  commandHash: z.string(),
+  sessionId: z.string().nullable(),
+  state: processStateSchema,
+  recordedAt: z.number(),
+  closedAt: z.number().nullable(),
+});
+export type ProcessRecord = z.infer<typeof processSchema>;
+
+export const knowledgeDeliverySchema = z.object({
+  sessionId: z.string(),
+  packName: z.string(),
+  packHash: z.string(),
+  deliveredAt: z.number(),
+});
+export type KnowledgeDelivery = z.infer<typeof knowledgeDeliverySchema>;
+
+/** A review loop or a spec sign-off: a procedure the runtime runs over tasks (brief, section 10.3). */
+export const LOOP_STATES = ['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const;
+export const loopStateSchema = z.enum(LOOP_STATES);
+export type LoopState = z.infer<typeof loopStateSchema>;
+
+export const loopSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  callerSessionId: z.string(),
+  kind: z.enum(['review_loop', 'spec_signoff']),
+  title: z.string(),
+  state: loopStateSchema,
+  round: z.number(),
+  maxRounds: z.number(),
+  config: json,
+  /** Why it ended as it did, when that needs saying: rounds, unchanged, check_refused, builder_failed, ... */
+  endedReason: z.string().nullable(),
+  receiptPath: z.string().nullable(),
+  createdAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type Loop = z.infer<typeof loopSchema>;

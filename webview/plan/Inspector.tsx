@@ -40,6 +40,9 @@ export function SliceInspector({ slice: s, milestone: m, wide, send, onClose }: 
       <span>Check {r.checkPassed === true ? 'passed' : r.checkPassed === false ? 'failed' : 'n/a'} · {r.verdict} · {r.rounds} round{r.rounds === 1 ? '' : 's'} · {r.files} file{r.files === 1 ? '' : 's'}</span>
       <span className="pf-muted">{r.date}</span>
     </div>}
+    {r?.acceptance && <div className="pf-drawer-sub" title="Acceptance items the verifier found met in the latest run receipt">
+      <Icon name={r.acceptance.met === r.acceptance.total ? 'pass-filled' : 'warning'} /><span>Acceptance verified: {r.acceptance.met} of {r.acceptance.total} met</span>
+    </div>}
     <div className="rb-actions">
       {!done && s.status !== 'building' && <button className="btn sm primary" onClick={() => send({ type: 'runSlice', spec: s.specPath })}><Icon name="play" />Build slice</button>}
       <button className="btn sm" onClick={() => send({ type: 'openSpec', path: s.specPath })}><Icon name="file" />Open spec</button>

@@ -1,13 +1,11 @@
 import * as fs from 'node:fs';
+import { gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 
 import { FULL_LOAD_TOKENS, areaSlug, knowledgeDirs, listAreas, pinnedIn, type KnowledgeArea } from './Knowledge';
 import { codeRefs } from './KnowledgeHealth';
 import { listRunReceipts, receiptLine, type RunReceipt } from '../roadmap/Receipts';
 
-const run = promisify(execFile);
 
 /**
  * Knowledge Pack resolver: which knowledge areas a task needs, found without a model and
@@ -129,7 +127,7 @@ export function parseRenamedFiles(text: string): Array<{ from: string; to: strin
 const historyCache = new Map<string, string[][]>();
 
 async function git(root: string, args: string[]): Promise<string> {
-  try { return (await run('git', ['-C', root, ...args], { timeout: GIT_TIMEOUT, maxBuffer: 8 << 20 })).stdout; } catch { return ''; }
+  return (await gitText(root, args, GIT_TIMEOUT)) ?? '';
 }
 
 /** The last 80 commits' file lists, bulk commits (more than 25 files) left out; cached per HEAD. */

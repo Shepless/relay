@@ -1,0 +1,644 @@
+import { openToRead } from './openFile';
+import { settings } from './settings';
+import { gitText } from '../runtime/git/Git';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { getAgentConfigs } from '../config/AgentConfig';
+import type { Runtime } from '../runtime/Runtime';
+import type { Plan } from '../shared/contracts/plan';
+import { listRunReceipts } from '../roadmap/Receipts';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { hadLastWord } from '../roadmap/Finished';
+import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
+import { agreeSpec } from '../roadmap/SpecAgree';
+
+/**
+ * The Plan tab's side of the host: the roadmap read from the project's `.relay/` files, and what
+ * can be done with a slice (build it, agree its spec, tick it off). Every status comes from the
+ * files, the job reports and the jobs running now, so it is right after a reload.
+ */
+export function planHost(context: vscode.ExtensionContext, runtime: Runtime, changed: () => void, openChat: (sessionId: string) => void) {
+  const rootOf = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const lead = () => {
+    const agents = Object.entries(getAgentConfigs()).filter(([, config]) => config.definition && !config.definition.variantOf);
+    return agents.find(([, config]) => config.definition?.isDefault)?.[0] ?? agents.find(([name]) => name === 'Lead')?.[0] ?? agents[0]?.[0];
+  };
+  const load = (root: string) => {
+    const active = runtime.activeSpecs();
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()) }) };
+  };
+
+  // (set further down, once what settles a finished slice is defined)
+  let settleLater: () => void = () => undefined;
+  let gitLater: () => Promise<void> = async () => undefined;
+  // The roadmap, its specs and the job reports are files: when one changes, the tab reads again
+  let timer: NodeJS.Timeout | undefined;
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater()), 400));
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    for (const pattern of ['.relay/roadmap.md', '.relay/milestones/**', '.relay/reports/**']) {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern));
+      context.subscriptions.push(watcher, watcher.onDidCreate(touched), watcher.onDidChange(touched), watcher.onDidDelete(touched));
+    }
+  }
+  // (a job starting or ending changes which slices are being built)
+  context.subscriptions.push({ dispose: runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops') && touched()) });
+
+  // Which chat is planning what ('' is the roadmap itself). Kept until that chat stops working.
+  const PLANNING = 'relay.plan.planning';
+  let planning = context.workspaceState.get<Record<string, string>>(PLANNING) ?? {};
+  const planningNow = (key: string): string | null => {
+    const sessionId = planning[key.toLowerCase()];
+    const session = sessionId ? runtime.journal.getSession(sessionId) : undefined;
+    // Still planning while it works, or while it waits for the user to answer something it asked
+    const asking = !!session && (session.state === 'needs_user' || runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    if (sessionId && !asking && !runtime.chatBusy(sessionId)) {
+      planning = Object.fromEntries(Object.entries(planning).filter(([, id]) => id !== sessionId));
+      void context.workspaceState.update(PLANNING, planning);
+      return null;
+    }
+    return sessionId ?? null;
+  };
+
+  /**
+   * A slice that was built and checked. Relay learns of it from the job report, never from an agent
+   * saying so: tests passed, reviewers approved, every acceptance item met. Then two things follow by
+   * themselves. The Dashboard says so, with what can be built next. And once the agent in charge has
+   * had its last word, its chat is marked done. The tick in the milestone's list stays the user's.
+   */
+  interface Finished {
+    runId: string;
+    specPath: string;
+    title: string;
+    at: number;
+    sessionId: string;
+    /** The chat was marked done (or was already). */
+    chatDone: boolean;
+    /** Put away by the user, or too old to be news when first seen. */
+    dismissed: boolean;
+    /** Its work is in the project (kept from before the job recorded it itself: see landedOf). */
+    landed?: boolean;
+    /** It was handed back to its chat to be fixed, at this time: when that chat has had its say, adding is tried again. */
+    fixing?: number;
+  }
+  // Whether the project is in git: there each build has its own copy, so several can run at once
+  let inGit = false;
+  const lookForGit = async (): Promise<void> => {
+    const root = rootOf();
+    const top = root && runtime.worktrees ? await runtime.worktrees.repoRootOf(root) : undefined;
+    // (a repository with no commit yet has nothing to make a copy from)
+    const has = !!top && (await gitText(top, ['rev-parse', '--verify', '--quiet', 'HEAD'])) !== undefined;
+    if (inGit !== has) {
+      inGit = has;
+      changed();
+    }
+  };
+  gitLater = lookForGit;
+  void lookForGit();
+  /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
+  const holdsWork = (runId: string) => runtime.holdsWork(runId);
+  /** How adding a job's work went, as the job itself records it (being added, or why it was not). */
+  const landingOf = (entry: Finished) => runtime.orchestration.landingOf(entry.runId) ?? undefined;
+  /** Its work is in the project (or there was nothing to add). (Older records said so themselves.) */
+  const landedOf = (entry: Finished) => !!entry.landed || runtime.orchestration.landedAt(entry.runId) !== null;
+  /** Adds one finished job's work to the project. How it went is recorded with the job (see Runtime.land). */
+  const landNow = async (entry: Finished): Promise<void> => {
+    const answer = await runtime.request('run.land', { runId: entry.runId });
+    if (!answer.ok) {
+      runtime.orchestration.setLanding(entry.runId, { state: 'blocked', files: [], text: answer.error.issues[0] ?? 'It could not be added.' });
+    }
+    changed();
+  };
+  const NEWS = 'relay.plan.finished';
+  const FRESH_MS = 10 * 60_000;
+  const NEWS_MS = 24 * 60 * 60_000;
+  let finished = context.workspaceState.get<Finished[]>(NEWS) ?? [];
+  // (every job ever looked at, so one trimmed from the list is not taken for new and announced again)
+  const SEEN = 'relay.plan.seenRuns';
+  const seen = new Set<string>(context.workspaceState.get<string[]>(SEEN) ?? finished.map((entry) => entry.runId));
+  const saveFinished = () => {
+    finished.forEach((entry) => seen.add(entry.runId));
+    void context.workspaceState.update(NEWS, (finished = finished.slice(-50)));
+    void context.workspaceState.update(SEEN, [...seen].slice(-2000));
+  };
+  const UNTICKED = 'relay.plan.unticked';
+  let unticked: Record<string, string | undefined> = context.workspaceState.get<Record<string, string | undefined>>(UNTICKED) ?? {};
+  const settle = (): void => {
+    const root = rootOf();
+    if (!root) {
+      return;
+    }
+    // The newest job of each slice; one that is still going is not looked at
+    const latest = new Map<string, { id: string; coordinatorSessionId: string }>();
+    for (const run of runtime.orchestration.listRuns()) {
+      if (run.specPath) {
+        latest.set(run.specPath.replace(/\\/g, '/'), run);
+      }
+    }
+    const unseen = [...latest].filter(([, run]) => !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.activity.building(run.id));
+    let changedNews = false;
+    if (unseen.length) {
+      const { roadmap } = load(root);
+      for (const [specPath, run] of unseen) {
+        const slice = findSlice(roadmap, specPath)?.slice;
+        // Only the job report counts: a tick by hand makes a slice done, it does not make a job's work checked
+        if (!slice || slice.receipt?.run !== run.id || !receiptVerified(slice.receipt, slice.spec)) {
+          continue;
+        }
+        const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
+        // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
+        const old = runtime.now() - ended > FRESH_MS;
+        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || runtime.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old && !holdsWork(run.id) });
+        changedNews = true;
+      }
+    }
+    // More work in a job already seen (a follow-up built in the same chat): it is new again, to be announced and added
+    for (const entry of finished) {
+      const loops = runtime.orchestration.listLoops(entry.runId);
+      const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
+      // (only when the follow-up was itself approved: work sent back, or stopped, is not announced or added)
+      const lastEnded = [...loops].filter((loop) => loop.endedAt).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0)).at(-1);
+      if (ended > entry.at && lastEnded?.state === 'approved' && !runtime.activity.building(entry.runId) && holdsWork(entry.runId) && landingOf(entry)?.state !== 'adding') {
+        Object.assign(entry, { at: ended, landed: false, chatDone: false, dismissed: false, fixing: undefined });
+        runtime.orchestration.setLanding(entry.runId, null);
+        changedNews = true;
+      }
+    }
+    for (const entry of finished.filter((candidate) => !candidate.chatDone)) {
+      const session = runtime.journal.getSession(entry.sessionId);
+      if (!session || session.parentSessionId || session.doneAt) {
+        entry.chatDone = true;
+        changedNews = true;
+        continue;
+      }
+      // Its last word: a reply that began after the job's result reached it, and has ended
+      const last = runtime.journal.listTurns(session.id).at(-1);
+      const spoke = hadLastWord(last, entry.at);
+      const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
+      // (a chat in charge of other work still under way is not done, whatever this one slice did)
+      // (nor while an agent it handed work to is still at it: a knowledge check after the build, say)
+      const stillRunning = runtime.activity.inCharge(session.id);
+      if (spoke && !asking && !stillRunning && !runtime.chatBusy(session.id)) {
+        entry.chatDone = true;
+        changedNews = true;
+        void runtime.request('session.setDone', { sessionId: session.id, done: true }).then((answer) => {
+          if (!answer.ok) {
+            // (refused because something in it started working again: looked at again later)
+            entry.chatDone = false;
+          }
+        });
+      }
+    }
+    if (changedNews) {
+      saveFinished();
+      changed();
+    }
+    // A slice whose work is built, checked and in the project is ticked in its milestone's list, so
+    // the file says what the tab says (the setting can leave the ticks to the user)
+    if (settings.tickWhenDone()) {
+      const { roadmap } = load(root);
+      let ticked = false;
+      for (const milestone of roadmap.milestones) {
+        for (const slice of milestone.slices) {
+          const run = latest.get(slice.specPath);
+          if (!milestone.roadmapPath || !shouldTickSlice(slice, !!run && holdsWork(run.id)) || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (slice.receipt?.run ?? ''))) {
+            continue;
+          }
+          ticked = tickSliceChecklistItem(path.join(root, milestone.roadmapPath), slice.specFile, true).changed || ticked;
+        }
+      }
+      if (ticked) {
+        changed();
+      }
+    }
+    // Work that was handed back to be fixed: once its chat has finished with it, adding is tried again, once
+    for (const entry of finished.filter((candidate) => candidate.fixing && landingOf(candidate) && landingOf(candidate)?.state !== 'adding')) {
+      const session = runtime.journal.getSession(entry.sessionId);
+      if (session && !runtime.chatBusy(session.id) && hadLastWord(runtime.journal.listTurns(session.id).at(-1), entry.fixing as number)) {
+        entry.fixing = undefined;
+        void landNow(entry);
+      }
+    }
+    // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
+    if (settings.addWhenChecked()) {
+      for (const entry of finished.filter((candidate) => !landedOf(candidate) && !landingOf(candidate) && holdsWork(candidate.runId))) {
+        void landNow(entry);
+      }
+    }
+  };
+  let settling: NodeJS.Timeout | undefined;
+  const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
+  context.subscriptions.push({ dispose: runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && settleSoon()) });
+  settleLater = settleSoon;
+  settleSoon();
+
+  /** Starts a chat with the agent in charge and gives it its first message. */
+  const ask = async (text: string, title: string, what?: string): Promise<string | null> => {
+    const root = rootOf();
+    const agent = lead();
+    if (!root || !agent) {
+      return !root ? 'Open a project folder first.' : 'There is no agent to give this to. Add one in the Team tab.';
+    }
+    const opened = await runtime.request('session.open', { agentName: agent, cwd: root });
+    if (!opened.ok) {
+      return opened.error.issues[0] || 'The agent could not be started.';
+    }
+    await runtime.request('session.send', { sessionId: opened.value.id, text });
+    // (named for what it is for, so it can be told apart on the Dashboard and in History)
+    await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
+    if (what !== undefined) {
+      planning = { ...planning, [what.toLowerCase()]: opened.value.id };
+      void context.workspaceState.update(PLANNING, planning);
+      changed();
+    }
+    openChat(opened.value.id);
+    return null;
+  };
+
+  const start = async (specPath: string, title: string): Promise<string | null> => {
+    const root = rootOf();
+    const agent = lead();
+    if (!root || !agent) {
+      return !root ? 'Open a project folder first.' : 'There is no agent to build it. Add one in the Team tab.';
+    }
+    const answer = await runtime.request('slice.start', { specPath, cwd: root, agentName: agent });
+    if (!answer.ok) {
+      return answer.error.issues[0] || 'The slice could not be started.';
+    }
+    // The chat is named after the slice it builds, not after the instruction Relay gave it
+    await runtime.request('session.setTitle', { sessionId: answer.value.sessionId, title: `Build: ${title}` });
+    openChat(answer.value.sessionId);
+    return null;
+  };
+
+  type Loaded = ReturnType<typeof load>;
+  /** One milestone as the tab shows it. */
+  const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
+          const beingPlanned = planningNow(milestone.id);
+          const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
+          const steps = sliceSteps(milestone.slices);
+          const isFinished = (slice: (typeof milestone.slices)[number]) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
+          const building = milestone.slices.some((slice) => slice.status === 'building');
+          const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
+          const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
+          // One at a time where builds share the folder; up to the limit where each has its own copy
+          const room = inGit ? active.length < limit : active.length === 0 && !building;
+          // Slices are only built side by side when they say which files they change and those do not
+          // meet: otherwise their work would clash when it is added to the project
+          const underWay = milestone.slices.filter((slice) => slice.status === 'building' || active.some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
+          const apart = (slice: (typeof milestone.slices)[number], others: typeof milestone.slices) => others.every((other) => !lanesOverlap(slice.lanes, other.lanes));
+          const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
+          const ready: typeof milestone.slices = [];
+          const slots = inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
+          for (const slice of buildable.filter((candidate) => candidate.status === 'agreed')) {
+            if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
+              ready.push(slice);
+            }
+          }
+          return {
+            id: milestone.id,
+            title: milestone.title,
+            status: standing.label,
+            tone: standing.tone,
+            hint: standing.hint,
+            summary: milestone.summary ?? [],
+            roadmapPath: milestone.roadmapPath ?? null,
+            total: milestone.totalSlices,
+            done: milestone.shippedOrVerifiedCount,
+            canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
+            planning: beingPlanned,
+            next: next?.specPath ?? null,
+            ready: ready.map((slice) => slice.specPath),
+            serial: inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
+            slices: milestone.slices.map((slice) => {
+              const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
+              const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
+              const report = slice.receipt;
+              return {
+                specPath: slice.specPath,
+                specFile: slice.specFile,
+                title: slice.title,
+                hasSpec: !!slice.spec,
+                step: steps.get(slice.specPath)?.step ?? 1,
+                needs: steps.get(slice.specPath)?.needs ?? [],
+                unlocks: steps.get(slice.specPath)?.unlocks ?? [],
+                status: running ? 'building' : slice.status,
+                checked: slice.checked,
+                blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
+                acceptance: { total: slice.spec?.acceptance.length ?? 0, met: report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
+                report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
+                noTests: !!report && report.checkPassed === undefined,
+                landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string } | null => {
+                  const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
+                  if (!entry || landedOf(entry) || !holdsWork(entry.runId)) {
+                    return null;
+                  }
+                  return landingOf(entry) ?? { state: 'waiting', files: [], text: '' };
+                })(),
+                runId: running?.runId ?? null,
+                sessionId: running?.sessionId ?? null,
+              };
+            }),
+          };
+  };
+
+  let starting: Promise<unknown> = Promise.resolve();
+  return {
+    get(): Plan {
+      const root = rootOf();
+      if (!root) {
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], recent: [], problems: [] };
+      }
+      const { active, roadmap } = load(root);
+      const limit = settings.buildAtOnce();
+      const milestones = roadmap.milestones.map((milestone) => milestoneView(root, milestone, active, limit));
+      // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
+      const lines = new Map<string, Plan['news'][number]>();
+      for (const entry of [...finished].sort((a, b) => a.at - b.at)) {
+        const found = findSlice(roadmap, entry.specPath);
+        if (entry.dismissed || !found || runtime.now() - entry.at > NEWS_MS) {
+          continue;
+        }
+        const view = milestones.find((milestone) => milestone.id === found.milestone.id);
+        const next = view?.slices.find((slice) => slice.specPath === view.next);
+        const report = found.slice.receipt?.file;
+        lines.set(found.milestone.id, { specPath: entry.specPath, title: found.slice.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null });
+      }
+      const news = [...lines.values()].sort((a, b) => b.at - a.at).slice(0, 3);
+      // (every slice built and checked, newest first: not only one per milestone, nor only today's)
+      const recent = [...finished]
+        .sort((a, b) => b.at - a.at)
+        .map((entry) => ({ entry, found: findSlice(roadmap, entry.specPath) }))
+        .filter(({ found }) => !!found)
+        .slice(0, 5)
+        .map(({ entry, found }) => {
+          const report = found?.slice.receipt?.run === entry.runId ? found.slice.receipt?.file : undefined;
+          return { specPath: entry.specPath, title: found?.slice.title ?? entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null };
+        });
+      return {
+        title: roadmap.project?.title ?? 'Plan',
+        hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
+        hasProject: true,
+        planning: planningNow(''),
+        total: roadmap.totalSlices,
+        done: roadmap.shippedOrVerifiedCount,
+        parallel: inGit,
+        limit,
+        check: resolveProjectCheck(root).command ?? null,
+        news,
+        recent,
+        // (a slice listed before its spec is written is shown on its row, not as a fault)
+        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
+        milestones,
+      };
+    },
+    /**
+     * Builds a slice. A spec that is not agreed, or was changed since it was agreed, is not built
+     * straight away: the answer says so, and the tab offers to agree it, have it reviewed, or stop.
+     */
+    build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+      // One at a time: two clicks close together must not both pass the checks below before either build exists
+      const next = starting.then(() => this.buildOne(specPath, agree));
+      starting = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    },
+    async buildOne(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+      await lookForGit();
+      const root = rootOf();
+      if (!root) {
+        return { problem: 'Open a project folder first.', needsAgreement: null };
+      }
+      const slice = findSlice(load(root).roadmap, specPath)?.slice;
+      if (!slice) {
+        return { problem: `${specPath} is not a slice of this project's roadmap.`, needsAgreement: null };
+      }
+      if (!slice.spec) {
+        return { problem: 'Its spec has not been written yet, so there is nothing to build from.', needsAgreement: null };
+      }
+      if (!slice.unblocked && slice.depends.length) {
+        return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null };
+      }
+      if (slice.status === 'building') {
+        return { problem: 'This slice is already being built.', needsAgreement: null };
+      }
+      // (built and checked, with its work still on its way into the project: a second build would clash with it)
+      if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
+        return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.', needsAgreement: null };
+      }
+      // Builds that share the folder would write over each other; builds with their own copy are limited in number
+      const under = runtime.activeSpecs().length;
+      const limit = settings.buildAtOnce();
+      if (!inGit && under > 0) {
+        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null };
+      }
+      if (inGit && under >= limit) {
+        return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null };
+      }
+      const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
+      if (clashing) {
+        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null };
+      }
+      if (slice.status === 'draft' || slice.status === 'drifted') {
+        if (!agree) {
+          return { problem: null, needsAgreement: slice.status };
+        }
+        const problem = agreeSpec(root, specPath);
+        if (problem) {
+          return { problem, needsAgreement: null };
+        }
+      }
+      return { problem: await start(specPath, slice.title), needsAgreement: null };
+    },
+    /**
+     * The command that runs the project's tests, asked of the user and saved as `check-command:` in
+     * the project's `.relay/rules.md`, where Relay looks first. Relay asks again before first running it.
+     */
+    async setCheck(): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const command = await vscode.window.showInputBox({
+        title: 'How are this project\'s tests run?',
+        prompt: 'The command, as you would type it in a terminal from the project folder. Relay runs it after each build, and asks you before the first time.',
+        placeHolder: 'For example: npm test, or node --test calculator/',
+        value: resolveProjectCheck(root).command ?? '',
+        ignoreFocusOut: true,
+      });
+      if (command === undefined) {
+        return null;
+      }
+      const written = withCheckCommand(fs.existsSync(path.join(root, '.relay', 'rules.md')) ? fs.readFileSync(path.join(root, '.relay', 'rules.md'), 'utf8') : '', command);
+      try {
+        fs.mkdirSync(path.join(root, '.relay'), { recursive: true });
+        fs.writeFileSync(path.join(root, '.relay', 'rules.md'), written);
+      } catch {
+        return 'The command could not be saved in .relay/rules.md.';
+      }
+      changed();
+      return null;
+    },
+    /** Puts away the Dashboard's line about a finished slice. */
+    dismiss(specPath: string): void {
+      for (const entry of finished) {
+        entry.dismissed ||= entry.specPath === specPath;
+      }
+      saveFinished();
+      changed();
+    },
+    /** Starts every slice of a milestone that is ready and agreed, up to the limit on builds at once. */
+    async buildReady(id: string): Promise<{ problem: string | null; said: string | null }> {
+      const milestone = this.get().milestones.find((candidate) => candidate.id === id);
+      if (!milestone) {
+        return { problem: 'That milestone is no longer in the plan.', said: null };
+      }
+      const limit = settings.buildAtOnce();
+      const room = Math.max(0, limit - runtime.activeSpecs().length);
+      const wanted = milestone.ready.slice(0, room);
+      let started = 0;
+      let problem: string | null = null;
+      for (const specPath of wanted) {
+        const answer = await this.build(specPath, false);
+        if (answer.problem || answer.needsAgreement) {
+          problem = answer.problem ?? problem;
+          break;
+        }
+        started++;
+      }
+      const unagreed = milestone.slices.filter((slice) => (slice.status === 'draft' || slice.status === 'drifted') && slice.hasSpec && !slice.blockedOn.length && !slice.checked).length;
+      const left = milestone.ready.length - started;
+      const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : '', unagreed ? `${unagreed} ${unagreed === 1 ? 'is' : 'are'} waiting for you to agree ${unagreed === 1 ? 'its spec' : 'their specs'}.` : ''].filter(Boolean).join(' ');
+      return { problem, said: said || null };
+    },
+    /** Adds a slice's built and checked work to the project, or tries again after it was stopped. */
+    async land(specPath: string): Promise<string | null> {
+      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
+      if (!entry || !holdsWork(entry.runId)) {
+        return 'There is nothing of this slice waiting to be added.';
+      }
+      if (landingOf(entry)?.state === 'adding') {
+        return null; // (already being added)
+      }
+      await landNow(entry);
+      return null;
+    },
+    /** Hands work that could not be added back to the chat that built it, with what stopped it. */
+    async fixLanding(specPath: string): Promise<string | null> {
+      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
+      const run = entry && runtime.orchestration.getRun(entry.runId);
+      const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
+      const landing = entry ? landingOf(entry) : undefined;
+      if (!entry || !landing || !run || !copy) {
+        return 'There is nothing to fix for this slice.';
+      }
+      const session = runtime.journal.getSession(run.coordinatorSessionId);
+      if (session && session.state !== 'idle' && session.state !== 'working') {
+        await runtime.request('session.resume', { sessionId: session.id });
+      }
+      const text =
+        landing.state === 'clash'
+          ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
+          : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${landing.text}`;
+      // (when that chat has dealt with it, Relay tries adding again by itself: timed from before the message, whose reply starts at once)
+      const askedAt = runtime.now();
+      const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });
+      if (!sent.ok) {
+        return sent.error.issues[0] ?? 'The chat could not be told.';
+      }
+      entry.fixing = askedAt;
+      saveFinished();
+      openChat(run.coordinatorSessionId);
+      return null;
+    },
+    /** The user agrees a spec as it stands, without building it. */
+    agree(specPath: string): string | null {
+      const root = rootOf();
+      const slice = root ? findSlice(load(root).roadmap, specPath)?.slice : undefined;
+      if (!root || !slice?.spec) {
+        return slice ? 'Its spec has not been written yet.' : `${specPath} is not a slice of this project's roadmap.`;
+      }
+      const problem = agreeSpec(root, specPath);
+      changed();
+      return problem ?? null;
+    },
+    /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
+    review: (specPath: string) =>
+      ask(
+        `Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from the Plan tab; if they ask for changes, list the changes for me. Do not build anything yet.`,
+        `Review the spec: ${(rootOf() && findSlice(load(rootOf() as string).roadmap, specPath)?.slice.title) || specPath}`,
+      ),
+    /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
+    planMilestone(id: string, title: string): Promise<string | null> {
+      return ask(
+        [
+          `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
+          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
+          'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
+        ].join('\n\n'),
+        `Plan: ${title || id}`,
+        id,
+      );
+    },
+    /** Starts a roadmap from a plan the project already keeps outside Relay (an implementation plan, say). */
+    planRoadmapFrom: (file: string) =>
+      ask(
+        [
+          `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
+          `Read ${file} first. Write .relay/roadmap.md: a title and its milestones, each with an id, a title, a status and one line on what it is for, following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself.`,
+          'Do not plan the milestones into slices and do not build anything. When it is written, list the milestones for me, so I can check them in the Plan tab and plan the first one from there.',
+        ].join('\n\n'),
+        'Make the roadmap',
+        '',
+      ),
+    /** Starts a roadmap from nothing: the agent in charge asks what the project is for, then writes it. */
+    planRoadmap: () =>
+      ask(
+        [
+          'This project has no roadmap yet. Help me write one.',
+          'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
+          'Do not build anything. When it is written, tell me the milestones so I can plan the first one from the Plan tab.',
+        ].join('\n\n'),
+        'Plan the roadmap',
+        '',
+      ),
+    /** Ticks a slice off (or back on) in its milestone's list, from the user's click. (Relay ticks a slice whose work is in the project by itself, `tickWhenDone`.) */
+    tick(specPath: string, checked: boolean): string | null {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (!root || !found?.milestone.roadmapPath) {
+        return 'That slice is not in a milestone\'s list.';
+      }
+      // (unticked by the user: not ticked again by itself until a newer job of it is built and checked)
+      unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (found.slice.receipt?.run ?? '') };
+      void context.workspaceState.update(UNTICKED, unticked);
+      const result = tickSliceChecklistItem(path.join(root, found.milestone.roadmapPath), found.slice.specFile, checked);
+      changed();
+      return result.ok ? null : (result.error ?? 'It could not be ticked.');
+    },
+    /** Opens a roadmap file, a spec or a job report: only ever one inside the project's `.relay/`. */
+    async open(relative: string): Promise<void> {
+      const root = rootOf();
+      const file = root ? path.resolve(root, relative) : undefined;
+      if (root && file && file.startsWith(path.join(root, '.relay') + path.sep)) {
+        await openToRead(file);
+      }
+    },
+    /** A spec's text, to be read where it is agreed (only a file inside the project's .relay folder). */
+    spec(relative: string): string | null {
+      const root = rootOf();
+      const file = root ? path.resolve(root, relative) : undefined;
+      if (!root || !file || !file.startsWith(path.join(root, '.relay') + path.sep)) {
+        return null;
+      }
+      try {
+        // (the front matter Relay keeps, such as its agreed-hash, is not part of what is read)
+        return fs.readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '');
+      } catch {
+        return null;
+      }
+    },
+  };
+}

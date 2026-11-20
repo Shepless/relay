@@ -5,7 +5,6 @@ import * as nodePath from 'node:path';
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { agentFileText, readRaw } from '../team/AgentDefinitions';
 import { loadWorkflows } from '../workflows/WorkflowDefinitions';
-import { newer } from '../core/UpdateCheck';
 import { relayDir } from '../utils/RelayHome';
 
 suite('Front matter values', () => {
@@ -39,13 +38,6 @@ suite('Front matter values', () => {
 });
 
 suite('Release helpers', () => {
-  test('a newer release is told apart by its numbers, not its text', () => {
-    assert.ok(newer('v0.2.10', '0.2.9'));
-    assert.ok(newer('v1.0.0', '0.9.9'));
-    assert.ok(!newer('v0.2.0', '0.2.0'));
-    assert.ok(!newer('v0.1.9', '0.2.0'));
-  });
-
   test("the dev window's RELAY_HOME moves Relay's folder; other homes keep theirs", () => {
     const before = process.env.RELAY_HOME;
     try {

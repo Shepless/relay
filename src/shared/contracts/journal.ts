@@ -1,0 +1,88 @@
+import { z } from 'zod';
+
+/** The journal: sessions, their turns, and the items the chat is drawn from (brief, section 7.1). */
+
+export const SESSION_STATES = ['starting', 'idle', 'working', 'needs_user', 'stopped', 'failed', 'interrupted'] as const;
+export const sessionStateSchema = z.enum(SESSION_STATES);
+export type SessionState = z.infer<typeof sessionStateSchema>;
+
+export const TURN_SOURCES = ['user', 'mail', 'dispatch', 'system'] as const;
+export const turnSourceSchema = z.enum(TURN_SOURCES);
+export type TurnSource = z.infer<typeof turnSourceSchema>;
+
+export const TURN_STATES = ['queued', 'running', 'ended', 'stopped', 'failed', 'interrupted'] as const;
+export const turnStateSchema = z.enum(TURN_STATES);
+export type TurnState = z.infer<typeof turnStateSchema>;
+
+export const ITEM_KINDS = [
+  'user_message',
+  'assistant_message',
+  'reasoning',
+  'tool_call',
+  'question',
+  'notice',
+  'summary',
+  'attachment',
+  /** The files a turn changed, with line counts, written when the turn ends. */
+  'edits',
+] as const;
+export const itemKindSchema = z.enum(ITEM_KINDS);
+export type ItemKind = z.infer<typeof itemKindSchema>;
+
+export const sessionSchema = z.object({
+  id: z.string(),
+  agentName: z.string(),
+  runnerKind: z.string(),
+  /** The runner's own id for this session, kept for resume. */
+  runnerSessionId: z.string().nullable(),
+  worktreeId: z.string().nullable(),
+  /** Set for a nested agent. */
+  parentSessionId: z.string().nullable(),
+  /** Set when the session is a worker. */
+  dispatchId: z.string().nullable(),
+  state: sessionStateSchema,
+  /** The folder the session's runner works in. */
+  cwd: z.string().nullable(),
+  /** What the runner reported about itself: capabilities and the options it offers. Kept as sent. */
+  runner: z.record(z.string(), z.unknown()).nullable(),
+  /** A snapshot of the folder that pending changes are measured against; null outside git. */
+  baseTree: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  /** When the user marked this chat as done; null while it is open. A message to it opens it again. */
+  doneAt: z.number().nullable(),
+});
+export type Session = z.infer<typeof sessionSchema>;
+
+export const turnSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  ordinal: z.number(),
+  source: turnSourceSchema,
+  state: turnStateSchema,
+  stopReason: z.string().nullable(),
+  createdAt: z.number(),
+  startedAt: z.number().nullable(),
+  endedAt: z.number().nullable(),
+  /** Snapshots of the folder when the turn started and ended; null outside git. */
+  treeBefore: z.string().nullable(),
+  treeAfter: z.string().nullable(),
+});
+export type Turn = z.infer<typeof turnSchema>;
+
+export const itemSchema = z.object({
+  sessionId: z.string(),
+  /** The runner's stable key where it gives one, otherwise generated. One row per key. */
+  itemId: z.string(),
+  turnId: z.string().nullable(),
+  /** Position in the session's transcript; fixed when the item first appears. */
+  ordinal: z.number(),
+  /** Starts at 1 and goes up by one with every update of the same item. */
+  revision: z.number(),
+  kind: itemKindSchema,
+  payload: z.record(z.string(), z.unknown()),
+  hidden: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type Item = z.infer<typeof itemSchema>;

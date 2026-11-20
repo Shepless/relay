@@ -1,0 +1,346 @@
+import type { Item, ItemKind, Session, SessionState, Turn, TurnSource, TurnState } from '../../shared/contracts/journal';
+import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
+import { SESSION_TRANSITIONS, TURN_TRANSITIONS, isTerminal } from './transitions';
+
+const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind, runner_session_id AS runnerSessionId,
+  worktree_id AS worktreeId, parent_session_id AS parentSessionId, dispatch_id AS dispatchId, state, cwd,
+  runner_json AS runnerJson, base_tree AS baseTree, created_at AS createdAt, updated_at AS updatedAt, done_at AS doneAt`;
+const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
+  created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter`;
+const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
+  payload_json AS payloadJson, hidden, created_at AS createdAt, updated_at AS updatedAt`;
+
+type SessionRow = Omit<Session, 'runner'> & { runnerJson: string | null };
+
+function toSession(row: SessionRow): Session {
+  const { runnerJson, ...rest } = row;
+  return { ...rest, runner: runnerJson === null ? null : (JSON.parse(runnerJson) as Record<string, unknown>) };
+}
+
+type ItemRow = Omit<Item, 'payload' | 'hidden'> & { payloadJson: string; hidden: number };
+
+function toItem(row: ItemRow): Item {
+  const { payloadJson, hidden, ...rest } = row;
+  return { ...rest, payload: JSON.parse(payloadJson) as Record<string, unknown>, hidden: hidden !== 0 };
+}
+
+export interface RecoveryCounts {
+  turnsInterrupted: number;
+  sessionsInterrupted: number;
+  /** Chats that were idle: closed, because their runner went with the host. */
+  sessionsClosed: number;
+}
+
+/** The journal: the chat's source of truth (brief, section 7.1). */
+export class JournalStore {
+  /** Which chats the last `recover` found cut off mid-work, and which it closed because they were idle. */
+  lastRecovery: { interrupted: string[]; closed: string[] } = { interrupted: [], closed: [] };
+
+  constructor(private readonly core: StoreCore) {}
+
+  // Sessions
+
+  createSession(input: {
+    id?: string;
+    agentName: string;
+    runnerKind: string;
+    cwd?: string | null;
+    worktreeId?: string | null;
+    parentSessionId?: string | null;
+    dispatchId?: string | null;
+    /** A chat of Relay's own (reading usage): left out of every list. */
+    internal?: boolean;
+  }): Session {
+    return this.core.transaction(() => {
+      const id = input.id ?? this.core.ids.next();
+      const now = this.core.clock.now();
+      this.core.run(
+        `INSERT INTO sessions (id, agent_name, runner_kind, cwd, worktree_id, parent_session_id, dispatch_id, internal, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
+        id,
+        input.agentName,
+        input.runnerKind,
+        input.cwd ?? null,
+        input.worktreeId ?? null,
+        input.parentSessionId ?? null,
+        input.dispatchId ?? null,
+        input.internal ? 1 : 0,
+        now,
+        now,
+      );
+      this.core.emit({ table: 'sessions', op: 'insert', id, sessionId: id });
+      return this.getSession(id) as Session;
+    });
+  }
+
+  getSession(id: string): Session | undefined {
+    const row = this.core.get<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE id = ?`, id);
+    return row && toSession(row);
+  }
+
+  listSessions(): Session[] {
+    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 0 ORDER BY created_at, rowid`).map(toSession);
+  }
+
+  /** Relay's own chats (reading usage, reading what a tool offers), which no list shows. */
+  listInternalSessions(): Session[] {
+    return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 1 ORDER BY created_at, rowid`).map(toSession);
+  }
+
+  /** True for a chat of Relay's own, which gets no preamble, no agent settings and no tools. */
+  isInternal(id: string): boolean {
+    return this.core.get<{ internal: number }>('SELECT internal FROM sessions WHERE id = ?', id)?.internal === 1;
+  }
+
+  /**
+   * Marks a chat as done (`at`), or opens it again (null). This is the user's own flag: it stops
+   * nothing, removes nothing and does not count as activity in the chat.
+   */
+  setDone(id: string, at: number | null): Outcome<Session> {
+    return this.core.transaction(() => {
+      const changed = this.core.run('UPDATE sessions SET done_at = ? WHERE id = ?', at, id);
+      if (changed.changes === 0) {
+        return refuse('not_found', `sessions ${id} does not exist`);
+      }
+      this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      return ok(this.getSession(id) as Session);
+    });
+  }
+
+  setSessionState(id: string, to: SessionState): Outcome<Session> {
+    return this.core.move({
+      table: 'sessions',
+      id,
+      to,
+      map: SESSION_TRANSITIONS,
+      read: (key) => this.getSession(key),
+      set: { updated_at: this.core.clock.now() },
+      event: (session) => ({ id: session.id, sessionId: session.id }),
+    });
+  }
+
+  /** Records the runner's own id for the session (which a later resume needs) and what the runner reported about itself. */
+  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }): Outcome<Session> {
+    return this.core.transaction(() => {
+      const changed = this.core.run(
+        'UPDATE sessions SET runner_session_id = COALESCE(?, runner_session_id), runner_json = COALESCE(?, runner_json), updated_at = ? WHERE id = ?',
+        info.runnerSessionId ?? null,
+        info.runner ? JSON.stringify(info.runner) : null,
+        this.core.clock.now(),
+        id,
+      );
+      if (changed.changes === 0) {
+        return refuse('not_found', `sessions ${id} does not exist`);
+      }
+      this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      return ok(this.getSession(id) as Session);
+    });
+  }
+
+  /** Moves the snapshot that pending changes are measured against (a session start, or a keep). */
+  setBaseTree(id: string, tree: string): void {
+    this.core.transaction(() => {
+      if (this.core.run('UPDATE sessions SET base_tree = ?, updated_at = ? WHERE id = ?', tree, this.core.clock.now(), id).changes) {
+        this.core.emit({ table: 'sessions', op: 'update', id, sessionId: id });
+      }
+    });
+  }
+
+  /** Records the folder's snapshot at a turn's start or end. */
+  setTurnTree(id: string, when: 'before' | 'after', tree: string): void {
+    this.core.run(`UPDATE turns SET ${when === 'before' ? 'tree_before' : 'tree_after'} = ? WHERE id = ?`, tree, id);
+  }
+
+  /** Records how much text Relay sent to start a turn, and how much of it was the once-only preamble. Counts only. */
+  setTurnSent(id: string, sentChars: number, preambleChars: number): void {
+    this.core.run('UPDATE turns SET sent_chars = ?, preamble_chars = ? WHERE id = ?', sentChars, preambleChars, id);
+  }
+
+  // Turns
+
+  /**
+   * Records a turn, whatever started it. It starts `queued`; `setTurnState(id, 'running')` starts it,
+   * which is refused while another turn of the session is running.
+   */
+  createTurn(input: { id?: string; sessionId: string; source: TurnSource }): Outcome<Turn> {
+    return this.core.transaction(() => {
+      if (!this.getSession(input.sessionId)) {
+        return refuse('not_found', `sessions ${input.sessionId} does not exist`);
+      }
+      const id = input.id ?? this.core.ids.next();
+      const next = this.core.get<{ n: number }>('SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM turns WHERE session_id = ?', input.sessionId) as { n: number };
+      this.core.run(
+        `INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, ?, 'queued', ?)`,
+        id,
+        input.sessionId,
+        next.n,
+        input.source,
+        this.core.clock.now(),
+      );
+      this.core.emit({ table: 'turns', op: 'insert', id, sessionId: input.sessionId });
+      return ok(this.getTurn(id) as Turn);
+    });
+  }
+
+  getTurn(id: string): Turn | undefined {
+    return this.core.get<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE id = ?`, id);
+  }
+
+  listTurns(sessionId: string): Turn[] {
+    return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? ORDER BY ordinal`, sessionId);
+  }
+
+  /** A turn ends in exactly one terminal state, written once. A user stop is `stopped`, not a failure. */
+  setTurnState(id: string, to: TurnState, detail: { stopReason?: string } = {}): Outcome<Turn> {
+    const now = this.core.clock.now();
+    return this.core.move({
+      table: 'turns',
+      id,
+      to,
+      map: TURN_TRANSITIONS,
+      read: (key) => this.getTurn(key),
+      guard: (turn) => {
+        if (to !== 'running') {
+          return undefined;
+        }
+        const running = this.core.get<{ id: string }>(`SELECT id FROM turns WHERE session_id = ? AND state = 'running'`, turn.sessionId);
+        return running ? `turn ${running.id} of session ${turn.sessionId} is still running` : undefined;
+      },
+      set: to === 'running' ? { started_at: now } : isTerminal(TURN_TRANSITIONS, to) ? { ended_at: now, stop_reason: detail.stopReason ?? null } : {},
+      event: (turn) => ({ id: turn.id, sessionId: turn.sessionId }),
+    });
+  }
+
+  // Items
+
+  /**
+   * Writes an item by its id: the first write creates the row at the end of the session's
+   * transcript; every later write with the same id updates that one row and raises its revision.
+   * A runner that re-sends or updates a tool call therefore never produces a second row.
+   *
+   * `mode: 'merge'` lays the given payload's top-level keys over the stored payload; the default
+   * replaces it. The kind and position of an item never change.
+   */
+  upsertItem(input: {
+    sessionId: string;
+    itemId?: string;
+    turnId?: string | null;
+    kind: ItemKind;
+    payload: Record<string, unknown>;
+    hidden?: boolean;
+    mode?: 'replace' | 'merge';
+  }): Outcome<Item> {
+    return this.core.transaction(() => {
+      if (!this.getSession(input.sessionId)) {
+        return refuse('not_found', `sessions ${input.sessionId} does not exist`);
+      }
+      const now = this.core.clock.now();
+      const itemId = input.itemId ?? this.core.ids.next();
+      const existing = this.getItem(input.sessionId, itemId);
+      if (!existing) {
+        const next = this.core.get<{ n: number }>('SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM items WHERE session_id = ?', input.sessionId) as { n: number };
+        this.core.run(
+          `INSERT INTO items (session_id, item_id, turn_id, ordinal, revision, kind, payload_json, hidden, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+          input.sessionId,
+          itemId,
+          input.turnId ?? null,
+          next.n,
+          input.kind,
+          JSON.stringify(input.payload),
+          input.hidden ? 1 : 0,
+          now,
+          now,
+        );
+        this.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId });
+        return ok(this.getItem(input.sessionId, itemId) as Item);
+      }
+      if (existing.kind !== input.kind) {
+        this.core.log.warn('store.item_kind_change_refused', { sessionId: input.sessionId, itemId, from: existing.kind, to: input.kind });
+        return refuse('conflict', `item ${itemId} is a ${existing.kind}; it cannot become a ${input.kind}`);
+      }
+      const payload = input.mode === 'merge' ? { ...existing.payload, ...input.payload } : input.payload;
+      this.core.run(
+        `UPDATE items SET payload_json = ?, hidden = ?, revision = revision + 1, updated_at = ? WHERE session_id = ? AND item_id = ?`,
+        JSON.stringify(payload),
+        (input.hidden ?? existing.hidden) ? 1 : 0,
+        now,
+        input.sessionId,
+        itemId,
+      );
+      this.core.emit({ table: 'items', op: 'update', id: itemId, sessionId: input.sessionId });
+      return ok(this.getItem(input.sessionId, itemId) as Item);
+    });
+  }
+
+  getItem(sessionId: string, itemId: string): Item | undefined {
+    const row = this.core.get<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND item_id = ?`, sessionId, itemId);
+    return row && toItem(row);
+  }
+
+  listItems(sessionId: string, afterOrdinal = 0): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal`, sessionId, afterOrdinal).map(toItem);
+  }
+
+  /** The session's queued turns, oldest first. */
+  queuedTurns(sessionId: string): Turn[] {
+    return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);
+  }
+
+  runningTurn(sessionId: string): Turn | undefined {
+    return this.core.get<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'running'`, sessionId);
+  }
+
+  listTurnItems(turnId: string): Item[] {
+    return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE turn_id = ? ORDER BY ordinal`, turnId).map(toItem);
+  }
+
+  // Drafts (the one thing a chat view holds that is not in the transcript)
+
+  getDraft(sessionId: string): string {
+    return this.core.get<{ text: string }>('SELECT text FROM drafts WHERE session_id = ?', sessionId)?.text ?? '';
+  }
+
+  /** Saves the composer's text. No change event: only the view that typed it shows it. */
+  setDraft(sessionId: string, text: string): void {
+    if (text) {
+      this.core.run(
+        'INSERT INTO drafts (session_id, text, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at',
+        sessionId,
+        text,
+        this.core.clock.now(),
+      );
+    } else {
+      this.core.run('DELETE FROM drafts WHERE session_id = ?', sessionId);
+    }
+  }
+
+  // Recovery
+
+  /**
+   * Run once when the store opens after a restart: nothing that was in flight is known to have
+   * finished, so running turns and live sessions become `interrupted`, and idle sessions are closed.
+   * Queued turns stay queued.
+   * Nothing is marked ended or succeeded, and nothing is resumed.
+   */
+  recover(): RecoveryCounts {
+    return this.core.transaction(() => {
+      const turns = this.core.all<{ id: string }>(`SELECT id FROM turns WHERE state = 'running'`);
+      for (const turn of turns) {
+        this.setTurnState(turn.id, 'interrupted', { stopReason: 'host_restart' });
+      }
+      const sessions = this.core.all<{ id: string }>(`SELECT id FROM sessions WHERE state IN ('starting', 'working', 'needs_user')`);
+      for (const session of sessions) {
+        this.setSessionState(session.id, 'interrupted');
+      }
+      // A chat that was idle has no runner any more either: it is closed, so nothing shows it as ready to
+      // take a message. It keeps its history and is continued like any closed chat.
+      const idle = this.core.all<{ id: string }>(`SELECT id FROM sessions WHERE state = 'idle'`);
+      for (const session of idle) {
+        this.setSessionState(session.id, 'stopped');
+      }
+      this.lastRecovery = { interrupted: sessions.map((session) => session.id), closed: idle.map((session) => session.id) };
+      return { turnsInterrupted: turns.length, sessionsInterrupted: sessions.length, sessionsClosed: idle.length };
+    });
+  }
+}

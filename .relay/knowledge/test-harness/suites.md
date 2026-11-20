@@ -1,49 +1,27 @@
----
-verified: 2026-11-18
----
+# Test suites and how to write a test
 
-# Test suites
+## The two suites
 
-Read 2026-11-18 on top of `fa5add6` (v0.4.0, plus the v0.5 working tree). `.vscode-test.mjs` defines 14 labels. All of them:
+| Command | Runs | Where |
+| --- | --- | --- |
+| `npm run test:runtime` | `src/runtime/**/*.test.ts`, `src/shared/**/*.test.ts`, `webview/app/**/*.test.tsx` | plain Node, no window, about 25 s |
+| `npm test` | compile, lint, the runtime tests, then `src/test/*.test.ts` | the second part runs in a VS Code extension host (`.vscode-test.mjs`) |
 
-- get a fresh temporary Relay folder as `RELAY_HOME` for the run (`.vscode-test.mjs:8`), so tests never touch `~/.relay`;
-- run in the VS Code installed at `/Applications/Visual Studio Code.app` (`.vscode-test.mjs:59`): macOS path, hardcoded, because downloaded builds (1.143+) no longer ship the binary the test runner expects;
-- keep VS Code user data in `<repo>/.vscode-test/user-data`, which PERSISTS between runs (tests use time-based chat ids for that reason).
+No suite talks to a real runner or spends quota. A live run against a real runner is done by hand by the owner.
 
-## Cost and what each needs
+The runtime tests need `node:sqlite`. `scripts/runtime-test.mjs` uses the shell's Node when it has it, else `RELAY_TEST_NODE`, else VS Code's binary with `ELECTRON_RUN_AS_NODE=1` (the Node the extension really runs on).
 
-| Label                                                            | Files / tests                    | Runs                                          | Cost                                                                    |
-| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------- |
-| `unit`                                                           | 40 files (`.vscode-test.mjs:16`) | `npm test` (after compile + lint)             | offline                                                                 |
-| `e2e`                                                            | 2 files (`.vscode-test.mjs:71`)  | `npm run test:e2e` (about 30 s)               | offline, fake agents                                                    |
-| `ui`                                                             | 2 files (`.vscode-test.mjs:87`)  | `npm run test:ui`                             | offline, opens a window                                                 |
-| `ui-side`, `ui-agents`, `ui-sessions`, `ui-subagents`, `ui-team` | 1 file each                      | `UI_LABEL=<label> npm run test:ui`            | offline, opens a window                                                 |
-| `ui-teamwork`                                                    | 1 file (`teamwork.ui.test.ts`)   | `UI_LABEL=ui-teamwork npm run test:ui`        | offline, a few minutes                                                  |
-| `ui-codex`                                                       | generated from scenarios JSON    | `npm run test:codex`                          | offline, long                                                           |
-| `ui-claude`                                                      | generated matrix                 | `npm run test:claude`                         | offline, long                                                           |
-| `ui-models`                                                      | 1 file (`models.ui.test.ts`)     | `UI_LABEL=ui-models npm run test:ui`          | starts REAL Claude Code and Antigravity (needs logins), sends no prompt |
-| `claude-live`, `codex-live`                                      | 1 file each                      | `npm run test:claude-live`, `test:codex-live` | REAL runners, spends subscription quota. User's yes only.               |
+## The fakes
 
-Run times other than e2e are not recorded anywhere: measure and note them here when you run a suite.
+- `src/runtime/testing/harness.ts`: `TestWorld` gives a temp folder, a clock that moves only when told (`ticking` makes each reading one later), counting ids, a log that remembers, and `open()` / `start()` for a runtime on that world. `ScriptedCommands` stands in for project commands (setup, the check).
+- `src/runtime/testing/fakeAcpAgent.ts`: a real process that speaks ACP. A prompt holding `{"steps":[...]}` runs those steps (say, think, tool, toolUpdate, permission, wait, hang, helper, exit, write, remove, relay, echoPrompt). `relay` calls one of Relay's agent tools. `$run`, `$task`, `$dispatch`, `$gate`, `$message` stand for the ids named in the prompt. `world.agents.<Name>.onDispatch` and `.onMail` give an agent steps for a task and for other mail.
 
-## Guards that keep tests off real runners
+## Writing a test
 
-- `RELAY_TEST_NO_BUILTINS=1` stops the default team (real Claude and Antigravity agents) being installed into the test's Relay folder (`src/config/Builtins.ts:81`).
-- `RELAY_E2E_NODE` set: `sendPrompt` throws unless the runner's args mention `test-fixtures` (`src/core/SessionManager.ts:744`). It also auto-confirms the delete dialog in adoption (`src/team/AdoptProposals.ts:133`).
-
-**Probable bug, not verified by running:** `claude-live` and `codex-live` also set `RELAY_E2E_NODE` (`.vscode-test.mjs:276`, `:297`), so the guard above should refuse their first prompt. Check before relying on the live suites.
-
-## CI
-
-`.github/workflows/ci.yml` runs `npm test` and `npx vsce package` on macOS, Ubuntu and Windows. It runs no e2e, UI or live suite. Uncertain whether CI passes at all: `.vscode-test.mjs:10` and `:59` call `/bin/zsh` and the macOS VS Code path unconditionally, which do not exist on the Linux and Windows runners.
-
-`npm run release` runs only type-check, lint and `npm test`; the UI suites are left to be run by hand before a big release (`scripts/release.mjs:10`).
-
-## Filtering
-
-- `npx vscode-test --label unit --grep "<name>"` after `npm run compile && npm run compile-tests`.
-- UI suites: `UI_GREP="<name>"` filters, `UI_SHOTS=0` skips screenshots, `UI_TIMEOUT` (default 600 s) bounds the run.
-
-## Sources
-
-- `.vscode-test.mjs`, `src/config/Builtins.ts`, `src/core/SessionManager.ts`, `src/team/AdoptProposals.ts`, `.github/workflows/ci.yml`, `scripts/release.mjs`: read 2026-11-18 on top of `fa5add6` (v0.4.0).
+- A test must fail if the change it covers is reverted, and it hard-codes its expected values.
+- Prefer a runtime test with the fake runner, a temp git repository and a temp store. Use the extension-host suite only for wiring that needs VS Code.
+- Wait for work with `runtime.sessions.settled(id)`, `runtime.orchestrator.quiet()`, `runtime.reviewLoop.quiet()` or a `waitFor` on a row's state. Never sleep for a fixed time.
+- A test that starts processes ends with `world.shutdown()`, which closes every session and its processes.
+- Asking "is this process alive" uses `NodeProcessInspector().inspect(pid)`: `process.kill(pid, 0)` also succeeds for a process that has exited but is not yet reaped.
+- State machines are tested exhaustively in `src/runtime/store/transitions.test.ts`, with the expected moves written out apart from the store's own tables: a change to either has to be made twice.
+- The acceptance tests from the 2026-11-19 monitoring run (brief, section 15) are in `sessions.test.ts`, `changes.test.ts`, `orchestration.test.ts`, `worktrees.test.ts`, `reviewLoop.test.ts` and `chat.test.tsx`.

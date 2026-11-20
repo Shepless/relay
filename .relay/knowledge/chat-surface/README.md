@@ -1,23 +1,20 @@
 ---
 title: Chat surface
-description: "src/chat and src/proposed: VS Code proposed chat APIs, the Relay chat session type, chat storage and replay, native edits with Keep/Undo, permission prompts"
+description: "Relay's own chat: the session journal, turns and items, the queue, questions, per-turn edits with Keep and Undo, and the React view in webview/app/chat"
 include: []
 min-effort: medium
 ---
 
 # Chat surface
 
-src/chat and src/proposed: VS Code proposed chat APIs, the Relay chat session type, chat storage and replay, native edits with Keep/Undo, permission prompts
+Relay's own chat: the session journal, turns and items, the queue, questions, per-turn edits with Keep and Undo, and the React view in webview/app/chat
 
 <!-- Contents below are kept up to date by Relay -->
 
 ## Contents
 
-- `architecture.md`: Chat surface: files and flows (~2.6k tokens)
-- `conventions.md`: Chat surface conventions (~715 tokens)
-- `known-issues.md`: Fragile points and VS Code quirks (~2.3k tokens)
+- `architecture.md`: The chat: files and flows (~829 tokens)
 - `notes.md`: Notes (~19 tokens)
-- `proposed-apis.md`: Proposed VS Code chat APIs (~1.7k tokens)
-- `sources.md`: Sources (~205 tokens)
+- `sources.md`: Sources (~90 tokens)
 
-About 7.6k tokens in all.
+About 938 tokens in all.

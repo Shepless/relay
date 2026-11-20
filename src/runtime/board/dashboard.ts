@@ -1,0 +1,305 @@
+import { stepTitle } from '../../shared/steps';
+import { chatTitle } from '../../shared/title';
+import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
+import type { Item, Session, Turn } from '../../shared/contracts/journal';
+import type { Dispatch, Loop, Task } from '../../shared/contracts/orchestration';
+import type { UsageRow } from '../../shared/contracts/usage';
+import type { JournalStore } from '../store/JournalStore';
+import type { OrchestrationStore } from '../store/OrchestrationStore';
+
+const firstLine = (text: unknown, max = 90): string => {
+  const line = String(text ?? '').split('\n').find((candidate) => candidate.trim()) ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line.trim();
+};
+
+/**
+ * What an agent is doing right now, in one plain line, from the latest items of its chat. Nothing
+ * extra is recorded for this: it is read from the same journal the chat is drawn from.
+ */
+export function activityOf(session: Session, turns: Turn[], items: Item[]): { activity: string; since: number | null } {
+  const open = items.find((item) => item.kind === 'question' && item.payload.state === 'open');
+  if (open) {
+    return { activity: `Waiting for you: ${firstLine(open.payload.title, 70)}`, since: null };
+  }
+  const running = turns.find((turn) => turn.state === 'running');
+  if (running) {
+    const last = items.filter((item) => item.turnId === running.id && !item.hidden && item.kind !== 'user_message').at(-1);
+    const doing =
+      last?.kind === 'tool_call' && (last.payload.state === 'running' || last.payload.state === 'pending')
+        ? firstLine(stepTitle(last), 70)
+        : last?.kind === 'reasoning'
+          ? 'Thinking'
+          : last?.kind === 'assistant_message'
+            ? 'Writing'
+            : last?.kind === 'tool_call'
+              ? 'Thinking'
+              : 'Starting';
+    return { activity: doing, since: running.startedAt };
+  }
+  const queued = turns.filter((turn) => turn.state === 'queued').length;
+  switch (session.state) {
+    case 'starting':
+      return { activity: 'Starting', since: null };
+    case 'interrupted':
+      return { activity: 'Cut off when the window closed', since: null };
+    case 'failed':
+      return { activity: 'Stopped with a problem', since: null };
+    case 'stopped':
+      return { activity: queued ? `Closed, with ${queued} message${queued === 1 ? '' : 's'} waiting to send` : 'Closed', since: null };
+    default: {
+      if (queued) {
+        return { activity: `${queued} message${queued === 1 ? '' : 's'} waiting to send`, since: null };
+      }
+      const last = turns.filter((turn) => turn.state !== 'queued').at(-1);
+      return { activity: last?.state === 'stopped' ? 'Stopped by you' : last?.state === 'failed' ? 'Its last reply failed' : last ? 'Finished its reply' : 'Ready', since: null };
+    }
+  }
+}
+
+export function stateOf(session: Session, dispatch: Dispatch | undefined, openQuestions: number): WorkState {
+  if (openQuestions > 0 || session.state === 'needs_user') {
+    return 'waiting';
+  }
+  if (dispatch?.state === 'start_unknown' || dispatch?.state === 'stop_unknown') {
+    return 'unknown';
+  }
+  if (session.state === 'working') {
+    return 'working';
+  }
+  if (session.state === 'starting') {
+    return 'starting';
+  }
+  if (session.state === 'interrupted' || dispatch?.state === 'abandoned') {
+    return 'cut_off';
+  }
+  if (session.state === 'failed' || dispatch?.state === 'failed') {
+    return 'failed';
+  }
+  if (dispatch?.state === 'succeeded') {
+    return 'done';
+  }
+  if (dispatch?.state === 'stopped' || dispatch?.state === 'stopping') {
+    return 'stopped';
+  }
+  if (dispatch?.state === 'ready' || dispatch?.state === 'starting') {
+    return 'working';
+  }
+  return session.state === 'stopped' ? 'stopped' : 'idle';
+}
+
+const ACTIVE: ReadonlySet<WorkState> = new Set(['starting', 'working', 'waiting', 'unknown']);
+
+/** Builds the trees and the "needs you" list. One pass over the store; no git, no processes. */
+/** The last thing an agent said, when it ended on a question: what it is waiting to hear. */
+export function lastQuestion(text: string): string | undefined {
+  const line = text
+    .trim()
+    .split('\n')
+    .map((candidate) => candidate.replace(/^[#>*\s_-]+|[*_`]+$/g, '').trim())
+    .filter(Boolean)
+    .at(-1);
+  if (!line || !line.endsWith('?')) {
+    return undefined;
+  }
+  // (the question itself, not the sentence before it)
+  const question = line.split(/(?<=[.!])\s+/).at(-1) ?? line;
+  return question.length > 140 ? `${question.slice(0, 139)}…` : question;
+}
+
+export function buildDashboard(journal: JournalStore, store: OrchestrationStore, usage: UsageRow[], limits: { recent: number; doneAfterMs?: number; now?: number; /** Only these chats (one chat and its helpers): the rest are not read at all. */ only?: ReadonlySet<string> } = { recent: 12 }): Dashboard {
+  /** What each chat's agent last said, for "Asked you: ...". */
+  const saidLast = new Map<string, string>();
+  const only = limits.only;
+  const sessions = only ? journal.listSessions().filter((session) => only.has(session.id)) : journal.listSessions();
+  const runs = only ? store.listRuns().filter((run) => only.has(run.coordinatorSessionId)) : store.listRuns();
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  // Who helps whom: every attempt of every job, under the chat in charge of that job
+  const helpers = new Map<string, { dispatch: Dispatch; task: Task }[]>();
+  const tasksOfRun = new Map<string, Task[]>();
+  for (const run of runs) {
+    const tasks = store.listTasks(run.id);
+    tasksOfRun.set(run.id, tasks);
+    for (const dispatch of store.listRunDispatches(run.id)) {
+      const task = tasks.find((candidate) => candidate.id === dispatch.taskId);
+      if (task && dispatch.sessionId) {
+        helpers.set(run.coordinatorSessionId, [...(helpers.get(run.coordinatorSessionId) ?? []), { dispatch, task }]);
+      }
+    }
+  }
+  const needsYou: NeedsYou[] = [];
+
+  const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>): WorkNode => {
+    const turns = journal.listTurns(session.id);
+    const items = journal.listItems(session.id);
+    const questions = items.filter((item) => item.kind === 'question' && item.payload.state === 'open');
+    const state = stateOf(session, attempt?.dispatch, questions.length);
+    const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as { category: string; current: string | null }[];
+    const current = (category: string) => options.find((option) => option.category === category)?.current ?? undefined;
+    const summary = items.filter((item) => item.kind === 'summary').at(-1);
+    const reported = attempt && typeof attempt.task.result?.summary === 'string' && attempt.task.result.dispatchId === attempt.dispatch.id ? attempt.task.result.summary : undefined;
+    const firstAsked = items.find((item) => item.kind === 'user_message');
+    saidLast.set(session.id, String(items.filter((item) => item.kind === 'summary' || item.kind === 'assistant_message').at(-1)?.payload.text ?? ''));
+    for (const question of questions) {
+      needsYou.push({
+        chatId: session.id,
+        kind: 'answer',
+        text: firstLine(question.payload.title, 140),
+        agent: session.agentName,
+        sessionId: session.id,
+        runId: attempt?.task.runId ?? null,
+        questionId: question.itemId,
+        gateId: null,
+        options: (Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string }[]) : []).map((option) => ({ id: option.id, label: option.label })),
+      });
+    }
+    if (!questions.length && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed')) {
+      needsYou.push({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] });
+    }
+    // The latest attempt per helper chat: an agent given follow-ups is one row, on its latest task
+    const mine = new Map<string, { dispatch: Dispatch; task: Task }>();
+    for (const helper of helpers.get(session.id) ?? []) {
+      mine.set(helper.dispatch.sessionId as string, helper);
+    }
+    const children: WorkNode[] = [];
+    for (const helper of mine.values()) {
+      const child = byId.get(helper.dispatch.sessionId as string);
+      if (child && !seen.has(child.id)) {
+        children.push(node(child, helper, new Set([...seen, child.id])));
+      }
+    }
+    return {
+      sessionId: session.id,
+      agent: session.agentName,
+      headline: attempt ? attempt.task.title : firstAsked ? firstLine(firstAsked.payload.text) : null,
+      state,
+      ...activityOf(session, turns, items),
+      reasons: [
+        [current('model'), current('effort')].filter(Boolean).join(' · '),
+        attempt && attempt.dispatch.attempt > 1 ? `attempt ${attempt.dispatch.attempt}` : '',
+        session.runner?.readOnly ? 'read only' : '',
+        // What it was given to know, and why
+        ...(Array.isArray(session.runner?.knowledge) && session.runner.knowledge.length ? [`Knowledge: ${(session.runner.knowledge as { name: string; reason: string }[]).map((entry) => `${entry.name} (${entry.reason})`).join(', ')}`] : []),
+        typeof (session.runner?.route as { tag?: unknown } | undefined)?.tag === 'string' ? String((session.runner?.route as { tag: string }).tag) : '',
+      ].filter(Boolean),
+      result: typeof summary?.payload.text === 'string' ? summary.payload.text : (reported ?? null),
+      dispatchId: attempt?.dispatch.id ?? null,
+      startedAt: attempt ? attempt.dispatch.createdAt : (firstAsked?.createdAt ?? session.createdAt),
+      endedAt: attempt ? attempt.dispatch.endedAt : null,
+      verdict: attempt && attempt.task.result?.dispatchId === attempt.dispatch.id && (attempt.task.result.verdict === 'approved' || attempt.task.result.verdict === 'changes_needed') ? attempt.task.result.verdict : null,
+      children,
+    };
+  };
+
+  const anyActive = (tree: WorkNode): boolean => ACTIVE.has(tree.state) || tree.children.some(anyActive);
+  const anyWorking = (tree: WorkNode): boolean => tree.state === 'working' || tree.state === 'starting' || tree.children.some(anyWorking);
+  const nowMs = limits.now ?? Date.now();
+  /**
+   * The one place a chat's stage is decided. Working while any agent in it works. Otherwise it is
+   * the user's turn, until they mark it done, or it has sat untouched for long enough with nothing
+   * asked of them. A stage is never guessed from what an agent wrote; only the line shown is.
+   */
+  const stageOf = (session: Session, root: WorkNode, needs: NeedsYou[], touched: number): { stage: Work['stage']; why: string; asks: boolean } => {
+    for (const need of needs) {
+      need.chatId = session.id;
+    }
+    if (anyWorking(root)) {
+      return { stage: 'working', why: '', asks: false };
+    }
+    const first = needs[0];
+    const asked = lastQuestion(saidLast.get(session.id) ?? '');
+    const why = first
+      ? first.kind === 'answer'
+        ? `${first.agent} asked you: ${first.text}`
+        : first.kind === 'decision'
+          ? `${first.agent} needs a decision: ${first.text}`
+          : first.kind === 'cut_off'
+            ? `${first.agent} was cut off and could not carry on by itself.`
+            : `${first.agent} stopped with a problem.`
+      : asked
+        ? `${session.agentName} asked you: ${asked}`
+        : `${session.agentName} finished. It is waiting for your next message.`;
+    const idleTooLong = !needs.length && limits.doneAfterMs !== undefined && limits.doneAfterMs > 0 && nowMs - touched > limits.doneAfterMs;
+    return { stage: session.doneAt || idleTooLong ? 'done' : 'your_turn', why, asks: needs.length > 0 };
+  };
+  const works: Work[] = sessions
+    .filter((session) => !session.parentSessionId)
+    .map((session) => {
+      const mineRuns = runs.filter((run) => run.coordinatorSessionId === session.id);
+      const latest = mineRuns.at(-1);
+      const before = needsYou.length;
+      const root = node(session, undefined, new Set([session.id]));
+      for (const run of mineRuns) {
+        for (const gate of store.listRunGates(run.id).filter((candidate) => candidate.state === 'open')) {
+          needsYou.push({ chatId: session.id, kind: 'decision', text: firstLine(gate.question, 160), agent: session.agentName, sessionId: session.id, runId: run.id, questionId: null, gateId: gate.id, options: gate.options.map((option) => ({ id: option, label: option })) });
+        }
+      }
+      return {
+        sessionId: session.id,
+        // The chat's own name: what the user called it, else what they first asked. Its jobs are steps under it.
+        title: chatTitle(session) ?? root.headline ?? (latest?.objective ? firstLine(latest.objective) : `${session.agentName}'s chat`),
+        runId: latest?.id ?? null,
+        active: anyActive(root),
+        root,
+        loops: mineRuns.flatMap((run) => store.listLoops(run.id).map((loop) => loopStory(loop, store, tasksOfRun.get(run.id) ?? []))),
+        updatedAt: Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
+        startedAt: root.startedAt ?? session.createdAt,
+        endedAt: anyActive(root) ? null : Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt)),
+        ...stageOf(session, root, needsYou.slice(before), Math.max(session.updatedAt, ...mineRuns.map((run) => run.updatedAt))),
+      };
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  // (a chat that is done asks nothing: what it left open went with it)
+  const open = new Set(works.filter((work) => work.stage !== 'done').map((work) => work.sessionId));
+  return {
+    needsYou: needsYou.filter((need) => open.has(need.chatId)),
+    // Those that ask something of the user first, then by how recently they moved
+    yourTurn: works.filter((work) => work.stage === 'your_turn').sort((a, b) => Number(b.asks) - Number(a.asks) || b.updatedAt - a.updatedAt),
+    now: works.filter((work) => work.stage === 'working'),
+    recent: works.filter((work) => work.stage === 'done').slice(0, limits.recent),
+    usage,
+  };
+}
+
+const VERDICT: Record<string, string> = { approved: 'approved', changes_needed: 'asked for changes', failed: 'gave no answer' };
+
+/** A build, check and review told try by try, from the rows it left: attempts, tests, and what each reviewer said. */
+export function loopStory(loop: Loop, store: OrchestrationStore, tasks: Task[]): LoopStory {
+  const config = loop.config as { tasks?: string[]; builder?: string };
+  const mine = new Set(config.tasks ?? []);
+  const dispatches = store.listRunDispatches(loop.runId).filter((dispatch) => mine.has(dispatch.taskId));
+  const builds = dispatches.filter((dispatch) => tasks.find((task) => task.id === dispatch.taskId)?.role === 'build');
+  // One check per try at most: a try's tests either fail (next try) or pass (on to review)
+  const checks = store.listChecks(loop.runId).filter((check) => check.startedAt >= loop.createdAt && (loop.endedAt === null || check.startedAt <= loop.endedAt));
+  const reviews = store.listReviews(loop.runId).filter((review) => review.createdAt >= loop.createdAt && (loop.endedAt === null || review.createdAt <= loop.endedAt));
+  const lines: LoopStory['lines'] = [];
+  for (let attempt = 1; attempt <= loop.round; attempt++) {
+    const build = builds[attempt - 1];
+    const check = checks[attempt - 1];
+    const said = reviews.filter((review) => review.round === attempt);
+    const parts = [
+      build ? `${build.agentName} ${build.state === 'succeeded' ? (attempt === 1 ? 'built it' : 'fixed it') : build.state === 'ready' || build.state === 'starting' ? (attempt === 1 ? 'is building' : 'is fixing') : `did not finish (${build.state.replace('_', ' ')})`}` : '',
+      check ? (check.state === 'passed' ? `tests passed${check.passCount !== null ? ` (${check.passCount})` : ''}` : check.state === 'running' ? 'tests are running' : `tests failed${check.failCount ? ` (${check.failCount})` : ''}${said.length ? '' : ' → sent back'}`) : '',
+      ...said.map((review) => `${review.reviewerAgent}${review.shard ? ` (${review.shard})` : ''} ${VERDICT[review.verdict] ?? review.verdict}`),
+    ].filter(Boolean);
+    if (attempt === loop.round && loop.endedReason === 'not_reviewed') {
+      parts.push('not reviewed (quick)');
+    }
+    if (parts.length) {
+      lines.push({ attempt, text: parts.join(' · ') });
+    }
+  }
+  return {
+    loopId: loop.id,
+    runId: loop.runId,
+    title: loop.title,
+    state: loop.state,
+    tries: loop.round,
+    maxTries: loop.maxRounds,
+    lines,
+    dispatchIds: dispatches.map((dispatch) => dispatch.id),
+    endedReason: loop.endedReason,
+    reportPath: loop.receiptPath,
+    startedAt: loop.createdAt,
+    endedAt: loop.endedAt,
+  };
+}

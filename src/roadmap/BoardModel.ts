@@ -7,7 +7,11 @@ import type { MilestoneState, SliceState, WorkspaceRoadmap } from './Roadmap';
  * plain JSON (no spec bodies, no receipt text), paths relative to the workspace root.
  */
 
-export interface BoardReceipt { file?: string; date: string; run: string; verdict: string; checkPassed?: boolean; rounds: number; files: number }
+export interface BoardReceipt {
+  file?: string; date: string; run: string; verdict: string; checkPassed?: boolean; rounds: number; files: number;
+  /** Acceptance items met, of all (receipts with acceptance results only). */
+  acceptance?: { met: number; total: number };
+}
 
 export interface BoardSlice {
   specPath: string;
@@ -78,10 +82,13 @@ function sliceOf(s: SliceState, all: readonly SliceState[], root: string): Board
     blockedOn: s.depends.filter(d => { const dep = find(d); return !dep || !(dep.checked || DONE.has(dep.status)); }),
     lanes: [...(s.lanes.length ? s.lanes : s.spec?.lanes ?? [])],
     acceptance: { done: acc.filter(a => a.checked).length, total: acc.length },
-    receipt: s.receipt ? {
-      file: s.receipt.file ? posix(nodePath.relative(root, s.receipt.file)) : undefined,
-      date: s.receipt.date, run: s.receipt.run, verdict: s.receipt.verdict, checkPassed: s.receipt.checkPassed, rounds: s.receipt.rounds, files: s.receipt.files.length,
-    } : undefined,
+    // (absent rather than undefined: the model crosses to the page as JSON)
+    ...(s.receipt ? { receipt: {
+      ...(s.receipt.file ? { file: posix(nodePath.relative(root, s.receipt.file)) } : {}),
+      date: s.receipt.date, run: s.receipt.run, verdict: s.receipt.verdict, rounds: s.receipt.rounds, files: s.receipt.files.length,
+      ...(s.receipt.checkPassed !== undefined ? { checkPassed: s.receipt.checkPassed } : {}),
+      ...(s.receipt.acceptance ? { acceptance: { met: s.receipt.acceptance.met, total: s.receipt.acceptance.total } } : {}),
+    } } : {}),
   };
 }
 

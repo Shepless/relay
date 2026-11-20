@@ -1,0 +1,966 @@
+import * as fs from 'node:fs';
+import { isOpen } from '../activity';
+import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
+import type { Item, Session } from '../../shared/contracts/journal';
+import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
+import type { AgentInfo } from '../../shared/contracts/runtimeApi';
+import type { ProcessRegistry } from '../processes/ProcessRegistry';
+import type { SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
+import type { JournalStore } from '../store/JournalStore';
+import type { OrchestrationStore } from '../store/OrchestrationStore';
+import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
+import { DISPATCH_TRANSITIONS, RUN_TRANSITIONS, TASK_TRANSITIONS, isTerminal } from '../store/transitions';
+import type { WorktreeChoice } from '../worktrees/RunFolders';
+import { workerPreamble } from './workerPreamble';
+
+export interface OrchestratorLimits {
+  /** How deep workers may start workers: 1 lets a coordinator's workers start none. */
+  maxDepth: number;
+  /** Workers running at once in one run. */
+  maxParallel: number;
+}
+
+export interface OrchestratorDeps {
+  journal: JournalStore;
+  store: OrchestrationStore;
+  sessions: SessionManager;
+  processes: ProcessRegistry;
+  log: RuntimeLog;
+  agents(): AgentInfo[];
+  /** The folder a worker runs in: the coordinator's own, or a new worktree for the run (phase 5). */
+  folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: WorktreeChoice }): Promise<{ cwd: string; worktreeId: string | null }>;
+  /** Jobs' own copies of the project, to say where a job's work is. */
+  worktrees?: { get(id: string): { path: string; state: string } | undefined };
+  limits?: Partial<OrchestratorLimits>;
+  /** The knowledge that fits a task, found by the host's resolver from the task's words and the files it names. */
+  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
+}
+
+type Reply = Outcome<Record<string, unknown>>;
+
+/** How a task a runtime procedure is waiting on came to rest. */
+export type TaskEvent =
+  | { kind: 'reported'; outcome: DispatchOutcome; summary: string; files: string[]; verdict?: 'approved' | 'changes_needed'; dispatchId: string; sessionId: string }
+  | { kind: 'ended'; reason: string };
+
+/** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
+const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
+
+/**
+ * Non-blocking orchestration (brief, section 9). A coordinator creates a run and tasks, starts
+ * workers, and ends its turn. Everything between agents travels as mail; mail for a session whose
+ * turn has ended starts a new turn there. No call here waits for another agent's work.
+ */
+export class Orchestrator {
+  private readonly limits: OrchestratorLimits;
+  /**
+   * Tasks a runtime procedure (the review loop) is waiting on. What happens to such a task is handed
+   * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
+   */
+  private readonly observers = new Map<string, (event: TaskEvent) => void>();
+  /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
+  /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
+  readonly landing = new Set<string>();
+  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean }>();
+  /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
+  private readonly background = new Set<Promise<unknown>>();
+
+  constructor(private readonly deps: OrchestratorDeps) {
+    this.limits = { maxDepth: deps.limits?.maxDepth ?? 2, maxParallel: deps.limits?.maxParallel ?? 4 };
+    deps.sessions.onTurnEnded((ended) => this.later(this.turnEnded(ended)));
+    deps.sessions.onOpened((session) => this.later(this.deliverPending(session.id)));
+    deps.sessions.onRuntimeAnswer((sessionId, question, answer) => this.userAnswered(sessionId, question, 'optionId' in answer ? answer.optionId : 'text' in answer ? answer.text : undefined));
+  }
+
+  /** Resolves when nothing started in the background is still under way. For tests and shutdown. */
+  async quiet(): Promise<void> {
+    while (this.background.size) {
+      await Promise.all([...this.background]);
+    }
+  }
+
+  private later(work: Promise<unknown>): void {
+    const tracked = work
+      .catch(() => this.deps.log.warn('orchestration.background_failed', {}))
+      .finally(() => this.background.delete(tracked));
+    this.background.add(tracked);
+  }
+
+  /** For a runtime procedure: resolves when the task's worker reports, or when its dispatch ends some other way. */
+  observe(taskId: string): Promise<TaskEvent> {
+    return new Promise((resolve) => this.observers.set(taskId, resolve));
+  }
+
+  private notify(taskId: string, event: TaskEvent): boolean {
+    const observer = this.observers.get(taskId);
+    if (!observer) {
+      return false;
+    }
+    this.observers.delete(taskId);
+    observer(event);
+    return true;
+  }
+
+  /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+    const caller = run.coordinatorSessionId;
+    const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
+    if (!created.ok) {
+      return created;
+    }
+    const taskId = created.value.taskId as string;
+    // A task that must only look is never given to a chat that may change files: a new chat is opened for it
+    const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
+    const ended = this.observe(taskId);
+    if (input.differFromSession || input.route || input.lookOnly) {
+      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly };
+      this.rivals.set(taskId, options);
+      // (kept with the task too: one restarted after the window closed is started the same way)
+      this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
+    }
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true });
+    if (!started.ok) {
+      this.observers.delete(taskId);
+      this.rivals.delete(taskId);
+      this.deps.store.setTaskState(taskId, 'failed', { result: { reason: 'not_started' } });
+      return started;
+    }
+    return ok({ taskId, dispatchId: started.value.dispatchId as string, ended });
+  }
+
+  /** For a runtime procedure: its one message to the coordinator, when it ends. */
+  notifyCoordinator(run: Run, coordinatorSessionId: string, mail: { subject: string; body: string; payload: Record<string, unknown> }): void {
+    const copy = this.inItsCopy(run);
+    this.send({ runId: run.id, from: 'relay', to: coordinatorSessionId, type: 'worker_done', ...mail, body: copy ? `${mail.body}\n${copy}` : mail.body });
+  }
+
+  /**
+   * For the coordinator, when a job's work is in its own copy of the project: where it is, and that it
+   * reaches the project only by being added (Relay does it, or the user from Home), never by copying.
+   * Copying it as well puts the same files in the project twice.
+   */
+  inItsCopy(run: Run): string {
+    const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
+    return copy?.state === 'ready'
+      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added: Relay adds a checked build by itself, and the user adds other work from Home. Do not copy files from the copy into the project yourself.`
+      : '';
+  }
+
+  /**
+   * Run once at start-up, after the store's own recovery: a dispatch that was under way has no
+   * runner any more. It is `abandoned`, its task failed with the reason, and its coordinator is
+   * written to; the mail is delivered when the coordinator's session is resumed.
+   */
+  /**
+   * After a restart, carrying on: a go at a task that was being started when the window closed (its
+   * agent never got the task) is started afresh, with the same agent, and its chat if it had one.
+   * The task stays the same, so whatever waits on it (a build, check and review) hears its report.
+   */
+  restartUnconfirmed(cutLoops: string[] = []): number {
+    const { store, journal, sessions } = this.deps;
+    let restarted = 0;
+    // (a build that could not be picked up is handed back to its coordinator: its workers are not started again)
+    const cutRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
+    // A go cut off before its agent got the task: still starting, or marked ready a moment before the task was sent
+    const neverGot = (dispatch: Dispatch) => dispatch.state === 'start_unknown' || (dispatch.state === 'ready' && !!dispatch.sessionId && !journal.listTurns(dispatch.sessionId).some((turn) => turn.source === 'dispatch' && turn.createdAt >= dispatch.createdAt));
+    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active' && !cutRuns.has(candidate.id))) {
+      for (const dispatch of this.activeDispatches(run.id).filter(neverGot)) {
+        if (dispatch.sessionId && sessions.isLive(dispatch.sessionId)) {
+          continue;
+        }
+        const task = store.getTask(dispatch.taskId) as Task;
+        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
+        const again = store.createDispatch({ taskId: task.id, agentName: dispatch.agentName, sessionId: dispatch.sessionId });
+        if (!again.ok) {
+          continue;
+        }
+        const session = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
+        // (in the job's own copy when it has one, or for a build; else where it was going to work)
+        this.later(this.launch(run, task, again.value, run.worktreeId || task.role === 'build' ? 'run' : 'current', session, true));
+        restarted++;
+      }
+    }
+    if (restarted) {
+      this.deps.log.info('orchestration.restarted_unconfirmed', { restarted });
+    }
+    return restarted;
+  }
+
+  recover(cutLoops: string[] = []): number {
+    const { store } = this.deps;
+    let abandoned = 0;
+    const cutLoopRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
+    // A build, check and review that was under way has nothing driving it any more: its coordinator is told, once
+    for (const loopId of cutLoops) {
+      const loop = store.getLoop(loopId);
+      const run = loop && store.getRun(loop.runId);
+      if (loop && run) {
+        this.send({ runId: run.id, from: 'relay', to: loop.callerSessionId, type: 'escalation', subject: `Cut off by a restart: ${loop.title}`, body: `Relay was restarted while this was being built, checked and reviewed (try ${loop.round} of ${loop.maxRounds}). The files changed so far are kept in the job's folder. Start it again with review_loop_start, giving run ${run.id}, and say in the task that work may already be partly done.`, payload: { loopId, reason: 'interrupted' } });
+      }
+    }
+    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
+      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
+        if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
+          continue;
+        }
+        const task = store.getTask(dispatch.taskId) as Task;
+        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
+        // (a procedure that was picked up again and is waiting on this task hears that it will not finish)
+        const watched = this.notify(task.id, { kind: 'ended', reason: 'interrupted' });
+        if (task.state === 'dispatched' || task.state === 'blocked') {
+          store.setTaskState(task.id, 'failed', { result: { reason: 'interrupted', dispatchId: dispatch.id } });
+        }
+        abandoned++;
+        // (a worker of a build, check and review: its coordinator hears about the whole of it, once)
+        if (watched || cutLoopRuns.has(run.id)) {
+          continue;
+        }
+        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });
+      }
+    }
+    if (abandoned) {
+      this.deps.log.info('orchestration.recovered', { abandoned });
+    }
+    return abandoned;
+  }
+
+  // Runs and tasks
+
+  runCreate(caller: string, input: { objective: string; specPath?: string }): Reply {
+    const session = this.deps.journal.getSession(caller);
+    if (!session) {
+      return refuse('not_found', `session ${caller} does not exist`);
+    }
+    if (this.depthOf(session) >= this.limits.maxDepth) {
+      return refuse('conflict', `workers may not start runs of their own at this depth (limit ${this.limits.maxDepth}); do the work yourself or report back`);
+    }
+    const run = this.deps.store.createRun({ objective: input.objective, coordinatorSessionId: caller, specPath: input.specPath, worktreeId: session.worktreeId });
+    this.deps.log.info('run.created', { runId: run.id, coordinator: caller });
+    return ok({ runId: run.id, state: run.state, next: 'Create tasks with task_create, then start workers with worker_start.' });
+  }
+
+  taskCreate(caller: string, input: { runId: string; title: string; spec: string; role?: TaskRole; dependsOn?: string[] }): Reply {
+    const run = this.activeRunOf(caller, input.runId);
+    if (!run.ok) {
+      return run;
+    }
+    const known = new Set(this.deps.store.listTasks(input.runId).map((task) => task.id));
+    const unknown = (input.dependsOn ?? []).filter((id) => !known.has(id));
+    if (unknown.length) {
+      return refuse('conflict', `unknown tasks in dependsOn: ${unknown.join(', ')}`);
+    }
+    const task = this.deps.store.createTask({ runId: input.runId, title: input.title, spec: input.spec, role: input.role ?? 'other', dependsOn: input.dependsOn });
+    this.readyTasks(input.runId);
+    const state = this.deps.store.getTask(task.id)?.state;
+    return ok({ taskId: task.id, state, next: state === 'ready' ? 'Start it with worker_start.' : 'It becomes ready when the tasks it depends on are completed.' });
+  }
+
+  /** Marks the run finished. Refused while a task is unfinished or a worker is still on one. */
+  runFinish(caller: string, input: { runId: string; outcome: 'completed' | 'failed'; summary?: string }): Reply {
+    const run = this.activeRunOf(caller, input.runId);
+    if (!run.ok) {
+      return run;
+    }
+    const tasks = this.deps.store.listTasks(input.runId);
+    const open = tasks.filter((task) => !isTerminal(TASK_TRANSITIONS, task.state) && task.state !== 'failed');
+    const active = this.activeDispatches(input.runId);
+    if (active.length || (input.outcome === 'completed' && open.length)) {
+      return refuse(
+        'conflict',
+        `the run is not finished: ${active.length} worker${active.length === 1 ? ' is' : 's are'} still working, ${open.length} task${open.length === 1 ? ' is' : 's are'} not completed. Wait for their reports, or stop them first.`,
+      );
+    }
+    if (input.outcome === 'completed' && tasks.some((task) => task.state === 'failed')) {
+      return refuse('conflict', 'a task of this run failed; a run with a failed task cannot be recorded as completed. Retry the task or finish the run as failed.');
+    }
+    this.deps.store.setRunState(input.runId, input.outcome);
+    this.deps.log.info('run.finished', { runId: input.runId, outcome: input.outcome });
+    return ok({ runId: input.runId, state: input.outcome });
+  }
+
+  // Workers
+
+  /**
+   * Starts one attempt at a task and returns at once. The worker's runner is started in the
+   * background; its report, or the failure to start, arrives as mail.
+   */
+  /**
+   * Whether the agent in a chat may give work to another agent: its file's `handoffs` says who.
+   * An agent with no file may ask anyone.
+   */
+  mayGive(caller: string, agent: string): Outcome<true> {
+    const from = this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName);
+    if (!from?.handoffs || from.handoffs.includes(agent)) {
+      return ok(true);
+    }
+    return refuse('conflict', `${from.name} may not give work to ${agent}. ${from.handoffs.length ? `It may give work to: ${from.handoffs.join(', ')}.` : 'It gives work to nobody: do the work yourself, or tell the user who should do it.'}`);
+  }
+
+  /** How many tries a build, check and review started from this chat gets: its agent's `max-rounds`, or 3. */
+  triesFor(caller: string): number {
+    return this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName)?.maxRounds ?? 3;
+  }
+
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean }): Reply {
+    const { store, journal } = this.deps;
+    const task = store.getTask(input.taskId);
+    const run = task && this.activeRunOf(caller, task.runId);
+    if (!task || !run) {
+      return refuse('not_found', `task ${input.taskId} does not exist`);
+    }
+    if (!run.ok) {
+      return run;
+    }
+    if (task.state !== 'ready') {
+      return refuse('conflict', `task ${task.id} is ${task.state}; only a ready task can be started`);
+    }
+    if (this.landing.has(task.runId)) {
+      return refuse('conflict', 'this job\'s work is being added to the project right now; give the task again in a minute, when that is done');
+    }
+    if (!this.deps.agents().some((agent) => agent.name === input.agent)) {
+      return refuse('conflict', `there is no agent named ${input.agent}. Agents: ${this.deps.agents().map((agent) => agent.name).join(', ')}`);
+    }
+    // (work Relay itself hands out, such as a reviewer a rule requires, is not the caller's choice)
+    const allowed = input.byRelay ? ok(true as const) : this.mayGive(caller, input.agent);
+    if (!allowed.ok) {
+      return allowed;
+    }
+    const running = this.activeDispatches(task.runId).length;
+    if (running >= this.limits.maxParallel) {
+      return refuse('conflict', `${running} workers are already running in this run (limit ${this.limits.maxParallel}); wait for one to report`);
+    }
+    // A follow-up goes to the same session, which already has the earlier conversation
+    const asked = input.sessionId ? journal.getSession(input.sessionId) : undefined;
+    if (input.sessionId && (!asked || asked.parentSessionId !== caller || asked.agentName !== input.agent)) {
+      return refuse('conflict', `session ${input.sessionId} is not one of your ${input.agent} workers`);
+    }
+    // (a chat whose folder is gone, such as a job's copy removed when its work was added, is not reused: a new one is opened)
+    const reuse = asked && (!asked.cwd || fs.existsSync(asked.cwd)) ? asked : undefined;
+    const created = store.createDispatch({ taskId: task.id, agentName: input.agent, sessionId: reuse?.id });
+    if (!created.ok) {
+      return created;
+    }
+    store.setTaskState(task.id, 'dispatched');
+    this.deps.log.info('dispatch.created', { runId: task.runId, taskId: task.id, dispatchId: created.value.id, attempt: created.value.attempt, agent: input.agent });
+    this.later(this.launch(run.value, task, created.value, input.worktree ?? 'run', reuse));
+    return ok({
+      dispatchId: created.value.id,
+      taskId: task.id,
+      state: 'starting',
+      next: 'The worker runs on its own. End your turn when you have nothing else to do; its report will arrive as a message.',
+    });
+  }
+
+  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
+    const { store, journal, sessions } = this.deps;
+    const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
+    let session = reuse;
+    try {
+      if (session) {
+        // (a chat being reused keeps its own settings: what was meant for opening a new one is dropped)
+        this.rivals.delete(task.id);
+      }
+      if (session && !sessions.isLive(session.id)) {
+        const resumed = await sessions.resume(session.id);
+        session = resumed.ok ? resumed.value : undefined;
+      } else if (!session) {
+        const folder = (await this.deps.folderFor?.({ run, task, coordinator, worktree })) ?? { cwd: coordinator.cwd ?? process.cwd(), worktreeId: coordinator.worktreeId };
+        const agent = this.deps.agents().find((candidate) => candidate.name === dispatch.agentName);
+        const opened = await sessions.open({
+          agentName: dispatch.agentName,
+          runnerKind: agent?.runnerKind ?? 'generic',
+          cwd: folder.cwd,
+          worktreeId: folder.worktreeId,
+          parentSessionId: coordinator.id,
+          dispatchId: dispatch.id,
+          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean } | undefined) ?? {}),
+        });
+        this.rivals.delete(task.id);
+        session = opened.ok ? opened.value : undefined;
+      }
+    } catch {
+      session = undefined;
+    }
+    // (stopped while its runner was starting)
+    if (store.getDispatch(dispatch.id)?.state !== 'starting') {
+      if (session && !reuse) {
+        await sessions.close(session.id);
+      }
+      return;
+    }
+    if (!session) {
+      // (Relay is closing: the start was cut off, it did not fail. It is left "starting", and started again at the next start.)
+      if (sessions.closing) {
+        return;
+      }
+      store.setDispatchState(dispatch.id, 'failed', { lastError: 'runner_start_failed' });
+      store.setTaskState(task.id, 'failed', { result: { reason: 'runner_start_failed' } });
+      if (this.notify(task.id, { kind: 'ended', reason: 'runner_start_failed' })) {
+        return;
+      }
+      this.send({ runId: run.id, from: 'relay', to: coordinator.id, type: 'escalation', subject: `${dispatch.agentName} could not be started`, body: `The runner for ${dispatch.agentName} did not start, so task "${task.title}" was not worked on. Start it again with worker_start (another agent may work), or finish the run as failed.`, payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'runner_start_failed' } });
+      return;
+    }
+    store.setDispatchState(dispatch.id, 'ready', { sessionId: session.id });
+    // Shown in the coordinator's chat, under the turn that started it
+    journal.upsertItem({
+      sessionId: coordinator.id,
+      itemId: `worker:${dispatch.id}`,
+      kind: 'notice',
+      payload: { noticeKind: 'worker', dispatchId: dispatch.id, taskId: task.id, runId: run.id, workerSessionId: session.id, agent: dispatch.agentName, title: task.title },
+    });
+    const message = store.sendMessage({
+      runId: run.id,
+      from: coordinator.id,
+      to: session.id,
+      type: 'dispatch',
+      subject: task.title,
+      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse && !firstTime }),
+      payload: { taskId: task.id, dispatchId: dispatch.id },
+    });
+    await this.deliver(message);
+  }
+
+  /** The worker's one report for its dispatch. */
+  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; verdict?: 'approved' | 'changes_needed' }): Reply {
+    const { store } = this.deps;
+    const dispatch = store.getDispatch(input.dispatchId);
+    if (!dispatch || dispatch.taskId !== input.taskId) {
+      return refuse('not_found', `dispatch ${input.dispatchId} of task ${input.taskId} does not exist`);
+    }
+    if (dispatch.sessionId !== caller) {
+      this.deps.log.warn('dispatch.report_refused', { dispatchId: dispatch.id, caller, reason: 'not_the_worker' });
+      return refuse('conflict', 'only the worker a dispatch was given to can report for it');
+    }
+    if (dispatch.outcome !== null || dispatch.state !== 'ready') {
+      return refuse('conflict', `this dispatch has already ended (${dispatch.state}); a dispatch is reported once`);
+    }
+    const task = store.getTask(dispatch.taskId) as Task;
+    const run = store.getRun(task.runId) as Run;
+    if (task.role === 'review' && input.outcome === 'succeeded' && !input.verdict) {
+      return refuse('conflict', 'this is a review task: report it with a verdict, "approved" or "changes_needed"');
+    }
+    store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
+    // Only the active dispatch may finish its task, and a reported failure is never a completion
+    const result = { summary: input.summary, files: input.files ?? [], dispatchId: dispatch.id , ...(input.verdict ? { verdict: input.verdict } : {}) };
+    if (task.state === 'dispatched' || task.state === 'blocked') {
+      if (task.state === 'blocked') {
+        store.setTaskState(task.id, 'dispatched');
+      }
+      store.setTaskState(task.id, input.outcome === 'succeeded' ? 'completed' : 'failed', { result });
+    }
+    this.readyTasks(run.id);
+    this.deps.log.info('dispatch.reported', { runId: run.id, taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: (input.files ?? []).length });
+    if (this.notify(task.id, { kind: 'reported', outcome: input.outcome, summary: input.summary, files: input.files ?? [], verdict: input.verdict, dispatchId: dispatch.id, sessionId: caller })) {
+      return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
+    }
+    const ready = this.deps.store.listTasks(run.id).filter((candidate) => candidate.state === 'ready');
+    this.send({
+      runId: run.id,
+      from: caller,
+      to: run.coordinatorSessionId,
+      type: 'worker_done',
+      subject: `${dispatch.agentName} ${input.outcome === 'succeeded' ? 'finished' : 'could not finish'}: ${task.title}`,
+      body: [input.summary, input.files?.length ? `Files changed:\n${input.files.map((file) => `- ${file}`).join('\n')}` : '', ready.length ? `Now ready to start: ${ready.map((candidate) => `${candidate.title} (${candidate.id})`).join(', ')}` : '', this.inItsCopy(run)].filter(Boolean).join('\n\n'),
+      payload: { taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: input.files ?? [] },
+    });
+    return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
+  }
+
+  /** Stops a worker. Returns at once; what it started is stopped with it. */
+  workerStop(caller: string, input: { dispatchId: string }): Reply {
+    const dispatch = this.deps.store.getDispatch(input.dispatchId);
+    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
+    if (!dispatch || !task) {
+      return refuse('not_found', `dispatch ${input.dispatchId} does not exist`);
+    }
+    const run = this.activeRunOf(caller, task.runId);
+    if (!run.ok) {
+      return run;
+    }
+    if (isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
+      return refuse('conflict', `dispatch ${dispatch.id} has already ended (${dispatch.state})`);
+    }
+    this.later(this.stopDispatch(dispatch.id, { closeSession: true, taskTo: 'ready' }));
+    return ok({ dispatchId: dispatch.id, state: 'stopping', next: 'The task is ready to be started again once the worker has stopped.' });
+  }
+
+  /** What a worker said and did, after the fact, cut to the last `limit` entries. */
+  workerRead(caller: string, input: { dispatchId: string; limit?: number }): Reply {
+    const dispatch = this.deps.store.getDispatch(input.dispatchId);
+    const session = dispatch?.sessionId ? this.deps.journal.getSession(dispatch.sessionId) : undefined;
+    if (!dispatch || !session || session.parentSessionId !== caller) {
+      return refuse('not_found', `dispatch ${input.dispatchId} is not one of your workers`);
+    }
+    const entries = this.deps.journal
+      .listItems(session.id)
+      .filter((item) => !item.hidden && (item.kind === 'assistant_message' || item.kind === 'summary' || item.kind === 'tool_call' || item.kind === 'notice'))
+      .slice(-(input.limit ?? 20))
+      .map((item) => (item.kind === 'tool_call' ? `[tool] ${String(item.payload.title ?? '')} (${String(item.payload.state ?? '')})` : item.kind === 'notice' ? `[${String(item.payload.noticeKind)}]` : String(item.payload.text ?? '')));
+    return ok({ dispatchId: dispatch.id, state: dispatch.state, sessionState: session.state, transcript: entries });
+  }
+
+  // Mail
+
+  /** A worker's question to its coordinator. Returns at once; the answer arrives as mail. */
+  ask(caller: string, input: { question: string }): Reply {
+    const found = this.dispatchOf(caller);
+    if (!found) {
+      return refuse('conflict', 'you are not working on a dispatch; use ask_user to ask the user');
+    }
+    const message = this.send({ runId: found.run.id, from: caller, to: found.run.coordinatorSessionId, type: 'question', subject: `Question about: ${found.task.title}`, body: input.question, payload: { taskId: found.task.id, dispatchId: found.dispatch.id } });
+    return ok({ messageId: message.id, next: 'Asked. End your turn; the answer will arrive as a new message.' });
+  }
+
+  /** A short progress note to the coordinator. It does not start a turn there. */
+  status(caller: string, input: { text: string }): Reply {
+    const found = this.dispatchOf(caller);
+    if (!found) {
+      return refuse('conflict', 'you are not working on a dispatch');
+    }
+    this.send({ runId: found.run.id, from: caller, to: found.run.coordinatorSessionId, type: 'status', subject: `Status: ${found.task.title}`, body: input.text, payload: { taskId: found.task.id, dispatchId: found.dispatch.id } });
+    return ok({ next: 'Noted. Carry on.' });
+  }
+
+  /** A message to a worker of yours (by dispatch id) or, from a worker, to the coordinator. */
+  sendMail(caller: string, input: { to: string; subject: string; body: string }): Reply {
+    const target = this.resolveRecipient(caller, input.to);
+    if (!target) {
+      return refuse('not_found', `${input.to} is not someone you can write to: use a dispatch id of one of your workers, or "coordinator"`);
+    }
+    const message = this.send({ runId: target.runId, from: caller, to: target.sessionId, type: 'answer', subject: input.subject, body: input.body, payload: target.payload });
+    return ok({ messageId: message.id });
+  }
+
+  /** An answer to a message, sent to whoever wrote it. */
+  reply(caller: string, input: { messageId: string; body: string }): Reply {
+    const original = this.deps.store.getMessage(input.messageId);
+    if (!original || original.to !== caller) {
+      return refuse('not_found', `message ${input.messageId} was not sent to you`);
+    }
+    const message = this.send({ runId: original.runId, from: caller, to: original.from, type: 'answer', subject: `Re: ${original.subject}`, body: input.body, payload: original.payload, threadId: original.threadId ?? original.id });
+    return ok({ messageId: message.id });
+  }
+
+  /** The caller's unread mail, marked read by this call. */
+  inbox(caller: string): Reply {
+    const unread = this.deps.store.inbox(caller, { unreadOnly: true });
+    for (const message of unread) {
+      this.deps.store.markMessageRead(message.id);
+    }
+    return ok({ messages: unread.map((message) => ({ id: message.id, type: message.type, from: this.nameOf(message.from), subject: message.subject, body: message.body, ...(message.payload ?? {}) })) });
+  }
+
+  // Gates
+
+  /** Blocks a task on a decision. A worker's gate goes to its coordinator; a coordinator's goes to the user. */
+  gateCreate(caller: string, input: { taskId: string; question: string; options: string[] }): Reply {
+    const { store } = this.deps;
+    const task = store.getTask(input.taskId);
+    const run = task && store.getRun(task.runId);
+    if (!task || !run) {
+      return refuse('not_found', `task ${input.taskId} does not exist`);
+    }
+    const worker = this.dispatchOf(caller);
+    const isCoordinator = run.coordinatorSessionId === caller;
+    if (!isCoordinator && worker?.task.id !== task.id) {
+      return refuse('conflict', 'a gate can be raised by the task\'s worker or by the run\'s coordinator');
+    }
+    const gate = store.createGate({ taskId: task.id, question: input.question, options: input.options });
+    if (!gate.ok) {
+      return gate;
+    }
+    if (task.state !== 'blocked' && TASK_TRANSITIONS[task.state].includes('blocked')) {
+      store.setTaskState(task.id, 'blocked');
+    }
+    if (isCoordinator) {
+      this.deps.sessions.askUser(caller, { title: input.question, options: input.options.map((option) => ({ id: option, label: option })), context: { gateId: gate.value.id } });
+    } else {
+      this.send({ runId: run.id, from: caller, to: run.coordinatorSessionId, type: 'decision_gate', subject: `Decision needed: ${task.title}`, body: `${input.question}\n\nOptions: ${input.options.join(' | ')}\n\nAnswer with gate_resolve (gate ${gate.value.id}).`, payload: { taskId: task.id, gateId: gate.value.id } });
+    }
+    return ok({ gateId: gate.value.id, state: 'open', next: 'The task is blocked until this is answered. End your turn; the answer will arrive as a new message.' });
+  }
+
+  /** Answers a gate. `by` is the coordinator's session id, or 'user'. The first answer stands. */
+  gateResolve(by: string, input: { gateId: string; resolution: string }): Reply {
+    const { store } = this.deps;
+    const gate = store.getGate(input.gateId);
+    const task = gate && store.getTask(gate.taskId);
+    const run = task && store.getRun(task.runId);
+    if (!gate || !task || !run) {
+      return refuse('not_found', `gate ${input.gateId} does not exist`);
+    }
+    if (by !== 'user' && by !== run.coordinatorSessionId) {
+      return refuse('conflict', 'a gate is answered by the run\'s coordinator or by the user');
+    }
+    const resolved = store.resolveGate(gate.id, { resolution: input.resolution, resolvedBy: by === 'user' ? 'user' : this.nameOf(by) });
+    if (!resolved.ok) {
+      return resolved;
+    }
+    this.unblock(task, run, resolved.value, by);
+    return ok({ gateId: gate.id, state: 'resolved', resolution: input.resolution });
+  }
+
+  private unblock(task: Task, run: Run, gate: Gate, by: string): void {
+    const { store } = this.deps;
+    const current = store.getTask(task.id) as Task;
+    const active = store.listDispatches(task.id).find((dispatch) => !isTerminal(DISPATCH_TRANSITIONS, dispatch.state));
+    if (current.state === 'blocked' && store.listRunGates(run.id).every((other) => other.taskId !== task.id || other.state === 'resolved')) {
+      store.setTaskState(task.id, active ? 'dispatched' : 'pending');
+      this.readyTasks(run.id);
+    }
+    // Whoever is waiting on the answer hears it: the worker on the task, or else the coordinator
+    const waiting = active?.sessionId ?? run.coordinatorSessionId;
+    if (waiting !== by) {
+      this.send({ runId: run.id, from: by === 'user' ? 'user' : by, to: waiting, type: 'answer', subject: `Decided: ${task.title}`, body: `${gate.question}\n\nDecision: ${gate.resolution}`, payload: { taskId: task.id, gateId: gate.id, ...(active ? { dispatchId: active.id } : {}) } });
+    }
+  }
+
+  /** The user answered a card Relay put up for a tool: a gate, or a question of the agent's own. */
+  private userAnswered(sessionId: string, question: Item, answer: string | undefined): void {
+    if (answer === undefined) {
+      return;
+    }
+    if (question.payload.consent || question.payload.changeReview || question.payload.upkeep || question.payload.workflow) {
+      return; // a consent card, or "keep these changes?": whoever put it up acts on the answer; no agent is waiting on it
+    }
+    if (typeof question.payload.gateId === 'string') {
+      this.gateResolve('user', { gateId: question.payload.gateId, resolution: answer });
+      // The coordinator raised it, so the coordinator is who hears the decision
+      const gate = this.deps.store.getGate(question.payload.gateId);
+      const task = gate && this.deps.store.getTask(gate.taskId);
+      if (gate && task && !this.deps.store.listDispatches(task.id).some((dispatch) => !isTerminal(DISPATCH_TRANSITIONS, dispatch.state))) {
+        return; // unblock() already wrote to the coordinator
+      }
+    }
+    this.later(this.wake(sessionId, `The user answered "${String(question.payload.title ?? '')}":\n\n${answer}`, 'user'));
+  }
+
+  /** A question to the user, from any agent. Returns at once; the answer starts a new turn. */
+  askUser(caller: string, input: { question: string; options?: string[] }): Reply {
+    const asked = this.deps.sessions.askUser(caller, {
+      title: input.question,
+      questionKind: input.options?.length ? 'choice' : 'text',
+      options: (input.options ?? []).map((option) => ({ id: option, label: option })),
+    });
+    return asked.ok ? ok({ questionId: asked.value.itemId, next: 'Asked. End your turn; the user\'s answer will arrive as a new message.' }) : asked;
+  }
+
+  // Stopping
+
+  /**
+   * Stops a run from outside (the user, from the board): every worker is stopped, with what it
+   * started; every row ends in a terminal state, or in an explicit unknown one when a stop could
+   * not be seen to finish.
+   */
+  async stopRun(runId: string): Promise<Outcome<Run>> {
+    const { store } = this.deps;
+    const run = store.getRun(runId);
+    if (!run) {
+      return refuse('not_found', `run ${runId} does not exist`);
+    }
+    if (isTerminal(RUN_TRANSITIONS, run.state)) {
+      return ok(run);
+    }
+    this.deps.log.info('run.stopping', { runId });
+    await Promise.all(this.activeDispatches(runId).map((dispatch) => this.stopDispatch(dispatch.id, { closeSession: true, taskTo: 'failed' })));
+    for (const task of store.listTasks(runId)) {
+      if (task.state !== 'completed' && task.state !== 'failed') {
+        // (a task has no "stopped": it did not complete, and its result says why)
+        store.setTaskState(task.id, 'failed', { result: { reason: 'run_stopped' } });
+      }
+    }
+    for (const gate of store.listRunGates(runId).filter((candidate) => candidate.state === 'open')) {
+      store.resolveGate(gate.id, { resolution: 'cancelled', resolvedBy: 'relay' });
+    }
+    for (const check of store.listChecks(runId).filter((candidate) => candidate.state === 'running')) {
+      store.finishCheck(check.id, 'interrupted');
+    }
+    return store.setRunState(runId, 'stopped');
+  }
+
+  private async stopDispatch(dispatchId: string, how: { closeSession: boolean; taskTo: 'ready' | 'failed' }): Promise<void> {
+    const { store, sessions } = this.deps;
+    const dispatch = store.getDispatch(dispatchId);
+    if (!dispatch || isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
+      return;
+    }
+    if (dispatch.state !== 'stopping' && dispatch.state !== 'stop_unknown') {
+      store.setDispatchState(dispatch.id, 'stopping');
+    }
+    this.deps.log.info('dispatch.stopping', { dispatchId, sessionId: dispatch.sessionId });
+    let unknown = false;
+    if (dispatch.sessionId) {
+      // What the worker started stops with it
+      for (const child of store.listRuns().filter((run) => run.coordinatorSessionId === dispatch.sessionId && run.state === 'active')) {
+        await this.stopRun(child.id);
+      }
+      if (how.closeSession) {
+        await sessions.close(dispatch.sessionId);
+        unknown = store.listProcesses({ sessionId: dispatch.sessionId }).some((process) => process.state === 'exit_unknown');
+      }
+    }
+    if (store.getDispatch(dispatch.id)?.state === 'stopping') {
+      store.setDispatchState(dispatch.id, unknown ? 'stop_unknown' : 'stopped');
+    }
+    const task = store.getTask(dispatch.taskId);
+    if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
+      if (how.taskTo === 'ready' && task.state === 'dispatched') {
+        store.setTaskState(task.id, 'ready');
+      } else {
+        store.setTaskState(task.id, 'failed', { result: { reason: 'stopped', dispatchId } });
+      }
+    }
+    this.notify(dispatch.taskId, { kind: 'ended', reason: 'stopped' });
+    this.deps.log.info('dispatch.stopped', { dispatchId, state: store.getDispatch(dispatch.id)?.state ?? null });
+  }
+
+  // What follows a turn
+
+  private async turnEnded({ session, turn }: TurnEnded): Promise<void> {
+    const { store } = this.deps;
+    const current = session.dispatchId ? this.currentDispatch(session.id) : undefined;
+    // A reply that began before this task was even given (the agent was finishing its last one) was not
+    // about this task: its end says nothing about it. The task's own message is read in the next reply.
+    const dispatch = current && current.createdAt <= (turn.startedAt ?? turn.createdAt) ? current : undefined;
+    if (dispatch && dispatch.state === 'ready') {
+      const task = store.getTask(dispatch.taskId) as Task;
+      const run = store.getRun(task.runId) as Run;
+      const about = { taskId: task.id, dispatchId: dispatch.id };
+      const observed = this.observers.has(task.id);
+      if (turn.state === 'stopped' && turn.stopReason === 'steered') {
+        // Interrupted to be redirected, not stopped: it is still on its task, and its next reply carries on
+        return;
+      }
+      if (turn.state === 'stopped') {
+        // The user stopped the worker: recorded as a stop, with the clean-up a stop gets
+        await this.stopDispatch(dispatch.id, { closeSession: false, taskTo: 'ready' });
+        if (observed) {
+          return this.deliverPending(session.id);
+        }
+        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was stopped by the user: ${task.title}`, body: 'The user stopped this worker. The task is ready again; start it again only if the user wants that.', payload: { ...about, reason: 'stopped_by_user' } });
+      } else if (turn.state === 'failed' || session.state === 'failed') {
+        store.setDispatchState(dispatch.id, 'failed', { lastError: turn.stopReason ?? 'turn_failed' });
+        store.setTaskState(task.id, 'failed', { result: { reason: turn.stopReason ?? 'turn_failed', dispatchId: dispatch.id } });
+        if (this.notify(task.id, { kind: 'ended', reason: turn.stopReason ?? 'turn_failed' })) {
+          return this.deliverPending(session.id);
+        }
+        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
+      } else if (!this.isWaiting(session.id, dispatch) && observed) {
+        // A procedure's worker that ends without reporting has failed its step: the procedure is told, the dispatch closed
+        store.setDispatchState(dispatch.id, 'failed', { lastError: 'no_report' });
+        store.setTaskState(task.id, 'failed', { result: { reason: 'no_report', dispatchId: dispatch.id } });
+        this.notify(task.id, { kind: 'ended', reason: 'no_report' });
+      } else if (!this.isWaiting(session.id, dispatch)) {
+        // Ended without a report and without a question outstanding
+        const already = store.inbox(run.coordinatorSessionId).some((message) => message.type === 'escalation' && message.payload?.dispatchId === dispatch.id && message.payload?.reason === 'no_report');
+        if (!already) {
+          this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} ended without reporting: ${task.title}`, body: `The worker ended its turn without calling report_done. Read what it did with worker_read (dispatch ${dispatch.id}), then either send it a message asking for its report, or stop it with worker_stop.`, payload: { ...about, reason: 'no_report' } });
+        }
+      }
+    }
+    await this.deliverPending(session.id);
+  }
+
+  /** True while the worker has asked something that has not been answered: ending the turn is then right. */
+  private isWaiting(sessionId: string, dispatch: Dispatch): boolean {
+    const { store, journal } = this.deps;
+    const task = store.getTask(dispatch.taskId) as Task;
+    if (store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open')) {
+      return true;
+    }
+    if (journal.listItems(sessionId).some((item) => item.kind === 'question' && item.payload.state === 'open')) {
+      return true;
+    }
+    const run = store.getRun(task.runId) as Run;
+    const asked = store.inbox(run.coordinatorSessionId).filter((message) => message.type === 'question' && message.from === sessionId);
+    const answered = store.inbox(sessionId).filter((message) => message.type === 'answer');
+    return asked.some((question) => !answered.some((answer) => answer.sequence > question.sequence));
+  }
+
+  // Delivery
+
+  private send(input: { runId: string; from: string; to: string; type: MessageType; subject: string; body: string; payload?: Record<string, unknown> | null; threadId?: string | null }): Message {
+    const message = this.deps.store.sendMessage(input);
+    this.deps.log.info('mail.sent', { runId: input.runId, messageId: message.id, type: input.type, from: input.from, to: input.to });
+    this.later(this.deliver(message));
+    return message;
+  }
+
+  /** Hands a message to its recipient's session as a turn, now or when the running turn ends. */
+  private async deliver(message: Message): Promise<void> {
+    const { store, sessions, journal } = this.deps;
+    if (!WAKES.has(message.type) || store.getMessage(message.id)?.deliveredAt) {
+      return;
+    }
+    const recipient = journal.getSession(message.to);
+    if (!recipient) {
+      return;
+    }
+    if (!sessions.isLive(recipient.id)) {
+      // Closed only for sitting idle: mail starts it again. Closed otherwise: the mail waits for a resume.
+      if (!sessions.wasRetired(recipient.id) || !(await sessions.resume(recipient.id)).ok) {
+        return;
+      }
+    }
+    if (store.getMessage(message.id)?.deliveredAt) {
+      return;
+    }
+    const ids = ['runId', 'taskId', 'dispatchId', 'gateId'].flatMap((key) => {
+      const value = key === 'runId' ? message.runId : message.payload?.[key];
+      return typeof value === 'string' ? [`${key.replace('Id', '')}: ${value}`] : [];
+    });
+    const knowledge = message.type === 'dispatch' ? await this.knowledgeFor(recipient, message) : '';
+    if (store.getMessage(message.id)?.deliveredAt) {
+      return;
+    }
+    const text = [`[${message.type}] ${message.subject}`, ...ids, `message: ${message.id}`, '', message.body, ...(knowledge ? ['', knowledge] : [])].join('\n');
+    const sent = sessions.send(recipient.id, { source: message.type === 'dispatch' ? 'dispatch' : 'mail', text, from: this.nameOf(message.from) });
+    if (sent.ok) {
+      store.markMessageDelivered(message.id);
+      this.deps.log.info('mail.delivered', { messageId: message.id, to: recipient.id, turnId: sent.value.id });
+    }
+  }
+
+  /**
+   * The knowledge a worker is given with a task: what the resolver found, less what this chat already
+   * has, inside its budget. What was given, and why, is recorded: against the chat (so nothing is sent
+   * twice) and on the chat itself (so its card can say "Knowledge: ingest (path rule)").
+   */
+  private async knowledgeFor(recipient: Session, message: Message): Promise<string> {
+    const { store, journal, log } = this.deps;
+    if (!this.deps.knowledgeForTask) {
+      return '';
+    }
+    const task = typeof message.payload?.taskId === 'string' ? store.getTask(message.payload.taskId) : undefined;
+    let offered: TaskKnowledge[] = [];
+    try {
+      // (found from the task's own words and the files it names; never allowed to hold a task up for long)
+      offered = await Promise.race([
+        this.deps.knowledgeForTask({ session: recipient, taskText: `${message.subject}\n\n${message.body}`, role: task?.role ?? 'build', folder: recipient.cwd ?? process.cwd() }),
+        new Promise<TaskKnowledge[]>((resolve) => setTimeout(() => resolve([]), 6000)),
+      ]);
+    } catch {
+      log.warn('knowledge.resolve_failed', { sessionId: recipient.id });
+    }
+    if (!offered.length) {
+      return '';
+    }
+    const delivered = store.listKnowledgeDeliveries(recipient.id);
+    const packed = packKnowledge(offered, new Map(delivered.map((entry) => [entry.packName, entry.packHash])), store.knowledgeCharacters(recipient.id));
+    for (const entry of packed.given.filter((candidate) => candidate.sent !== 'line')) {
+      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: entry.sent === 'contents' ? contentsKey(entry.name) : entry.name, packHash: entry.hash, characters: entry.characters });
+    }
+    // (asked for again and not sent again: counted, so what was saved can be shown)
+    for (const name of packed.alreadyHad) {
+      const hash = offered.find((pack) => pack.name === name)?.hash as string;
+      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: delivered.some((entry) => entry.packName === name && entry.packHash === hash) ? name : contentsKey(name), packHash: hash });
+    }
+    if (packed.given.length) {
+      const before = (journal.getSession(recipient.id)?.runner?.knowledge ?? []) as { name: string }[];
+      const now = packed.given.map((entry) => ({ name: entry.name, reason: entry.reason, sent: entry.sent }));
+      journal.setRunnerInfo(recipient.id, { runner: { ...(journal.getSession(recipient.id)?.runner ?? {}), knowledge: [...before.filter((old) => !now.some((entry) => entry.name === old.name)), ...now] } });
+    }
+    log.info('knowledge.given', { sessionId: recipient.id, packs: packed.given.length, characters: packed.given.reduce((sum, entry) => sum + entry.characters, 0), alreadyHad: packed.alreadyHad.length });
+    return packed.text;
+  }
+
+  private async deliverPending(sessionId: string): Promise<void> {
+    for (const message of this.deps.store.inbox(sessionId).filter((candidate) => !candidate.deliveredAt)) {
+      await this.deliver(message);
+    }
+  }
+
+  /** Starts a turn in a session with a message that is not mail between agents (the user's answer to a card). */
+  private async wake(sessionId: string, text: string, from: string): Promise<void> {
+    const { sessions } = this.deps;
+    if (!sessions.isLive(sessionId) && !(sessions.wasRetired(sessionId) && (await sessions.resume(sessionId)).ok)) {
+      return;
+    }
+    sessions.send(sessionId, { source: 'system', text, from });
+  }
+
+  // Lookups
+
+  /** Pending tasks whose dependencies are all completed become ready. */
+  private readyTasks(runId: string): void {
+    const tasks = this.deps.store.listTasks(runId);
+    const done = new Set(tasks.filter((task) => task.state === 'completed').map((task) => task.id));
+    for (const task of tasks) {
+      if (task.state === 'pending' && task.dependsOn.every((id) => done.has(id))) {
+        this.deps.store.setTaskState(task.id, 'ready');
+      }
+    }
+  }
+
+  /** The goes at tasks in a job that have not finished (unknown ones after a restart included: see `isOpen`). */
+  private activeDispatches(runId: string): Dispatch[] {
+    return this.deps.store.listRunDispatches(runId).filter(isOpen);
+  }
+
+  /** The run, when it is active and the caller coordinates it. */
+  private activeRunOf(caller: string, runId: string): Outcome<Run> {
+    const run = this.deps.store.getRun(runId);
+    if (!run) {
+      return refuse('not_found', `run ${runId} does not exist`);
+    }
+    if (run.coordinatorSessionId !== caller) {
+      this.deps.log.warn('run.caller_refused', { runId, caller });
+      return refuse('conflict', 'only the coordinator of a run can do that');
+    }
+    if (run.state !== 'active') {
+      return refuse('conflict', `run ${runId} is ${run.state}`);
+    }
+    return ok(run);
+  }
+
+  /** The dispatch a session is working on now, if any. */
+  currentDispatch(sessionId: string): Dispatch | undefined {
+    const session = this.deps.journal.getSession(sessionId);
+    const parent = session?.parentSessionId;
+    if (!parent) {
+      return undefined;
+    }
+    for (const run of this.deps.store.listRuns().filter((candidate) => candidate.coordinatorSessionId === parent)) {
+      const found = this.deps.store.listRunDispatches(run.id).find((dispatch) => dispatch.sessionId === sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state));
+      if (found) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  private dispatchOf(sessionId: string): { dispatch: Dispatch; task: Task; run: Run } | undefined {
+    const dispatch = this.currentDispatch(sessionId);
+    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
+    const run = task && this.deps.store.getRun(task.runId);
+    return dispatch && task && run ? { dispatch, task, run } : undefined;
+  }
+
+  private resolveRecipient(caller: string, to: string): { sessionId: string; runId: string; payload: Record<string, unknown> } | undefined {
+    if (to === 'coordinator') {
+      const mine = this.dispatchOf(caller);
+      return mine && { sessionId: mine.run.coordinatorSessionId, runId: mine.run.id, payload: { taskId: mine.task.id, dispatchId: mine.dispatch.id } };
+    }
+    const dispatch = this.deps.store.getDispatch(to);
+    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
+    const run = task && this.deps.store.getRun(task.runId);
+    if (!dispatch?.sessionId || !task || run?.coordinatorSessionId !== caller) {
+      return undefined;
+    }
+    return { sessionId: dispatch.sessionId, runId: run.id, payload: { taskId: task.id, dispatchId: dispatch.id } };
+  }
+
+  /** How many coordinators stand above a session: 0 for a chat the user started. */
+  private depthOf(session: Session): number {
+    let depth = 0;
+    for (let current: Session | undefined = session; current?.parentSessionId; current = this.deps.journal.getSession(current.parentSessionId)) {
+      depth++;
+    }
+    return depth;
+  }
+
+  private nameOf(address: string): string {
+    return this.deps.journal.getSession(address)?.agentName ?? (address === 'user' ? 'the user' : 'Relay');
+  }
+}

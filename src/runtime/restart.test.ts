@@ -1,0 +1,255 @@
+import * as assert from 'node:assert/strict';
+import type { Session } from '../shared/contracts/journal';
+import type { Runtime } from './Runtime';
+import { StoreCore, type Outcome } from './store/StoreCore';
+import { TestWorld } from './testing/harness';
+
+async function waitFor(what: string, check: () => boolean, ms = 10000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+suite('Carrying on after a restart', function () {
+  this.timeout(40000);
+  let world: TestWorld;
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+
+  /**
+   * A job with a worker mid-reply, then the host gone. The first runtime is shut down cleanly (so no
+   * process is left for the test to trip over), and the rows are put back as a host that died would
+   * have left them: the worker working, its reply running, its attempt under way, the lead idle.
+   */
+  async function cutOff(withLoop: boolean): Promise<{ lead: Session; worker: Session; runId: string; taskId: string; dispatchId: string; loopId: string | undefined }> {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'finished after the restart' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { runId } = value(first.orchestrator.runCreate(lead.id, { objective: 'survive a restart' })) as { runId: string };
+    const { taskId } = value(first.orchestrator.taskCreate(lead.id, { runId, title: 'long work', spec: 'do it' })) as { taskId: string };
+    const { dispatchId } = value(first.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' })) as { dispatchId: string };
+    await waitFor('the worker to be mid-reply', () => first.orchestration.getDispatch(dispatchId)?.state === 'ready' && first.journal.listItems(first.orchestration.getDispatch(dispatchId)?.sessionId as string).length >= 2);
+    const worker = first.journal.getSession(first.orchestration.getDispatch(dispatchId)?.sessionId as string) as Session;
+    const loopId = withLoop ? first.orchestration.createLoop({ runId, callerSessionId: lead.id, kind: 'review_loop', title: 'Add the parser', maxRounds: 3, config: {} }).id : undefined;
+    await first.shutdown();
+
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, worker.id);
+    raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
+    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, worker.id);
+    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL WHERE id = ?`, dispatchId);
+    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, taskId);
+    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+    raw.run(`DELETE FROM messages`);
+    if (loopId) {
+      raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL WHERE id = ?`, loopId);
+    }
+    raw.close();
+    return { lead, worker, runId, taskId, dispatchId, loopId };
+  }
+
+  setup(() => {
+    world = new TestWorld();
+    world.ticking = true;
+  });
+  teardown(() => world.shutdown());
+
+  test('a worker that was cut off is continued with its memory, told to pick up where it left off, and the job goes on', async () => {
+    const { lead, worker, runId, taskId, dispatchId } = await cutOff(false);
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    // The agent in charge was resting while its worker worked. It is started again straight away,
+    // so its chat does not read as closed while work it is in charge of goes on.
+    assert.deepEqual([runtime.sessions.isLive(lead.id), runtime.journal.getSession(lead.id)?.state === 'stopped'], [true, false]);
+    await waitFor('the worker to report', () => runtime.orchestration.getTask(taskId)?.state === 'completed');
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+
+    // The cut-off reply is recorded as cut off; the chat was continued, not replaced
+    const turns = runtime.journal.listTurns(worker.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state, turn.stopReason]), [
+      ['dispatch', 'interrupted', 'host_restart'],
+      ['system', 'ended', 'end_turn'],
+    ]);
+    assert.equal(runtime.journal.getSession(worker.id)?.runnerSessionId, worker.runnerSessionId);
+    const items = runtime.journal.listItems(worker.id);
+    assert.deepEqual(items.filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['continued_after_restart']);
+    const told = String(items.find((item) => item.turnId === turns[1].id && item.kind === 'user_message')?.payload.text);
+    assert.equal(
+      told,
+      [
+        '[restart] You were cut off',
+        `run: ${runId}`,
+        `task: ${taskId}`,
+        `dispatch: ${dispatchId}`,
+        '',
+        'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+        `When you are done, report with report_done (task "${taskId}", dispatch "${dispatchId}"), exactly once.`,
+      ].join('\n'),
+    );
+    // The same attempt finished the task: nothing was abandoned or started over
+    const dispatch = runtime.orchestration.getDispatch(dispatchId);
+    assert.deepEqual([dispatch?.state, dispatch?.outcome, runtime.orchestration.listRunDispatches(runId).length], ['succeeded', 'succeeded', 1]);
+    assert.equal(runtime.orchestration.getTask(taskId)?.result?.summary, 'finished after the restart');
+    // The worker's report reached the agent in charge, which replied to it
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.deliveredAt !== null]), [['worker_done', true]]);
+    assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
+    assert.equal(runtime.sessions.isLive(lead.id), true);
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
+  });
+
+  test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
+    const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+
+    assert.deepEqual([runtime.orchestration.getLoop(loopId as string)?.state, runtime.orchestration.getLoop(loopId as string)?.endedReason], ['interrupted', 'host_restart']);
+    // Its worker is not continued: nothing would be waiting for its report
+    assert.deepEqual([runtime.journal.getSession(worker.id)?.state, runtime.sessions.isLive(worker.id)], ['interrupted', false]);
+    assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['abandoned', 'failed']);
+    // One message, about the whole of it, and the agent in charge was started to read it
+    const mail = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual(mail.map((message) => [message.type, message.subject, message.deliveredAt !== null]), [['escalation', 'Cut off by a restart: Add the parser', true]]);
+    assert.ok(mail[0].body.includes(`review_loop_start, giving run ${runId}`));
+    assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
+  });
+
+  test('a build, check and review cut off mid-build picks up where it was: the same builder continues, then it is reviewed and approved', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the builder to be mid-reply', () => {
+      const [dispatch] = first.orchestration.listRunDispatches(runId);
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const [dispatch] = first.orchestration.listRunDispatches(runId);
+    const builder = dispatch.sessionId as string;
+    await first.shutdown();
+
+    // The rows as a host that died mid-build would have left them
+    const raw = new StoreCore({ path: world.storePath });
+    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, builder);
+    raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
+    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, builder);
+    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL, last_error = NULL WHERE id = ?`, dispatch.id);
+    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, dispatch.taskId);
+    raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL WHERE id = ?`, loopId);
+    raw.run(`DELETE FROM messages`);
+    raw.run(`DELETE FROM gates`);
+    raw.close();
+
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    await runtime.reviewLoop.quiet();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+
+    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
+    // The same builder, in the same chat, on the same attempt: no second builder was started
+    const attempts = runtime.orchestration.listRunDispatches(runId);
+    assert.deepEqual(attempts.map((attempt) => [attempt.agentName, attempt.attempt, attempt.state, attempt.id === dispatch.id]), [
+      ['Coder', 1, 'succeeded', true],
+      ['Critic', 1, 'succeeded', false],
+    ]);
+    assert.equal(attempts[0].sessionId, builder);
+    assert.deepEqual(runtime.journal.listTurns(builder).map((turn) => [turn.source, turn.state]), [
+      ['dispatch', 'interrupted'],
+      ['system', 'ended'],
+    ]);
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict]), [['Critic', 'approved']]);
+    // The agent in charge hears once, at the end, as if nothing had happened; it is not asked to start anything again
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.subject]), [['worker_done', 'Review loop approved: Add the parser']]);
+  });
+
+  test('closing the window in the ordinary way mid-build ends nothing: the build is picked up at the next start, by the same builder, and approved', async () => {
+    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
+    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the builder to be mid-reply', () => {
+      const [dispatch] = first.orchestration.listRunDispatches(runId);
+      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
+    });
+    const [dispatch] = first.orchestration.listRunDispatches(runId);
+    // No rows are touched by hand here: this is what Relay itself leaves when the window closes
+    await first.shutdown();
+    const raw = new StoreCore({ path: world.storePath });
+    assert.deepEqual(
+      [raw.get<{ state: string }>('SELECT state FROM loops WHERE id = ?', loopId)?.state, raw.get<{ state: string }>('SELECT state FROM dispatches WHERE id = ?', dispatch.id)?.state, raw.get<{ state: string }>('SELECT state FROM turns WHERE session_id = ?', dispatch.sessionId)?.state, raw.get<{ n: number }>("SELECT COUNT(*) AS n FROM messages WHERE type <> 'dispatch'")?.n],
+      ['running', 'ready', 'running', 0],
+    );
+    raw.close();
+
+    world.continueAfterRestart = true;
+    const runtime: Runtime = await world.start();
+    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    await runtime.reviewLoop.quiet();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
+    assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((attempt) => [attempt.agentName, attempt.state, attempt.id === dispatch.id]), [['Coder', 'succeeded', true], ['Critic', 'succeeded', false]]);
+    // The agent in charge hears once, of the approval: never of a stop or a failure it did not have
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser']);
+  });
+
+  test('a restart after the reviewers approved does not set them to review the same thing again: what was left is finished', async () => {
+    world.agents.Coder.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built' } } }];
+    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
+    const first = await world.start();
+    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
+    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
+    await waitFor('the loop to be approved', () => first.orchestration.getLoop(loopId)?.state === 'approved');
+    await first.reviewLoop.quiet();
+    await first.orchestrator.quiet();
+    await first.sessions.settled(lead.id);
+    assert.equal((first.orchestration.getLoop(loopId)?.config.progress as { phase: string }).phase, 'accept');
+    const before = first.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id);
+    await first.shutdown();
+
+    for (const phase of ['accept', 'review']) {
+      // The rows as a host that died after the verdict but before the report would have left them: once
+      // with the progress as it is saved now, once as an older Relay saved it (still at "review")
+      const raw = new StoreCore({ path: world.storePath });
+      raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL, config_json = json_set(config_json, '$.progress.phase', ?) WHERE id = ?`, phase, loopId);
+      raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+      raw.run(`DELETE FROM messages`);
+      raw.close();
+      world.continueAfterRestart = true;
+      const runtime: Runtime = await world.start();
+      await waitFor(`the loop to finish (${phase})`, () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+      await runtime.reviewLoop.quiet();
+      await runtime.orchestrator.quiet();
+      await runtime.sessions.settled(lead.id);
+      assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved', phase);
+      // Nobody was started again, and the one verdict is still the only one
+      assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id), before, phase);
+      assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.round, review.verdict]), [['Critic', 1, 'approved']], phase);
+      assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser'], phase);
+      await runtime.shutdown();
+    }
+  });
+
+  test('with carrying on turned off, a restart leaves the work cut off and waits for the user', async () => {
+    const { lead, worker, taskId, dispatchId } = await cutOff(false);
+    const runtime: Runtime = await world.start();
+    await runtime.orchestrator.quiet();
+    assert.deepEqual([runtime.journal.getSession(worker.id)?.state, runtime.sessions.isLive(worker.id), runtime.sessions.isLive(lead.id)], ['interrupted', false, false]);
+    assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['abandoned', 'failed']);
+    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.payload?.reason, message.deliveredAt]), [['interrupted', null]]);
+  });
+});

@@ -1,0 +1,274 @@
+import { createHash } from 'node:crypto';
+import { settings } from './settings';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { getAgentConfigs, variantName } from '../config/AgentConfig';
+import { runnerKindOfCommand } from '../runtime/acp/dialects';
+import { Runtime } from '../runtime/Runtime';
+import type { LogFacts } from '../runtime/store/StoreCore';
+import { formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { agreeSpec } from '../roadmap/SpecAgree';
+import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
+import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
+import { listRunReceipts } from '../roadmap/Receipts';
+import { nextRoute, pickRoute, type RouteQuestion } from '../team/RoutePick';
+import { upkeepHost } from './knowledgeUpkeep';
+import { appendNote, createArea } from '../team/Knowledge';
+import { fitKnowledge } from '../team/KnowledgeInjection';
+import { resolveKnowledge } from '../team/KnowledgeResolver';
+import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
+import { log } from '../utils/Logger';
+import { relayDir } from '../utils/RelayHome';
+import { version } from '../../package.json';
+
+/**
+ * Said once to every session: how work moves between agents now. Agent files written for the
+ * earlier tools keep working because this says what replaced each of them.
+ */
+const RELAY_TOOLS_NOTE = `<relay-tools>
+Relay's own tools never wait for another agent. A call returns at once; you end your turn; the result arrives later as a new message that starts your next turn. Never wait in a loop and never poll.
+- A change to build, check and review: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
+- Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
+- A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
+- Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). The user decides whether to keep it.
+- A question for the user: ask_user. A decision that blocks a task: gate_create.
+- When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
+If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
+End every turn with a short "Requested → Done" summary.
+</relay-tools>`;
+
+function readText(file: string): string {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Starts the headless runtime for this window: one store under the workspace's own storage folder,
+ * runners taken from the agent files and `relay.agents`. The host is thin (brief, section 6): what
+ * it knows about VS Code is passed in here, and the runtime knows nothing of VS Code.
+ */
+export function startRuntime(context: vscode.ExtensionContext): { runtime: Runtime; ready: Promise<void> } | undefined {
+  const folder = (context.storageUri ?? context.globalStorageUri).fsPath;
+  const line = (level: string) => (event: string, facts: LogFacts = {}) => log(`[runtime] ${level} ${event} ${JSON.stringify(facts)}`);
+  /** The runner a chat was started on: its agent's own, or the other AI tool it was routed to. */
+  const configOf = (session: { agentName: string; runner: Record<string, unknown> | null }) => {
+    const configs = getAgentConfigs();
+    const routed = (session.runner?.route as { runner?: unknown } | undefined)?.runner;
+    const own = configs[session.agentName];
+    return typeof routed === 'string' && own?.definition && routed !== own.definition.agent ? (configs[variantName(session.agentName, routed)] ?? own) : own;
+  };
+  /** What the route picker needs to know about an agent: its options, the AI tools set up, and their usage. */
+  const routeQuestion = (agentName: string) => {
+    const configs = getAgentConfigs();
+    const definition = configs[agentName]?.definition;
+    if (!definition || definition.variantOf) {
+      return undefined;
+    }
+    const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
+    const kindOf = (runner: string) => runnerKindOfCommand(configs[runner]?.command ?? '', configs[runner]?.args ?? []);
+    const usage = runtime.usage.list();
+    const question: RouteQuestion = {
+      agent: definition,
+      runners,
+      switchAtPercent: settings.switchAtPercent(),
+      limitsOf: (runner) => usage.filter((row) => row.runnerKind === kindOf(runner)).map((row) => ({ label: row.label, usedPercent: row.usedPercent, resetsAt: row.resetsAt ?? undefined, status: row.status ?? undefined })),
+      modelsOf: (runner) =>
+        Object.values(configs)
+          .flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.agent === runner ? config.definition.model : undefined, ...config.definition.fallbacks.map((entry) => (entry.startsWith(`${runner}/`) ? entry.slice(runner.length + 1) : config.definition?.agent === runner && !entry.includes('/') ? entry : undefined))] : []))
+          .filter((model): model is string => !!model),
+    };
+    return { question, kindOf, definition };
+  };
+  let runtime!: Runtime;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    runtime = new Runtime({
+      storePath: path.join(folder, 'relay.db'),
+      log: { info: line('info'), warn: line('warn') },
+      clientInfo: { name: 'relay', version },
+      agents: () =>
+        Object.entries(getAgentConfigs())
+          .filter(([, config]) => !config.definition?.variantOf)
+          .map(([name, config]) => ({
+            name,
+            runnerKind: runnerKindOfCommand(config.command, config.args ?? []),
+            description: config.definition?.description,
+            icon: config.definition?.icon,
+            plain: !config.definition,
+            runsOn: config.definition ? [config.definition.agent, config.definition.model, config.definition.effort].filter(Boolean).join(' · ') : undefined,
+            isDefault: config.definition?.isDefault,
+            handoffs: config.definition?.handoffs,
+            maxRounds: config.definition?.maxRounds,
+          })),
+      launchFor: (session) => {
+        const config = configOf(session);
+        return config && { command: config.command, args: config.args ?? [], env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
+      },
+      chatsDoneAfterMs: settings.chatsDoneAfterMs(),
+      worktreesHome: path.join(relayDir(), 'worktrees'),
+      recordsHome: path.join(relayDir(), 'records'),
+      // The agent tools: one small Node program per session, run by this same binary as plain Node
+      mcpServer: { script: path.join(context.extensionPath, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
+      // The packs that concern an agent: the ones every agent gets, then its own. Indexed in its
+      // first turn; read in full with knowledge_get.
+      knowledgeFor: (session) => {
+        const mine = new Set([...everyoneAreas(), ...areasOf(getAgentConfigs()[session.agentName]?.definition).filter((area) => !area.everyone)].map((area) => area.name));
+        // Every pack can be read by name; only the agent's own and the ones for everyone are listed in its first message
+        return projectAreas().map((area) => {
+          const text = area.files.map((file) => `## ${file.rel}\n\n${readText(file.path)}`).join('\n\n');
+          return { name: area.name, summary: area.description ?? area.title, text, hash: createHash('sha256').update(text).digest('hex').slice(0, 16), concerns: mine.has(area.name) };
+        });
+      },
+      // The knowledge a worker starts a task with: found from the task's words and the files it names
+      // (a named pack, a path a pack covers, files that change together), each with its reason
+      // A slice's acceptance items, and the ruling on what a verifier claims: met only with evidence
+      // that exists in the job's folder and tests that passed. The spec is read from the project.
+      acceptance: {
+        items: ({ root, specPath }) => {
+          const spec = readSliceSpec(root, specPath);
+          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text })) };
+        },
+        rule: ({ root, folder, specPath, reply, checkPassed }) => {
+          const spec = readSliceSpec(root, specPath);
+          if (typeof spec === 'string') {
+            return undefined;
+          }
+          const results = checkAcceptance({ items: acceptanceItems(spec), claims: parseAcceptanceClaims(reply), checkPassed, pathExists: (relative) => fs.existsSync(path.join(folder, relative)) });
+          return { spec: spec.bodyHash, verifier: '', results };
+        },
+      },
+      // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
+      specApproved: ({ root, specPath, specText }) => {
+        const problem = agreeSpec(root, specPath, specText);
+        if (problem) {
+          log(`[plan] a signed-off spec was not marked as agreed`);
+        }
+      },
+      agreeSpec: ({ root, specPath }) => agreeSpec(root, specPath),
+      // The user's workflow files (shared, and this project's own), read when asked: an edit takes effect at once
+      workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath))).workflows.values()],
+      knowledgeUpkeep: upkeepHost,
+      // A suggestion the user accepted: a note is added to its topic's notes; a new topic gets its folder and front page
+      applyProposal: async (proposal) => {
+        try {
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          if (proposal.kind === 'note') {
+            const area = projectAreas().find((candidate) => candidate.name === proposal.topic);
+            if (!area) {
+              return `The topic "${proposal.topic}" is no longer there.`;
+            }
+            appendNote(area, proposal.text, proposal.agent);
+            return null;
+          }
+          if (!root) {
+            return 'Open a project folder first: a knowledge topic is kept in the project.';
+          }
+          createArea(path.join(root, '.relay', 'knowledge'), proposal.title ?? 'New topic', proposal.text, 'project', root);
+          return null;
+        } catch (error) {
+          return `It could not be written: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      },
+      knowledgeForTask: async ({ session, taskText, role }) => {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        const areas = projectAreas();
+        if (!areas.length) {
+          return [];
+        }
+        const resolution = await resolveKnowledge({ root, areas, taskText, receipts: [] });
+        return fitKnowledge(resolution, areasOf(getAgentConfigs()[session.agentName]?.definition), role);
+      },
+      roadmapStatus: (folder) => {
+        try {
+          const receipts = listRunReceipts(folder);
+          return formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts);
+        } catch {
+          return 'This project has no roadmap.';
+        }
+      },
+      // Explicit path rules only: a pack that names reviewers (`require-review:`) requires them for
+      // changes under the paths it covers (`include:`). Never a loose match on a pack's text.
+      requiredReviewersFor: (files) => {
+        const required: { agent: string; reason: string }[] = [];
+        for (const area of projectAreas()) {
+          const hit = (area.requireReview ?? []).length ? files.find((file) => area.include.some((covered) => file === covered || file.startsWith(`${covered.replace(/\/+$/, '')}/`))) : undefined;
+          for (const agent of hit ? (area.requireReview ?? []) : []) {
+            if (!required.some((entry) => entry.agent === agent)) {
+              required.push({ agent, reason: `pack "${area.name}" requires ${agent} for ${hit}` });
+            }
+          }
+        }
+        return required;
+      },
+      // A window reload or close mid-job does not end the job: Relay carries on when the window is back
+      continueAfterRestart: settings.continueAfterRestart(),
+      // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
+      permissions: settings.permissions(),
+      // Antigravity prints its usage for `<its command> -p /usage`
+      runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
+      // The agent file decides what a chat runs on, and whether its agent may only look
+      settingsFor: (session) => {
+        const definition = getAgentConfigs()[session.agentName]?.definition;
+        return definition && { model: definition.model, effort: definition.effort, access: definition.access };
+      },
+      // Which AI tool and model a new chat starts on: the agent's own, unless its usage is running
+      // out (then its fallbacks, in order), or it reviews work built on the same model family
+      routeFor: (agentName, need) => {
+        const asked = routeQuestion(agentName);
+        if (!asked) {
+          return undefined;
+        }
+        const { question, kindOf, definition } = asked;
+        const builder = need.differFromSession ? runtime.journal.getSession(need.differFromSession) : undefined;
+        const built = builder && configOf(builder)?.definition;
+        const builtOn = builder?.runner?.route as { runner: string; model?: string } | undefined;
+        question.differFrom = builtOn ? { runner: builtOn.runner, model: builtOn.model } : built ? { runner: built.agent, model: built.model } : undefined;
+        // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
+        const first = need.secondOpinion ? (pickRoute(question) ?? { runner: definition.agent, model: definition.model }) : undefined;
+        const pick = pickRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } });
+        return pick && { ...pick, runnerKind: kindOf(pick.runner) };
+      },
+      // Where a chat carries on when a usage limit cut its reply off: the agent's next option with room
+      nextRouteFor: (session) => {
+        const asked = routeQuestion(session.agentName);
+        if (!asked) {
+          return undefined;
+        }
+        const on = session.runner?.route as { runner: string; model?: string } | undefined;
+        const next = nextRoute(asked.question, on ? { runner: on.runner, model: on.model } : { runner: asked.definition.agent, model: asked.definition.model });
+        return next && { ...next, runnerKind: asked.kindOf(next.runner) };
+      },
+      // Told once, ahead of the session's first turn: the rules, then the agent's own instructions
+      preambleFor: (session) => {
+        const definition = getAgentConfigs()[session.agentName]?.definition;
+        const rules = rulesForAgents();
+        const parts = [
+          rules ? `<house-rules>\n${rules}\n</house-rules>` : '',
+          definition?.instructions ? `<agent-instructions name="${definition.name}">\n${definition.instructions}\n</agent-instructions>` : '',
+          RELAY_TOOLS_NOTE,
+        ].filter(Boolean);
+        return parts.length ? parts.join('\n\n') : undefined;
+      },
+    });
+    // Usage is read at start and every five minutes, whether or not anything shows it
+    const readUsage = () => void runtime.request('usage.refresh', {});
+    const usageTimer = setInterval(readUsage, 5 * 60_000);
+    context.subscriptions.push({ dispose: () => clearInterval(usageTimer) });
+    setTimeout(readUsage, 10_000);
+    const ready = runtime.start().then(
+      () => undefined,
+      () => log('[runtime] start did not finish cleanly'),
+    );
+    context.subscriptions.push({ dispose: () => void runtime.shutdown() });
+    return { runtime, ready };
+  } catch (error) {
+    // (for example a store written by a newer Relay: left untouched, and said plainly)
+    log(`[runtime] could not start: ${error instanceof Error ? error.message : String(error)}`);
+    void vscode.window.showErrorMessage(`Relay's new engine could not start: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
+}

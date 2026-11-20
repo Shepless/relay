@@ -16,6 +16,6 @@ src/roadmap and webview/plan: the three-level roadmap files in .relay/, derived 
 - `known-traps.md`: Known traps (~2.0k tokens)
 - `notes.md`: Notes (~19 tokens)
 - `sources.md`: Sources (~392 tokens)
-- `status-and-receipts.md`: Derived status, receipts and the rules that must hold (~1.5k tokens)
+- `status-and-receipts.md`: Derived status, receipts and the rules that must hold (~1.8k tokens)
 
-About 6.7k tokens in all.
+About 7.0k tokens in all.

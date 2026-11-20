@@ -1,11 +1,16 @@
 import { log, logError } from '../utils/Logger';
 
-interface RegistryAgent {
+/** An entry of the public list, as it is published: how to get the tool is under `distribution`. */
+export interface RegistryAgent {
+  id?: string;
   name: string;
   description?: string;
-  command: string;
-  args?: string[];
-  homepage?: string;
+  website?: string;
+  distribution?: {
+    npx?: { package: string; args?: string[]; env?: Record<string, string> };
+    uvx?: { package: string; args?: string[]; env?: Record<string, string> };
+    binary?: Record<string, unknown>;
+  };
 }
 
 interface Registry {

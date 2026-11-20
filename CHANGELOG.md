@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.6.0 (2026-11-20)
+
+Relay is rebuilt on a new engine (design: `docs/design/relay-rewrite-brief.md` and
+`docs/design/relay-product-on-new-engine.md`). Agent files, knowledge, rules, workflows, the roadmap, specs and
+reports are read as before.
+
+**The engine**
+
+- **No agent waits on another.** An agent in charge hands out tasks, ends its turn, and is woken by each report.
+  The old blocking hand-offs are replaced by `run_create`, `task_create`, `worker_start`, `report_done`, `ask`,
+  `consult`, `gate_create`, `review_loop_start`, `spec_signoff_start` and `check_start`.
+- **A durable record of every chat and job**, so nothing is lost when the window closes: work under way is carried
+  on when it is back, from where it was, without anything being done twice.
+- **A copy of the project per job** (a git worktree), merged back one job at a time, with the tests run again on
+  the combined work first. A clash or a failing test stops it with your project as it was.
+- **Relay runs your tests itself**, and a test result or a review counts only for the exact files it was made on.
+- **Every child process is recorded** and ended with its chat.
+
+**The product**
+
+- **The Relay panel, redesigned** around three places: **Home** (an inbox: what needs you, what is working, what
+  is up next, what was done today), **Plan** (the roadmap at a glance, then a board per milestone: Up next,
+  Building, Checking, In project) and **Library** (agents, knowledge, AI tools and past chats in one searchable
+  list). Anything opens in one side panel; ⌘K does anything; one status language everywhere (needs you, working,
+  done, problem, not started).
+- **Your subscriptions at a glance** in the panel's footer, each AI tool with its fullest limit; a click opens a
+  drawer with every limit, when it starts again, and who runs on it.
+- **A new chat**: input on the right, one timeline of what happened on the left, a pinned line for what matters
+  now, each job as one card that updates in place, "Requested → Done" as a checklist, and helpers' own chats
+  beside yours. Interrupt an agent with a message; `/` starts a workflow. Attach files and pictures by dragging
+  them in or with the paperclip.
+- **One viewer for files**: Markdown, PDFs, pictures, web pages and code open in Relay's own viewer from every
+  Preview and file link.
+- **Agents**: an editor for every agent, for all projects or one; access levels Read only, Auto and Asks; fallbacks
+  when an allowance runs low; how thoughtful a chat is (Quick, Balanced, Thoughtful). The **team map** shows who
+  hands work to whom, and points out hand-offs to agents that do not exist, loops, and agents nothing reaches.
+- **Planning**: roadmaps, milestones and slices with what each needs first; agreeing a spec; building a slice
+  through build, tests, review and an item-by-item check of its acceptance list; several slices at once where
+  their files do not meet; the whole roadmap as a map.
+- **Knowledge** given to an agent when its task touches it, once; kept up to date by quick checks and deep research;
+  suggestions from agents wait for your yes or no.
+- **Subscriptions**: your AI tools, their models (read from the tools themselves), pinned tool versions with a
+  tested Update, and usage.
+- **Workflows** run again (`/feature`, `/bugfix`, `/research`, `/pr`, `/release`, ...), carried on after a restart.
+- **Adding a job's work** says what happened: a clash, failing tests or a file of yours in the way are named, with
+  what to do. Its report goes into your project's history with it.
+- **Past chats** can be deleted several at a time, or all those older than a week.
+- **Steadiness**: a soak test of builds cut off by restarts at awkward moments; live runs of easy, medium and hard
+  builds in parallel, with Relay restarted part-way; budgets for a long history; a broken screen says so and
+  leaves a trace in the log, without any of your text. Relay watches itself for stuck work, lost replies and
+  leftover copies, on your machine only.
+- Removed: the VS Code chat participant and its proposed APIs (Relay needs no start-up flags), telemetry code, the
+  install script, remote servers and chat import.
+
 ## 0.2.0 (2026-11-15)
 
 First Relay release.

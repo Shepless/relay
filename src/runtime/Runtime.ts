@@ -1,0 +1,1289 @@
+import { Workflows, type WorkflowDef } from './workflows/Workflows';
+import { Activity } from './activity';
+import { Health, pidAlive } from './health/Health';
+import type { TaskEvent } from './orchestration/Orchestrator';
+import { ownChanges, type Kept } from './changes/pending';
+import { buildJobView } from './board/jobView';
+import type { Proposal } from '../shared/contracts/runtimeApi';
+import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
+import type { TaskKnowledge } from './orchestration/knowledge';
+import { chatTree, deleteChat } from './store/deleteChat';
+import { titleFrom } from '../shared/title';
+import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { relativeInside } from '../shared/contracts/changes';
+import { validate } from '../shared/validate';
+import { JournalStore, type RecoveryCounts } from './store/JournalStore';
+import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
+import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
+import { AcpAdapter } from './acp/session/AcpAdapter';
+import { dialectFor } from './acp/dialects';
+import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
+import { NodeProcessInspector, NodeProcessSpawner, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
+import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
+import { SessionManager, type AgentSettings, type SessionRoute } from './sessions/SessionManager';
+import { Changes } from './changes/Changes';
+import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
+import { Consents } from './store/Consents';
+import { buildBoard } from './board/board';
+import { buildDashboard, loopStory } from './board/dashboard';
+import type { WorkNode } from '../shared/contracts/dashboard';
+import { buildMeasures } from './board/measures';
+import { Checks } from './checks/Checks';
+import { Receipts } from './receipts/Receipts';
+import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
+import { SliceRuns } from './slices/SliceRuns';
+import { UsageService } from './usage/UsageService';
+import type { UsageLimit } from '../shared/contracts/usage';
+import { RunFolders } from './worktrees/RunFolders';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
+import { Worktrees } from './worktrees/Worktrees';
+import { ToolServer } from './mcp/ToolServer';
+import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
+import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
+import { NodeGitRunner, type GitRunner } from './git/Git';
+import type { Session } from '../shared/contracts/journal';
+
+/** What the runtime is given instead of reaching for it, so tests can replace each one. */
+export interface RuntimeDeps {
+  /** The workspace's database file (or ':memory:'). */
+  storePath: string;
+  clock?: Clock;
+  ids?: IdSource;
+  log?: RuntimeLog;
+  git?: GitRunner;
+  spawner?: ProcessSpawner;
+  inspector?: ProcessInspector;
+  /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
+  launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
+  /** The agents a chat can be started with. */
+  agents?(): AgentInfo[];
+  preambleFor?(session: Session): string | undefined;
+  /**
+   * When the host starts again after closing mid-work (a window reload or close), carry on by itself:
+   * continue the chats that were working, with their memory, and let mail start the others. Default true.
+   */
+  continueAfterRestart?: boolean;
+  /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
+  permissions?: 'auto' | 'ask';
+  /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
+  settingsFor?(session: Session): AgentSettings | undefined;
+  /** Where a chat whose reply was cut off by a usage limit could carry on. */
+  nextRouteFor?(session: Session): (SessionRoute & { sameTool: boolean }) | undefined;
+  /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }): SessionRoute | undefined;
+  mcpServersFor?(session: Session): McpServerSpec[];
+  clientInfo?: { name: string; version: string };
+  /** The knowledge packs that concern a session's agent (brief, section 12). */
+  knowledgeFor?(session: Session): KnowledgePack[];
+  /** A slice's acceptance items and the ruling on a verifier's claims about them (see `ReviewLoopDeps.acceptance`). */
+  acceptance?: ReviewLoopDeps['acceptance'];
+  /** Told when a spec's sign-off was approved: the host records the spec as agreed. */
+  specApproved?(input: { root: string; specPath: string; specText: string }): void;
+  /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
+  applyProposal?(proposal: Proposal): Promise<string | null>;
+  /** Marks a spec inside a folder's .relay as agreed, as it stands. Returns what went wrong, if anything. */
+  agreeSpec?(input: { root: string; specPath: string }): string | undefined;
+  /** The workflows a chat in this folder can start: the user's shared ones and the project's own. */
+  workflowsFor?(cwd: string | null): WorkflowDef[];
+  /** What the host knows and decides about keeping knowledge up to date. */
+  knowledgeUpkeep?: UpkeepHost;
+  /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
+  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
+  /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
+  mcpServer?: { script: string; command: string; env?: Record<string, string> };
+  /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
+  runnerCommandFor?(runnerKind: string): string | undefined;
+  /** Reads Codex's own record of its limits. Replaced in tests. */
+  readCodexUsage?(): Promise<UsageLimit[] | undefined>;
+  /** The roadmap's status as text, for the roadmap_status tool. */
+  roadmapStatus?(folder: string): string;
+  /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
+  requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
+  /** Knowledge packs whose review is overdue. */
+  stalePacks?(folder: string): string[];
+  /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
+  /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. */
+  chatsDoneAfterMs?: number;
+  worktreesHome?: string;
+  /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
+  recordsHome?: string;
+  /** Runs a project's own commands (worktree setup, the project check). */
+  commands?: CommandRunner;
+  /** 'none' runs project commands with plain `sh` instead of the user's login shell (tests). */
+  commandShell?: 'login' | 'none';
+  limits?: Partial<OrchestratorLimits>;
+  /** Waiting times, shortened in tests. */
+  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number };
+}
+
+export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
+
+type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
+type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
+
+const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean';
+
+/**
+ * The headless core (brief, section 6). It owns the store, and answers its clients (the VS Code
+ * host and the MCP server) through `request` and `onChange`. No `vscode` here.
+ */
+export class Runtime {
+  readonly journal: JournalStore;
+  readonly orchestration: OrchestrationStore;
+  /** What opening the store found in flight from before a restart, and marked as such. */
+  readonly recovery: RecoveryReport;
+  readonly processes: ProcessRegistry;
+  readonly sessions: SessionManager;
+  readonly changes: Changes;
+  readonly orchestrator: Orchestrator;
+  readonly consents: Consents;
+  readonly usage: UsageService;
+  readonly checks: Checks;
+  readonly receipts: Receipts;
+  readonly reviewLoop: ReviewLoop;
+  readonly workflows: Workflows;
+  readonly upkeep: Upkeep;
+  /** Relay watching itself for the kinds of trouble it has had (see `Health`). */
+  readonly health: Health;
+  /** Whether anything is still working on a job, a chat or a slice: the one answer everywhere (see `Activity`). */
+  readonly activity: Activity;
+
+  /**
+   * The time, by the engine's clock: what everything that is compared with times in the store uses
+   * (tests set it). Timeouts and stopwatches measure real time, and use the real clock.
+   */
+  now(): number {
+    return this.core.clock.now();
+  }
+  readonly slices: SliceRuns;
+  readonly commands: CommandRunner;
+  readonly worktrees: Worktrees | undefined;
+  readonly tools: ToolContext;
+  private readonly toolServer: ToolServer;
+  private readonly carryOn: boolean;
+  private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
+  private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
+  private readonly core: StoreCore;
+  private readonly handlers: Handlers;
+
+  constructor(deps: RuntimeDeps) {
+    this.carryOn = deps.continueAfterRestart !== false;
+    const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
+    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
+    // (every warning Relay logs is counted, so one that keeps coming back is noticed)
+    const watched = this.health.watch(deps.log ?? silentLog);
+    this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
+    this.journal = new JournalStore(this.core);
+    this.orchestration = new OrchestrationStore(this.core);
+    this.activity = new Activity(this.orchestration, this.journal);
+    this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
+    if (Object.values(this.recovery).some((count) => count > 0)) {
+      this.core.log.info('runtime.recovered', { ...this.recovery });
+    }
+
+    const log = watched;
+    const clock = this.core.clock;
+    const spawner = deps.spawner ?? new NodeProcessSpawner();
+    this.processes = new ProcessRegistry(this.orchestration, deps.inspector ?? new NodeProcessInspector(), clock, log, {
+      termGraceMs: deps.timing?.termGraceMs ?? 3000,
+      killGraceMs: deps.timing?.killGraceMs ?? 2000,
+      pollMs: deps.timing?.pollMs ?? 50,
+    });
+    this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
+    this.sessions = new SessionManager({
+      changes: this.changes,
+      // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
+      projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
+      journal: this.journal,
+      registry: this.processes,
+      clock,
+      log,
+      stopGraceMs: deps.timing?.stopGraceMs,
+      settingsFor: deps.settingsFor,
+      routeFor: deps.routeFor,
+      nextRouteFor: deps.nextRouteFor,
+      // (the next chat for this agent should see the limit, so it starts on a fallback)
+      onUsageLimit: (session) => void this.request('usage.refresh', { runnerKind: session.runnerKind }),
+      permissions: deps.permissions,
+      continueAfterRestart: deps.continueAfterRestart !== false,
+      // The session's own preamble, then a short index of the packs that concern it. Pack text is
+      // never sent here: an agent reads a pack with knowledge_get when its task touches it.
+      preambleFor: (session) => {
+        // (only the packs that concern this agent are listed; any pack can still be read by name)
+        const packs = (deps.knowledgeFor?.(session) ?? []).filter((pack) => pack.concerns !== false);
+        const index = packs.length
+          ? `<knowledge-index>\nThis project keeps knowledge packs. Read one in full with the knowledge_get tool when your task touches it.\n${packs.map((pack) => `- ${pack.name}: ${pack.summary}`).join('\n')}\n</knowledge-index>`
+          : '';
+        return [deps.preambleFor?.(session) ?? '', index].filter(Boolean).join('\n\n') || undefined;
+      },
+      mcpServersFor: (session) => [
+        ...(deps.mcpServersFor?.(session) ?? []),
+        ...(deps.mcpServer && this.toolServer.listening
+          ? [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: this.toolServer.url, RELAY_TOKEN: this.toolServer.token, RELAY_CALLER: session.id } }]
+          : []),
+      ],
+      adapterFor: (session, sink) => {
+        // (a start command being tried for a tool is used for Relay's own chat on it, and for nothing else)
+        const trial = this.journal.isInternal(session.id) ? this.trials.get(session.agentName) : undefined;
+        const usual = deps.launchFor?.(session);
+        // (started the same way as the tool's usual command: through the same kind of shell)
+        const launch = trial ? { ...trial, shell: usual?.shell ?? ('login' as const), nativeSubagents: true } : usual;
+        if (!launch) {
+          throw new Error(`No runner is configured for ${session.agentName}.`);
+        }
+        return new AcpAdapter({
+          sessionId: session.id,
+          launch,
+          nativeSubagents: launch.nativeSubagents,
+          readOnly: (() => {
+            // (a chat asked only to look is read only in its runner's own terms as well)
+            if (this.journal.getSession(session.id)?.runner?.lookOnly) {
+              return true;
+            }
+            const wanted = deps.settingsFor?.(session);
+            return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
+          })(),
+          dialect: dialectFor(session.runnerKind),
+          spawner,
+          registry: this.processes,
+          sink,
+          log,
+          clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
+          resumeBusyWaitMs: deps.timing?.resumeBusyWaitMs,
+          onNotification: (method, params) => {
+            this.usage.notification(session.runnerKind, method, params);
+            // Who is signed in, when the tool says: kept in memory only, shown on its subscription, never logged
+            const status = method === '_auth/status_update' ? (params.authStatus as { label?: unknown; account?: { email?: unknown; plan?: unknown } } | undefined) : undefined;
+            if (status) {
+              const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
+              this.signedIn.set(session.runnerKind, { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) });
+            }
+          },
+        });
+      },
+    });
+
+    this.consents = new Consents(this.core, deps.permissions !== 'ask');
+    this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login');
+    this.usage = new UsageService({
+      core: this.core,
+      commands: this.commands,
+      log,
+      commandFor: deps.runnerCommandFor,
+      readCodex: deps.readCodexUsage,
+      // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
+      askRunner: async (runnerKind, command, cwd) => {
+        const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
+        if (!agent) {
+          return undefined;
+        }
+        const opened = await this.sessions.open({ agentName: agent.name, runnerKind, cwd, internal: true });
+        if (!opened.ok) {
+          return undefined;
+        }
+        try {
+          this.sessions.send(opened.value.id, { source: 'system', text: command });
+          await this.sessions.settled(opened.value.id);
+          return this.journal
+            .listItems(opened.value.id)
+            .filter((item) => item.kind === 'assistant_message')
+            .map((item) => String(item.payload.text ?? ''))
+            .join('\n');
+        } finally {
+          await this.sessions.close(opened.value.id);
+        }
+      },
+    });
+    // After every reply, the runner's limits are read again (at most once a minute): routing must not use stale numbers
+    this.sessions.onTurnEnded(({ session }) => void this.usage.refresh(session.runnerKind));
+    this.worktrees = deps.worktreesHome
+      ? new Worktrees({ core: this.core, git: deps.git ?? new NodeGitRunner(), changes: this.changes, commands: this.commands, consents: this.consents, log, home: deps.worktreesHome })
+      : undefined;
+    const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log });
+    // A consent card's answer: remembered when it is to stand, and acted on
+    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
+      const consent = question.payload.consent as { key?: unknown; label?: unknown; worktreeId?: unknown } | undefined;
+      if (!consent || typeof consent.key !== 'string' || !('optionId' in answer)) {
+        return;
+      }
+      if (answer.optionId === 'always') {
+        this.consents.set(consent.key, String(consent.label ?? ''), 'allow');
+      }
+      if ((consent as { check?: unknown }).check) {
+        this.checks.answered(consent.key, answer.optionId === 'always' || answer.optionId === 'once');
+      }
+      if ((answer.optionId === 'always' || answer.optionId === 'once') && typeof consent.worktreeId === 'string') {
+        void this.worktrees?.runSetup(consent.worktreeId);
+      }
+    });
+    // "Keep the changes?" for an agent that asks first: keep moves the chat's baseline; undo puts the files back and tells the agent
+    this.sessions.onRuntimeAnswer((sessionId, question, answer) => {
+      const review = question.payload.changeReview as { files?: unknown } | undefined;
+      if (!review || !('optionId' in answer)) {
+        return;
+      }
+      const files = Array.isArray(review.files) ? (review.files as string[]) : [];
+      void (async () => {
+        if (answer.optionId === 'undo') {
+          for (const file of files) {
+            await this.request('session.undo', { sessionId, path: file });
+          }
+          if (this.sessions.isLive(sessionId)) {
+            this.sessions.send(sessionId, { source: 'system', from: 'Relay', text: `The user undid the changes you made to: ${files.join(', ')}. The files are as they were before. Ask before changing files.` });
+          }
+        } else {
+          for (const file of files) {
+            await this.request('session.keep', { sessionId, path: file });
+          }
+        }
+      })();
+    });
+    this.orchestrator = new Orchestrator({
+      journal: this.journal,
+      store: this.orchestration,
+      sessions: this.sessions,
+      processes: this.processes,
+      log,
+      agents: () => deps.agents?.() ?? [],
+      folderFor: (input) => folders.folderFor(input),
+      worktrees: this.worktrees,
+      limits: deps.limits,
+      knowledgeForTask: deps.knowledgeForTask,
+    });
+    const gitRunner = deps.git ?? new NodeGitRunner();
+    this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
+    this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
+    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep });
+    // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
+    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
+      if (question.payload.upkeep && 'optionId' in answer && answer.optionId === 'update') {
+        this.upkeep.answered(question.payload.upkeep as Record<string, unknown>);
+      }
+    });
+    this.reviewLoop = new ReviewLoop({
+      settled: (sessionId) => this.sessions.settled(sessionId),
+      onApproved: (run) => this.upkeep.afterApproved(run),
+      acceptance: deps.acceptance,
+      onSpecApproved: (input) => deps.specApproved?.(input),
+      store: this.orchestration,
+      journal: this.journal,
+      orchestrator: this.orchestrator,
+      checks: this.checks,
+      changes: this.changes,
+      receipts: this.receipts,
+      worktrees: this.worktrees,
+      log,
+      requiredReviewersFor: deps.requiredReviewersFor,
+    });
+    this.workflows = new Workflows({
+      store: this.orchestration,
+      journal: this.journal,
+      orchestrator: this.orchestrator,
+      sessions: this.sessions,
+      reviewLoop: this.reviewLoop,
+      checks: this.checks,
+      log,
+      folderOf: (run) => {
+        const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+        return worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
+      },
+      workflowsFor: (cwd) => deps.workflowsFor?.(cwd) ?? [],
+      agreeSpec: deps.agreeSpec,
+    });
+    this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
+    /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
+    const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
+    const maxDepth = deps.limits?.maxDepth ?? 2;
+    this.tools = {
+      orchestrator: this.orchestrator,
+      session: (id) => this.journal.getSession(id),
+      knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
+      propose: (caller, input) => {
+        const session = this.journal.getSession(caller);
+        const proposal = this.orchestration.createProposal({ ...input, agent: session?.agentName ?? 'An agent', sessionId: session?.id ?? null });
+        log.info('knowledge.proposed', { sessionId: caller, kind: input.kind });
+        return ok({ proposalId: proposal.id, next: 'Suggested. The user decides whether to keep it; carry on with your task.' });
+      },
+      recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
+      procedures: {
+        reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
+        // A quick question to another agent: it looks and answers, held to read only; the answer comes back as mail
+        consult: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', `session ${caller} does not exist`);
+          }
+          // (an agent that was itself only asked a question answers it: it does not pass the question on, so questions cannot go round in circles)
+          if (session.runner?.lookOnly) {
+            return refuse('conflict', 'you were asked a question and can only answer it; say in your answer what you could not find out');
+          }
+          const allowed = this.orchestrator.mayGive(caller, input.agent);
+          if (!allowed.ok) {
+            return allowed;
+          }
+          // A short job of its own, so nothing it leaves behind (an unanswered question) gets in the way of the asker's real job
+          const created = this.orchestrator.runCreate(caller, { objective: `A question for ${input.agent}` });
+          if (!created.ok) {
+            return created;
+          }
+          const run = this.orchestration.getRun(created.value.runId as string) as NonNullable<ReturnType<OrchestrationStore['getRun']>>;
+          const started = this.orchestrator.startTask(run, {
+            title: `Question from ${session.agentName}`,
+            spec: [`${session.agentName} asks you a question. Look at whatever you need to answer it well. Do not change any file and do not start any work: only answer.`, input.question, 'Put your answer in the summary of your report (report_done).'].join('\n\n'),
+            role: 'other',
+            agent: input.agent,
+            lookOnly: true,
+            // (where the asker is working, with its files as they are now: not a fresh copy of the last commit)
+            worktree: 'current',
+          });
+          if (!started.ok) {
+            this.orchestration.setRunState(run.id, 'stopped');
+            return started;
+          }
+          this.answerConsult(run.id, input.agent, started.value.ended);
+          log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
+          return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
+        },
+        specSignoff: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          const root = session ? projectOf(session) : undefined;
+          const file = root ? nodePath.resolve(root, input.specPath) : undefined;
+          // A spec is read from inside the project only
+          if (!root || !file || !file.startsWith(root + nodePath.sep) || !fs.existsSync(file)) {
+            return refuse('not_found', `there is no spec at ${input.specPath} in this project`);
+          }
+          const text = fs.readFileSync(file, 'utf8');
+          return this.reviewLoop.startSignoff(caller, { ...input, specText: text, specStamp: `${text.length}c#${createHash('sha1').update(text).digest('hex').slice(0, 8)}` });
+        },
+        check: (caller, input) => {
+          const run = this.orchestration.getRun(input.runId);
+          if (!run || run.coordinatorSessionId !== caller) {
+            return refuse('conflict', `run ${input.runId} is not a run of yours`);
+          }
+          const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+          const cwd = worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(caller)?.cwd ?? process.cwd());
+          void this.checks.run({ runId: run.id, cwd, askSessionId: caller, project: worktree?.repoRoot }).then((outcome) => {
+            const said =
+              outcome.kind === 'ran'
+                ? `The project check ${outcome.check.state} (\`${outcome.check.command}\`, exit code ${outcome.check.exitCode ?? 'none'}).${outcome.check.state === 'passed' ? '' : `\n\nThe end of its output:\n\n${outcome.tail.slice(-4000)}`}`
+                : outcome.kind === 'none'
+                  ? 'This project has no check command.'
+                  : outcome.kind === 'refused'
+                    ? 'The user did not allow the check command to run.'
+                    : 'This folder is not in git, so a check result could not be tied to a state of the files.';
+            this.orchestrator.notifyCoordinator(run, caller, { subject: `Project check: ${outcome.kind === 'ran' ? outcome.check.state : outcome.kind}`, body: said, payload: outcome.kind === 'ran' ? { checkId: outcome.check.id, state: outcome.check.state } : { state: outcome.kind } });
+          });
+          return ok({ runId: run.id, state: 'started', next: 'The check runs on its own. End your turn; the result arrives as a message.' });
+        },
+        roadmapStatus: (caller) => {
+          const session = this.journal.getSession(caller);
+          return session ? ok({ roadmap: deps.roadmapStatus?.(projectOf(session)) ?? 'This project has no roadmap.' }) : refuse('not_found', 'unknown session');
+        },
+        writeReport: (caller, input) => {
+          const session = this.journal.getSession(caller);
+          if (!session) {
+            return refuse('not_found', 'unknown session');
+          }
+          const dir = nodePath.join(projectOf(session), '.relay', 'reports');
+          const name = `${new Date(clock.now()).toISOString().slice(0, 10)}-${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report'}`;
+          fs.mkdirSync(dir, { recursive: true });
+          for (let n = 1; n < 100; n++) {
+            const file = nodePath.join(dir, `${name}${n === 1 ? '' : `-${n}`}.md`);
+            try {
+              // Created, never replaced: an earlier report of the same name stays as it is
+              fs.writeFileSync(file, `---\ntitle: ${JSON.stringify(input.title)}\ndate: ${new Date(clock.now()).toISOString().slice(0, 10)}\nkind: report\nauthor: ${JSON.stringify(session.agentName)}\n---\n\n${input.content}\n`, { flag: 'wx' });
+              return ok({ path: file });
+            } catch (error) {
+              if ((error as { code?: string }).code !== 'EEXIST') {
+                return refuse('conflict', 'the report could not be written');
+              }
+            }
+          }
+          return refuse('conflict', 'the report could not be written');
+        },
+      },
+      mayCoordinate: (session) => {
+        let depth = 0;
+        for (let current: Session | undefined = session; current?.parentSessionId; current = this.journal.getSession(current.parentSessionId)) {
+          depth++;
+        }
+        return depth < maxDepth;
+      },
+    };
+    this.toolServer = new ToolServer(
+      {
+        list: (caller) => describeTools(this.tools, caller),
+        call: (caller, name, args) => callTool(this.tools, caller, name, args),
+        hello: (caller, pid) => void (this.journal.getSession(caller) && this.processes.record(pid, caller)),
+      },
+      log,
+    );
+
+    const journal = this.journal;
+    const orchestration = this.orchestration;
+    const sessions = this.sessions;
+    const changes = this.changes;
+    /** The session's pending files, or a refusal when the session is unknown. */
+    const pending = async (id: string) => {
+      const session = journal.getSession(id);
+      if (!session) {
+        return undefined;
+      }
+      if (!session.cwd || !session.baseTree) {
+        return { session, tracked: false, files: [] };
+      }
+      const now = await changes.snapshot(session.cwd, { sessionId: id });
+      const differing = now ? await changes.diff(session.cwd, session.baseTree, now) : [];
+      // Which of those files an agent in this chat (or helping in it, in this same folder) changed, and when
+      const touched: { path: string; at: number }[] = [];
+      for (const member of differing.length ? chatTree(this.core, id) : []) {
+        if (journal.getSession(member)?.cwd !== session.cwd) {
+          continue;
+        }
+        for (const item of journal.listItems(member)) {
+          if (item.kind === 'edits' && Array.isArray(item.payload.files)) {
+            touched.push(...(item.payload.files as { path: string }[]).map((file) => ({ path: file.path, at: item.createdAt })));
+          }
+        }
+        // (a reply still under way: what has changed since it began counts as its own, as of now)
+        const running = journal.listTurns(member).find((turn) => turn.state === 'running');
+        if (running?.treeBefore && now) {
+          touched.push(...(await changes.diff(session.cwd, running.treeBefore, now)).map((file) => ({ path: file.path, at: Number.MAX_SAFE_INTEGER })));
+        }
+      }
+      return { session, tracked: true, files: ownChanges(differing, touched, (session.runner?.kept as Kept | undefined) ?? {}), now };
+    };
+    // Keeping and undoing in one chat happen one after another: two close together would each start
+    // from the same baseline and the second would lose what the first kept
+    const queues = new Map<string, Promise<unknown>>();
+    const inTurn = <T,>(sessionId: string, work: () => Promise<T>): Promise<T> => {
+      const next = (queues.get(sessionId) ?? Promise.resolve()).then(work, work);
+      queues.set(
+        sessionId,
+        next.catch(() => undefined),
+      );
+      return next;
+    };
+    const startingSlices = new Set<string>();
+    this.handlers = {
+      'agents.list': () => deps.agents?.() ?? [],
+      'sessions.list': () => journal.listSessions(),
+      'session.transcript': (params) => {
+        const session = journal.getSession(params.sessionId);
+        return session && { session, turns: journal.listTurns(session.id), items: journal.listItems(session.id, params.afterOrdinal), draft: journal.getDraft(session.id) };
+      },
+      'session.open': async (params) => {
+        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
+        const opened = await sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
+        if (!opened.ok) {
+          return opened;
+        }
+        // What the user picked for a plain chat with an AI tool, when the tool offers it
+        for (const [category, wanted] of [['model', params.model], ['effort', params.effort]] as const) {
+          const options = (journal.getSession(opened.value.id)?.runner?.options ?? []) as { id: string; category: string; current: string | null; values: { id: string; label: string }[] }[];
+          const option = options.find((candidate) => candidate.category === category);
+          const value = wanted && option?.values.find((candidate) => candidate.id === wanted || candidate.id.toLowerCase() === wanted.toLowerCase() || candidate.label.toLowerCase() === wanted.toLowerCase());
+          if (option && value && option.current !== value.id) {
+            await sessions.setOption(opened.value.id, option.id, value.id);
+          }
+        }
+        return journal.getSession(opened.value.id) as Session;
+      },
+      'session.send': async (params) => {
+        // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message,
+        // once a close still under way (the chat was marked done a moment ago) is done
+        await sessions.closed(params.sessionId);
+        const session = journal.getSession(params.sessionId);
+        if (session && session.state === 'stopped' && !sessions.isLive(session.id)) {
+          const resumed = await sessions.resume(session.id);
+          if (!resumed.ok) {
+            return resumed;
+          }
+        }
+        return sessions.send(params.sessionId, { source: 'user', text: params.text, images: params.images, files: params.files });
+      },
+      'workflows.list': (params) => {
+        const session = journal.getSession(params.sessionId);
+        return session ? (deps.workflowsFor?.(session.cwd) ?? []).map((workflow) => ({ command: workflow.command, name: workflow.name, description: workflow.description ?? '', stages: workflow.stages.map((stage) => stage.name) })) : undefined;
+      },
+      'workflow.start': (params) => {
+        const session = journal.getSession(params.sessionId);
+        const workflow = session && (deps.workflowsFor?.(session.cwd) ?? []).find((candidate) => candidate.command.toLowerCase() === params.command.toLowerCase());
+        return !session ? undefined : workflow ? this.workflows.start(session.id, workflow, params.request.trim()) : refuse('not_found', `there is no workflow /${params.command}`);
+      },
+      'session.interrupt': (params) => {
+        const dispatch = this.orchestrator.currentDispatch(params.sessionId);
+        return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: params.files, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
+      },
+      'session.stop': async (params) => {
+        const stopped = await sessions.stop(params.sessionId);
+        return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
+      },
+      'session.continue': (params) => {
+        const waiting = sessions.continueQueue(params.sessionId);
+        return waiting.ok ? { waiting: waiting.value } : waiting;
+      },
+      'session.answer': (params) => sessions.answer(params.sessionId, params.questionId, params.answer),
+      'session.setOption': async (params) => {
+        const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
+        return set.ok ? journal.getSession(params.sessionId) : set;
+      },
+      'runners.probe': async (params) => {
+        if (params.launch) {
+          this.trials.set(params.name, params.launch);
+        }
+        const opened = await sessions.open({ agentName: params.name, runnerKind: params.runnerKind, cwd: params.cwd, internal: true }).finally(() => this.trials.delete(params.name));
+        const id = opened.ok ? opened.value.id : journal.listInternalSessions().filter((session) => session.agentName === params.name).at(-1)?.id;
+        if (opened.ok) {
+          await sessions.close(opened.value.id);
+        }
+        // One reading per tool is kept: the newest that worked. A reading that failed leaves the last good one in place.
+        for (const earlier of journal.listInternalSessions().filter((session) => session.agentName === params.name && !sessions.isLive(session.id))) {
+          if (opened.ok ? earlier.id !== id : earlier.state === 'failed') {
+            deleteChat(this.core, earlier.id);
+          }
+        }
+        log.info('runner.probed', { runner: params.runnerKind, read: opened.ok });
+        return { read: opened.ok };
+      },
+      'session.delete': async (params) => {
+        const ids = journal.getSession(params.sessionId) ? chatTree(this.core, params.sessionId) : [];
+        if (!ids.length) {
+          return undefined;
+        }
+        const tree = ids.map((id) => journal.getSession(id) as Session);
+        const busy = tree.find((session) => session.state === 'working' || session.state === 'starting');
+        if (busy) {
+          return refuse('conflict', `${busy.agentName} is still working in this chat. Stop it first.`);
+        }
+        for (const session of tree) {
+          if (sessions.isLive(session.id)) {
+            await sessions.close(session.id);
+          }
+          // (the snapshot kept for "what did this chat change" goes with it)
+          if (session.cwd && session.baseTree) {
+            await this.changes.unpin(session.cwd, `sessions/${session.id}`).catch(() => undefined);
+          }
+        }
+        const removed = deleteChat(this.core, params.sessionId);
+        log.info('session.deleted', { sessionId: params.sessionId, sessions: removed.sessions, runs: removed.runs });
+        return { sessions: ids };
+      },
+      'knowledge.upkeep': async (params) => {
+        const session = await this.upkeep.startAlone(params.task as UpkeepTask, params.cwd);
+        return session ? { sessionId: session.id } : refuse('conflict', 'the agent for this knowledge task could not be started');
+      },
+      'proposals.list': () => orchestration.listProposals(),
+      'proposals.resolve': async (params) => {
+        const proposal = orchestration.listProposals().find((candidate) => candidate.id === params.id);
+        if (!proposal) {
+          return { problem: 'That suggestion has already been dealt with.' };
+        }
+        // Accepted: written to the knowledge files first, and only marked accepted when that worked
+        const problem = !params.accept ? null : deps.applyProposal ? await deps.applyProposal(proposal) : 'Relay does not know where this project keeps its knowledge.';
+        if (problem) {
+          return { problem };
+        }
+        orchestration.resolveProposal(proposal.id, params.accept ? 'accepted' : 'rejected');
+        return { problem: null };
+      },
+      'session.setDone': (params) => {
+        const session = journal.getSession(params.sessionId);
+        if (!session || session.parentSessionId) {
+          return session ? refuse('conflict', 'only a chat you started yourself can be marked done; a helper goes with the chat it helped in') : undefined;
+        }
+        if (params.done) {
+          const busy = chatTree(this.core, session.id).map((id) => journal.getSession(id)).find((member) => member?.state === 'working' || member?.state === 'starting');
+          if (busy) {
+            return refuse('conflict', `${busy.agentName} is still working in this chat. Wait for it, or stop it first.`);
+          }
+        }
+        const marked = journal.setDone(session.id, params.done ? this.core.clock.now() : null);
+        if (marked.ok && params.done) {
+          this.closeFinishedJobs(session.id);
+          // Nothing is left for its agents to do: they are closed now rather than after sitting idle, and a
+          // message to the chat starts its agent again
+          for (const id of chatTree(this.core, session.id)) {
+            if (sessions.isLive(id) && journal.getSession(id)?.state === 'idle') {
+              void sessions.close(id).then(() => sessions.markRetired([id]));
+            }
+          }
+        }
+        return marked;
+      },
+      'session.setTitle': (params) => {
+        const session = journal.getSession(params.sessionId);
+        // (an empty title goes back to what was first asked)
+        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), title: params.title.trim().slice(0, 80) } }) : undefined;
+      },
+      'session.setCareful': (params) => {
+        const session = journal.getSession(params.sessionId);
+        return session ? journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), careful: params.level } }) : undefined;
+      },
+      'session.close': (params) => sessions.close(params.sessionId),
+      'session.resume': (params) => sessions.resume(params.sessionId),
+      'session.signIn': (params) => sessions.signIn(params.sessionId, params.methodId),
+      'session.setDraft': (params) => {
+        if (!journal.getSession(params.sessionId)) {
+          return undefined;
+        }
+        journal.setDraft(params.sessionId, params.text);
+        return {};
+      },
+      'session.changes': async (params) => {
+        const found = await pending(params.sessionId);
+        return found && { tracked: found.tracked, files: found.files };
+      },
+      'session.keep': (params) =>
+        inTurn(params.sessionId, async () => {
+        const found = await pending(params.sessionId);
+        if (!found) {
+          return undefined;
+        }
+        const { session } = found;
+        if (!session.cwd || !session.baseTree || !found.now) {
+          return refuse('conflict', 'this session\'s folder is not tracked by git');
+        }
+        const base = params.path === undefined ? found.now : await changes.keepFile(session.cwd, session.baseTree, params.path);
+        if (!base) {
+          return refuse('conflict', 'that file is not inside the session\'s folder');
+        }
+        journal.setBaseTree(session.id, base);
+        // When it was kept is remembered, so a later change by someone else is not taken for this chat's
+        const kept = (session.runner?.kept as Kept | undefined) ?? {};
+        const at = this.core.clock.now();
+        const inside = params.path === undefined ? undefined : (relativeInside(session.cwd, params.path) ?? params.path);
+        journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), kept: inside === undefined ? { all: at } : { ...kept, files: { ...(kept.files ?? {}), [inside]: at } } } });
+        await changes.pin(session.cwd, `sessions/${session.id}`, base);
+        return { files: (await pending(session.id))?.files ?? [] };
+        }),
+      'session.undo': (params) =>
+        inTurn(params.sessionId, async () => {
+        const found = await pending(params.sessionId);
+        if (!found) {
+          return undefined;
+        }
+        const { session } = found;
+        if (!session.cwd || !session.baseTree) {
+          return refuse('conflict', 'this session\'s folder is not tracked by git');
+        }
+        // Only a file that is pending can be undone: never a path outside the folder, never an unchanged file
+        const inside = relativeInside(session.cwd, params.path);
+        if (!inside || !found.files.some((file) => file.path === inside)) {
+          return refuse('conflict', 'that file has no pending change in this session');
+        }
+        await changes.restoreFile(session.cwd, session.baseTree, inside);
+        // (marked on the chat, as a keep is, so every screen that lists its changes reads them again)
+        journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), undoneAt: this.core.clock.now() } });
+        return { files: (await pending(session.id))?.files ?? [] };
+        }),
+      'session.fileAtBase': async (params) => {
+        const session = journal.getSession(params.sessionId);
+        if (!session) {
+          return undefined;
+        }
+        const text = session.cwd && session.baseTree ? await changes.fileAt(session.cwd, session.baseTree, params.path) : undefined;
+        return { text: text ?? null };
+      },
+      'session.workers': (params) => {
+        if (!journal.getSession(params.sessionId)) {
+          return undefined;
+        }
+        return orchestration
+          .listRuns()
+          .filter((run) => run.coordinatorSessionId === params.sessionId)
+          .flatMap((run) =>
+            orchestration.listRunDispatches(run.id).map((dispatch) => {
+              const task = orchestration.getTask(dispatch.taskId);
+              const worker = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
+              const summary = worker ? journal.listItems(worker.id).filter((item) => item.kind === 'summary').at(-1) : undefined;
+              const report = typeof task?.result?.summary === 'string' && task.result.dispatchId === dispatch.id ? task.result.summary : undefined;
+              return {
+                dispatchId: dispatch.id,
+                taskId: dispatch.taskId,
+                runId: run.id,
+                title: task?.title ?? '',
+                agent: dispatch.agentName,
+                sessionId: dispatch.sessionId,
+                dispatchState: dispatch.state,
+                taskState: task?.state ?? 'pending',
+                sessionState: worker?.state ?? null,
+                lastResult: typeof summary?.payload.text === 'string' ? summary.payload.text : (report ?? null),
+              };
+            }),
+          );
+      },
+      'run.stop': (params) => this.orchestrator.stopRun(params.runId),
+      'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
+      'dashboard.get': () => {
+        // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
+        const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
+        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
+      },
+      'session.work': (params) => {
+        // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
+        let top = journal.getSession(params.sessionId);
+        for (let depth = 0; top?.parentSessionId && depth < 12; depth++) {
+          top = journal.getSession(top.parentSessionId);
+        }
+        if (!top) {
+          return undefined;
+        }
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)) });
+        const works = [...all.now, ...all.yourTurn, ...all.recent];
+        const own = works.find((work) => work.sessionId === params.sessionId);
+        if (own) {
+          return own;
+        }
+        const find = (node: WorkNode): WorkNode | undefined => (node.sessionId === params.sessionId ? node : node.children.map(find).find(Boolean));
+        for (const work of works) {
+          const node = find(work.root);
+          if (node) {
+            return { ...work, sessionId: node.sessionId, title: node.headline ?? work.title, root: node, loops: orchestration.listRuns().filter((run) => run.coordinatorSessionId === node.sessionId).flatMap((run) => orchestration.listLoops(run.id).map((loop) => loopStory(loop, orchestration, orchestration.listTasks(run.id)))) };
+          }
+        }
+        return undefined;
+      },
+      'board.get': () => buildBoard(journal, orchestration),
+      'gate.resolve': (params) => {
+        const resolved = this.orchestrator.gateResolve('user', params);
+        return resolved.ok ? { gateId: params.gateId, state: 'resolved' } : resolved;
+      },
+      'slice.start': async (params) => {
+        // One build of a slice at a time, whichever door it is started from (the Plan tab, the command, an agent)
+        const spec = params.specPath.replace(/\\/g, '/');
+        if (startingSlices.has(spec) || this.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === spec)) {
+          return refuse('conflict', 'this slice is already being built');
+        }
+        startingSlices.add(spec);
+        try {
+          const started = await this.slices.start(params);
+          return started.ok ? { sessionId: started.value.session.id, runId: started.value.runId } : started;
+        } finally {
+          startingSlices.delete(spec);
+        }
+      },
+      'knowledge.list': (params) => {
+        const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
+        return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
+      },
+      'worktrees.list': () => this.worktrees?.list() ?? [],
+      'worktree.changes': async (params) => {
+        const files = await this.worktrees?.diff(params.worktreeId);
+        return files?.ok ? { files: files.value } : (files ?? undefined);
+      },
+      'run.land': (params) => this.land(params.runId),
+      'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
+      'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
+      'usage.get': () => ({ limits: this.usage.list() }),
+      'usage.refresh': async (params) => {
+        const kinds = params.runnerKind ? [params.runnerKind] : [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
+        await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
+        return { limits: this.usage.list() };
+      },
+      'answers.list': () => this.consents.list(),
+      'answers.remove': (params) => {
+        this.consents.remove(params.key);
+        return {};
+      },
+      'runs.list': () => orchestration.listRuns(),
+      'job.view': (params) => buildJobView(journal, orchestration, params.runId),
+      'run.get': (params) => {
+        const run = orchestration.getRun(params.runId);
+        return (
+          run && {
+            run,
+            tasks: orchestration.listTasks(run.id),
+            dispatches: orchestration.listRunDispatches(run.id),
+            gates: orchestration.listRunGates(run.id),
+            checks: orchestration.listChecks(run.id),
+            reviews: orchestration.listReviews(run.id),
+            loops: orchestration.listLoops(run.id),
+            worktree: (run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined) ?? null,
+          }
+        );
+      },
+      'inbox.list': (params) => orchestration.inbox(params.to, { unreadOnly: params.unreadOnly, afterSequence: params.afterSequence }),
+    };
+  }
+
+  /**
+   * Answers one request. The parameters come from another process or a webview, so they are checked
+   * first. Never rejects: a failure is an answer too.
+   */
+  async request<K extends RuntimeRequestName>(name: K, params: unknown): Promise<RuntimeResponse<K>> {
+    const contract = Object.hasOwn(runtimeRequests, name) ? runtimeRequests[name] : undefined;
+    if (!contract) {
+      return { ok: false, error: { code: 'unknown_request', issues: [] } };
+    }
+    const checked = validate(contract.params, params);
+    if (!checked.ok) {
+      return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
+    }
+    try {
+      const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
+      if (answer === undefined) {
+        return { ok: false, error: { code: 'not_found', issues: [] } };
+      }
+      if (isOutcome(answer)) {
+        return answer.ok ? { ok: true, value: answer.value as RuntimeResult<K> } : { ok: false, error: { code: answer.reason === 'not_found' ? 'not_found' : 'refused', issues: [answer.detail] } };
+      }
+      return { ok: true, value: answer as RuntimeResult<K> };
+    } catch {
+      this.core.log.warn('runtime.request_failed', { request: name });
+      return { ok: false, error: { code: 'failed', issues: [] } };
+    }
+  }
+
+  /** Committed changes, in order. Returns the function that stops listening. */
+  onChange(listener: (event: ChangeEvent) => void): () => void {
+    return this.core.onChange(listener);
+  }
+
+  /**
+   * Run once after construction: closes what an earlier host left running and can prove is ours
+   * (brief, section 8.4). Sessions are not resumed here; that is the user's call.
+   */
+  /**
+   * The specs being built right now: a job for the spec is open, and an agent or a build, check and
+   * review in it is still at work. Read from the store, so it is right after a reload, and a job
+   * that was left open with nothing happening in it does not count.
+   */
+  activeSpecs(): { specPath: string; runId: string; sessionId: string }[] {
+    return this.activity.buildingSpecs();
+  }
+
+
+  /**
+   * When a consulted agent answers (or cannot), the one who asked is told, and the question's own
+   * short job is closed. The job is the asker's own, so the answer reaches it even when this was
+   * set up again after a restart.
+   */
+  private answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
+    void ended.then((event) => {
+      const current = this.orchestration.getRun(runId);
+      if (!current || current.state !== 'active') {
+        return;
+      }
+      this.orchestrator.notifyCoordinator(current, current.coordinatorSessionId, { subject: `${agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true } });
+      this.orchestration.setRunState(runId, event.kind === 'reported' ? 'completed' : 'stopped');
+    });
+  }
+
+  /** After a restart: questions that were still being answered are watched again, so their answers still arrive and their jobs close. */
+  private rewatchConsults(): void {
+    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && candidate.objective.startsWith('A question for '))) {
+      const task = this.orchestration.listTasks(run.id).find((candidate) => candidate.title.startsWith('Question from '));
+      const dispatch = task ? this.orchestration.listDispatches(task.id).at(-1) : undefined;
+      if (!task || !dispatch) {
+        this.orchestration.setRunState(run.id, 'stopped');
+        continue;
+      }
+      if (task.state === 'completed') {
+        // (answered while nothing watched: the answer already went to the asker as mail)
+        this.orchestration.setRunState(run.id, 'completed');
+        continue;
+      }
+      this.answerConsult(run.id, dispatch.agentName, task.state === 'failed' ? Promise.resolve({ kind: 'ended', reason: String(task.result?.reason ?? 'failed') }) : this.orchestrator.observe(task.id));
+    }
+  }
+
+  /** Jobs are added to a project one at a time: each is combined with what the one before it added. */
+  private landing: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
+   * close together; they are taken in turn, so each is tested together with what was added before it.
+   */
+  async land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+    const next = this.landing.then(async () => {
+      // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
+      // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
+      // starts in it until this is done
+      await this.upkeep.quietFor(runId);
+      const deadline = Date.now() + 30 * 60_000;
+      while (this.activity.working(runId).length) {
+        if (Date.now() > deadline || this.sessions.closing) {
+          return { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      this.orchestrator.landing.add(runId);
+      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
+      try {
+        const result = await this.landNow(runId);
+        // The one record of how it went, kept with the job: in, or why not
+        if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
+          this.orchestration.markLanded(runId);
+        } else if (result.state === 'nothing') {
+          this.orchestration.setLanding(runId, null);
+        } else {
+          this.orchestration.setLanding(runId, { state: result.state, files: result.files, text: result.text });
+        }
+        return result;
+      } catch (error) {
+        this.orchestration.setLanding(runId, { state: 'blocked', files: [], text: 'Something went wrong adding it. Try again.' });
+        throw error;
+      } finally {
+        this.orchestrator.landing.delete(runId);
+      }
+    });
+    this.landing = next.catch(() => undefined);
+    return next;
+  }
+
+  /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
+  holdsWork(runId: string): boolean {
+    const run = this.orchestration.getRun(runId);
+    return !!run?.worktreeId && this.worktrees?.get(run.worktreeId)?.state === 'ready';
+  }
+
+  /**
+   * Jobs that are over, closed: in a chat marked done (one chat, or every one when none is named), with
+   * nothing at work in them and no work in their own copy still to add. A job whose work was added is
+   * closed when that happens (see land).
+   */
+  closeFinishedJobs(sessionId?: string): number {
+    let closed = 0;
+    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && (!sessionId || candidate.coordinatorSessionId === sessionId))) {
+      const chat = this.journal.getSession(run.coordinatorSessionId);
+      if (chat?.doneAt && !this.activity.busy(run.id) && !this.holdsWork(run.id) && this.orchestration.setRunState(run.id, 'completed').ok) {
+        closed++;
+      }
+    }
+    if (closed) {
+      this.core.log.info('runs.closed_finished', { closed });
+    }
+    return closed;
+  }
+
+  private async landNow(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+    {
+      const run = this.orchestration.getRun(runId);
+      const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+      if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
+        return { state: 'nothing' as const, files: [], text: '' };
+      }
+      const title = run.objective.split('\n')[0].slice(0, 120);
+      // (switched since the job began: its work belongs to the branch it was built from, not the one checked out now)
+      if (!(await this.worktrees.fromHere(worktree.id))) {
+        return { state: 'blocked' as const, files: [], text: 'Your project has a different branch checked out than when this job began, so its work is not added there. Switch back to the branch it was built from, then try again.' };
+      }
+      const committed = await this.worktrees.commit(worktree.id, title);
+      if (!committed.ok) {
+        return { state: 'blocked' as const, files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
+      }
+      const synced = await this.worktrees.sync(worktree.id);
+      if (!synced.ok) {
+        return { state: 'blocked' as const, files: [], text: synced.detail };
+      }
+      if (synced.value.clash.length) {
+        return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
+      }
+      // The tests must have passed on exactly what is about to be added. They are run now unless they
+      // already did (the job's own last test run, on files that have not changed since). Whether the
+      // work was combined with newer work just now is not asked: a combination left by an earlier
+      // attempt, whose tests failed, must be tested again too.
+      const stamp = await this.changes.snapshot(worktree.path, { runId });
+      const earlier = this.orchestration.listChecks(runId);
+      if (!stamp) {
+        return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
+      }
+      if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
+        const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
+        if (checked.kind === 'no_stamp') {
+          return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
+        }
+        if (checked.kind === 'refused') {
+          return { state: 'refused' as const, files: [], text: 'The tests were not allowed to run on the combined work, so it was not added.' };
+        }
+        if (checked.kind === 'ran' && checked.check.state !== 'passed') {
+          return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000) };
+        }
+      }
+      // (exactly what was tested goes in: files changed since, by anything, stop it)
+      if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
+        return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
+      }
+      const merged = await this.worktrees.merge(worktree.id, title);
+      if (!merged.ok) {
+        // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
+        // (said as git said it: the user's own files in the way, named; a merge of theirs under way; no branch checked out)
+        const inWay = /^in the way: (.+?)\. /.exec(merged.detail);
+        return {
+          state: 'blocked' as const,
+          files: inWay ? inWay[1].split(', ') : [],
+          text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
+        };
+      }
+      await this.worktrees.remove(worktree.id).catch(() => undefined);
+      // Its receipts go into the project's history with it, rather than staying behind as changes of the user's
+      const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
+      const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];
+      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length, receipts: filed.length });
+      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '' };
+    }
+  }
+
+  /** Whether a chat, or any agent it handed work to, is still working. */
+  chatBusy(sessionId: string): boolean {
+    const sessions = this.journal.listSessions();
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const under = (id: string | null | undefined, depth = 0): boolean => !!id && depth < 12 && (id === sessionId || under(byId.get(id)?.parentSessionId, depth + 1));
+    return sessions.some((session) => (session.state === 'working' || session.state === 'starting') && under(session.id));
+  }
+
+  /** Who each kind of AI tool says is signed in, when it has said. */
+  accounts(): Record<string, { label: string | null; email: string | null; plan: string | null }> {
+    return Object.fromEntries(this.signedIn);
+  }
+
+  /** What each AI tool said it offers, the last time Relay asked it (see `runners.probe`). */
+  offered(): { name: string; options: unknown[] }[] {
+    return this.journal
+      .listInternalSessions()
+      .filter((session) => Array.isArray(session.runner?.options))
+      .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[] }));
+  }
+
+  async start(): Promise<ReconcileReport> {
+    await this.toolServer.start();
+    // Chats from before chats had titles are named after what was first asked in them, once
+    for (const session of this.journal.listSessions()) {
+      if (!session.parentSessionId && typeof session.runner?.autoTitle !== 'string') {
+        // (what the user first asked; for a chat Relay started itself, what it was first told)
+        const messages = this.journal.listItems(session.id).filter((item) => item.kind === 'user_message');
+        const asked = messages.find((item) => !item.payload.source) ?? messages[0];
+        const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
+        if (title) {
+          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } });
+        }
+      }
+    }
+    const report = await this.processes.reconcile();
+    // A build, check and review that was under way is picked up from its saved progress (it starts
+    // waiting on its tasks again before their chats are continued); one that cannot be is ended.
+    const running = this.orchestration.lastRecovery.loops;
+    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
+    for (const loopId of cut) {
+      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
+    }
+    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
+    this.rewatchConsults();
+    this.workflows.resume(this.carryOn);
+    if (this.carryOn) {
+      await this.continueAfterRestart(cut);
+      this.orchestrator.restartUnconfirmed(cut);
+    }
+    // Work that could not be continued has no runner any more
+    this.orchestrator.recover(cut);
+    this.orchestration.lastRecovery = { loops: [] };
+    // (jobs left open from before jobs were closed when over)
+    this.closeFinishedJobs();
+    return report;
+  }
+
+  /**
+   * Carries on after a restart that cut work off (the owner's decision of 2026-11-19): each chat that
+   * was working is continued with its memory and told to pick up where it left off; chats that were
+   * idle may be started again by mail. A build, check and review is picked up from its saved progress
+   * with the same builder and reviewers; only one that cannot be picked up is handed back to its
+   * coordinator to start again, and its workers are then not continued.
+   */
+  private async continueAfterRestart(cutLoops: string[]): Promise<void> {
+    const { interrupted, closed } = this.journal.lastRecovery;
+    this.sessions.markRetired(closed);
+    const cutLoopRuns = new Set(cutLoops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
+    await Promise.all(
+      interrupted.map(async (sessionId) => {
+        const session = this.journal.getSession(sessionId);
+        if (!session || this.journal.isInternal(sessionId)) {
+          return;
+        }
+        const dispatch = this.orchestrator.currentDispatch(sessionId);
+        const task = dispatch && this.orchestration.getTask(dispatch.taskId);
+        if (task && cutLoopRuns.has(task.runId)) {
+          return;
+        }
+        // Its agent never got its task (it was cut off while starting), or the chat never got anything at all:
+        // there is nothing to carry on. A task it never got is given to it afresh (see restartUnconfirmed).
+        if (dispatch?.state === 'start_unknown' || this.journal.listTurns(sessionId).length === 0) {
+          return;
+        }
+        // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing
+        // of its own to carry on: telling it to would have it redo work someone else now has
+        if (session.parentSessionId && !dispatch) {
+          return;
+        }
+        const resumed = await this.sessions.resume(sessionId);
+        if (!resumed.ok) {
+          this.core.log.warn('runtime.continue_failed', { sessionId });
+          return;
+        }
+        this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
+        this.sessions.send(sessionId, {
+          source: 'system',
+          from: 'Relay',
+          text: [
+            '[restart] You were cut off',
+            ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
+            '',
+            'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
+            ...(dispatch && task ? [`When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
+          ].join('\n'),
+        });
+        this.sessions.continueQueue(sessionId);
+        this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });
+      }),
+    );
+    // A chat that was resting while its helpers worked was closed by the restart. Its helpers carry
+    // on, so it is started again now, to be there when they report: a chat in charge of running
+    // work must not read as closed. (If it cannot be started, their report still starts it later.)
+    const cut = new Set(cutLoops);
+    const inCharge = new Set(
+      this.orchestration
+        .listRuns()
+        .filter((run) => run.state === 'active')
+        .filter((run) => this.activity.busy(run.id, cut))
+        .map((run) => run.coordinatorSessionId),
+    );
+    await Promise.all(
+      closed
+        .filter((sessionId) => inCharge.has(sessionId) && !this.sessions.isLive(sessionId) && !this.journal.isInternal(sessionId))
+        .map(async (sessionId) => {
+          const resumed = await this.sessions.resume(sessionId);
+          this.core.log[resumed.ok ? 'info' : 'warn'](resumed.ok ? 'runtime.woken_for_helpers' : 'runtime.wake_failed', { sessionId });
+        }),
+    );
+  }
+
+  /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */
+  get toolEndpoint(): { url: string; token: string } {
+    return { url: this.toolServer.url, token: this.toolServer.token };
+  }
+
+  /** Closes every live session and its processes, then the store. */
+  async shutdown(): Promise<void> {
+    this.toolServer.stop();
+    // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
+    // driving, the runners are ended without a word written, and the next start carries everything
+    // on as it does after a crash. Nothing here may read as "the user stopped it" or "it failed".
+    this.reviewLoop.stopDriving();
+    this.workflows.cancelWaiting();
+    this.checks.cancelWaiting();
+    await this.sessions.freezeAll();
+    // (what the procedures were in the middle of gets a moment to notice and step back)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    this.close();
+  }
+
+  get schemaVersion(): number {
+    return this.core.schemaVersion;
+  }
+
+  close(): void {
+    this.core.close();
+  }
+}

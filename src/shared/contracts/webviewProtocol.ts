@@ -1,0 +1,185 @@
+import { z } from 'zod';
+import { projectSetupSchema } from './projectSetup';
+import { healthReportSchema } from './health';
+import { viewerFileSchema } from './viewer';
+import { changeEventSchema } from './runtimeApi';
+import { knowledgeMapSchema, topicEditSchema } from './knowledge';
+import { planSchema } from './plan';
+import { subscriptionSchema } from './subscriptions';
+import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
+
+/**
+ * What crosses between a webview and the host (brief, section 6). The webview asks; the host
+ * answers runtime requests by passing them to the runtime, and answers `host.*` requests itself
+ * (things only VS Code can do: open a file, open a diff, search file names).
+ */
+
+export const hostRequests = {
+  /** Opens a file in the editor. A path outside the workspace opens read-only like any other file. */
+  'host.openFile': { params: z.object({ path: z.string().min(1), cwd: z.string().optional(), line: z.number().int().optional(), sessionId: z.string().optional() }), result: z.object({}) },
+  /** Shows an HTML file an agent made (a mock-up) as a page, in a tab. Looked for in the chat's folder and in its jobs' own copies of the project. */
+  /**
+   * Files to attach to a message: picked in a dialog, dropped from VS Code's file list (paths), or dropped
+   * from elsewhere (their contents, saved by Relay). Pictures come back as pictures, the rest as files.
+   */
+  'host.attach': {
+    params: z.object({ pick: z.boolean().optional(), paths: z.array(z.string().min(1)).max(20).optional(), data: z.array(z.object({ name: z.string().min(1), data: z.string() })).max(20).optional() }),
+    result: z.object({ images: z.array(z.object({ mimeType: z.string(), data: z.string(), name: z.string() })), files: z.array(z.object({ path: z.string(), name: z.string() })), skipped: z.array(z.string()) }),
+  },
+  'host.preview': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
+  /** Opens VS Code's diff editor: the session's base snapshot on the left, the file on the right. */
+  'host.openDiff': { params: z.object({ sessionId: z.string().min(1), path: z.string().min(1) }), result: z.object({}) },
+  /** Opens another chat (a worker's) in its own tab. */
+  'host.openChat': { params: z.object({ sessionId: z.string().min(1) }), result: z.object({}) },
+  /** Opens a run's view (tasks, attempts, checks, verdicts, gates) in a tab. */
+  'host.openRun': { params: z.object({ runId: z.string().min(1) }), result: z.object({}) },
+  /** Deletes a chat for good, after asking. `problem` says why it could not be deleted; `deleted` is false when the user said no. */
+  'host.deleteChat': { params: z.object({ sessionId: z.string().min(1) }), result: z.object({ deleted: z.boolean(), problem: z.string().nullable() }) },
+  'host.deleteChats': { params: z.object({ sessionIds: z.array(z.string().min(1)).min(1) }), result: z.object({ deleted: z.number(), kept: z.array(z.string()), problem: z.string().nullable() }) },
+  'host.openSettings': { params: z.object({}), result: z.object({}) },
+  'host.newChat': { params: z.object({}), result: z.object({}) },
+  /** Opens the Cockpit in an editor tab, for when the side bar is too narrow. */
+  'host.popOut': { params: z.object({}), result: z.object({}) },
+  'host.openExternal': { params: z.object({ url: z.string().min(1) }), result: z.object({}) },
+  /** File names in the workspace matching what was typed after `#`. */
+  'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
+  /** The folders a new chat can run in. */
+  'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** The project's roadmap: its milestones and slices, with where each slice stands. */
+  'host.plan.get': { params: z.object({}), result: planSchema },
+  /** The Relay Viewer: a file to show, read and described. */
+  'host.viewer.read': { params: z.object({ file: z.string().min(1), sessionId: z.string().optional() }), result: viewerFileSchema },
+  /** The Viewer's bar: edit the source, show it in the file list, open a page in the browser, show what the chat changed. */
+  'host.viewer.act': { params: z.object({ file: z.string().min(1), action: z.enum(['edit', 'open', 'reveal', 'browser', 'changes']), sessionId: z.string().optional(), line: z.number().optional() }), result: z.object({}) },
+  /** What Relay noticed about itself that looks like a bug (kept on this machine only). */
+  'host.health.get': { params: z.object({}), result: healthReportSchema },
+  /** Looks now rather than at the next turn. */
+  'host.health.look': { params: z.object({}), result: healthReportSchema },
+  /** Copies a report to paste into an issue: ids, counts and times, nothing anyone wrote. */
+  'host.health.copy': { params: z.object({}), result: z.object({}) },
+  /** Puts what was found away until something is found again. */
+  'host.health.clear': { params: z.object({}), result: z.object({}) },
+  /** What Relay checks when it starts working in a project, and what is left to set up. */
+  'host.setup.get': { params: z.object({}), result: projectSetupSchema },
+  /** Does one thing from the setup card (always the user's click); a problem says why it did not happen. */
+  'host.setup.fix': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the setup card away until something else is left to set up. */
+  'host.setup.hide': { params: z.object({}), result: z.object({}) },
+  /**
+   * Builds a slice. A spec that is not agreed (or changed since it was) is not built unless `agree`
+   * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
+   */
+  'host.plan.build': { params: z.object({ specPath: z.string().min(1), agree: z.boolean() }), result: z.object({ problem: z.string().nullable(), needsAgreement: z.enum(['draft', 'drifted']).nullable() }) },
+  /** Has a slice's spec reviewed before anything is built. */
+  'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Ticks a slice off as done in its milestone's list, or back on. */
+  /** Starts every slice of a milestone that is ready, up to the limit on builds at once. Says how many started and what was left. */
+  'host.plan.buildReady': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
+  /** Adds a built and checked slice's work to the project (or tries again after it was stopped). */
+  'host.plan.land': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Hands a slice whose work could not be added (a clash, or tests failing once combined) back to its chat to be fixed. */
+  'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
+  'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts away the Dashboard's line about a slice that was built and checked. */
+  'host.plan.dismiss': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
+  /** Marks a slice's spec as agreed, as it stands now. Nothing is built. */
+  'host.plan.agree': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.tick': { params: z.object({ specPath: z.string().min(1), checked: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Has a milestone broken into slices by the agent in charge. */
+  'host.plan.milestone': { params: z.object({ id: z.string().min(1), title: z.string() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Starts a roadmap for a project that has none. */
+  'host.plan.roadmap': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the roadmap as a map in its own tab: every milestone, with one opened to its slices when `id` names it. */
+  'host.plan.map': { params: z.object({ id: z.string(), title: z.string() }), result: z.object({}) },
+  'host.team.map': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
+  /** Opens a roadmap file, a spec or a job report from the project's .relay folder. */
+  'host.plan.open': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
+  /** A slice's spec, as text, to be read where it is agreed. */
+  'host.plan.spec': { params: z.object({ path: z.string().min(1) }), result: z.object({ text: z.string().nullable() }) },
+  /** The project's knowledge topics, with their health and how much use each gets. */
+  'host.knowledge.get': { params: z.object({}), result: knowledgeMapSchema },
+  /** Checks every topic's health again now. No model is used. */
+  'host.knowledge.check': { params: z.object({}), result: z.object({}) },
+  /** Starts a quick check or deep research of a topic now, whatever the limits on doing so automatically. */
+  'host.knowledge.refresh': { params: z.object({ name: z.string().min(1), kind: z.enum(['quick', 'deep']) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the settings for how knowledge is kept up to date. */
+  'host.knowledge.settings': { params: z.object({}), result: z.object({}) },
+  /** Opens a topic's page: what it is, when agents get it, how it is kept up, and its files. */
+  'host.openTopic': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** A topic's settings and files, for its page. */
+  'host.knowledge.read': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), topic: topicEditSchema.optional() }) },
+  'host.knowledge.save': { params: z.object({ name: z.string().min(1), settings: topicEditSchema.shape.settings }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens one of a topic's files in the editor, to be written like any other file. */
+  'host.knowledge.openFile': { params: z.object({ name: z.string().min(1), rel: z.string().min(1) }), result: z.object({}) },
+  /** Adds a file to a topic, after asking what it is about, and opens it. */
+  'host.knowledge.addFile': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Deletes a topic, after asking. Its folder goes to the system's bin, so it can be got back. */
+  'host.knowledge.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({ removed: z.boolean() }) },
+  /** Makes a new topic in this project, after asking its name. */
+  'host.knowledge.create': { params: z.object({}), result: z.object({}) },
+  /** Gives a topic's essentials to every agent, or stops doing so. */
+  'host.knowledge.everyone': { params: z.object({ name: z.string().min(1), on: z.boolean() }), result: z.object({}) },
+  /** Opens a topic's front page in the editor. */
+  'host.knowledge.open': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** The AI tools that are set up, with their usage, models and who runs on them. */
+  'host.subs.get': { params: z.object({}), result: z.array(subscriptionSchema) },
+  /** Asks every AI tool again what models it offers. Costs none of their allowance. */
+  'host.subs.readModels': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
+  /** Moves an AI tool to another version (the listed one when none is given; "latest" for always the newest). The version is tried first; the setting changes only if it starts. */
+  'host.subs.update': { params: z.object({ name: z.string().min(1), version: z.string().optional() }), result: z.object({}) },
+  /** Adds an AI tool: asks which (from the public list of tools, or a command of the user's own) in VS Code's own pickers. */
+  'host.subs.add': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Removes an AI tool, after asking. */
+  'host.subs.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** Opens the setting that holds the AI tools' commands. */
+  'host.subs.edit': { params: z.object({}), result: z.object({}) },
+  /** Opens a terminal on the tool's own sign-in. */
+  'host.subs.signIn': { params: z.object({ name: z.string().min(1) }), result: z.object({}) },
+  /** The team: every agent, what it runs on, who it may give work to, where it comes from. */
+  'host.team.get': { params: z.object({}), result: teamSchema },
+  /** One agent's file in a scope, for the editor. `problem` says why it cannot be edited there. */
+  'host.team.read': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({ problem: z.string().nullable(), edit: agentEditSchema.optional() }) },
+  'host.team.save': { params: agentSaveSchema, result: z.object({ problem: z.string().nullable() }) },
+  /** Removes this project's changes to an agent, or an agent that is not built in. */
+  'host.team.remove': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts a built-in agent back to the file Relay ships. */
+  'host.team.reset': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the agent editor in a tab: an existing agent in a scope, or a new one. */
+  'host.openAgent': { params: z.object({ name: z.string().optional(), scope: z.enum(EDIT_SCOPES).optional() }), result: z.object({}) },
+  /** Opens an agent's file itself in the editor. */
+  'host.team.openFile': { params: z.object({ name: z.string().min(1), scope: z.enum(EDIT_SCOPES) }), result: z.object({}) },
+} as const;
+export type HostRequestName = keyof typeof hostRequests;
+
+export const webviewToHostSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ready') }),
+  z.object({ type: z.literal('request'), id: z.number().int(), name: z.string().min(1), params: z.unknown() }),
+  /** A chat view moved to another session (it was started from the view): the host retitles its tab. */
+  z.object({ type: z.literal('session'), sessionId: z.string().min(1) }),
+  /**
+   * Something on a Relay screen broke. For the log only, and never content: where it happened (the
+   * screen and the file and line of the code), what kind of error it was, and a fingerprint of its
+   * message so repeats can be told apart.
+   */
+  z.object({ type: z.literal('failed'), route: z.string().max(40), kind: z.string().max(80), where: z.string().max(200), fingerprint: z.string().max(40), fatal: z.boolean() }),
+]);
+export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
+
+/**
+ * What can change under a screen, apart from the store (whose changes come as their own events): the
+ * agent files (team), the AI tools and their usage (subs), knowledge, the plan, the project's setup,
+ * and what Relay noticed about itself (health).
+ */
+export const UPDATE_TOPICS = ['team', 'subs', 'knowledge', 'plan', 'setup', 'health'] as const;
+export type UpdateTopic = (typeof UPDATE_TOPICS)[number];
+
+export const hostToWebviewSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('response'), id: z.number().int(), response: z.looseObject({ ok: z.boolean() }) }),
+  z.object({ type: z.literal('changes'), events: z.array(changeEventSchema) }),
+  /** Something a screen shows changed, by what it is: each screen reads again only what it shows. */
+  z.object({ type: z.literal('topic'), topic: z.enum(UPDATE_TOPICS) }),
+  /** The file a Viewer shows changed on disk: it reads it again. */
+  z.object({ type: z.literal('refresh') }),
+]);
+export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

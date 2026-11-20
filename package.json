@@ -1,16 +1,10 @@
 {
   "name": "relay",
   "displayName": "Relay",
-  "description": "Your own agent team in VS Code Chat: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
+  "description": "Your own agent team in VS Code: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
   "version": "0.5.0",
   "publisher": "shepless",
-  "enabledApiProposals": [
-    "chatParticipantAdditions",
-    "chatParticipantPrivate",
-    "chatSessionsProvider",
-    "chatProvider",
-    "chatReferenceBinaryData"
-  ],
+  "enabledApiProposals": [],
   "license": "MIT",
   "icon": "resources/icon.png",
   "repository": {
@@ -35,214 +29,10 @@
     "chat"
   ],
   "activationEvents": [
-    "*"
+    "onStartupFinished"
   ],
   "main": "./dist/extension.js",
   "contributes": {
-    "languageModelTools": [
-      {
-        "name": "relay_permission",
-        "displayName": "Relay Agent Action",
-        "modelDescription": "Internal to the Relay extension: shows a confirmation for an action requested by a connected agent. Do not call this tool.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string"
-            },
-            "files": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "command": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "action"
-          ]
-        }
-      }
-    ],
-    "chatSessions": [
-      {
-        "type": "relay",
-        "name": "relay",
-        "displayName": "Relay",
-        "icon": {
-          "light": "resources/icon-light.svg",
-          "dark": "resources/icon-dark.svg"
-        },
-        "welcomeTitle": "Relay",
-        "welcomeMessage": "Your agent team: Claude, Antigravity and other agents that hand work to each other",
-        "inputPlaceholder": "Ask your agent or team, type `#` for adding context",
-        "order": 3,
-        "canDelegate": true,
-        "description": "Run an agent or agent team (choose agent, model, effort and permissions below the input)",
-        "capabilities": {
-          "supportsFileAttachments": true,
-          "supportsImageAttachments": true,
-          "supportsProblemAttachments": true,
-          "supportsSymbolAttachments": true,
-          "supportsTerminalAttachments": true
-        },
-        "commands": [
-          {
-            "name": "feature",
-            "description": "Workflow: plan, build, review, test, then the PR",
-            "when": "relay.workflows =~ /,feature,/"
-          },
-          {
-            "name": "bugfix",
-            "description": "Workflow: reproduce, fix, check, review, then the PR",
-            "when": "relay.workflows =~ /,bugfix,/"
-          },
-          {
-            "name": "pr",
-            "description": "Workflow: branch, commit, push and open or update the PR",
-            "when": "relay.workflows =~ /,pr,/"
-          },
-          {
-            "name": "research",
-            "description": "Workflow: investigate the codebase and the web; a write-up with sources",
-            "when": "relay.workflows =~ /,research,/"
-          },
-          {
-            "name": "paidrun",
-            "description": "Workflow: spec, review, your yes, run, check, learnings",
-            "when": "relay.workflows =~ /,paidrun,/"
-          },
-          {
-            "name": "release",
-            "description": "Workflow: check, deploy to your server (on your yes), verify it there, release report",
-            "when": "relay.workflows =~ /,release,/"
-          },
-          {
-            "name": "compact",
-            "description": "Summarize the conversation to free up context",
-            "when": "relay.agentCommands =~ /,compact,/"
-          },
-          {
-            "name": "context",
-            "description": "Show what is using the context window",
-            "when": "relay.agentCommands =~ /,context,/"
-          },
-          {
-            "name": "init",
-            "description": "Create an instructions file for this project",
-            "when": "relay.agentCommands =~ /,init,/"
-          },
-          {
-            "name": "plan",
-            "description": "Plan before making changes",
-            "when": "relay.agentCommands =~ /,plan,/"
-          },
-          {
-            "name": "goal",
-            "description": "Set a goal for the agent to work towards",
-            "when": "relay.agentCommands =~ /,goal,/"
-          },
-          {
-            "name": "review",
-            "description": "Review code changes",
-            "when": "relay.agentCommands =~ /,review,/"
-          },
-          {
-            "name": "review-branch",
-            "description": "Review the changes on this branch",
-            "when": "relay.agentCommands =~ /,review\\-branch,/"
-          },
-          {
-            "name": "review-commit",
-            "description": "Review a commit",
-            "when": "relay.agentCommands =~ /,review\\-commit,/"
-          },
-          {
-            "name": "code-review",
-            "description": "Review the current diff for bugs",
-            "when": "relay.agentCommands =~ /,code\\-review,/"
-          },
-          {
-            "name": "security-review",
-            "description": "Review pending changes for security issues",
-            "when": "relay.agentCommands =~ /,security\\-review,/"
-          },
-          {
-            "name": "simplify",
-            "description": "Simplify the changed code",
-            "when": "relay.agentCommands =~ /,simplify,/"
-          },
-          {
-            "name": "verify",
-            "description": "Verify that a change works",
-            "when": "relay.agentCommands =~ /,verify,/"
-          },
-          {
-            "name": "debug",
-            "description": "Debug a problem",
-            "when": "relay.agentCommands =~ /,debug,/"
-          },
-          {
-            "name": "loop",
-            "description": "Run a prompt repeatedly",
-            "when": "relay.agentCommands =~ /,loop,/"
-          },
-          {
-            "name": "recap",
-            "description": "Summarize what was done",
-            "when": "relay.agentCommands =~ /,recap,/"
-          },
-          {
-            "name": "rename",
-            "description": "Rename this session",
-            "when": "relay.agentCommands =~ /,rename,/"
-          },
-          {
-            "name": "status",
-            "description": "Show agent status",
-            "when": "relay.agentCommands =~ /,status,/"
-          },
-          {
-            "name": "usage",
-            "description": "Show usage and limits",
-            "when": "relay.agentCommands =~ /,usage,/"
-          },
-          {
-            "name": "mcp",
-            "description": "Manage MCP servers",
-            "when": "relay.agentCommands =~ /,mcp,/"
-          },
-          {
-            "name": "skills",
-            "description": "List available skills",
-            "when": "relay.agentCommands =~ /,skills,/"
-          },
-          {
-            "name": "agents",
-            "description": "Manage subagents",
-            "when": "relay.agentCommands =~ /,agents,/"
-          },
-          {
-            "name": "doctor",
-            "description": "Check the agent installation",
-            "when": "relay.agentCommands =~ /,doctor,/"
-          }
-        ],
-        "requiresCustomModels": true,
-        "supportsDelegation": false
-      }
-    ],
-    "chatParticipants": [
-      {
-        "id": "relay.agent",
-        "name": "relay",
-        "fullName": "Relay",
-        "description": "Chat with your agent or agent team",
-        "isSticky": true
-      }
-    ],
     "viewsContainers": {
       "activitybar": [
         {
@@ -253,7 +43,7 @@
       ],
       "secondarySidebar": [
         {
-          "id": "relay-team-bar",
+          "id": "relay-cockpit-bar",
           "title": "Relay",
           "icon": "resources/icon.svg"
         }
@@ -262,14 +52,14 @@
     "views": {
       "relay-client": [
         {
-          "id": "relay-launcher",
+          "id": "relay.launcher",
           "name": "Relay",
           "type": "webview"
         }
       ],
-      "relay-team-bar": [
+      "relay-cockpit-bar": [
         {
-          "id": "relay-team",
+          "id": "relay.cockpit",
           "name": "Cockpit",
           "type": "webview",
           "icon": "resources/icon.svg"
@@ -278,499 +68,88 @@
     },
     "commands": [
       {
-        "command": "relay.skills.choose",
-        "title": "Relay: Choose Skills for Next Prompt",
-        "icon": "$(extensions)"
+        "command": "relay.chat.new",
+        "title": "Relay: New Chat",
+        "icon": "$(comment-discussion)"
       },
       {
-        "command": "relay.skills.new",
-        "title": "Relay: New Skill",
-        "icon": "$(new-file)"
+        "command": "relay.chat.open",
+        "title": "Relay: Open Chat"
       },
       {
-        "command": "relay.skills.addPath",
-        "title": "Relay: Add Skill Files or Folder"
+        "command": "relay.slice.start",
+        "title": "Relay: Start a Roadmap Slice"
       },
       {
-        "command": "relay.changes.openDiff",
-        "title": "Relay: Open Diff",
-        "icon": "$(diff)"
+        "command": "relay.setup.open",
+        "title": "Relay: Set Up This Project"
       },
       {
-        "command": "relay.changes.keep",
-        "title": "Relay: Keep Change",
-        "icon": "$(check)"
-      },
-      {
-        "command": "relay.changes.undo",
-        "title": "Relay: Undo Change",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "relay.changes.keepAll",
-        "title": "Relay: Keep All Changes",
-        "icon": "$(check-all)"
-      },
-      {
-        "command": "relay.changes.undoAll",
-        "title": "Relay: Undo All Changes",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "relay.connectAgent",
-        "title": "Relay: Connect to Agent",
-        "icon": "$(plug)"
-      },
-      {
-        "command": "relay.disconnectAgent",
-        "title": "Relay: Disconnect Agent",
-        "icon": "$(debug-disconnect)"
-      },
-      {
-        "command": "relay.openChat",
-        "title": "Open Relay chat"
-      },
-      {
-        "command": "relay.addAgent",
-        "title": "Relay: Add Agent Configuration",
-        "icon": "$(add)"
-      },
-      {
-        "command": "relay.removeAgent",
-        "title": "Relay: Remove Agent"
-      },
-      {
-        "command": "relay.showLog",
-        "title": "Relay: Show Log"
-      },
-      {
-        "command": "relay.showTraffic",
-        "title": "Relay: Show Protocol Traffic"
-      },
-      {
-        "command": "relay.exportDebugReport",
-        "title": "Relay: Export Debug Report"
-      },
-      {
-        "command": "relay.browseRegistry",
-        "title": "Relay: Browse Agent Registry"
-      },
-      {
-        "command": "relay.restartAgent",
-        "title": "Relay: Restart Agent",
-        "icon": "$(debug-restart)"
-      },
-      {
-        "command": "relay.refreshUsage",
-        "title": "Refresh Usage",
-        "category": "Relay",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "relay.newAgent",
-        "title": "New Agent",
-        "category": "Relay",
-        "icon": "$(add)"
-      },
-      {
-        "command": "relay.addServer",
-        "title": "Add Server… (agents run commands on it over SSH)",
-        "category": "Relay",
-        "icon": "$(server)"
-      },
-      {
-        "command": "relay.testServer",
-        "title": "Test Server Connection",
-        "category": "Relay",
-        "icon": "$(plug)"
-      },
-      {
-        "command": "relay.openReport",
-        "title": "Open Report…",
-        "category": "Relay",
-        "icon": "$(book)"
-      },
-      {
-        "command": "relay.roadmap.runSlice",
-        "title": "Run Roadmap Slice…",
-        "category": "Relay",
-        "icon": "$(play)"
-      },
-      {
-        "command": "relay.roadmap.planMilestone",
-        "title": "Plan Milestone…",
-        "category": "Relay",
-        "icon": "$(milestone)"
-      },
-      {
-        "command": "relay.openRunTheater",
-        "title": "Open Run Theater",
-        "category": "Relay",
-        "icon": "$(screen-full)"
+        "command": "relay.cockpit.open",
+        "title": "Relay: Open the Cockpit",
+        "icon": "$(layout-sidebar-right)"
       },
       {
         "command": "relay.cockpit.popOut",
-        "title": "Pop Out Cockpit",
-        "category": "Relay",
+        "title": "Relay: Open the Cockpit in a Tab",
         "icon": "$(link-external)"
       },
       {
-        "command": "relay.openRoadmap",
-        "title": "Open Roadmap Board",
-        "category": "Relay",
-        "icon": "$(milestone)"
+        "command": "relay.settings.open",
+        "title": "Relay: Settings",
+        "icon": "$(gear)"
       },
       {
-        "command": "relay.cockpit.openTab",
-        "title": "Open Cockpit Tab",
-        "category": "Relay"
+        "command": "relay.notes.add",
+        "title": "Add Note"
       },
       {
-        "command": "relay.steer.nudge",
-        "title": "Steer a Running Chat (Nudge)…",
-        "category": "Relay",
-        "icon": "$(comment)"
+        "command": "relay.notes.discard",
+        "title": "Discard Note",
+        "icon": "$(trash)"
       },
       {
-        "command": "relay.steer.interrupt",
-        "title": "Interrupt a Running Chat…",
-        "category": "Relay",
-        "icon": "$(debug-pause)"
-      },
-      {
-        "command": "relay.editWorkflow",
-        "title": "Edit Workflow…",
-        "category": "Relay",
-        "icon": "$(edit)"
-      },
-      {
-        "command": "relay.newWorkflow",
-        "title": "New Workflow…",
-        "category": "Relay",
-        "icon": "$(add)"
-      },
-      {
-        "command": "relay.runWorkflow",
-        "title": "Run Workflow…",
-        "category": "Relay",
-        "icon": "$(run-all)"
-      },
-      {
-        "command": "relay.adoptProject",
-        "title": "Adopt This Project (move other AI tools' agent setup into Relay)",
-        "category": "Relay",
-        "icon": "$(repo-pull)"
-      },
-      {
-        "command": "relay.editRules",
-        "title": "Edit House Rules",
-        "category": "Relay",
-        "icon": "$(law)"
-      },
-      {
-        "command": "relay.editAgent",
-        "title": "Edit Agent",
-        "category": "Relay",
-        "icon": "$(edit)"
-      },
-      {
-        "command": "relay.resetAgent",
-        "title": "Reset Agent to Default…",
-        "category": "Relay",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "relay.toggleTeam",
-        "title": "Show or Hide Team",
-        "category": "Relay",
-        "icon": {
-          "light": "resources/team-light.svg",
-          "dark": "resources/team-dark.svg"
-        }
-      },
-      {
-        "command": "relay.toggleTeam.working",
-        "title": "Show or Hide Team (agents working)",
-        "category": "Relay",
-        "icon": {
-          "light": "resources/team-working-light.svg",
-          "dark": "resources/team-working-dark.svg"
-        }
-      },
-      {
-        "command": "relay.toggleTeam.waiting",
-        "title": "Show or Hide Team (an agent needs you)",
-        "category": "Relay",
-        "icon": {
-          "light": "resources/team-waiting-light.svg",
-          "dark": "resources/team-waiting-dark.svg"
-        }
-      },
-      {
-        "command": "relay.newChat",
-        "title": "New Relay Chat",
-        "category": "Relay",
-        "icon": "$(comment-discussion)"
-      },
-      {
-        "command": "relay.renameChat",
-        "title": "Rename Chat",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.archiveChat",
-        "title": "Archive Chat",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.restoreChat",
-        "title": "Restore Chat",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.openSession",
-        "title": "Open Session",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.sideQuestion",
-        "title": "Ask a Side Question",
-        "category": "Relay",
-        "icon": {
-          "light": "resources/side-light.svg",
-          "dark": "resources/side-dark.svg"
-        }
-      },
-      {
-        "command": "relay.sideQuestion.ask",
-        "title": "Ask in the Side Question Pane",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.addTask",
-        "title": "Add Task to Queue",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.stopAll",
-        "title": "Stop All Agents",
-        "category": "Relay",
-        "icon": "$(debug-stop)"
-      },
-      {
-        "command": "relay.followUp",
-        "title": "Send a Next Step",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.changes.keepGroup",
-        "title": "Keep All in This Chat",
-        "category": "Relay",
-        "icon": "$(check-all)"
-      },
-      {
-        "command": "relay.changes.undoGroup",
-        "title": "Undo All in This Chat",
-        "category": "Relay",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "relay.changes.openChat",
-        "title": "Open Chat",
-        "category": "Relay",
-        "icon": "$(comment-discussion)"
-      },
-      {
-        "command": "relay.checkForUpdates",
-        "title": "Check for Updates",
-        "category": "Relay"
-      },
-      {
-        "command": "relay.knowledge.pin",
-        "title": "Pin Knowledge Packs in Chat",
-        "category": "Relay",
-        "icon": "$(pinned)"
-      },
-      {
-        "command": "relay.knowledge.draftPack",
-        "title": "Draft Knowledge Pack…",
-        "category": "Relay",
-        "icon": "$(book)"
-      },
-      {
-        "command": "relay.upgradeProject",
-        "title": "Upgrade Project (.relay/) to Next-Gen Knowledge Packs",
-        "category": "Relay",
-        "icon": "$(sparkle)"
-      },
-      {
-        "command": "relay.checkKnowledge",
-        "title": "Check Knowledge (find what may be out of date)",
-        "category": "Relay",
-        "icon": "$(history)"
-      },
-      {
-        "command": "relay.refreshKnowledge",
-        "title": "Refresh Knowledge…",
-        "category": "Relay",
-        "icon": "$(refresh)"
+        "command": "relay.notes.send",
+        "title": "Relay: Send Diff Notes to Agent",
+        "icon": "$(send)"
       }
     ],
     "menus": {
       "commandPalette": [
         {
-          "command": "relay.changes.openDiff",
+          "command": "relay.notes.add",
           "when": "false"
         },
         {
-          "command": "relay.changes.keep",
-          "when": "false"
-        },
-        {
-          "command": "relay.changes.undo",
-          "when": "false"
-        },
-        {
-          "command": "relay.changes.keepAll",
-          "when": "relay.hasPendingChanges"
-        },
-        {
-          "command": "relay.changes.undoAll",
-          "when": "relay.hasPendingChanges"
-        },
-        {
-          "command": "relay.toggleTeam.working",
-          "when": "false"
-        },
-        {
-          "command": "relay.toggleTeam.waiting",
-          "when": "false"
-        },
-        {
-          "command": "relay.renameChat",
-          "when": "false"
-        },
-        {
-          "command": "relay.archiveChat",
-          "when": "false"
-        },
-        {
-          "command": "relay.restoreChat",
-          "when": "false"
-        },
-        {
-          "command": "relay.openSession",
-          "when": "false"
-        },
-        {
-          "command": "relay.sideQuestion.ask",
-          "when": "false"
-        },
-        {
-          "command": "relay.followUp",
-          "when": "false"
-        },
-        {
-          "command": "relay.changes.keepGroup",
-          "when": "false"
-        },
-        {
-          "command": "relay.changes.undoGroup",
-          "when": "false"
-        },
-        {
-          "command": "relay.changes.openChat",
-          "when": "false"
-        },
-        {
-          "command": "relay.cockpit.openTab",
+          "command": "relay.notes.discard",
           "when": "false"
         }
       ],
-      "view/title": [
+      "comments/commentThread/context": [
         {
-          "command": "relay.changes.keepAll",
-          "when": "view == relay-team && relay.cockpitTab == changes",
-          "group": "navigation@1"
-        },
-        {
-          "command": "relay.changes.undoAll",
-          "when": "view == relay-team && relay.cockpitTab == changes",
-          "group": "navigation@2"
-        },
-        {
-          "command": "relay.openRunTheater",
-          "when": "view == relay-team",
-          "group": "navigation@8"
-        },
-        {
-          "command": "relay.cockpit.popOut",
-          "when": "view == relay-team",
-          "group": "navigation@9"
+          "command": "relay.notes.add",
+          "group": "inline",
+          "when": "commentController == relay.notes"
         }
       ],
-      "editor/title": [
+      "comments/commentThread/title": [
         {
-          "command": "relay.sideQuestion",
-          "when": "resourceScheme == relay",
-          "group": "navigation@10"
+          "command": "relay.notes.send",
+          "group": "navigation",
+          "when": "commentController == relay.notes"
         },
         {
-          "command": "relay.toggleTeam",
-          "when": "resourceScheme == relay && relay.teamState != working && relay.teamState != waiting",
-          "group": "navigation@11"
-        },
-        {
-          "command": "relay.toggleTeam.working",
-          "when": "resourceScheme == relay && relay.teamState == working",
-          "group": "navigation@11"
-        },
-        {
-          "command": "relay.toggleTeam.waiting",
-          "when": "resourceScheme == relay && relay.teamState == waiting",
-          "group": "navigation@11"
+          "command": "relay.notes.discard",
+          "group": "navigation",
+          "when": "commentController == relay.notes && !commentThreadIsEmpty"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "relay.openChat",
-        "key": "ctrl+shift+a",
-        "mac": "cmd+shift+a"
-      },
-      {
-        "command": "relay.newChat",
+        "command": "relay.chat.new",
         "key": "ctrl+shift+;",
         "mac": "cmd+shift+;"
-      },
-      {
-        "command": "workbench.action.chat.submit",
-        "key": "ctrl+enter",
-        "mac": "cmd+enter",
-        "when": "inChatInput && chatSessionType == relay"
-      },
-      {
-        "command": "default:type",
-        "args": {
-          "text": "\n"
-        },
-        "key": "enter",
-        "when": "inChatInput && chatSessionType == relay && !suggestWidgetVisible"
-      },
-      {
-        "command": "relay.sideQuestion",
-        "key": "cmd+shift+'",
-        "mac": "cmd+shift+'",
-        "win": "ctrl+shift+'",
-        "linux": "ctrl+shift+'",
-        "when": "chatSessionType == relay"
-      },
-      {
-        "command": "relay.stopAll",
-        "key": "ctrl+alt+cmd+escape",
-        "mac": "ctrl+alt+cmd+escape",
-        "win": "ctrl+alt+shift+escape",
-        "linux": "ctrl+alt+shift+escape"
       }
     ],
     "configuration": {
@@ -778,12 +157,12 @@
       "properties": {
         "relay.agents": {
           "type": "object",
-          "description": "Agent configurations. Each key is the agent name, value has command, args, and env.",
+          "description": "The AI tools Relay runs agents on (your subscriptions). Each key is the tool's name; its value has the command, args and env that start it. A version in the command is kept until you update it from the Subscriptions tab.",
           "default": {
             "Claude Code": {
               "command": "npx",
               "args": [
-                "@agentclientprotocol/claude-agent-acp@latest"
+                "@agentclientprotocol/claude-agent-acp@0.108.1"
               ],
               "env": {}
             },
@@ -796,154 +175,146 @@
             }
           }
         },
-        "relay.chat.nativeEdits": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "Send agent file edits to VS Code's native chat edit UI (`textEdit` / `externalEdit`, proposed API). Agent host sessions (e.g. Copilot CLI) reject these calls; there the extension falls back to snapshotting files and showing a diff with Keep/Undo in the response."
-        },
-        "relay.skills.paths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [
-            "~/.relay/skills",
-            ".relay/skills"
-          ],
-          "markdownDescription": "Markdown skills offered to every agent in the Skills picker; their instructions are sent with the prompt. Each entry is a `.md` file or a folder of them (subfolders with a `SKILL.md`, like `~/.claude/skills`, count too). `~` is your home folder; relative paths resolve in each workspace folder. Front matter `name` and `description` are optional."
-        },
-        "relay.chat.idleDisconnectMinutes": {
-          "type": "number",
-          "default": 15,
-          "minimum": 0,
-          "markdownDescription": "Disconnect an agent used by Relay chats after this many idle minutes to free memory (`0` = never). Only agents that can restore sessions (`session/resume` or `session/load`) are disconnected; the next message reconnects and the chat keeps its context."
-        },
-        "relay.autoApprovePermissions": {
+        "relay.permissions": {
           "type": "string",
           "enum": [
-            "ask",
-            "allowAll"
+            "auto",
+            "ask"
           ],
-          "default": "ask",
-          "description": "Automatically approve agent permission requests. 'ask' always prompts, 'allowAll' approves everything."
+          "default": "auto",
+          "enumDescriptions": [
+            "Agents get on with the work. Relay never asks you to allow an action; what it allowed is recorded in the chat. Agents marked read-only are still refused.",
+            "Each permission an agent asks for, and each project command Relay wants to run, is a card for you to answer."
+          ],
+          "description": "Whether agents may act without asking you first."
         },
-        "relay.defaultWorkingDirectory": {
-          "type": "string",
-          "default": "",
-          "description": "Default working directory for agent sessions. Leave empty to use the current workspace folder."
-        },
-        "relay.logTraffic": {
-          "type": "boolean",
-          "default": false,
-          "description": "Log agent protocol traffic to the Relay Traffic output channel (compact: long texts as their length and a hash). For debugging; off by default."
-        },
-        "relay.connectOnStartup": {
+        "relay.continueAfterRestart": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Start every agent (your `.agent.md` files) when Relay loads, so the first message doesn't wait for it to start. Agents left idle are stopped again after `#relay.chat.idleDisconnectMinutes#`."
+          "description": "When the window is reloaded or closed while agents are working, carry on by itself when the window is back: continue the chats that were cut off, with their memory, and tell each agent to pick up where it left off."
         },
         "relay.fallbacks.switchAtPercent": {
           "type": "number",
-          "default": 100,
+          "default": 95,
           "minimum": 1,
           "maximum": 100,
-          "markdownDescription": "Switch an agent to its next `fallbacks` model when a usage limit that applies to its model (as shown in Relay Subscriptions) is at this percentage. `100` = only once it is used up."
-        },
-        "relay.tasks.concurrency": {
-          "type": "number",
-          "default": 1,
-          "minimum": 1,
-          "maximum": 8,
-          "markdownDescription": "How many queued tasks (the Relay Tasks tab) run at the same time."
-        },
-        "relay.remotes.sshPath": {
-          "type": "string",
-          "default": "ssh",
-          "description": "The ssh program Relay runs for agents' commands on your servers (remote_run). Servers are set up with Relay: Add Server…."
-        },
-        "relay.updates.check": {
-          "type": "boolean",
-          "default": true,
-          "description": "Check once a day for a newer Relay release on GitHub (read with the gh CLI) and offer to install it."
+          "description": "Start an agent on the next of its fallbacks when a usage limit that applies to its own model is at this percentage. 100 means only once it is used up."
         },
         "relay.knowledge.checkSources": {
           "type": "boolean",
           "default": true,
-          "description": "Knowledge health: ask public release feeds (GitHub, npm, PyPI, Hugging Face) whether the sources in a folder's sources.md have newer releases than when they were read."
+          "description": "When checking knowledge health, also look up whether a newer release exists of the sources a topic cites (GitHub, npm, PyPI, Hugging Face). This asks those services about the cited packages."
+        },
+        "relay.health.watch": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
+        },
+        "relay.plan.buildAtOnce": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "How many slices of a plan may be built at the same time. Each is built in its own copy of the project, so this only applies to projects that are in git; elsewhere builds run one at a time."
+        },
+        "relay.plan.tickWhenDone": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a slice is built, checked and in your project, tick it in its milestone's list (.relay/milestones/<id>/roadmap.md), so the file says what the Plan tab says. Turn this off to keep the ticks to yourself."
+        },
+        "relay.plan.addWhenChecked": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a slice is built and checked, add its work to your project by itself. Its work is first combined with what was added since and tested again, in the build's own copy; a clash or a failing test stops it and leaves your project as it was. Turn this off to add each one yourself from the Plan tab."
+        },
+        "relay.chats.doneAfterDays": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "description": "A chat left untouched for this many days, with nothing asked of you, counts as done and leaves the Dashboard (it stays in History, and a message to it opens it again). 0 means never: a chat is done only when you mark it."
+        },
+        "relay.knowledge.upkeep": {
+          "type": "string",
+          "enum": [
+            "automatic",
+            "ask",
+            "off"
+          ],
+          "default": "automatic",
+          "enumDescriptions": [
+            "Relay keeps knowledge up to date by itself: renamed files are corrected with no AI, and topics a job made out of date are checked by an agent in that job.",
+            "Renamed files are still corrected. Before an agent updates a topic, a card asks you.",
+            "Nothing is changed. What is out of date is only shown in the Knowledge tab."
+          ],
+          "description": "How far Relay goes by itself in keeping knowledge up to date."
+        },
+        "relay.knowledge.deepWhenShareFlagged": {
+          "type": "number",
+          "default": 0.34,
+          "minimum": 0.05,
+          "maximum": 1,
+          "description": "A topic gets deep research, not a quick check, when more than this share of the files it points to have changed or gone. 0.34 is just over a third."
+        },
+        "relay.knowledge.deepPerDay": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "description": "How many deep researches Relay may start by itself in a day. 0 means never by itself; you can still start one from the Knowledge tab."
+        },
+        "relay.knowledge.deepBelowUsagePercent": {
+          "type": "number",
+          "default": 70,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Relay starts a deep research by itself only while the AI tool it runs on has used less than this much of its allowance."
+        },
+        "relay.knowledge.quickRunsOn": {
+          "type": "string",
+          "default": "",
+          "description": "What quick knowledge checks run on, as Tool/model@effort, for example \"Antigravity/gemini-4-hydrogen@low\". Empty: the fastest model Researcher lists, at low effort."
+        },
+        "relay.knowledge.deepRunsOn": {
+          "type": "string",
+          "default": "",
+          "description": "What deep knowledge research runs on, as Tool/model@effort, for example \"Claude Code/fable@high\". Empty: Researcher's own model, at high effort."
         }
       }
-    },
-    "languageModelChatProviders": [
-      {
-        "vendor": "relay",
-        "displayName": "Relay",
-        "when": "false"
-      }
-    ],
-    "configurationDefaults": {
-      "chat.viewSessions.enabled": false,
-      "chat.agentSessions.openInEditor": true,
-      "chat.persistentProgress": "drawMonochromeNoIcon"
-    },
-    "customEditors": [
-      {
-        "viewType": "relay.roadmapBoard",
-        "displayName": "Relay Roadmap Board",
-        "selector": [
-          {
-            "filenamePattern": "**/.relay/roadmap.md"
-          },
-          {
-            "filenamePattern": "**/.relay/milestones/*/roadmap.md"
-          }
-        ],
-        "priority": "option"
-      }
-    ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
-    "compile": "webpack",
+    "compile": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && webpack",
     "watch": "webpack --watch",
-    "package": "webpack --mode production --devtool hidden-source-map",
-    "compile-tests": "tsc -p . --outDir out",
-    "watch-tests": "tsc -p . -w --outDir out",
-    "lint": "eslint src --max-warnings 0",
+    "package": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && webpack --mode production --devtool hidden-source-map",
+    "compile-tests": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p . --outDir out && tsc -p webview/tsconfig.test.json",
+    "lint": "eslint src webview/app --max-warnings 0",
+    "test:runtime": "npm run compile-tests && node scripts/runtime-test.mjs",
+    "test:soak": "npm run compile-tests && RELAY_SOAK_ROUNDS=12 node scripts/runtime-test.mjs --grep Soak",
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
-    "test": "vscode-test --label unit",
-    "test:e2e": "npm run compile && npm run compile-tests && vscode-test --label e2e",
-    "test:ui": "zsh scripts/ui-screenshots.sh",
-    "test:codex": "npm run compile && npm run compile-tests && vscode-test --label e2e --grep Codex && vscode-test --label ui-codex",
-    "test:codex-live": "npm run compile && npm run compile-tests && vscode-test --label codex-live",
-    "test:claude": "npm run compile && npm run compile-tests && vscode-test --label ui-claude",
-    "test:claude-live": "npm run compile && npm run compile-tests && vscode-test --label claude-live",
-    "setup": "node scripts/install.mjs",
+    "test": "node scripts/runtime-test.mjs && vscode-test --label unit",
     "release": "node scripts/release.mjs",
-    "attach": "node scripts/attach.mjs"
+    "inspect": "node scripts/inspect.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
-    "cross-spawn": "^7.0.6",
-    "diff": "^9.0.0",
-    "marked": "^15.0.0"
+    "marked": "^15.0.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@dagrejs/dagre": "^3.1.3",
-    "@types/cross-spawn": "^6.0.6",
     "@types/mocha": "^10.0.6",
-    "@types/node": "^20.0.0",
+    "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
-    "@vscode/codicons": "^0.0.46-24",
     "@vscode/test-cli": "^0.0.10",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.7.1",
     "@xyflow/react": "^13.0.2",
     "eslint": "^9.0.0",
-    "mermaid": "^11.17.2",
+    "pdfjs-dist": "5.4.624",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ts-loader": "^9.5.0",

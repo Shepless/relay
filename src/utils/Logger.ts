@@ -2,7 +2,6 @@ import * as vscode from 'vscode';
 import { createHash } from 'node:crypto';
 
 let _outputChannel: vscode.OutputChannel | undefined;
-let _trafficChannel: vscode.OutputChannel | undefined;
 
 export function getOutputChannel(): vscode.OutputChannel {
   if (!_outputChannel) {
@@ -11,15 +10,8 @@ export function getOutputChannel(): vscode.OutputChannel {
   return _outputChannel;
 }
 
-export function getTrafficChannel(): vscode.OutputChannel {
-  if (!_trafficChannel) {
-    _trafficChannel = vscode.window.createOutputChannel('Relay Traffic');
-  }
-  return _trafficChannel;
-}
-
 /**
- * Recent output of both channels, kept for the debug report (output channels
+ * Recent output of the Relay channel, kept for the debug report (output channels
  * cannot be read back). Bounded by characters, oldest entries dropped first.
  */
 class RecentLines {
@@ -43,7 +35,6 @@ class RecentLines {
 }
 
 const recentLog = new RecentLines(8 * 1024 * 1024);
-const recentTraffic = new RecentLines(24 * 1024 * 1024);
 
 function appendLog(line: string): void {
   recentLog.push(line);
@@ -53,11 +44,6 @@ function appendLog(line: string): void {
 /** What the Relay channel showed recently. */
 export function recentLogText(): string {
   return recentLog.text();
-}
-
-/** What the Relay Traffic channel showed recently. */
-export function recentTrafficText(): string {
-  return recentTraffic.text();
 }
 
 /**
@@ -87,51 +73,7 @@ export function logError(message: string, error?: unknown): void {
   }
 }
 
-/** `relay.logTraffic`, read once and kept up to date (not per message). */
-let trafficOn: boolean | undefined;
-function trafficLogging(): boolean {
-  if (trafficOn === undefined) {
-    trafficOn = vscode.workspace.getConfiguration('relay').get<boolean>('logTraffic', false);
-    vscode.workspace.onDidChangeConfiguration(e => {
-      if (e.affectsConfiguration('relay.logTraffic')) { trafficOn = vscode.workspace.getConfiguration('relay').get<boolean>('logTraffic', false); }
-    });
-  }
-  return trafficOn;
-}
-
-/** Long strings (file contents, diffs, tool output) as their length and a short hash. */
-function compact(_key: string, value: unknown): unknown {
-  return typeof value === 'string' && value.length > 300 ? `«${fingerprint(value)}»` : value;
-}
-
-export function logTraffic(direction: 'send' | 'recv', data: unknown): void {
-  if (!trafficLogging()) {
-    return;
-  }
-  const arrow = direction === 'send' ? '>>> CLIENT → AGENT' : '<<< AGENT → CLIENT';
-  const timestamp = new Date().toISOString();
-
-  // Classify message type
-  const msg = data as Record<string, unknown> | null;
-  let label = '';
-  if (msg && typeof msg === 'object') {
-    if ('method' in msg && 'id' in msg) {
-      label = ` [REQUEST] ${msg.method}`;
-    } else if ('method' in msg && !('id' in msg)) {
-      label = ` [NOTIFICATION] ${msg.method}`;
-    } else if ('result' in msg || 'error' in msg) {
-      label = ` [RESPONSE] id=${msg.id}`;
-    }
-  }
-
-  const entry = `[${timestamp}] ${arrow}${label} ${JSON.stringify(data, compact)}`;
-  recentTraffic.push(entry);
-  getTrafficChannel().appendLine(entry);
-}
-
 export function disposeChannels(): void {
   _outputChannel?.dispose();
-  _trafficChannel?.dispose();
   _outputChannel = undefined;
-  _trafficChannel = undefined;
 }

@@ -1,0 +1,156 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { KnowledgePack } from '../orchestration/tools';
+import type { CommandRunner } from '../commands/CommandRunner';
+import type { UpkeepHost } from '../knowledge/Upkeep';
+import type { TaskKnowledge } from '../orchestration/knowledge';
+import { Runtime } from '../Runtime';
+import type { SessionRoute } from '../sessions/SessionManager';
+import type { LogFacts, RuntimeLog } from '../store/StoreCore';
+
+/** What runtime tests replace the outside world with: a clock that only moves when told, ids that count up, a log that remembers. */
+export class TestWorld {
+  time = 1000;
+  private counter = 0;
+  readonly logged: { level: 'info' | 'warn'; event: string; facts: LogFacts }[] = [];
+  readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-runtime-test-'));
+  readonly storePath = path.join(this.dir, 'relay.db');
+  private readonly opened: Runtime[] = [];
+
+  /** When set, every reading of the clock is one later than the last, so the order of events shows in their times. */
+  ticking = false;
+  readonly clock = { now: () => (this.ticking ? ++this.time : this.time) };
+  readonly ids = { next: () => `id-${++this.counter}` };
+  readonly log: RuntimeLog = {
+    info: (event, facts = {}) => void this.logged.push({ level: 'info', event, facts }),
+    warn: (event, facts = {}) => void this.logged.push({ level: 'warn', event, facts }),
+  };
+
+  /** Extra arguments for the fake runner (see fakeAcpAgent.ts), and what a session is told first. */
+  fakeArgs: string[] = [];
+  preamble: string | undefined;
+  /** The agents of this world, each with what its fake runner does for a task and for other mail. */
+  agents: Record<string, { onDispatch?: Record<string, unknown>[]; onMail?: Record<string, unknown>[]; handoffs?: string[]; maxRounds?: number }> = { Lead: {}, Coder: {}, Critic: {} };
+  packs: KnowledgePack[] = [];
+  resumeBusyWaitMs: number | undefined;
+  /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
+  continueAfterRestart = false;
+  /** What Codex's own files say its limits are. */
+  codexUsage: { label: string; usedPercent: number; resetsAt?: number }[] | undefined;
+  /** Tests run with cards unless they set this to 'auto' (the product's default). */
+  permissions: 'auto' | 'ask' = 'ask';
+  /** What each agent's file asks for (model, effort, mode, read-only). */
+  /** The specs a workflow's sign-off stage marked as agreed. */
+  readonly agreed: string[] = [];
+  /** The workflows a chat can start, when a test has any. */
+  workflows: import('../workflows/Workflows').WorkflowDef[] = [];
+  /** A slice's acceptance items and the ruling on them, when a test has a spec. */
+  acceptance?: ConstructorParameters<typeof Runtime>[0]['acceptance'];
+  specApproved?: (input: { root: string; specPath: string; specText: string }) => void;
+  /** Writes an accepted suggestion, when a test has somewhere to write it. */
+  applyProposal?: (proposal: { kind: string; topic: string | null; title: string | null; text: string; agent: string }) => Promise<string | null>;
+  /** The host's side of knowledge upkeep, when a test has knowledge to keep up. */
+  upkeepHost?: UpkeepHost;
+  /** What the resolver would find for a task, when a test has knowledge to give. */
+  taskKnowledge?: (input: { session: { agentName: string }; taskText: string; role: string }) => TaskKnowledge[];
+  nextRouteFor?: (session: { agentName: string }) => (SessionRoute & { sameTool: boolean }) | undefined;
+  routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean }) => SessionRoute | undefined;
+  /** Keep Relay's own record of folders that are not in git, as the product does. */
+  records = false;
+  settings: Record<string, { model?: string; effort?: string; access?: 'read' | 'auto' | 'ask'; readOnly?: boolean }> = {};
+  limits: { maxDepth?: number; maxParallel?: number } = {};
+  /** Reviewers a path rule requires for a set of changed files. */
+  requiredReviewers: (files: string[]) => { agent: string; reason: string }[] = () => [];
+  roadmap = 'Milestone v1: 2 slices';
+  /** Set to script what project commands (setup, the check) do, instead of running them. */
+  commands: CommandRunner | undefined;
+
+  /** Opens a runtime on this world's database file; opening twice in a row is "a restart". Its runner is the scripted fake. */
+  open(): Runtime {
+    const runtime = new Runtime({
+      storePath: this.storePath,
+      clock: this.clock,
+      ids: this.ids,
+      log: this.log,
+      launchFor: (session) => {
+        const agent = this.agents[session.agentName] ?? {};
+        const preset = (name: string, steps: Record<string, unknown>[] | undefined) => (steps ? [`--${name}=${Buffer.from(JSON.stringify(steps)).toString('base64')}`] : []);
+        return {
+          command: process.execPath,
+          args: [path.join(__dirname, 'fakeAcpAgent.js'), ...this.fakeArgs, ...preset('on-dispatch', agent.onDispatch), ...preset('on-mail', agent.onMail)],
+          shell: 'none',
+        };
+      },
+      agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds })),
+      knowledgeFor: () => this.packs,
+      knowledgeUpkeep: this.upkeepHost,
+      acceptance: this.acceptance,
+      workflowsFor: () => this.workflows,
+      agreeSpec: (input) => (this.agreed.push(input.specPath), undefined),
+      specApproved: (input) => this.specApproved?.(input),
+      applyProposal: this.applyProposal,
+      knowledgeForTask: this.taskKnowledge ? async (input) => this.taskKnowledge?.(input) ?? [] : undefined,
+      mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
+      limits: this.limits,
+      worktreesHome: path.join(this.dir, 'worktrees'),
+      recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
+      commands: this.commands,
+      commandShell: 'none',
+      requiredReviewersFor: (files) => this.requiredReviewers(files),
+      roadmapStatus: () => this.roadmap,
+      preambleFor: () => this.preamble,
+      settingsFor: (session) => this.settings[session.agentName],
+      routeFor: (agentName, need) => this.routeFor?.(agentName, need),
+      nextRouteFor: (session) => this.nextRouteFor?.(session),
+      permissions: this.permissions,
+      continueAfterRestart: this.continueAfterRestart,
+      runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
+      readCodexUsage: async () => this.codexUsage,
+      timing: { stopGraceMs: 1500, termGraceMs: 1500, killGraceMs: 1500, pollMs: 20, resumeBusyWaitMs: this.resumeBusyWaitMs },
+    });
+    this.opened.push(runtime);
+    return runtime;
+  }
+
+  warnings(event: string): LogFacts[] {
+    return this.logged.filter((line) => line.level === 'warn' && line.event === event).map((line) => line.facts);
+  }
+
+  events(event: string): LogFacts[] {
+    return this.logged.filter((line) => line.event === event).map((line) => line.facts);
+  }
+
+  /** Opens a runtime and starts its tool server, as the host does. */
+  async start(): Promise<Runtime> {
+    const runtime = this.open();
+    await runtime.start();
+    return runtime;
+  }
+
+  /** Closes every runtime this world opened, and the runners they started. */
+  async shutdown(): Promise<void> {
+    for (const runtime of this.opened.splice(0)) {
+      await runtime.shutdown().catch(() => undefined);
+    }
+    this.dispose();
+  }
+
+  dispose(): void {
+    for (const runtime of this.opened) {
+      runtime.close();
+    }
+    fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+}
+
+/** Project commands that do not run: each call takes the next scripted result (the last one repeats). */
+export class ScriptedCommands implements CommandRunner {
+  readonly calls: { cwd: string; command: string }[] = [];
+  constructor(private readonly results: { code: number | null; tail?: string; timedOut?: boolean }[]) {}
+  async run(input: { cwd: string; command: string }) {
+    this.calls.push({ cwd: input.cwd, command: input.command });
+    const result = this.results[Math.min(this.calls.length - 1, this.results.length - 1)];
+    return { code: result.code, timedOut: result.timedOut ?? false, tail: result.tail ?? '' };
+  }
+}

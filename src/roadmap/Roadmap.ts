@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
+import { git, gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
 
 import { parseFrontMatter } from '../utils/FrontMatter';
 import { fingerprint } from '../utils/Logger';
@@ -26,7 +26,30 @@ export type MilestoneStatus = 'shipped' | 'active' | 'scoped' | 'horizon';
 export type SliceStatus = 'draft' | 'agreed' | 'drifted' | 'building' | 'verified' | 'shipped';
 export type DerivedMilestoneStatus = MilestoneStatus | 'verified';
 
-const MILESTONE_STATUSES: readonly string[] = ['shipped', 'active', 'scoped', 'horizon'];
+/** What a roadmap may say for a milestone's status, and what it means. */
+const STATUS_WORDS: Record<string, MilestoneStatus> = {
+  shipped: 'shipped', done: 'shipped', complete: 'shipped', completed: 'shipped',
+  active: 'active', now: 'active', current: 'active', 'in progress': 'active', building: 'active',
+  scoped: 'scoped', next: 'scoped', planned: 'scoped', 'up next': 'scoped',
+  horizon: 'horizon', later: 'horizon', someday: 'horizon', future: 'horizon',
+};
+
+/**
+ * Where a milestone stands, in the words the Plan tab and the agents both use. It comes from what
+ * is true of its slices first; what the roadmap says of it only matters while it has no slices.
+ */
+export function milestoneStanding(m: Pick<MilestoneState, 'slices' | 'totalSlices' | 'shippedOrVerifiedCount'> & { status?: MilestoneStatus }): { label: string; tone: 'done' | 'working' | 'waiting' | 'idle'; hint: string } {
+  if (m.totalSlices) {
+    if (m.shippedOrVerifiedCount >= m.totalSlices) { return { label: 'Done', tone: 'done', hint: 'Every slice is built and checked.' }; }
+    if (m.slices.some(s => s.status === 'building')) { return { label: 'Being built', tone: 'working', hint: 'Agents are building a slice of it now.' }; }
+    if (m.shippedOrVerifiedCount > 0) { return { label: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.' }; }
+    return { label: 'Ready to build', tone: 'waiting', hint: 'Its slices are written. Build the first one.' };
+  }
+  if (m.status === 'shipped') { return { label: 'Done', tone: 'done', hint: 'The roadmap says this is finished.' }; }
+  if (m.status === 'horizon') { return { label: 'Later', tone: 'idle', hint: 'Kept for later. It has no slices yet; plan it when you want to start.' }; }
+  if (m.status === 'scoped') { return { label: 'Up next', tone: 'idle', hint: 'Next in line. It has no slices yet; plan it when you want to start.' }; }
+  return { label: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet. Plan it to get slices that can be built.' };
+}
 
 export interface ProjectMilestone {
   id: string;
@@ -112,13 +135,18 @@ export function parseProjectRoadmap(text: string, filePath: string): ProjectRoad
     const bullet = /^\s*[-*]\s+(.*)$/.exec(raw);
     if (!bullet || !current) { return; }
     // `- key: value` metadata comes first; the first other bullet starts the summary
-    const kv = inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
+    // An agent may write "- **Status:** Active" or "- Purpose: ...": read as meant, wherever it sits
+    const plain = bullet[1].replace(/\*\*|__/g, '').trim();
+    const said = /^(status|sub-roadmap|purpose|goal|summary)\s*:\s*(.*)$/i.exec(plain);
+    if (said && /^(purpose|goal|summary)$/i.test(said[1])) { if (said[2].trim()) { current.summary.push(said[2].trim()); } return; }
+    const kv = said ? [said[0], said[1].toLowerCase(), said[2]] : inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
     if (!kv) { inSummary = true; current.summary.push(bullet[1].trim()); return; }
     const key = kv[1];
     const value = kv[2].trim();
     current.meta[key] = value;
     if (key === 'status') {
-      if (MILESTONE_STATUSES.includes(value)) { current.status = value as MilestoneStatus; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
+      const status = STATUS_WORDS[value.toLowerCase().replace(/[.`]/g, '').trim()];
+      if (status) { current.status = status; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
     } else if (key === 'sub-roadmap') {
       current.subRoadmap = posix(value.replace(/^`|`$/g, ''));
     }
@@ -148,7 +176,8 @@ export function parseMilestoneRoadmap(text: string, filePath: string): Milestone
     rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
     const depends: string[] = [];
     const lanes: string[] = [];
-    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest);
+    // "(depends: a | lanes: b)" as documented; an agent may leave the brackets off
+    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:.*)$/.exec(rest);
     if (tail && /\b(?:depends|lanes)\s*:/.test(tail[1])) {
       rest = rest.slice(0, tail.index).trim();
       for (const part of tail[1].split('|')) {
@@ -300,24 +329,69 @@ function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: st
   return text === undefined ? { problem: 'not found' } : { text };
 }
 
-/** A receipt that proves a slice works: the check passed and the critics approved (or nothing needed review). */
-export function receiptVerified(r: RunReceipt | undefined): boolean {
-  return !!r && r.checkPassed === true && (r.verdict === 'approved' || r.verdict === 'clean');
+/**
+ * A spec read and parsed from inside the project's `.relay/` (`outsideRelayReason`); else why
+ * not. `specPath` is relative to the workspace root (or absolute).
+ */
+export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | string {
+  const abs = nodePath.resolve(wsRoot, specPath);
+  const { text, problem } = readInRelay(wsRoot, abs);
+  return text === undefined ? `${posix(specPath)} ${problem}` : parseSliceSpec(text, abs);
+}
+
+/**
+ * Whether a slice should be ticked in its milestone's list by itself: not ticked yet, built and
+ * checked (whether or not its work has reached main), and its work no longer waiting in a job's copy.
+ */
+export function shouldTickSlice(slice: Pick<SliceState, 'checked' | 'status' | 'receipt' | 'spec'>, workWaiting: boolean): boolean {
+  return !slice.checked && (slice.status === 'verified' || slice.status === 'shipped') && receiptVerified(slice.receipt, slice.spec) && !workWaiting;
+}
+
+/**
+ * A receipt that proves a slice works: the check passed and the critics approved (or nothing
+ * needed review); and, when it holds acceptance results judged against the spec's current
+ * body, every item met. Results judged against an older body are ignored. Acceptance results
+ * only add a condition: they never stand in for the critics' approval.
+ *
+ * A project with no tests is not held to a passing run of them: when no check ran at all, the
+ * reviewers' approval (and the acceptance items) is what proves it. A check that ran and failed
+ * never counts, and nor does work that nobody reviewed.
+ */
+export function receiptVerified(r: RunReceipt | undefined, spec?: Pick<SliceSpec, 'bodyHash'>): boolean {
+  if (!r || r.checkPassed === false || (r.verdict !== 'approved' && r.verdict !== 'clean')) { return false; }
+  if (r.checkPassed === undefined && r.verdict !== 'approved') { return false; }
+  const acc = r.acceptance;
+  if (acc && spec && acc.spec === spec.bodyHash) { return acc.met === acc.total; }
+  // Results judged against an older body: an edit to the spec must not turn items that were not met into a pass
+  if (acc && spec && acc.met !== acc.total) { return false; }
+  return true;
+}
+
+/**
+ * Whether a receipt is evidence a slice can be judged by: it lists changed files, has a check
+ * outcome, a verdict other than `unreviewed`, or acceptance results. A turn that only asked or
+ * answered is not, so it cannot take `verified` away; one that changed files is, since its
+ * changes landed after any review.
+ */
+export function receiptIsEvidence(r: RunReceipt): boolean {
+  return r.files.length > 0 || r.checkPassed !== undefined || r.verdict !== 'unreviewed' || !!r.acceptance;
 }
 
 /**
  * One slice's status, first that applies: building (a chat or task runs it), shipped (ticked,
- * or a verified receipt whose run made commits now on main), verified (its latest receipt is),
- * drifted (agreed, then edited), agreed, draft.
+ * or a verified receipt whose run made commits now on main), verified (its newest evidence
+ * receipt is, `receiptIsEvidence`), drifted (agreed, then edited), agreed, draft. Reads no
+ * file and starts no process: it works from the receipts already given.
  */
 export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: SliceSpec | undefined, opts: RoadmapOptions): { status: SliceStatus; receipt?: RunReceipt } {
-  const receipt = opts.receipts?.find(r => r.spec === specPath);
+  const receipt = opts.receipts?.find(r => r.spec === specPath && receiptIsEvidence(r));
   const active = opts.activeSpecs;
   const slug = nodePath.posix.basename(specPath, '.md');
   if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
   const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
-  if (entry.checked || (receiptVerified(receipt) && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
-  if (receiptVerified(receipt)) { return { status: 'verified', receipt }; }
+  const verified = receiptVerified(receipt, spec);
+  if (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
+  if (verified) { return { status: 'verified', receipt }; }
   if (spec?.agreedHash) { return { status: spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted', receipt }; }
   return { status: 'draft', receipt };
 }
@@ -376,22 +450,62 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
     const declared = base.status;
     milestones.push({ ...base, ...rolled, roadmapPath, derivedStatus: rolled.totalSlices ? rolled.derivedStatus ?? declared : declared });
   };
-  for (const m of project?.milestones ?? []) {
-    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : undefined);
-  }
   const milestonesDir = nodePath.join(wsRoot, '.relay', 'milestones');
   let extra: string[] = [];
   try { extra = fs.readdirSync(milestonesDir).filter(n => fs.existsSync(nodePath.join(milestonesDir, n, 'roadmap.md'))).sort(); } catch { /* none */ }
+  // A milestone with no link to its list still owns the folder named after it (or whose list names it)
+  const names = (n: string) => [n, parseFrontMatter(readInRelay(wsRoot, nodePath.join(milestonesDir, n, 'roadmap.md')).text ?? '').meta.milestone ?? ''].map(v => v.toLowerCase());
+  const same = (a: string, b: string) => !!a && (a === b.toLowerCase() || a === slugOf(b));
+  for (const m of project?.milestones ?? []) {
+    const folder = m.subRoadmap ? undefined : extra.find(n => names(n).some(v => same(v, m.id) || same(v, m.title)));
+    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : folder ? nodePath.resolve(milestonesDir, folder, 'roadmap.md') : undefined);
+  }
   for (const n of extra) {
     const abs = nodePath.resolve(milestonesDir, n, 'roadmap.md');
     if (seen.has(abs)) { continue; }
     const text = readInRelay(wsRoot, abs).text ?? '';
     const fm = parseFrontMatter(text).meta;
-    add({ id: fm.milestone || n, title: fm.title || n }, abs);
+    add({ id: fm.milestone || n, title: fm.title || /^#\s+(.+?)\s*$/m.exec(text)?.[1] || n }, abs);
   }
   const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
   const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);
   return { root: wsRoot, project, milestones, totalSlices: total, shippedOrVerifiedCount: done, progressPct: pct(done, total), errors };
+}
+
+/**
+ * A milestone's slices put into steps by what each needs first: step 1 needs nothing, and every
+ * other slice is one step after the last slice it needs. Slices in a step do not need each other.
+ * Also, for each slice, which slices it needs and which it unlocks. A circle of needs is cut where
+ * it closes, so every slice still gets a step.
+ */
+export function sliceSteps(slices: readonly Pick<SliceState, 'specFile' | 'specPath' | 'depends'>[]): Map<string, { step: number; needs: string[]; unlocks: string[] }> {
+  const find = (dep: string) => slices.find(s => s.specFile === dep || s.specPath === dep || nodePath.posix.basename(s.specFile) === nodePath.posix.basename(dep));
+  const needs = new Map(slices.map(s => [s.specPath, [...new Set(s.depends.map(d => find(d)?.specPath).filter((p): p is string => !!p && p !== s.specPath))]]));
+  const steps = new Map<string, number>();
+  const visiting = new Set<string>();
+  const stepOf = (path: string): number => {
+    const known = steps.get(path);
+    if (known) { return known; }
+    if (visiting.has(path)) { return 0; }
+    visiting.add(path);
+    const step = 1 + Math.max(0, ...(needs.get(path) ?? []).map(stepOf));
+    visiting.delete(path);
+    steps.set(path, step);
+    return step;
+  };
+  return new Map(slices.map(s => [s.specPath, { step: stepOf(s.specPath), needs: needs.get(s.specPath) ?? [], unlocks: slices.filter(o => needs.get(o.specPath)?.includes(s.specPath)).map(o => o.specPath) }]));
+}
+
+/**
+ * Whether two slices may change the same files, going by the paths each says it changes (`lanes:`).
+ * A slice that names none could change anything, so it overlaps with every other: two slices are
+ * only known to be apart when both say where they work and those places do not meet.
+ */
+export function lanesOverlap(a: readonly string[], b: readonly string[]): boolean {
+  if (!a.length || !b.length) { return true; }
+  // (a glob's fixed start: everything before its first wildcard)
+  const fixed = (lane: string) => posix(lane).replace(/^\.\//, '').split(/[*?[{]/)[0];
+  return a.some(x => b.some(y => { const p = fixed(x); const q = fixed(y); return p.startsWith(q) || q.startsWith(p); }));
 }
 
 /** The slice a spec path (relative to the root) belongs to, and its milestone. */
@@ -433,30 +547,47 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
   return { ok: true, changed };
 }
 
-/** Whether `sha` is an ancestor of `main` (or `master`) in the repo at `root`; false on any doubt. */
-export function gitIsAncestorOfMain(root: string): (sha: string) => boolean {
-  const cache = new Map<string, boolean>();
+/** What git has said about whether a commit is in the branch checked out (or main, or master), by repository and commit. */
+const ancestors = new Map<string, { yes: boolean; at: number } | 'asking'>();
+/** A "not yet" is asked again after this long: adding work moves the branch. A "yes" stays yes. */
+const ASK_AGAIN_MS = 30_000;
+
+/**
+ * Whether `sha` is in the branch checked out (or `main`, or `master`) in the repo at `root`; false on
+ * any doubt. Never waits on git: an answer not known yet is asked for in the background and is false
+ * until it comes (a slice shows as built and checked, then as in the project, at the next look).
+ */
+export function gitIsAncestorOfMain(root: string, onLearned?: () => void): (sha: string) => boolean {
   return sha => {
     if (!/^[0-9a-f]{7,40}$/i.test(sha)) { return false; }
-    let hit = cache.get(sha);
-    if (hit === undefined) {
-      hit = ['main', 'master'].some(branch => {
-        try { execFileSync('git', ['-C', root, 'merge-base', '--is-ancestor', sha, branch], { timeout: 2000, stdio: 'ignore' }); return true; } catch { return false; }
-      });
-      cache.set(sha, hit);
+    const key = `${root}\0${sha}`;
+    const known = ancestors.get(key);
+    if (known === undefined || (known !== 'asking' && !known.yes && Date.now() - known.at > ASK_AGAIN_MS)) {
+      ancestors.set(key, 'asking');
+      void (async () => {
+        let yes = false;
+        for (const branch of ['HEAD', 'main', 'master']) {
+          if ((await git.run(root, ['merge-base', '--is-ancestor', sha, branch], { timeoutMs: 5000 })).code === 0) {
+            yes = true;
+            break;
+          }
+        }
+        ancestors.set(key, { yes, at: Date.now() });
+        // (a slice that turns out to be in the project is shown so at once)
+        if (yes) {
+          onLearned?.();
+        }
+      })();
     }
-    return hit;
+    const now = ancestors.get(key);
+    return now !== undefined && now !== 'asking' && now.yes;
   };
 }
 
 /** The commit checked out at `root`, or undefined (not a repo, no commits, git missing). */
-export function gitHead(root: string): Promise<string | undefined> {
-  return new Promise(resolve => {
-    execFile('git', ['-C', root, 'rev-parse', 'HEAD'], { timeout: 3000 }, (err, stdout) => {
-      const sha = String(stdout ?? '').trim();
-      resolve(!err && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined);
-    });
-  });
+export async function gitHead(root: string): Promise<string | undefined> {
+  const sha = (await gitText(root, ['rev-parse', 'HEAD'], 3000))?.trim();
+  return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : undefined;
 }
 
 const ICON: Record<SliceStatus, string> = { draft: '○', agreed: '◐', drifted: '△', building: '▶', verified: '✓', shipped: '●' };
@@ -473,10 +604,9 @@ export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonl
   const out: string[] = [`# ${roadmap.project?.title || 'Roadmap'}`, ''];
   out.push(`${roadmap.shippedOrVerifiedCount}/${roadmap.totalSlices} slices verified or shipped (${roadmap.progressPct}%).`, '');
   for (const m of roadmap.milestones) {
-    const status = m.derivedStatus ?? 'unplanned';
-    out.push(`## ${m.id}: ${m.title} [${status}]`);
+    out.push(`## ${m.id}: ${m.title} [${milestoneStanding(m).label}]`);
     if (!m.roadmap) {
-      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet (plan it with Relay: Plan Milestone)._' : '_No milestone roadmap._', '');
+      out.push('', m.status === 'scoped' || m.status === 'horizon' ? '_No slices yet. It can be planned from the Plan tab when the user wants to start it._' : '_No slices yet. It needs planning: the user can do that from the Plan tab._', '');
       continue;
     }
     const delta = m.roadmap.expandedDelta ? ` (planned ${m.roadmap.plannedSlices}, ${m.roadmap.expandedDelta > 0 ? '+' : ''}${m.roadmap.expandedDelta})` : '';
@@ -485,7 +615,8 @@ export function formatRoadmapStatus(roadmap: WorkspaceRoadmap, receipts: readonl
       const deps = s.depends.length ? `; depends: ${s.depends.join(', ')}` : '';
       const lanes = s.lanes.length ? `; lanes: ${s.lanes.join(', ')}` : '';
       const ready = !DONE.has(s.status) && s.status !== 'building' ? (s.unblocked ? '; ready' : '; blocked') : '';
-      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${ready}`);
+      const acc = s.receipt?.acceptance ? `; acceptance ${s.receipt.acceptance.met}/${s.receipt.acceptance.total}` : '';
+      out.push(`- ${ICON[s.status]} ${s.status} \`${s.specPath}\` — ${s.title}${deps}${lanes}${acc}${ready}`);
     }
     if (m.unblockedSlices.length) { out.push('', `Can start now: ${m.unblockedSlices.map(f => `\`${f}\``).join(', ')}`); }
     out.push('');

@@ -1,0 +1,323 @@
+/**
+ * Forward-only migrations. A released migration is never edited: a change to the schema is a new
+ * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
+ */
+export interface Migration {
+  version: number;
+  sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    sql: `
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  agent_name TEXT NOT NULL,
+  runner_kind TEXT NOT NULL,
+  runner_session_id TEXT,
+  worktree_id TEXT,
+  parent_session_id TEXT REFERENCES sessions(id),
+  dispatch_id TEXT,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_parent ON sessions(parent_session_id);
+
+CREATE TABLE turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  ordinal INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  state TEXT NOT NULL,
+  stop_reason TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  UNIQUE (session_id, ordinal)
+);
+CREATE INDEX turns_state ON turns(state);
+
+CREATE TABLE items (
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  item_id TEXT NOT NULL,
+  turn_id TEXT REFERENCES turns(id),
+  ordinal INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, item_id),
+  UNIQUE (session_id, ordinal)
+);
+
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  objective TEXT NOT NULL,
+  coordinator_session_id TEXT NOT NULL REFERENCES sessions(id),
+  spec_path TEXT,
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  title TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  role TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  result_json TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX tasks_run ON tasks(run_id);
+
+CREATE TABLE dispatches (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  attempt INTEGER NOT NULL,
+  agent_name TEXT NOT NULL,
+  session_id TEXT REFERENCES sessions(id),
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  outcome TEXT,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  UNIQUE (task_id, attempt)
+);
+
+CREATE TABLE messages (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  sender TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  type TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  payload_json TEXT,
+  thread_id TEXT,
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  delivered_at INTEGER
+);
+CREATE INDEX messages_recipient ON messages(recipient, read, sequence);
+
+CREATE TABLE gates (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  question TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  resolution TEXT,
+  resolved_by TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX gates_task ON gates(task_id);
+
+CREATE TABLE checks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  command TEXT NOT NULL,
+  tree_stamp TEXT NOT NULL,
+  state TEXT NOT NULL,
+  exit_code INTEGER,
+  pass_count INTEGER,
+  fail_count INTEGER,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX checks_run ON checks(run_id);
+
+CREATE TABLE reviews (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  dispatch_id TEXT REFERENCES dispatches(id),
+  reviewer_agent TEXT NOT NULL,
+  shard TEXT NOT NULL DEFAULT '',
+  round INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  tree_stamp TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX reviews_run ON reviews(run_id);
+
+CREATE TABLE processes (
+  id TEXT PRIMARY KEY,
+  pid INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  command_hash TEXT NOT NULL,
+  session_id TEXT REFERENCES sessions(id),
+  state TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  UNIQUE (pid, started_at)
+);
+CREATE INDEX processes_session ON processes(session_id);
+
+CREATE TABLE knowledge_deliveries (
+  session_id TEXT NOT NULL REFERENCES sessions(id),
+  pack_name TEXT NOT NULL,
+  pack_hash TEXT NOT NULL,
+  delivered_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, pack_name, pack_hash)
+);
+`,
+  },
+  {
+    // Where a session runs and what its runner reported (capabilities, options): needed to resume it
+    version: 2,
+    sql: `
+ALTER TABLE sessions ADD COLUMN cwd TEXT;
+ALTER TABLE sessions ADD COLUMN runner_json TEXT;
+`,
+  },
+  {
+    // Snapshots of the session's folder (git tree ids): where a session started, and each turn's before and after
+    version: 3,
+    sql: `
+ALTER TABLE sessions ADD COLUMN base_tree TEXT;
+ALTER TABLE turns ADD COLUMN tree_before TEXT;
+ALTER TABLE turns ADD COLUMN tree_after TEXT;
+`,
+  },
+  {
+    // What the user has typed into a chat's composer and not sent yet
+    version: 4,
+    sql: `
+CREATE TABLE drafts (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+  text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`,
+  },
+  {
+    // Worktrees made for runs, and answers the user gave once to stand for later (for example: run this command)
+    version: 5,
+    sql: `
+CREATE TABLE worktrees (
+  id TEXT PRIMARY KEY,
+  repo_root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  base_tree TEXT,
+  run_id TEXT REFERENCES runs(id),
+  state TEXT NOT NULL,
+  step TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  removed_at INTEGER
+);
+CREATE TABLE standing_answers (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  value TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+`,
+  },
+  {
+    // Review loops (a runtime procedure over tasks), and where each run's receipt was written
+    version: 6,
+    sql: `
+CREATE TABLE loops (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  caller_session_id TEXT NOT NULL REFERENCES sessions(id),
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  max_rounds INTEGER NOT NULL,
+  config_json TEXT NOT NULL,
+  ended_reason TEXT,
+  receipt_path TEXT,
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX loops_run ON loops(run_id);
+ALTER TABLE reviews ADD COLUMN reason TEXT;
+`,
+  },
+  {
+    // Usage limits per runner; and what Relay sent, so that "cheaper" can be shown rather than claimed
+    version: 7,
+    sql: `
+CREATE TABLE usage_limits (
+  runner_kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  used_percent REAL NOT NULL,
+  resets_at INTEGER,
+  status TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (runner_kind, label)
+);
+ALTER TABLE turns ADD COLUMN sent_chars INTEGER;
+ALTER TABLE turns ADD COLUMN preamble_chars INTEGER;
+ALTER TABLE knowledge_deliveries ADD COLUMN characters INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE knowledge_deliveries ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    // Chats Relay opens for its own housekeeping (reading usage): never listed, never on the board
+    version: 8,
+    sql: `
+ALTER TABLE sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    // When the user marked a chat as done. Separate from whether its AI tool is running: a chat is
+    // open until the user says otherwise, whatever its process is doing.
+    version: 9,
+    sql: `
+ALTER TABLE sessions ADD COLUMN done_at INTEGER;
+`,
+  },
+  {
+    // What agents suggest be added to the project's knowledge: a note for a topic, or a new topic.
+    // Nothing is written to a knowledge file until the user accepts one.
+    version: 10,
+    sql: `
+CREATE TABLE proposals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  session_id TEXT,
+  payload_json TEXT NOT NULL,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX proposals_state ON proposals(state);
+`,
+  },
+  {
+    // How a task's agent is to be started (only looking, on a given model, differing from another chat),
+    // kept so a task restarted after the window closed is started the same way.
+    version: 11,
+    sql: `
+ALTER TABLE tasks ADD COLUMN options_json TEXT;
+`,
+  },
+  {
+    // How adding a job's work to the project went, kept with the job: the one record of it, which the
+    // Plan reads. A job whose work was added is completed.
+    version: 12,
+    sql: `
+ALTER TABLE runs ADD COLUMN landing_json TEXT;
+ALTER TABLE runs ADD COLUMN landed_at INTEGER;
+`,
+  },
+];

@@ -1,21 +1,19 @@
 ---
 title: Webviews
-description: "Relay's webview pages: the shared HTML builder and CSP, the Cockpit and its panes, the editor panels (Run Theater, Roadmap Board, agent and workflow editors, report viewer, side questions), the page scripts in resources/ and the React bundle in webview/"
+description: "Relay's one webview application (chat, board, run view, settings): how a view is booted, how it talks to the host and the runtime, the content security policy and the style scales"
 include: []
 ---
 
 # Webviews
 
-Relay's webview pages: the shared HTML builder and CSP, the Cockpit and its panes, the editor panels (Run Theater, Roadmap Board, agent and workflow editors, report viewer, side questions), the page scripts in resources/ and the React bundle in webview/
+Relay's one webview application (chat, board, run view, settings): how a view is booted, how it talks to the host and the runtime, the content security policy and the style scales
 
 <!-- Contents below are kept up to date by Relay -->
 
 ## Contents
 
-- `architecture.md`: Webviews: pages, hosts and message flow (~3.3k tokens)
-- `conventions.md`: Webview conventions and invariants (~1.3k tokens)
-- `known-issues.md`: Webview traps (~1.7k tokens)
+- `architecture.md`: Webviews: one application (~468 tokens)
 - `notes.md`: Notes (~19 tokens)
-- `sources.md`: Sources (~204 tokens)
+- `sources.md`: Sources (~90 tokens)
 
-About 6.6k tokens in all.
+About 577 tokens in all.

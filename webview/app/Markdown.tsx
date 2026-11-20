@@ -1,0 +1,159 @@
+import { createContext, useContext } from 'react';
+import { marked, type Token, type Tokens } from 'marked';
+import type { ReactNode } from 'react';
+
+/**
+ * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
+ * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
+ */
+export function Markdown({ text, onLink, imagesFrom }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string }) {
+  return (
+    <ImagesFrom.Provider value={imagesFrom}>
+      <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+    </ImagesFrom.Provider>
+  );
+}
+
+type LinkHandler = ((href: string) => void) | undefined;
+
+function blocks(tokens: Token[], onLink: LinkHandler): ReactNode[] {
+  return tokens.map((token, index) => block(token, index, onLink));
+}
+
+function block(token: Token, key: number, onLink: LinkHandler): ReactNode {
+  switch (token.type) {
+    case 'space':
+      return null;
+    case 'heading': {
+      const Tag = `h${Math.min(6, Math.max(1, (token as Tokens.Heading).depth))}` as 'h1';
+      return <Tag key={key}>{inline((token as Tokens.Heading).tokens, onLink)}</Tag>;
+    }
+    case 'paragraph':
+      return <p key={key}>{inline((token as Tokens.Paragraph).tokens, onLink)}</p>;
+    case 'code': {
+      const code = token as Tokens.Code;
+      return (
+        <pre key={key} data-lang={code.lang || undefined}>
+          <code>{code.text}</code>
+        </pre>
+      );
+    }
+    case 'blockquote':
+      return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, onLink)}</blockquote>;
+    case 'hr':
+      return <hr key={key} />;
+    case 'list': {
+      const list = token as Tokens.List;
+      const items = list.items.map((item, index) => (
+        <li key={index}>
+          {item.task ? <input type="checkbox" checked={!!item.checked} readOnly /> : null}
+          {blocks(item.tokens, onLink)}
+        </li>
+      ));
+      return list.ordered ? (
+        <ol key={key} start={typeof list.start === 'number' ? list.start : undefined}>
+          {items}
+        </ol>
+      ) : (
+        <ul key={key}>{items}</ul>
+      );
+    }
+    case 'table': {
+      const table = token as Tokens.Table;
+      return (
+        <div className="md-table" key={key}>
+          <table>
+            <thead>
+              <tr>
+                {table.header.map((cell, index) => (
+                  <th key={index}>{inline(cell.tokens, onLink)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {table.rows.map((row, r) => (
+                <tr key={r}>
+                  {row.map((cell, c) => (
+                    <td key={c}>{inline(cell.tokens, onLink)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    case 'text': {
+      // A block-level text token (inside a tight list item) may carry inline tokens
+      const text = token as Tokens.Text;
+      return <span key={key}>{text.tokens ? inline(text.tokens, onLink) : text.text}</span>;
+    }
+    default:
+      // html and anything unknown: the source, as text
+      return <span key={key}>{token.raw}</span>;
+  }
+}
+
+function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
+  return (tokens ?? []).map((token, key) => {
+    switch (token.type) {
+      case 'text': {
+        const text = token as Tokens.Text;
+        return text.tokens ? <span key={key}>{inline(text.tokens, onLink)}</span> : unescape(text.text);
+      }
+      case 'escape':
+        return (token as Tokens.Escape).text;
+      case 'strong':
+        return <strong key={key}>{inline((token as Tokens.Strong).tokens, onLink)}</strong>;
+      case 'em':
+        return <em key={key}>{inline((token as Tokens.Em).tokens, onLink)}</em>;
+      case 'del':
+        return <del key={key}>{inline((token as Tokens.Del).tokens, onLink)}</del>;
+      case 'codespan':
+        return <code key={key}>{unescape((token as Tokens.Codespan).text)}</code>;
+      case 'br':
+        return <br key={key} />;
+      case 'link': {
+        const link = token as Tokens.Link;
+        return (
+          <a
+            key={key}
+            href="#"
+            title={link.href}
+            onClick={(event) => {
+              event.preventDefault();
+              onLink?.(link.href);
+            }}
+          >
+            {inline(link.tokens, onLink)}
+          </a>
+        );
+      }
+      case 'image':
+        return <MarkdownImage key={key} image={token as Tokens.Image} />;
+      default:
+        return token.raw;
+    }
+  });
+}
+
+/** marked escapes a few characters in text tokens for HTML output; React escapes by itself. */
+function unescape(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#39);/g, (_, name: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[name] as string);
+}
+
+/** Where a markdown file's own pictures are, when they may be shown (the Viewer). */
+const ImagesFrom = createContext<string | undefined>(undefined);
+
+/**
+ * A picture in markdown. Remote content is never loaded: a picture on the web is its description.
+ * In the Viewer, a picture the file keeps beside it (a relative path) is shown.
+ */
+function MarkdownImage({ image }: { image: Tokens.Image }) {
+  const base = useContext(ImagesFrom);
+  const relative = !/^[a-z][\w+.-]*:/i.test(image.href) && !image.href.startsWith('//') && !image.href.startsWith('/');
+  if (base && relative && image.href) {
+    return <img className="md-image" alt={image.text} src={`${base.replace(/\/+$/, '')}/${image.href.replace(/^\.\//, '').split('/').map(encodeURIComponent).join('/')}`} />;
+  }
+  return <span>[{image.text || 'image'}]</span>;
+}

@@ -4,7 +4,6 @@
     "jsx": "react-jsx",
     "module": "es2020",
     "rootDir": "..",
-    "declaration": false,
     "sourceMap": false,
     "outDir": "../out/webview"
   },

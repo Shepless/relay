@@ -1,11 +1,9 @@
 import * as fs from 'node:fs';
+import { gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 
 import type { KnowledgeArea } from './Knowledge';
 
-const run = promisify(execFile);
 
 /**
  * Knowledge health: what may have gone stale in a knowledge folder, found without a model
@@ -81,18 +79,12 @@ function resolveRef(ref: string, area: KnowledgeArea): string | undefined {
 
 /** When git last changed a file (ISO date), if it is in a repo. */
 async function lastChanged(root: string, file: string): Promise<string | undefined> {
-  try {
-    const { stdout } = await run('git', ['-C', root, 'log', '-1', '--format=%cs', '--', file], { timeout: 10_000 });
-    return stdout.trim() || undefined;
-  } catch { return undefined; }
+  return (await gitText(root, ['log', '-1', '--format=%cs', '--', file]))?.trim() || undefined;
 }
 
 /** A short path like render.ts: the tracked files with that name. */
 async function findTracked(root: string, name: string): Promise<string[]> {
-  try {
-    const { stdout } = await run('git', ['-C', root, 'ls-files', `*${name}`], { timeout: 10_000 });
-    return stdout.split('\n').filter(Boolean);
-  } catch { return []; }
+  return ((await gitText(root, ['ls-files', `*${name}`])) ?? '').split('\n').filter(Boolean);
 }
 
 const today = () => new Date().toISOString().slice(0, 10);

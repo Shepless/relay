@@ -1,0 +1,880 @@
+import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Session } from '../../shared/contracts/journal';
+import type { Check, Review } from '../../shared/contracts/orchestration';
+import { parseTestCounts, resolveProjectCheck, withCheckCommand } from '../checks/projectCheck';
+import { callTool } from '../orchestration/tools';
+import { inLane, type ReceiptData } from '../receipts/Receipts';
+import type { Runtime } from '../Runtime';
+import type { Outcome } from '../store/StoreCore';
+import { ScriptedCommands, TestWorld } from '../testing/harness';
+import { loopVerdict } from './verdict';
+
+async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+
+suite('Review loop, checks and receipts', function () {
+  this.timeout(60000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  let repo: string;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const open = async (agentName = 'Lead'): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: repo }));
+  const loopOf = (id: string) => runtime.orchestration.getLoop(id);
+  const ended = (id: string) => waitFor(`loop ${id}`, () => loopOf(id)?.state !== 'running');
+  const start = (lead: Session, more: Record<string, unknown> = {}) =>
+    value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], ...more })) as { loopId: string; runId: string };
+  /** Answers the consent card for the check command, once it is up. */
+  const allowCheck = async (lead: Session, optionId = 'always') => {
+    await waitFor('the consent card', () => runtime.journal.listItems(lead.id).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    const card = runtime.journal.listItems(lead.id).find((item) => item.kind === 'question' && item.payload.state === 'open');
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId }));
+  };
+  const receiptOf = (loopId: string) => fs.readFileSync(loopOf(loopId)?.receiptPath as string, 'utf8');
+  const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
+  const front = (text: string, key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(text)?.[1];
+  const settle = async (lead: Session) => {
+    await runtime.reviewLoop.quiet();
+    await runtime.orchestrator.quiet();
+    await runtime.sessions.settled(lead.id);
+  };
+
+  setup(async () => {
+    world = new TestWorld();
+    world.ticking = true;
+    fs.mkdirSync(path.join(world.dir, 'ws', '.relay'), { recursive: true });
+    // (as git names it: on macOS the temporary folder is reached through a link)
+    repo = fs.realpathSync(path.join(world.dir, 'ws'));
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+    git('config', 'user.email', 'test@localhost');
+    git('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n\ncheck-command: ./run-checks\n');
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'start');
+    // Every build leaves a different a.txt; every review approves
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+  });
+  teardown(() => world.shutdown());
+
+  test('a loop builds, is checked by Relay, is reviewed and approved; the coordinator hears once, with a receipt', async () => {
+    const commands = (world.commands = new ScriptedCommands([{ code: 0, tail: '  12 passing (3s)\n' }]));
+    const routed: [string, boolean][] = [];
+    world.routeFor = (agentName, need) => (routed.push([agentName, !!need.differFromSession && runtime.journal.getSession(need.differFromSession)?.agentName === 'Coder']), undefined);
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { lanes: ['*.txt'], specPath: '.relay/milestones/v1/parser.md' });
+
+    // Nothing a run reaches unattended opens a dialog: consent to run the check is a card, and the session needs the user
+    await allowCheck(lead, 'always');
+    assert.equal(commands.calls.length <= 1, true);
+    await ended(loopId);
+    await settle(lead);
+
+    const loop = loopOf(loopId);
+    assert.deepEqual([loop?.state, loop?.round, loop?.endedReason], ['approved', 1, null]);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    // The check ran once, in the run's worktree, and is recorded with its counts and the tree it ran on
+    assert.deepEqual(commands.calls, [{ cwd: worktree?.path, command: './run-checks' }]);
+    const [check] = runtime.orchestration.listChecks(runId);
+    assert.deepEqual([check.state, check.exitCode, check.passCount, check.failCount, /^[0-9a-f]{40}$/.test(check.treeStamp)], ['passed', 0, 12, 0, true]);
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.shard, review.round, review.verdict, review.treeStamp === check.treeStamp, review.reason]), [
+      ['Critic', '', 1, 'approved', true, 'named by the coordinator'],
+    ]);
+    // The builder was told not to run the full check itself
+    const builder = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId)[0].sessionId as string) as Session;
+    assert.match(String(runtime.journal.listItems(builder.id).find((item) => item.kind === 'assistant_message')?.payload.text), /Do not run the full project check yourself/);
+
+    // One message to the coordinator, at the end; the steps in between did not wake it
+    const mail = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual(mail.map((message) => [message.type, message.subject, message.payload?.verdict]), [['worker_done', 'Review loop approved: Add the parser', 'approved']]);
+    assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => turn.source), ['mail']);
+
+    // The receipt is in the project's reports (not in the worktree), and reads like the store
+    const receipt = receiptOf(loopId);
+    assert.ok((loop?.receiptPath as string).startsWith(path.join(repo, '.relay', 'reports')));
+    assert.deepEqual(
+      ['kind', 'spec', 'run', 'check-passed', 'verdict', 'rounds', 'files', 'base-sha'].map((key) => front(receipt, key)),
+      ['receipt', '.relay/milestones/v1/parser.md', runId, 'true', 'approved', '1', '[a.txt]', git('rev-parse', 'HEAD').trim()],
+    );
+    assert.match(receipt, /\| Critic \| all \| approved \| 1 \| yes \| named by the coordinator \|/);
+    assert.match(receipt, /\| `\.\/run-checks` \| passed \| 0 \| 12 \| 0 \|/);
+    assert.equal(mail[0].body.includes(loop?.receiptPath as string), true);
+    // The reviewer's start was told who built the work, so it can be put on a different model family
+    assert.deepEqual(routed, [['Lead', false], ['Coder', false], ['Critic', true]]);
+    // The chat that asked has one card for the whole thing, and its story reads try by try
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => [item.itemId, item.payload.loopId, item.payload.title]), [[`loop:${loopId}`, loopId, 'Add the parser']]);
+    const work = value(await runtime.request('session.work', { sessionId: lead.id }) as Outcome<{ loops: { loopId: string; state: string; tries: number; lines: { attempt: number; text: string }[]; dispatchIds: string[] }[]; root: { children: { agent: string; state: string; headline: string | null }[] } }>);
+    const story = work.loops.find((entry) => entry.loopId === loopId);
+    assert.deepEqual([story?.state, story?.tries, story?.lines], ['approved', 1, [{ attempt: 1, text: 'Coder built it · tests passed (12) · Critic approved' }]]);
+    assert.deepEqual(story?.dispatchIds.sort(), runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id).sort());
+    assert.deepEqual(work.root.children.map((child) => [child.agent, child.state]).sort(), [['Coder', 'done'], ['Critic', 'done']]);
+    // The standing answer holds for the next run of this project: no second card
+    const second = start(lead);
+    await ended(second.loopId);
+    assert.equal(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question').length, 1);
+    assert.equal(commands.calls.length, 2);
+
+    // Each receipt lists only its own run's files, and never the other run's receipt
+    const other = receiptOf(second.loopId);
+    assert.notEqual(loopOf(second.loopId)?.receiptPath, loop?.receiptPath);
+    assert.equal(front(other, 'files'), '[a.txt]');
+    assert.equal(other.includes('receipt-parser'), false);
+    assert.equal(fs.readFileSync(loop?.receiptPath as string, 'utf8'), receipt);
+  });
+
+  test('deleting a chat removes it, its helpers and its jobs\' records for good; the files and other chats are untouched', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const other = await open('Lead');
+    value(runtime.sessions.send(other.id, { source: 'user', text: 'say hi' }));
+    const { loopId, runId } = start(lead);
+    // Refused while anyone in it is working
+    await waitFor('the builder to start', () => runtime.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'ready'));
+    const refused = await runtime.request('session.delete', { sessionId: lead.id });
+    assert.equal(refused.ok, false);
+    await ended(loopId);
+    await settle(lead);
+    await runtime.sessions.settled(other.id);
+    const worktreeId = runtime.orchestration.getRun(runId)?.worktreeId as string;
+    const helpers = runtime.journal.listSessions().filter((session) => session.parentSessionId === lead.id).map((session) => session.id);
+    assert.equal(helpers.length, 2);
+
+    const removed = await runtime.request('session.delete', { sessionId: lead.id });
+    assert.deepEqual(removed.ok && removed.value.sessions.sort(), [lead.id, ...helpers].sort());
+    assert.deepEqual(runtime.journal.listSessions().map((session) => session.id), [other.id]);
+    assert.deepEqual([runtime.orchestration.getRun(runId), runtime.orchestration.getLoop(loopId), runtime.orchestration.listRuns().length, runtime.journal.listItems(lead.id).length], [undefined, undefined, 0, 0]);
+    // The job's separate copy of the project is kept, without its job, and the project's files are as they were
+    assert.deepEqual([runtime.worktrees?.get(worktreeId)?.state, runtime.worktrees?.get(worktreeId)?.runId], ['ready', null]);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+    // The other chat is whole, and the Dashboard still builds
+    assert.equal(runtime.journal.listItems(other.id).length > 0, true);
+    const dashboard = await runtime.request('dashboard.get', {});
+    assert.equal(dashboard.ok && [...dashboard.value.now, ...dashboard.value.yourTurn, ...dashboard.value.recent].length, 1);
+    assert.equal((await runtime.request('session.delete', { sessionId: lead.id })).ok, false);
+  });
+
+  test('how thoughtful the chat is set to be decides who reviews: nobody when quick, a second opinion when thoughtful', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }, { code: 0, tail: '  3 passing\n' }]);
+    world.permissions = 'auto';
+    const second: [string, boolean][] = [];
+    world.routeFor = (agentName, need) => (second.push([agentName, need.secondOpinion === true]), undefined);
+    runtime = await world.start();
+    const lead = await open();
+    // Balanced is the default, and still needs a reviewer named
+    assert.equal(runtime.reviewLoop.start(lead.id, { title: 't', spec: 's', builder: 'Coder', reviewers: [] }).ok, false);
+
+    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'fast' }) as Outcome<unknown>);
+    const quick = start(lead);
+    await ended(quick.loopId);
+    await settle(lead);
+    assert.deepEqual([loopOf(quick.loopId)?.state, loopOf(quick.loopId)?.endedReason, runtime.orchestration.listReviews(quick.runId).length], ['approved', 'not_reviewed', 0]);
+    assert.deepEqual(runtime.orchestration.listRunDispatches(quick.runId).map((dispatch) => dispatch.agentName), ['Coder']);
+    const mail = runtime.orchestration.inbox(lead.id).at(-1);
+    assert.deepEqual([mail?.subject, mail?.body.split('\n')[0]], ['Review loop built and tested, not reviewed: Add the parser', 'Built and tested, not reviewed: this chat is set to quick.']);
+    const story = await runtime.request('session.work', { sessionId: lead.id });
+    assert.equal(story.ok && story.value.loops.find((entry) => entry.loopId === quick.loopId)?.lines[0].text, 'Coder built it · tests passed (3) · not reviewed (quick)');
+
+    value(await runtime.request('session.setCareful', { sessionId: lead.id, level: 'thorough' }) as Outcome<unknown>);
+    const careful = start(lead);
+    await ended(careful.loopId);
+    await settle(lead);
+    assert.deepEqual(runtime.orchestration.listReviews(careful.runId).map((review) => [review.reviewerAgent, review.shard, review.verdict, review.reason]).sort(), [
+      ['Critic', '', 'approved', 'named by the coordinator'],
+      ['Critic', 'second opinion', 'approved', 'this chat is set to thoughtful: a second opinion from another model family'],
+    ]);
+    assert.equal(loopOf(careful.loopId)?.state, 'approved');
+    // Two reviewer chats, and only the second was started as a second opinion
+    assert.deepEqual(second.filter(([agent]) => agent === 'Critic').map(([, flag]) => flag).sort(), [false, true]);
+  });
+
+  test('a failing check goes back to the builder with its output; the next round passes and is approved on the new tree', async () => {
+    world.commands = new ScriptedCommands([{ code: 1, tail: '  3 passing\n  2 failing\n\n  1) parser handles empty input\n' }, { code: 0, tail: '  5 passing\n' }]);
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    // "Once" is for one check: the second round's check asks again
+    await allowCheck(lead, 'once');
+    await allowCheck(lead, 'once');
+    await ended(loopId);
+    await settle(lead);
+
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.round], ['approved', 2]);
+    assert.equal(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.state === 'answered').length, 2);
+    const checks = runtime.orchestration.listChecks(runId);
+    assert.deepEqual(checks.map((check) => [check.state, check.exitCode, check.passCount, check.failCount]), [
+      ['failed', 1, 3, 2],
+      ['passed', 0, 5, 0],
+    ]);
+    assert.notEqual(checks[0].treeStamp, checks[1].treeStamp);
+    // The fix went to the same builder session, with the end of the failing output
+    const dispatches = runtime.orchestration.listRunDispatches(runId);
+    assert.equal(dispatches[0].sessionId, dispatches[1].sessionId);
+    const heard = runtime.journal.listItems(dispatches[0].sessionId as string).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text));
+    assert.match(heard[1], /The project check failed on what you left \(`\.\/run-checks`, exit code 1\)[\s\S]*parser handles empty input/);
+    // Reviewed once, on the tree that passed
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.round, review.verdict, review.treeStamp === checks[1].treeStamp]), [[2, 'approved', true]]);
+    assert.equal(front(receiptOf(loopId), 'rounds'), '2');
+    // "Once" was for that one check: nothing was remembered
+    assert.deepEqual(runtime.consents.list(), []);
+    // The job as a graph: each step follows the one before, and the failed tests send the work back
+    const view = value(await runtime.request('job.view', { runId }) as Outcome<import('../../shared/contracts/jobView').JobView>);
+    const name = (id: string) => { const node = view.nodes.find((candidate) => candidate.id === id); return `${node?.agent} ${node?.word}`; };
+    assert.deepEqual(view.nodes.map((node) => [node.agent, node.word, node.tone, node.attempt]), [['Lead', 'In charge', 'working', 1], ['Coder', 'Built', 'done', 1], ['Tests', 'Failed (2)', 'failed', 1], ['Coder', 'Fixed', 'done', 2], ['Tests', 'Passed (5)', 'done', 2], ['Critic', 'Approved', 'done', 2]]);
+    assert.deepEqual(view.edges.map((edge) => [name(edge.from), edge.kind, name(edge.to)]), [['Lead In charge', 'gave', 'Coder Built'], ['Coder Built', 'then', 'Tests Failed (2)'], ['Tests Failed (2)', 'back', 'Coder Fixed'], ['Coder Fixed', 'then', 'Tests Passed (5)'], ['Tests Passed (5)', 'then', 'Critic Approved']]);
+    assert.deepEqual(view.timeline.map((line) => line.text), ['Lead took charge of the job', 'Lead gave "Add the parser" to Coder', 'Coder finished "Add the parser"', 'Tests failed: 2 failing', 'It went back to Coder to fix (try 2)', 'Coder finished "Add the parser: fix the failing check (round 2)"', 'Tests passed: 5 passing', 'Lead gave "Review: Add the parser (round 2)" to Critic', 'Critic approved it', '"Add the parser" was approved after 2 tries']);
+    // Picking a node shows what it was asked and what the tests said
+    assert.match(view.nodes[1].detail.task, /Write a\.txt/);
+    assert.deepEqual(view.nodes[2].detail.tests, { command: './run-checks', passed: 3, failed: 2 });
+  });
+
+  test('a builder that leaves the tree unchanged between rounds stops the loop early, with a decision to make', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '1 passing' }]);
+    // The builder writes the same thing every time; the reviewer never approves
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'always the same\n' } }, report()];
+    world.agents.Critic.onDispatch = [report({ verdict: 'changes_needed', summary: 'Handle empty input.' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { maxRounds: 5 });
+    await allowCheck(lead);
+    await ended(loopId);
+    await settle(lead);
+
+    // Two builds and one review, not five rounds
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.round, loopOf(loopId)?.endedReason], ['changes_needed', 2, 'unchanged']);
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.role), ['build', 'review', 'build']);
+    assert.equal(runtime.orchestration.listReviews(runId).length, 1);
+    const [gate] = runtime.orchestration.listRunGates(runId);
+    assert.deepEqual([gate.state, gate.options], ['open', ['Continue with more rounds', 'Stop here']]);
+    assert.match(gate.question, /left the files exactly as they were/);
+    const receipt = receiptOf(loopId);
+    assert.deepEqual([front(receipt, 'verdict'), front(receipt, 'check-passed')], ['changes-needed', 'true']);
+    assert.match(receipt, /\| Ended because \| unchanged \|/);
+    assert.match(runtime.orchestration.inbox(lead.id)[0].body, new RegExp(`A decision is waiting: .* \\(gate ${gate.id}\\)`));
+  });
+
+  test('a check that fails every round ends the loop at the limit as changes needed, never as approved', async () => {
+    world.commands = new ScriptedCommands([{ code: 2, tail: '1 failing' }]);
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { maxRounds: 2 });
+    await allowCheck(lead);
+    await ended(loopId);
+    await settle(lead);
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.round, loopOf(loopId)?.endedReason], ['changes_needed', 2, 'rounds']);
+    assert.equal(runtime.orchestration.listReviews(runId).length, 0);
+    const receipt = receiptOf(loopId);
+    assert.deepEqual([front(receipt, 'verdict'), front(receipt, 'check-passed')], ['unreviewed', 'false']);
+    assert.match(runtime.orchestration.inbox(lead.id)[0].subject, /^Review loop ended with changes needed/);
+  });
+
+  test('a refused check command is not run, and the loop stops with the reason', async () => {
+    const commands = (world.commands = new ScriptedCommands([{ code: 0 }]));
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId } = start(lead);
+    await waitFor('the consent card', () => runtime.journal.getSession(lead.id)?.state === 'needs_user');
+    const card = runtime.journal.listItems(lead.id).find((item) => item.kind === 'question');
+    assert.match(String(card?.payload.title), /^Relay wants to run this project's check command:\n\n\.\/run-checks\n\nin /);
+    assert.deepEqual((card?.payload.options as { id: string }[]).map((option) => option.id), ['always', 'once', 'no']);
+    assert.equal(commands.calls.length, 0);
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'no' }));
+    await ended(loopId);
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.endedReason, commands.calls.length], ['changes_needed', 'check_refused', 0]);
+  });
+
+  test('a read-only reviewer that changes files in the job\'s copy has them put back, and its verdict is not counted', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.settings = { Critic: { access: 'read' } };
+    // First review: it edits a file and approves. Second review: it only looks, and approves.
+    let reviews = 0;
+    world.agents.Critic.onDispatch = [{ write: { path: 'a.txt', text: 'the reviewer was here\n' } }, report({ verdict: 'approved' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { maxRounds: 1 });
+    await ended(loopId);
+    await settle(lead);
+    reviews = runtime.orchestration.listReviews(runId).length;
+    const critic = runtime.journal.listSessions().find((session) => session.agentName === 'Critic') as Session;
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    // The file is as the builder left it, not as the reviewer changed it
+    assert.match(fs.readFileSync(path.join(worktree?.path as string, 'a.txt'), 'utf8'), /^built by /);
+    assert.deepEqual(runtime.journal.listItems(critic.id).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.files]), [['read_only_put_back', ['a.txt']]]);
+    // Its "approved" does not stand, so the work is not approved on its say-so
+    assert.deepEqual([reviews, runtime.orchestration.listReviews(runId)[0].verdict, loopOf(loopId)?.state], [1, 'failed', 'changes_needed']);
+    assert.equal(world.warnings('session.read_only_broken').length, 1);
+  });
+
+  test('an approved slice has its acceptance items ruled on from the review itself, is committed on its branch, and only then gets its report', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }, { code: 0, tail: '  4 passing\n' }]);
+    world.permissions = 'auto';
+    const asked: unknown[] = [];
+    world.acceptance = {
+      items: ({ specPath }) => (specPath.endsWith('parser.md') ? { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }, { n: 2, text: 'There is a readme' }] } : undefined),
+      rule: ({ reply, checkPassed, folder }) => {
+        asked.push([checkPassed, path.basename(folder) !== 'ws']);
+        const claim = (n: number) => new RegExp(`ACCEPTANCE ${n}: MET`).test(reply);
+        return { spec: '120c#abcd1234', verifier: '', results: [1, 2].map((n) => ({ n, hash: `9c#0000000${n}`, status: claim(n) && checkPassed ? ('met' as const) : ('not-met' as const), reason: claim(n) ? undefined : 'claimed-not-met', evidence: claim(n) ? ['a.txt'] : [] })) };
+      },
+    };
+    world.agents.Critic.onDispatch = [{ echoPrompt: true }, report({ verdict: 'approved', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: NOT MET' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
+    await ended(loopId);
+    await settle(lead);
+    // The reviewer was given the items by number with its review, and listed them there: nobody was asked a second time
+    const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
+    assert.deepEqual(tasks.map((title) => title.split(':')[0]), ['Add the parser', 'Review']);
+    const reviewer = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId).at(-1)?.sessionId as string) as Session;
+    assert.match(String(runtime.journal.listItems(reviewer.id).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('')), /An item that is not met means your verdict is "changes_needed"\.\n\nAcceptance items:\n1\. a\.txt is written\n2\. There is a readme/);
+    // Builder and reviewer are pointed at the spec in the project itself, not at their own copy made from the last commit
+    const builder = runtime.journal.getSession(runtime.orchestration.listRunDispatches(runId)[0].sessionId as string) as Session;
+    const where = `The slice's spec, as it is now, is at ${path.join(repo, '.relay/milestones/v1/parser.md')}. Read it there`;
+    for (const session of [builder, reviewer]) {
+      assert.ok(runtime.journal.listItems(session.id).some((item) => String(item.payload.text ?? '').includes(where)), `${session.agentName} was told where the spec is`);
+    }
+    // Ruled against the job's folder, with the tests having passed on these files
+    assert.deepEqual(asked, [[true, true]]);
+    // The report carries the ruling, and names a commit that holds the work
+    const receipt = receiptOf(loopId);
+    assert.deepEqual(['acceptance-met', 'acceptance-total', 'acceptance-spec', 'verdict'].map((key) => front(receipt, key)), ['1', '2', '120c#abcd1234', 'approved']);
+    assert.match(receipt, /## Acceptance items\n\n\| Item \| Hash \| Status \| Reason \| Evidence \| Verifier \|\n\| --- \| --- \| --- \| --- \| --- \| --- \|\n\| 1 \| `9c#00000001` \| met \| — \| `a\.txt` \| Critic \|\n\| 2 \| `9c#00000002` \| not-met \| claimed-not-met \| — \| Critic \|/);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree?.path, encoding: 'utf8' }).trim();
+    assert.deepEqual([front(receipt, 'head-sha') === head, front(receipt, 'head-sha') !== front(receipt, 'base-sha'), execFileSync('git', ['status', '--porcelain'], { cwd: worktree?.path, encoding: 'utf8' })], [true, true, '']);
+    // The agent in charge is told how the items came out, and which did not
+    assert.match(runtime.orchestration.inbox(lead.id).at(-1)?.body ?? '', /Acceptance: 1 of 2 items met\. Not met or not shown: item 2 \(claimed-not-met\)/);
+    // A build with no spec, or a spec with no items, is not held up by any of this
+    const plain = start(lead);
+    await ended(plain.loopId);
+    assert.equal(front(receiptOf(plain.loopId), 'acceptance-total'), undefined);
+    assert.equal(asked.length, 1);
+  });
+
+  test('a reviewer that approved without listing the acceptance items is asked for them once, in the chat it reviewed in', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }]);
+    world.permissions = 'auto';
+    // (the stand-in reviewer cannot tell one task from another, so it says back whatever it is asked: its
+    // review is asked without the items here, so it lists none; asked for them afterwards, it does)
+    let calls = 0;
+    world.acceptance = {
+      items: () => (++calls === 1 ? undefined : { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }] }),
+      rule: ({ reply }) => ({ spec: '120c#abcd1234', verifier: '', results: [{ n: 1, hash: '9c#00000001', status: /ACCEPTANCE 1: MET/.test(reply) ? ('met' as const) : ('unknown' as const), evidence: ['a.txt'] }] }),
+    };
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved', summary: '$prompt' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
+    await ended(loopId);
+    await settle(lead);
+    const dispatches = runtime.orchestration.listRunDispatches(runId);
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.title.split(':')[0]), ['Add the parser', 'Review', 'Check the acceptance items']);
+    // The same reviewer, in the same chat: it already has the work in front of it
+    assert.deepEqual([dispatches[1].agentName, dispatches[2].agentName, dispatches[1].sessionId === dispatches[2].sessionId], ['Critic', 'Critic', true]);
+    assert.deepEqual(['acceptance-met', 'acceptance-total'].map((key) => front(receiptOf(loopId), key)), ['1', '1']);
+    assert.equal(runtime.orchestration.listReviews(runId).length, 1);
+  });
+
+  test('after a build is approved, the knowledge it made out of date is updated in the same job, by an agent held to the knowledge folder', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const seen: unknown[] = [];
+    const done: unknown[] = [];
+    let mode: 'automatic' | 'ask' | 'off' = 'automatic';
+    world.upkeepHost = {
+      afterJob: async ({ folder, changed, renames }) => {
+        seen.push([path.basename(folder) !== 'ws', changed, renames]);
+        return { mode, fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge', route: { runner: 'Tool', runnerKind: 'generic', why: 'A quick knowledge check runs on a fast model.', tag: 'quick knowledge check' } }] };
+      },
+      finished: async ({ task, result }) => void done.push([task.topic, task.kind, result]),
+      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : /RESULT: needs deep research/.test(reply) ? 'needs_deep' : undefined),
+    };
+    // The upkeep agent edits the topic, and also a file it has no business touching
+    world.agents.Docs = { onDispatch: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'the librarian was here\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    await runtime.upkeep.quiet();
+    await settle(lead);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    const inJob = (file: string) => fs.readFileSync(path.join(worktree?.path as string, file), 'utf8');
+    // It ran in the job's own folder, was told what the job changed, and its knowledge edit is there with the code
+    assert.deepEqual(seen, [[true, ['a.txt'], []]]);
+    assert.equal(inJob('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    // What it changed outside the knowledge folder was put back, and its chat says so
+    assert.match(inJob('a.txt'), /^built by /);
+    const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
+    assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), ['This task may only change knowledge files. It also changed a.txt; Relay put that file back.']);
+    assert.deepEqual(done, [['ingest', 'quick', 'updated']]);
+    // It ran on what the task asked for, and says why
+    assert.equal((docs.runner?.route as { tag: string }).tag, 'quick knowledge check');
+    // The project's own files are untouched until the job is added
+    assert.equal(fs.existsSync(path.join(repo, '.relay', 'knowledge')), false);
+
+    // Set to ask: nothing starts until the card is answered
+    mode = 'ask';
+    const second = start(lead);
+    await ended(second.loopId);
+    await runtime.upkeep.quiet();
+    await settle(lead);
+    const card = runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question' && item.payload.upkeep).at(-1);
+    assert.deepEqual([card?.payload.title, card?.payload.state, done.length], ['This job changed things that 1 knowledge topic describes (ingest). Update it?', 'open', 1]);
+    value(runtime.sessions.answer(lead.id, card?.itemId as string, { optionId: 'update' }));
+    await waitFor('the update to run', () => done.length === 2);
+    await runtime.upkeep.quiet();
+    // Off: reported by the host elsewhere, nothing started here
+    mode = 'off';
+    const third = start(lead);
+    await ended(third.loopId);
+    await runtime.upkeep.quiet();
+    assert.equal(done.length, 2);
+  });
+
+  test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.agents.Security = { onDispatch: [report({ verdict: 'approved' })] };
+    world.requiredReviewers = (files) => (files.includes('a.txt') ? [{ agent: 'Security', reason: 'pack "auth" requires Security for a.txt' }] : []);
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await allowCheck(lead);
+    await ended(loopId);
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict, review.reason]).sort(), [
+      ['Critic', 'approved', 'named by the coordinator'],
+      ['Security', 'approved', 'pack "auth" requires Security for a.txt'],
+    ]);
+    assert.match(receiptOf(loopId), /\| Security \| all \| approved \| 1 \| yes \| pack "auth" requires Security for a\.txt \|/);
+  });
+
+  test('restarting a failed slice gives the new run the previous failure', async () => {
+    world.commands = new ScriptedCommands([{ code: 1, tail: '  7 passing\n  2 failing\n' }]);
+    runtime = await world.start();
+    const spec = '.relay/milestones/v1/parser.md';
+    const first = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
+    const kickoff = (session: Session) => String(runtime.journal.listItems(session.id).find((item) => item.kind === 'user_message')?.payload.text);
+    assert.equal(kickoff(first.session).includes('earlier run'), false);
+    assert.match(kickoff(first.session), new RegExp(`^Build the roadmap slice specified in ${spec.replace(/\./g, '\\.')}\\.\\n[\\s\\S]*run: ${first.runId}`));
+    const { loopId } = start(first.session, { runId: first.runId, maxRounds: 1 });
+    await allowCheck(first.session);
+    await ended(loopId);
+    await settle(first.session);
+
+    const second = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
+    assert.notEqual(second.runId, first.runId);
+    const told = kickoff(second.session);
+    assert.ok(told.includes(`An earlier run of this slice (${first.runId}) did not end approved: the run is active, its review loop ended changes_needed (rounds) after 1 round.`), told);
+    assert.ok(told.includes(`Its receipt: ${loopOf(loopId)?.receiptPath}`));
+    assert.ok(told.includes('Its last project check failed: `./run-checks` (exit code 1, 2 failed and 7 passed).'));
+    assert.equal(runtime.orchestration.getRun(second.runId)?.specPath, spec);
+  });
+
+  test('a spec sign-off collects each reviewer\'s verdict on the spec as it was read', async () => {
+    world.agents.Security = { onDispatch: [report({ verdict: 'changes_needed', summary: 'No acceptance item covers failed logins.' })] };
+    runtime = await world.start();
+    fs.mkdirSync(path.join(repo, '.relay', 'milestones'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.relay', 'milestones', 'login.md'), '# Login\n\n- [ ] users can log in\n');
+    const lead = await open();
+    const refused = await callTool(runtime.tools, lead.id, 'spec_signoff_start', { specPath: '../outside.md', reviewers: ['Critic'] });
+    assert.deepEqual(refused, { text: 'Refused: there is no spec at ../outside.md in this project', isError: true });
+    const started = await callTool(runtime.tools, lead.id, 'spec_signoff_start', { specPath: '.relay/milestones/login.md', reviewers: ['Critic', 'Security'] });
+    assert.equal(started.isError, false);
+    const { loopId, runId } = JSON.parse(started.text) as { loopId: string; runId: string };
+    await ended(loopId);
+    await settle(lead);
+    assert.deepEqual([loopOf(loopId)?.kind, loopOf(loopId)?.state], ['spec_signoff', 'changes_needed']);
+    const reviews = runtime.orchestration.listReviews(runId);
+    assert.deepEqual(reviews.map((review) => [review.reviewerAgent, review.shard, review.verdict]), [
+      ['Critic', 'spec', 'approved'],
+      ['Security', 'spec', 'changes_needed'],
+    ]);
+    assert.match(reviews[0].treeStamp, /^\d+c#[0-9a-f]{8}$/);
+    const [mail] = runtime.orchestration.inbox(lead.id);
+    assert.equal(mail.subject, 'Spec sign-off asks for changes: .relay/milestones/login.md');
+    assert.ok(mail.body.includes('From Security: No acceptance item covers failed logins.'));
+    // The reviewers read the spec where it is: no worktree was made for a sign-off
+    assert.equal(runtime.worktrees?.list().length, 0);
+  });
+
+  test('check_start, write_report and roadmap_status return at once; the check\'s result arrives as mail', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '4 passing' }]);
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'check me' })) as { runId: string };
+    runtime.consents.set((await import('../store/Consents')).Consents.commandKey('check', repo, './run-checks'), 'Run the check', 'allow');
+    assert.match((await callTool(runtime.tools, lead.id, 'check_start', { runId })).text, /"state":"started"/);
+    await waitFor('the result', () => runtime.orchestration.inbox(lead.id).length === 1);
+    const [mail] = runtime.orchestration.inbox(lead.id);
+    assert.deepEqual([mail.subject, mail.payload?.state], ['Project check: passed', 'passed']);
+
+    const written = JSON.parse((await callTool(runtime.tools, lead.id, 'write_report', { title: 'Parser findings', content: 'It works.' })).text) as { path: string };
+    const again = JSON.parse((await callTool(runtime.tools, lead.id, 'write_report', { title: 'Parser findings', content: 'Second.' })).text) as { path: string };
+    assert.ok(written.path.endsWith('-parser-findings.md') && again.path.endsWith('-parser-findings-2.md'));
+    assert.match(fs.readFileSync(written.path, 'utf8'), /^---\ntitle: "Parser findings"\ndate: \d{4}-\d\d-\d\d\nkind: report\nauthor: "Lead"\n---\n\nIt works\.\n$/);
+    assert.deepEqual(JSON.parse((await callTool(runtime.tools, lead.id, 'roadmap_status', {})).text), { roadmap: 'Milestone v1: 2 slices' });
+  });
+
+  test('after a restart, work that was under way is abandoned and said so; nothing is left looking as if it runs', async () => {
+    runtime = world.open();
+    // The rows a host leaves when it dies mid-loop: a builder on a task, a loop running (no runner is started here)
+    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
+    runtime.journal.setSessionState(lead.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'working');
+    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
+    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(task.id, 'ready');
+    runtime.orchestration.setTaskState(task.id, 'dispatched');
+    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
+    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
+    const done = runtime.orchestration.createTask({ runId: run.id, title: 'earlier', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(done.id, 'ready');
+    runtime.orchestration.setTaskState(done.id, 'dispatched');
+    runtime.orchestration.setTaskState(done.id, 'completed');
+    const loop = runtime.orchestration.createLoop({ runId: run.id, callerSessionId: lead.id, kind: 'review_loop', title: 't', maxRounds: 3, config: {} });
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    assert.deepEqual([next.orchestration.getLoop(loop.id)?.state, next.orchestration.getLoop(loop.id)?.endedReason], ['interrupted', 'host_restart']);
+    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getDispatch(dispatch.id)?.lastError], ['abandoned', 'host_restart']);
+    assert.deepEqual(next.orchestration.listTasks(run.id).map((entry) => [entry.title, entry.state, entry.result?.reason]), [
+      ['build', 'failed', 'interrupted'],
+      ['earlier', 'completed', undefined],
+    ]);
+    assert.equal(next.journal.getSession(builder.id)?.state, 'interrupted');
+    // The coordinator is written to; it reads the mail when the user resumes it
+    const [mail] = next.orchestration.inbox(lead.id);
+    assert.deepEqual([mail.type, mail.payload?.reason, mail.deliveredAt], ['escalation', 'interrupted', null]);
+    assert.equal(next.orchestration.getRun(run.id)?.state, 'active');
+    // A second start finds nothing more to do
+    next.close();
+    const third = world.open();
+    await third.start();
+    assert.equal(third.orchestration.inbox(lead.id).length, 1);
+  });
+
+  test('the verdict is one computation: a split verdict is changes needed, and the receipt\'s header matches its table', async () => {
+    const review = (more: Partial<Review>): Review => ({ id: 'r', runId: 'run', dispatchId: null, reviewerAgent: 'Critic', shard: '', round: 1, verdict: 'approved', treeStamp: 'T', reason: null, createdAt: 0, ...more });
+    const check = (more: Partial<Check>): Check => ({ id: 'c', runId: 'run', command: 'npm test', treeStamp: 'T', state: 'passed', exitCode: 0, passCount: 1, failCount: 0, startedAt: 0, endedAt: 1, ...more });
+    const required = [{ agent: 'Critic', shard: '', reason: 'named' }];
+    const verdictOf = (reviews: Review[], checks: Check[] = [check({})], needed = required, stamp = 'T') => loopVerdict({ reviews, checks, required: needed, stamp, checkRequired: true }).verdict;
+
+    assert.equal(verdictOf([review({})]), 'approved');
+    // Two critics of the same name answered in the same round and disagree
+    assert.equal(verdictOf([review({}), review({ id: 'r2', verdict: 'changes_needed' })]), 'changes_needed');
+    // The same reviewer on two parts: both must approve
+    const parts = [{ agent: 'Critic', shard: 'ui', reason: 'named' }, { agent: 'Critic', shard: 'api', reason: 'named' }];
+    assert.equal(verdictOf([review({ shard: 'ui' }), review({ shard: 'api', verdict: 'changes_needed' })], undefined, parts), 'changes_needed');
+    assert.equal(verdictOf([review({ shard: 'ui' })], undefined, parts), 'changes_needed');
+    assert.equal(verdictOf([review({ shard: 'ui' }), review({ shard: 'api' })], undefined, parts), 'approved');
+    // A later round replaces an earlier one, for that reviewer only
+    assert.equal(verdictOf([review({ verdict: 'changes_needed' }), review({ round: 2 })]), 'approved');
+    // An approval of an earlier tree, or a check on another tree or a failed one, approves nothing
+    assert.equal(verdictOf([review({ treeStamp: 'OLD' })]), 'changes_needed');
+    assert.equal(verdictOf([review({})], [check({ treeStamp: 'OLD' })]), 'changes_needed');
+    assert.equal(verdictOf([review({})], [check({ state: 'failed', exitCode: 1 })]), 'changes_needed');
+    assert.equal(verdictOf([]), 'unreviewed');
+
+    runtime = await world.start();
+    const split = loopVerdict({ reviews: [review({}), review({ id: 'r2', verdict: 'changes_needed' })], checks: [check({})], required, stamp: 'T', checkRequired: true });
+    const data: ReceiptData = { title: 'Run receipt: x', date: '2026-11-19', spec: 'x.md', runId: 'run', baseSha: undefined, headSha: undefined, verdict: split, rounds: 1, endedReason: null, checks: [check({})], filesInside: ['a.ts'], filesOutside: ['docs/b.md'], lanes: ['*.ts'], stalePacks: ['chat'] };
+    const text = runtime.receipts.render(data);
+    assert.equal(front(text, 'verdict'), 'changes-needed');
+    assert.match(text, /\| Verdict \| changes-needed \|/);
+    assert.match(text, /\| Critic \| all \| changes-needed \| 1 \| yes \| named \|/);
+    assert.equal(text.includes('approved'), false);
+    assert.match(text, /## Changed outside the task's lanes \(\*\.ts\)\n\n\| File \|\n\| --- \|\n\| `docs\/b\.md` \|/);
+    assert.equal(front(text, 'stale-packs'), '[chat]');
+  });
+
+  test('a project Relay has no test command for is never said to be tested: the agent in charge, the builder and the user are each told so', async () => {
+    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n');
+    git('commit', '-q', '-am', 'no check command');
+    runtime = await world.start();
+    const lead = await open();
+    const started = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string; tests: string; next: string };
+    // The agent in charge is told at once, in what the tool gives back
+    assert.match(started.tests, /Relay knows no test command for this project, so it will NOT run tests\. Do not tell the user it will\./);
+    assert.equal(started.next.includes('project check'), false);
+    // The user reads it in the chat
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'no_check').map((item) => String(item.payload.text)), ['Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one in the Plan tab ("Set the test command"), and later builds are tested.']);
+    await ended(started.loopId);
+    await settle(lead);
+    // The builder was told to run what it needs and say what it ran; nobody was told Relay runs the tests
+    const [build] = runtime.orchestration.listRunDispatches(started.runId);
+    const told = runtime.journal.listItems(build.sessionId as string).map((item) => String(item.payload.text ?? '')).join('\n');
+    assert.match(told, /Relay knows no command that runs this project's tests, so it will not run any\. Run the tests that cover your change yourself/);
+    assert.equal(told.includes('Relay runs the project check itself'), false);
+    assert.deepEqual([runtime.orchestration.listChecks(started.runId).length, loopOf(started.loopId)?.state], [0, 'approved']);
+    assert.equal(front(receiptOf(started.loopId), 'check-passed'), 'none');
+  });
+
+  test('the agent in charge can name the test command for a project Relay cannot work it out for; the user is still asked before it runs', async () => {
+    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n');
+    git('commit', '-q', '-am', 'no check command');
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  7 passing\n' }]);
+    runtime = await world.start();
+    const lead = await open();
+    const started = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], check: 'node --test calculator/' })) as { loopId: string; runId: string; tests: string };
+    assert.equal(started.tests, 'Relay will run `node --test calculator/` after each build.');
+    assert.equal(runtime.journal.listItems(lead.id).some((item) => item.payload.noticeKind === 'no_check'), false);
+    await allowCheck(lead, 'once');
+    await ended(started.loopId);
+    await settle(lead);
+    assert.deepEqual(runtime.orchestration.listChecks(started.runId).map((check) => [check.command, check.state, check.passCount]), [['node --test calculator/', 'passed', 7]]);
+    assert.equal(loopOf(started.loopId)?.state, 'approved');
+  });
+
+  test('builds that ran side by side are added to the project one at a time: each is combined with what came before and tested again; a clash stops with nothing lost', async () => {
+    // Three builders, each in its own copy of the project: two change different files, the third changes the first one's file
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
+    world.agents.Third = { onDispatch: [{ write: { path: 'a.txt', text: 'third wants this line\n' } }, report({ files: ['a.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0, tail: '  9 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const one = start(lead);
+    const two = start(lead, { title: 'Add b', builder: 'Second' });
+    const three = start(lead, { title: 'Change a again', builder: 'Third' });
+    await Promise.all([ended(one.loopId), ended(two.loopId), ended(three.loopId)]);
+    await settle(lead);
+    assert.deepEqual([one, two, three].map((job) => loopOf(job.loopId)?.state), ['approved', 'approved', 'approved']);
+    // Nothing has reached the project yet: each job's work is on its own branch
+    assert.deepEqual([read('a.txt'), fs.existsSync(path.join(repo, 'b.txt'))], ['original\n', false]);
+    const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    // The first goes straight in: the project has not moved since it began, so its tests still stand
+    const first = await land(one.runId);
+    assert.deepEqual([first.state, first.files, read('a.txt').startsWith('built by ')], ['added', ['a.txt'], true]);
+    // The job records it, and is over
+    assert.deepEqual([runtime.orchestration.getRun(one.runId)?.state, typeof runtime.orchestration.landedAt(one.runId), runtime.orchestration.landingOf(one.runId)], ['completed', 'number', null]);
+    const checksBefore = runtime.orchestration.listChecks(two.runId).length;
+    // The second is combined with the first in its own copy, tested again there, and only then added
+    const second = await land(two.runId);
+    assert.deepEqual([second.state, read('b.txt'), read('a.txt').startsWith('built by ')], ['added', 'second\n', true]);
+    // Their receipts went into the project's history with them: nothing of Relay's is left as a change of the user's
+    // (only the third job's, which is not added yet, is still a loose file)
+    assert.deepEqual(git('status', '--porcelain', '--', '.relay').trim().split('\n').filter(Boolean).map((line) => /receipt-change-a-again-/.test(line)), [true], 'no receipt of an added job left behind, not committed');
+    assert.equal(git('log', '-1', '--format=%s').trim().startsWith("Relay's report: "), true);
+    assert.equal(git('ls-files', '.relay/reports').trim().split('\n').filter(Boolean).length >= 2, true);
+    assert.equal(runtime.orchestration.listChecks(two.runId).length, checksBefore + 1);
+    // The third changed a file the first also changed: it is stopped, the files are named, and the project is as it was
+    const third = await land(three.runId);
+    assert.deepEqual([third.state, third.files], ['clash', ['a.txt']]);
+    // (the clash is recorded with the job, which stays open to be fixed)
+    assert.deepEqual([runtime.orchestration.landingOf(three.runId)?.state, runtime.orchestration.getRun(three.runId)?.state], ['clash', 'active']);
+    assert.equal(read('a.txt').startsWith('built by '), true);
+    // (no merge is left half-done in the project: only Relay's own job reports are new there)
+    assert.equal(git('status', '--porcelain', '--', 'a.txt', 'b.txt').trim(), '');
+    assert.equal(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), false);
+    // Its work is still whole on its own branch, and its copy is left clean for an agent to resolve the clash in
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(three.runId)?.worktreeId as string);
+    assert.equal(copy?.state, 'ready');
+    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'third wants this line\n');
+    assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: copy?.path, encoding: 'utf8' }).trim(), '');
+    // Adding the same job twice changes nothing; the copies of the jobs that were added are gone
+    assert.equal((await land(one.runId)).state, 'nothing');
+    assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
+  });
+
+  test('a file of the user\'s own, not in git, in the way of a job\'s new file: nothing is added, and the file is named with what to do', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'from the job\n' } }, report({ files: ['b.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead, { title: 'Add b', builder: 'Second' });
+    await ended(job.loopId);
+    // (the same file, made in the project folder too, and never committed)
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'the user\'s own\n');
+    const landed = value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    assert.deepEqual([landed.state, landed.files], ['blocked', ['b.txt']]);
+    assert.match(landed.text, /^Your project folder already has this file, not in git, and the job's work would replace it\. Move or delete your copy \(or commit it\), then try again\.$/);
+    assert.equal(read('b.txt'), 'the user\'s own\n');
+    assert.deepEqual([runtime.orchestration.landingOf(job.runId)?.state, runtime.orchestration.landingOf(job.runId)?.files], ['blocked', ['b.txt']]);
+  });
+
+  test('a file the user already has, exactly as the job adds it, is not in the way: the work is added', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'from the job\n' } }, report({ files: ['b.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead, { title: 'Add b', builder: 'Second' });
+    await ended(job.loopId);
+    // (copied into the project already, by an agent or by hand, before the work was added)
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'from the job\n');
+    const landed = value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; files: string[] }>);
+    assert.equal(landed.state, 'added');
+    assert.equal(read('b.txt'), 'from the job\n');
+    assert.equal(git('status', '--porcelain', '--', 'b.txt').trim(), '');
+  });
+
+  test('an agent in a job\'s copy that writes in the project folder: what its steps named is moved into its copy and the project put back; anything else is left alone', async () => {
+    const out = path.join(repo, 'docs', 'features.pdf');
+    const other = path.join(repo, 'notes.txt');
+    world.agents.Coder.onDispatch = [
+      { tool: { id: 't1', title: `chrome --headless --print-to-pdf=${out} page.html`, kind: 'execute', status: 'completed' } },
+      { write: { path: out, text: 'the pdf\n' } },
+      { write: { path: other, text: 'not named by any step\n' } },
+      { write: { path: 'a.txt', text: 'built\n' } },
+      report({ files: ['a.txt'] }),
+    ];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead);
+    await ended(job.loopId);
+    const copy = runtime.worktrees?.get(runtime.orchestration.getRun(job.runId)?.worktreeId as string)?.path as string;
+    assert.equal(fs.existsSync(out), false, 'the project is as it was');
+    assert.equal(fs.readFileSync(path.join(copy, 'docs', 'features.pdf'), 'utf8'), 'the pdf\n');
+    assert.equal(fs.readFileSync(other, 'utf8'), 'not named by any step\n');
+    const coder = runtime.journal.listSessions().find((session) => session.agentName === 'Coder') as Session;
+    assert.deepEqual(runtime.journal.listItems(coder.id).filter((item) => item.payload.noticeKind === 'outside_copy').map((item) => item.payload.files), [['docs/features.pdf']]);
+    assert.equal(world.warnings('session.wrote_outside_copy').length, 1);
+  });
+
+  test('while a job\'s work is being added, no new work starts in its copy; a task\'s way of starting is kept for a restart', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    const run = runtime.orchestration.getRun(runId) as NonNullable<ReturnType<typeof runtime.orchestration.getRun>>;
+    runtime.orchestrator.landing.add(runId);
+    const refused = runtime.orchestrator.startTask(run, { title: 'One more thing', spec: 'x', role: 'other', agent: 'Coder' });
+    assert.equal(refused.ok, false);
+    assert.match(refused.ok ? '' : refused.detail ?? '', /being added to the project right now/);
+    runtime.orchestrator.landing.delete(runId);
+    const asked = value(runtime.orchestrator.startTask(run, { title: 'Look only', spec: 'x', role: 'other', agent: 'Critic', lookOnly: true }));
+    assert.deepEqual(runtime.orchestration.taskOptions(asked.taskId), { lookOnly: true });
+  });
+
+  test('a job is not added to the project while a knowledge check still works in its copy: adding waits, and the check\'s edit goes in with the code', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const done: string[] = [];
+    world.upkeepHost = {
+      afterJob: async () => ({ mode: 'automatic', fixed: [], tasks: [{ topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec: 'Check the topic.', dir: '.relay/knowledge' }] }),
+      finished: async ({ result }) => void done.push(result),
+      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
+    };
+    // A slow check: still at work when the job is asked to be added
+    world.agents.Docs = { onDispatch: [{ wait: 1500 }, { write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, report({ summary: 'Corrected.\nRESULT: updated' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    await waitFor('the check to be at work', () => runtime.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.agentName === 'Docs' && dispatch.state === 'ready'));
+    const landed = value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[] }>);
+    assert.deepEqual(done, ['updated']);
+    assert.equal(landed.state, 'added');
+    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    assert.equal(runtime.journal.listSessions().filter((session) => session.agentName === 'Docs').every((session) => runtime.journal.listTurns(session.id).every((turn) => turn.state === 'ended')), true);
+  });
+
+  test('work whose tests failed once combined is tested again before any later attempt to add it; a merge of the user\'s own is never touched', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
+    // Both builds pass their own tests; combined with the first, the second fails once, then passes
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 1, tail: '  1 failing\n' }, { code: 0, tail: '  9 passing\n' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const one = start(lead);
+    const two = start(lead, { title: 'Add b', builder: 'Second' });
+    await Promise.all([ended(one.loopId), ended(two.loopId)]);
+    await settle(lead);
+    const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    assert.equal((await land(one.runId)).state, 'added');
+    const failed = await land(two.runId);
+    assert.deepEqual([failed.state, /1 failing/.test(failed.text), fs.existsSync(path.join(repo, 'b.txt'))], ['tests_failed', true, false]);
+    // A merge of the user's own is under way in the project: Relay adds nothing and leaves that merge exactly as it is
+    fs.writeFileSync(path.join(repo, '.git', 'MERGE_HEAD'), `${git('rev-parse', 'HEAD').trim()}\n`);
+    const during = await land(two.runId);
+    assert.deepEqual([during.state, /a merge of its own under way/.test(during.text), fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), fs.existsSync(path.join(repo, 'b.txt'))], ['blocked', true, true, false]);
+    fs.rmSync(path.join(repo, '.git', 'MERGE_HEAD'));
+    // Trying again does not wave the failed combination through: the tests ran again (for the blocked try, and passed), and only then is it added
+    const checks = runtime.orchestration.listChecks(two.runId).map((check) => check.state);
+    assert.deepEqual(checks, ['passed', 'failed', 'passed']);
+    const again = await land(two.runId);
+    assert.deepEqual([again.state, read('b.txt')], ['added', 'second\n']);
+    assert.equal(runtime.orchestration.listChecks(two.runId).length, 3);
+  });
+
+  test('a job\'s work is only added to the branch it was built from: after a switch to an unrelated branch it waits', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead);
+    await ended(job.loopId);
+    await settle(lead);
+    git('checkout', '-q', '--orphan', 'elsewhere');
+    git('commit', '-q', '-m', 'an unrelated line of work');
+    const land = async () => value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; text: string }>);
+    const refused = await land();
+    assert.deepEqual([refused.state, /a different branch checked out than when this job began/.test(refused.text), read('a.txt')], ['blocked', true, 'original\n']);
+    git('checkout', '-q', 'main');
+    const added = await land();
+    assert.deepEqual([added.state, read('a.txt').startsWith('built by ')], ['added', true]);
+  });
+
+  test('the report of a job that works in place lists what that job changed, not what the chat had already changed and not kept', async () => {
+    world.records = true;
+    runtime = await world.start();
+    const plain = fs.realpathSync(fs.mkdtempSync(path.join(world.dir, 'plain-')));
+    fs.writeFileSync(path.join(plain, 'a.txt'), 'original\n');
+    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: plain }));
+    // The chat changes a file of its own first, and it is not kept
+    value(runtime.sessions.send(lead.id, { source: 'user', text: JSON.stringify({ steps: [{ write: { path: 'earlier.txt', text: 'from before the build\n' } }] }) }));
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual((value(await runtime.request('session.changes', { sessionId: lead.id }) as Outcome<{ files: { path: string }[] }>)).files.map((file) => file.path), ['earlier.txt']);
+    const job = start(lead);
+    await ended(job.loopId);
+    await settle(lead);
+    assert.equal(loopOf(job.loopId)?.state, 'approved');
+    assert.equal(front(receiptOf(job.loopId), 'files'), '[a.txt]');
+  });
+
+  test('check commands are found and their counts read; lanes match paths', () => {
+    // The Plan tab's "Set the test command" writes one line into the project's rules, and nothing else changes
+    assert.equal(withCheckCommand('', 'node --test calculator/'), 'check-command: node --test calculator/\n');
+    assert.equal(withCheckCommand('# Rules\n\n- Be kind.\ncheck-command: npm test\n', '  node   --test calculator/ '), '# Rules\n\n- Be kind.\n\ncheck-command: node --test calculator/\n');
+    assert.equal(withCheckCommand('# Rules\ncheck-command: npm test\n', ''), '# Rules\n');
+    fs.writeFileSync(path.join(world.dir, 'rules-probe.md'), withCheckCommand('# Rules\n', 'make test'));
+    assert.deepEqual(resolveProjectCheck(repo), { command: './run-checks', source: 'rules', label: './run-checks' });
+    assert.deepEqual(resolveProjectCheck(repo, 'none'), { command: undefined, source: 'explicit', label: 'none' });
+    assert.deepEqual(resolveProjectCheck(world.dir).source, 'none');
+    assert.deepEqual(parseTestCounts('  431 passing (13s)\n  1 pending\n'), { passCount: 431, failCount: 0 });
+    assert.deepEqual(parseTestCounts('Tests:       2 failed, 40 passed, 42 total'), { passCount: 40, failCount: 2 });
+    assert.deepEqual(parseTestCounts('test result: FAILED. 5 passed; 1 failed; 0 ignored'), { passCount: 5, failCount: 1 });
+    assert.deepEqual(parseTestCounts('Build succeeded.'), {});
+    assert.deepEqual(
+      [inLane('src/a.ts', 'src'), inLane('src/x/a.ts', 'src/**'), inLane('src/x/a.ts', 'src/*.ts'), inLane('src/a.ts', 'src/*.ts'), inLane('srcx/a.ts', 'src'), inLane('docs/a.md', '**/*.md'), inLane('a.md', '**/*.md')],
+      [true, true, false, true, false, true, true],
+    );
+  });
+});

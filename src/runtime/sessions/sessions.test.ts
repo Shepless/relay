@@ -1,0 +1,721 @@
+import { chatTitle } from '../../shared/title';
+import * as assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Item, Session, Turn } from '../../shared/contracts/journal';
+import { NodeProcessInspector } from '../processes/ProcessSpawner';
+import type { Runtime } from '../Runtime';
+import type { Outcome } from '../store/StoreCore';
+import { TestWorld } from '../testing/harness';
+
+const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
+// (asks the process table, so a process that has exited but is not yet reaped does not count as alive)
+const alive = (pid: number) => new NodeProcessInspector().inspect(pid) !== undefined;
+async function waitFor(what: string, check: () => boolean, ms = 5000): Promise<void> {
+  const deadline = Date.now() + ms;
+  // (a check that throws, such as reading a file the agent has not written yet, is simply not true yet)
+  const holds = () => {
+    try {
+      return check();
+    } catch {
+      return false;
+    }
+  };
+  while (!holds()) {
+    if (Date.now() > deadline) {
+      assert.fail(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+const chatTitleOf = (runner: Record<string, unknown> | null | undefined) => chatTitle({ runner: runner ?? null });
+
+suite('Sessions on the fake runner', function () {
+  this.timeout(30000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const open = async (agentName = 'Coder'): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: world.dir }));
+  const send = (session: Session, text: string, source: Turn['source'] = 'user', from?: string) => value(runtime.sessions.send(session.id, { source, text, from }));
+  const items = (session: Session): Item[] => runtime.journal.listItems(session.id);
+  const texts = (session: Session) => items(session).map((item) => [item.kind, item.payload.text ?? item.payload.noticeKind ?? item.payload.state]);
+  const state = (session: Session) => runtime.journal.getSession(session.id)?.state;
+
+  setup(() => {
+    world = new TestWorld();
+    runtime = world.open();
+  });
+  teardown(() => world.shutdown());
+
+  test('a turn runs end to end: the transcript holds one row per message run and per tool call', async () => {
+    const session = await open();
+    assert.equal(session.state, 'idle');
+    assert.deepEqual(session.runner?.capabilities, { resume: true, load: true, close: true, images: true });
+    const prompt = script(
+      { think: 'let me ' },
+      { think: 'see' },
+      { say: 'Reading ' },
+      { say: 'the file.' },
+      { tool: { id: 'call-1', title: 'Read a.ts', kind: 'read' } },
+      { toolUpdate: { id: 'call-1', status: 'in_progress' } },
+      { toolUpdate: { id: 'call-1', status: 'in_progress' } },
+      { toolUpdate: { id: 'call-1', status: 'completed', rawOutput: { lines: 3 } } },
+      { unknown: true },
+      { say: 'Done.' },
+    );
+    const turn = send(session, prompt);
+    await runtime.sessions.settled(session.id);
+
+    assert.deepEqual(
+      items(session).map((item) => [item.kind, item.ordinal, item.revision, item.turnId === turn.id]),
+      [
+        ['user_message', 1, 1, true],
+        ['reasoning', 2, 2, true],
+        ['assistant_message', 3, 2, true],
+        ['tool_call', 4, 4, true],
+        ['assistant_message', 5, 1, true],
+      ],
+    );
+    const [, reasoning, first, tool, last] = items(session);
+    assert.deepEqual([reasoning.payload.text, first.payload.text, last.payload.text], ['let me see', 'Reading the file.', 'Done.']);
+    assert.deepEqual(tool.payload, {
+      callId: 'call-1',
+      title: 'Read a.ts',
+      toolKind: 'read',
+      state: 'completed',
+      rawOutput: { lines: 3 },
+    });
+    const ended = runtime.journal.getTurn(turn.id);
+    assert.deepEqual([ended?.state, ended?.stopReason], ['ended', 'end_turn']);
+    assert.equal(state(session), 'idle');
+    // The update of a kind Relay does not know was noted by kind, and nothing else
+    assert.deepEqual(world.events('acp.update_ignored'), [{ sessionId: session.id, runner: 'generic', turnId: turn.id, kind: 'session_info_update' }]);
+  });
+
+  test('a message sent mid-turn is queued, visibly, and runs when the turn before it ends; mail is labelled with its sender', async () => {
+    const session = await open('Lead');
+    const first = send(session, script({ say: 'one' }, { wait: 250 }, { say: ' still one' }));
+    await waitFor('the first turn to start', () => runtime.journal.getTurn(first.id)?.state === 'running');
+    const second = send(session, script({ echoPrompt: true }), 'mail', 'Coder');
+    assert.deepEqual([runtime.journal.getTurn(first.id)?.state, runtime.journal.getTurn(second.id)?.state, second.source], ['running', 'queued', 'mail']);
+    // The queued message is already in the transcript
+    assert.deepEqual(items(session).filter((item) => item.kind === 'user_message').map((item) => [item.turnId, item.payload.from]), [
+      [first.id, undefined],
+      [second.id, 'Coder'],
+    ]);
+    await runtime.sessions.settled(session.id);
+    const turns = runtime.journal.listTurns(session.id);
+    assert.deepEqual(turns.map((turn) => [turn.ordinal, turn.source, turn.state]), [
+      [1, 'user', 'ended'],
+      [2, 'mail', 'ended'],
+    ]);
+    assert.ok((turns[0].endedAt as number) <= (turns[1].startedAt as number));
+    const echoed = items(session).at(-1)?.payload.text as string;
+    assert.ok(echoed.startsWith('[Message from Coder]\n'), echoed);
+  });
+
+  test('a permission request becomes a question card: the session needs the user, and the answer goes back', async () => {
+    const session = await open();
+    const turn = send(session, script({ tool: { id: 'edit-1', title: 'Edit a.ts', kind: 'edit' } }, { permission: { id: 'edit-1', title: 'Edit a.ts' } }, { say: ' ok' }));
+    await waitFor('the question', () => state(session) === 'needs_user');
+    const question = items(session).find((item) => item.kind === 'question') as Item;
+    assert.deepEqual(question.payload, {
+      questionId: question.itemId,
+      questionKind: 'permission',
+      title: 'Edit a.ts',
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+        { id: 'reject', label: 'Reject', kind: 'reject_once' },
+      ],
+      state: 'open',
+      callId: 'edit-1',
+    });
+    assert.equal(question.turnId, turn.id);
+    assert.equal(runtime.journal.getTurn(turn.id)?.state, 'running');
+
+    assert.equal(runtime.sessions.answer(session.id, question.itemId, { optionId: 'not-offered' }).ok, false);
+    assert.equal(state(session), 'needs_user');
+    const answered = value(runtime.sessions.answer(session.id, question.itemId, { optionId: 'allow' }));
+    assert.deepEqual([answered.payload.state, answered.payload.answer], ['answered', 'allow']);
+    assert.equal(state(session), 'working');
+    assert.equal(runtime.sessions.answer(session.id, question.itemId, { optionId: 'reject' }).ok, false);
+
+    await runtime.sessions.settled(session.id);
+    assert.equal(items(session).at(-1)?.payload.text, 'permission: allow ok');
+    assert.equal(state(session), 'idle');
+  });
+
+  test('a user stop is recorded as stopped, logs no warning, cancels what was being asked, and holds the queue', async () => {
+    const session = await open();
+    const turn = send(session, script({ say: 'working' }, { permission: { id: 'p', title: 'Run npm test' } }, { say: 'never said' }));
+    const queued = send(session, script({ say: 'later' }));
+    await waitFor('the question', () => state(session) === 'needs_user');
+
+    const stopped = value(await runtime.sessions.stop(session.id));
+    assert.deepEqual([stopped?.id, stopped?.state, stopped?.stopReason], [turn.id, 'stopped', 'user']);
+    assert.equal(state(session), 'idle');
+    assert.deepEqual(texts(session), [
+      ['user_message', script({ say: 'working' }, { permission: { id: 'p', title: 'Run npm test' } }, { say: 'never said' })],
+      ['user_message', script({ say: 'later' })],
+      ['assistant_message', 'working'],
+      ['question', 'cancelled'],
+    ]);
+    assert.deepEqual(world.logged.filter((line) => line.level === 'warn'), []);
+    assert.equal(runtime.journal.getTurn(queued.id)?.state, 'queued');
+
+    assert.equal(value(runtime.sessions.continueQueue(session.id)), 1);
+    await runtime.sessions.settled(session.id);
+    assert.equal(runtime.journal.getTurn(queued.id)?.state, 'ended');
+    assert.equal(items(session).at(-1)?.payload.text, 'later');
+  });
+
+  test('a runner that ignores the stop is closed: the turn is still stopped and no process is left', async () => {
+    const session = await open();
+    const turn = send(session, script({ say: 'stuck' }, { hang: true }));
+    await waitFor('the turn to speak', () => items(session).length === 2);
+    const [runner] = runtime.orchestration.listProcesses({ sessionId: session.id });
+
+    await runtime.sessions.stop(session.id);
+    const after = runtime.journal.getTurn(turn.id);
+    assert.deepEqual([after?.state, after?.stopReason, state(session)], ['stopped', 'user', 'stopped']);
+    assert.equal(alive(runner.pid), false);
+    assert.deepEqual(runtime.orchestration.listProcesses({ sessionId: session.id }).map((process) => process.state), ['exited']);
+  });
+
+  test('after a session closes, no process recorded for it is alive, including a helper its runner started', async () => {
+    const session = await open();
+    send(session, script({ helper: true }));
+    await runtime.sessions.settled(session.id);
+    const helperPid = Number(/helper: (\d+)/.exec(String(items(session).at(-1)?.payload.text))?.[1]);
+    const [runner] = runtime.orchestration.listProcesses({ sessionId: session.id });
+    assert.equal(runner.state, 'running');
+    assert.equal(alive(runner.pid) && alive(helperPid), true);
+
+    const closed = value(await runtime.sessions.close(session.id));
+    assert.equal(closed.state, 'stopped');
+    assert.equal(alive(runner.pid), false);
+    assert.equal(alive(helperPid), false);
+    assert.deepEqual(runtime.orchestration.listProcesses({ sessionId: session.id }).map((process) => process.state), ['exited']);
+    assert.equal(runtime.sessions.send(session.id, { source: 'user', text: 'hello' }).ok, false);
+  });
+
+  test('a runner that dies mid-turn fails the turn and the session; what was queued stays queued for a resume', async () => {
+    const session = await open();
+    const turn = send(session, script({ say: 'about to die' }, { exit: 9 }));
+    const queued = send(session, script({ say: 'after resume' }));
+    await waitFor('the session to fail', () => state(session) === 'failed');
+    const failed = runtime.journal.getTurn(turn.id);
+    assert.deepEqual([failed?.state, failed?.stopReason], ['failed', 'runner_exited']);
+    assert.equal(runtime.journal.getTurn(queued.id)?.state, 'queued');
+    assert.deepEqual(
+      items(session).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.reason]),
+      [['turn_failed', 'runner_exited']],
+    );
+    await waitFor('the process record to close', () => runtime.orchestration.listProcesses({ sessionId: session.id }).every((process) => process.state === 'exited'));
+
+    const resumed = value(await runtime.sessions.resume(session.id));
+    assert.equal(resumed.state, 'idle');
+    // Nothing runs until the user says so
+    assert.equal(runtime.journal.getTurn(queued.id)?.state, 'queued');
+    runtime.sessions.continueQueue(session.id);
+    await runtime.sessions.settled(session.id);
+    assert.equal(items(session).at(-1)?.payload.text, 'after resume');
+    assert.equal(runtime.orchestration.listProcesses({ sessionId: session.id }).length, 2);
+  });
+
+  test('files attached to a message reach the agent as links to read, and are named in words too; the message keeps them', async () => {
+    const session = await open();
+    value(await runtime.request('session.send', { sessionId: session.id, text: script({ echoPrompt: true }), files: [{ path: '/work/docs/brief.pdf', name: 'brief.pdf' }] }) as Outcome<Turn>);
+    await runtime.sessions.settled(session.id);
+    const said = String(items(session).find((item) => item.kind === 'assistant_message')?.payload.text);
+    assert.match(said, /Attached file \(read it from disk\):\n- \/work\/docs\/brief\.pdf/);
+    assert.match(said, /\[resource_link file:\/\/\/work\/docs\/brief\.pdf\]/);
+    assert.deepEqual(items(session)[0].payload.files, [{ path: '/work/docs/brief.pdf', name: 'brief.pdf' }]);
+  });
+
+  test('the preamble is sent once; a resumed runner is not told again', async () => {
+    world.preamble = '<house-rules>BE KIND</house-rules>';
+    const session = await open();
+    send(session, script({ echoPrompt: true }));
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    value(await runtime.sessions.resume(session.id));
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+
+    const said = items(session).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text).includes('BE KIND'));
+    assert.deepEqual(said, [true, false, false]);
+    // What the user typed is stored as typed, without the preamble
+    assert.equal(items(session)[0].payload.text, script({ echoPrompt: true }));
+    assert.deepEqual(items(session).filter((item) => item.kind === 'notice'), []);
+    assert.equal(runtime.journal.getSession(session.id)?.runnerSessionId, session.runnerSessionId);
+  });
+
+  test('asked to start again twice at once (cut off mid-reply and in charge of running work, after a restart): one start, both get it, no warning', async () => {
+    const session = await open();
+    send(session, script({ say: 'one' }));
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    const [first, second] = await Promise.all([runtime.sessions.resume(session.id), runtime.sessions.resume(session.id)]);
+    assert.deepEqual([first.ok, second.ok], [true, true]);
+    assert.equal(runtime.sessions.isLive(session.id), true);
+    assert.deepEqual(world.warnings('store.transition_refused'), []);
+    send(session, script({ say: 'two' }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(items(session).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text), ['one', 'two']);
+    assert.equal(runtime.journal.getSession(session.id)?.runnerSessionId, session.runnerSessionId, 'the same conversation, resumed once');
+  });
+
+  test('a runner that cannot resume starts fresh: the transcript says so and the preamble is sent again', async () => {
+    world.fakeArgs = ['--no-resume'];
+    world.preamble = 'RULES';
+    const session = await open();
+    assert.deepEqual(session.runner?.capabilities, { resume: false, load: false, close: true, images: true });
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    value(await runtime.sessions.resume(session.id));
+    send(session, script({ echoPrompt: true }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(
+      items(session).map((item) => [item.kind, item.kind === 'assistant_message' ? String(item.payload.text).startsWith('RULES') : (item.payload.noticeKind ?? null)]),
+      [
+        ['user_message', null],
+        ['assistant_message', true],
+        ['notice', 'context_not_restored'],
+        ['user_message', null],
+        ['assistant_message', true],
+      ],
+    );
+  });
+
+  test('a runner that resumes by replaying its history does not write the history twice', async () => {
+    world.fakeArgs = ['--load-only'];
+    const session = await open();
+    send(session, 'hello');
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    value(await runtime.sessions.resume(session.id));
+    assert.deepEqual(texts(session), [
+      ['user_message', 'hello'],
+      ['assistant_message', 'echo: hello'],
+    ]);
+  });
+
+  test('a runner that says the conversation is still in use is asked again; if it stays busy the chat is not replaced by a fresh one', async () => {
+    const codex = async (busy: number, waitMs: number) => {
+      await world.shutdown();
+      world = new TestWorld();
+      world.fakeArgs = [`--resume-busy=${busy}`];
+      world.resumeBusyWaitMs = waitMs;
+      runtime = world.open();
+      const session = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'codex', cwd: world.dir }));
+      send(session, 'hello');
+      await runtime.sessions.settled(session.id);
+      await runtime.sessions.close(session.id);
+      return session;
+    };
+    // Busy twice, then free: the chat continues, with its memory
+    const freed = await codex(2, 5000);
+    assert.equal(value(await runtime.sessions.resume(freed.id)).state, 'idle');
+    assert.deepEqual(items(freed).filter((item) => item.kind === 'notice'), []);
+    assert.equal(runtime.journal.getSession(freed.id)?.runnerSessionId, freed.runnerSessionId);
+
+    // Busy for longer than Relay waits: said plainly, the earlier conversation is kept, and a later try can work
+    const held = await codex(4, 150);
+    assert.equal((await runtime.sessions.resume(held.id)).ok, false);
+    assert.equal(state(held), 'failed');
+    assert.deepEqual(items(held).filter((item) => item.kind === 'notice').map((item) => item.payload.noticeKind), ['resume_busy']);
+    assert.equal(runtime.journal.getSession(held.id)?.runnerSessionId, held.runnerSessionId);
+    world.resumeBusyWaitMs = 5000;
+  });
+
+  test('a runner that cannot start leaves a failed session with a notice, and nothing running', async () => {
+    world.fakeArgs = ['--fail-start'];
+    const outcome = await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
+    assert.equal(outcome.ok, false);
+    const [session] = runtime.journal.listSessions();
+    assert.equal(session.state, 'failed');
+    assert.deepEqual(runtime.journal.listItems(session.id).map((item) => item.payload.noticeKind), ['runner_start_failed']);
+    assert.deepEqual(runtime.orchestration.listProcesses({ sessionId: session.id }).map((process) => process.state), ['exited']);
+    assert.equal(runtime.sessions.isLive(session.id), false);
+  });
+
+  test('the options a runner offers are recorded, and a change is passed on and recorded', async () => {
+    world.fakeArgs = ['--options'];
+    const session = await open();
+    const expected = (current: string) => [
+      {
+        id: 'model',
+        category: 'model',
+        label: 'Model',
+        current,
+        values: [
+          { id: 'fake-smart', label: 'Smart' },
+          { id: 'fake-fast', label: 'Fast' },
+        ],
+      },
+    ];
+    assert.deepEqual(session.runner?.options, expected('fake-smart'));
+    assert.deepEqual(value(await runtime.sessions.setOption(session.id, 'model', 'fake-fast')), expected('fake-fast'));
+    assert.deepEqual(runtime.journal.getSession(session.id)?.runner?.options, expected('fake-fast'));
+  });
+
+  test('the closing Requested → Done block becomes the turn\'s summary item', async () => {
+    const session = await open();
+    const turn = send(session, script({ say: 'Fixed the parser.\n\n' }, { say: '**Requested → Done**\n- Fix parser → done, 3 tests pass' }));
+    send(session, script({ say: 'Requested → Done\n- only a summary → yes' }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(
+      runtime.journal.listItems(session.id).map((item) => [item.kind, item.payload.text, item.hidden]),
+      [
+        ['user_message', script({ say: 'Fixed the parser.\n\n' }, { say: '**Requested → Done**\n- Fix parser → done, 3 tests pass' }), false],
+        ['user_message', script({ say: 'Requested → Done\n- only a summary → yes' }), false],
+        ['assistant_message', 'Fixed the parser.', false],
+        ['summary', '**Requested → Done**\n- Fix parser → done, 3 tests pass', false],
+        ['assistant_message', '', true],
+        ['summary', 'Requested → Done\n- only a summary → yes', false],
+      ],
+    );
+    assert.equal(runtime.journal.getItem(session.id, `${turn.id}:summary`)?.turnId, turn.id);
+  });
+
+  test('a chat runs on the model and effort its agent file asks for, in the mode that fits what it may do; what the runner does not offer is said, with what it does', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Coder: { model: 'Fast', effort: 'high', access: 'auto' }, Critic: { model: 'fake-genius', effort: 'max' } };
+    const coder = await open('Coder');
+    const current = (session: Session) => Object.fromEntries(((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).map((option) => [option.category, option.current]));
+    // (the agent file may name a model by its id or by the name the runner shows)
+    assert.deepEqual(current(coder), { model: 'fake-fast', effort: 'high', permission_mode: 'auto' });
+    assert.deepEqual(items(coder), []);
+
+    const critic = await open('Critic');
+    assert.equal(critic.state, 'idle');
+    assert.deepEqual(current(critic), { model: 'fake-smart', effort: 'medium', permission_mode: 'default' });
+    assert.deepEqual(
+      items(critic).map((item) => [item.payload.noticeKind, item.payload.setting, item.payload.wanted, item.payload.offered]),
+      [
+        ['setting_unavailable', 'model', 'fake-genius', ['fake-smart', 'fake-fast']],
+        ['setting_unavailable', 'effort', 'max', ['low', 'medium', 'high']],
+      ],
+    );
+  });
+
+  test('Relay asks an AI tool what it offers without a chat anyone sees: one reading per tool is kept, and a failed one leaves the last good one', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    const probe = async () => value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir }) as Outcome<{ read: boolean }>);
+    assert.deepEqual(await probe(), { read: true });
+    assert.deepEqual(await probe(), { read: true });
+    const offered = runtime.offered();
+    assert.deepEqual(offered.map((entry) => [entry.name, (entry.options as { category: string; values: { id: string }[] }[]).find((option) => option.category === 'model')?.values.map((choice) => choice.id)]), [['Coder', ['fake-smart', 'fake-fast']]]);
+    // Nothing a user can see: no chat in any list, nothing left running, no message sent
+    assert.deepEqual(runtime.journal.listSessions(), []);
+    const [kept] = runtime.journal.listInternalSessions();
+    assert.deepEqual([kept.state, runtime.sessions.isLive(kept.id), runtime.journal.listTurns(kept.id).length], ['stopped', false, 0]);
+    // Another start command can be tried for the tool without changing how its chats start
+    world.fakeArgs = ['--fail-start'];
+    const good = [path.join(__dirname, '..', 'testing', 'fakeAcpAgent.js'), '--options'];
+    assert.deepEqual(value(await runtime.request('runners.probe', { name: 'Coder', runnerKind: 'generic', cwd: world.dir, launch: { command: process.execPath, args: good } }) as Outcome<{ read: boolean }>), { read: true });
+    const tried = runtime.journal.listInternalSessions();
+    assert.equal(tried.length, 1);
+    assert.equal((await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir })).ok, false);
+    const keptAfterTrial = tried[0];
+    // A tool that cannot be started now keeps what it said before, and the failed try leaves nothing behind
+    world.fakeArgs = ['--fail-start'];
+    assert.deepEqual(await probe(), { read: false });
+    assert.deepEqual(runtime.offered().map((entry) => entry.name), ['Coder']);
+    assert.deepEqual(runtime.journal.listInternalSessions().map((session) => session.id), [keptAfterTrial.id]);
+  });
+
+  test('a plain chat with an AI tool starts on the model and effort the user picked, when the tool offers them', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    const current = (session: Session) => Object.fromEntries(((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).map((option) => [option.category, option.current]));
+    const picked = value(await runtime.request('session.open', { agentName: 'Coder', cwd: world.dir, model: 'Fast', effort: 'high' }) as Outcome<Session>);
+    assert.deepEqual([current(picked).model, current(picked).effort], ['fake-fast', 'high']);
+    // Something the tool does not offer is left at the tool's own choice
+    const other = value(await runtime.request('session.open', { agentName: 'Coder', cwd: world.dir, model: 'nope' }) as Outcome<Session>);
+    assert.deepEqual([current(other).model, current(other).effort], ['fake-smart', 'medium']);
+  });
+
+  test('in a folder that is not in git, a read-only agent\'s change is still seen and can be undone', async () => {
+    await world.shutdown();
+    world = new TestWorld();
+    world.records = true;
+    world.settings = { Reviewer: { access: 'read' } };
+    runtime = world.open();
+    const plain = path.join(world.dir, 'plain');
+    fs.mkdirSync(plain);
+    fs.writeFileSync(path.join(plain, 'a.txt'), 'original\n');
+    const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: plain }));
+    const turn = send(reviewer, script({ write: { path: 'a.txt', text: 'changed\n' } }, { say: 'reviewed' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.deepEqual(items(reviewer).filter((item) => item.turnId === turn.id && item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.files]), [['read_only_broken', ['a.txt']]]);
+    const pending = await runtime.request('session.changes', { sessionId: reviewer.id });
+    assert.deepEqual(pending.ok && [pending.value.tracked, pending.value.files.map((file) => file.path)], [true, ['a.txt']]);
+    assert.equal((await runtime.request('session.undo', { sessionId: reviewer.id, path: 'a.txt' })).ok, true);
+    assert.equal(fs.readFileSync(path.join(plain, 'a.txt'), 'utf8'), 'original\n');
+    assert.equal(fs.existsSync(path.join(plain, '.git')), false);
+  });
+
+  test('a reply cut off by a usage limit is picked up once on the agent\'s next model, in the same chat; an option on another tool is said instead', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.nextRouteFor = (session) => (session.agentName === 'Coder' ? { runner: 'Tool', runnerKind: 'generic', model: 'Fast', sameTool: true, why: 'w', tag: 't' } : session.agentName === 'Critic' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'x', sameTool: false, why: 'w', tag: 't' } : undefined);
+    const coder = await open('Coder');
+    const model = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model')?.current;
+    assert.equal(model(coder), 'fake-smart');
+    send(coder, script({ say: 'You have reached your usage limit.' }));
+    await runtime.sessions.settled(coder.id);
+    // The chat moved to the next model and was told to carry on; the second cut-off in a row is left alone
+    assert.equal(model(coder), 'fake-fast');
+    const turns = runtime.journal.listTurns(coder.id);
+    assert.deepEqual(turns.map((turn) => [turn.source, turn.state]), [['user', 'ended'], ['system', 'ended']]);
+    assert.match(String(runtime.journal.listTurnItems(turns[1].id).find((item) => item.kind === 'user_message')?.payload.text), /^Your last reply was cut off because the AI tool ran out of usage on the model you were on\. You are now on another model\. Carry on from where you stopped; do not start again\. What you were asked:/);
+    assert.deepEqual(items(coder).filter((item) => item.kind === 'notice').map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Coder ran out of usage part-way through its reply, so this chat carries on on Tool · Fast.']]);
+    assert.equal(world.events('turn.retried_after_limit').length, 1);
+    // An option on another AI tool cannot take the chat's memory: nothing is switched, and the chat says what to do
+    const critic = await open('Critic');
+    send(critic, script({ say: 'Usage limit reached.' }));
+    await runtime.sessions.settled(critic.id);
+    assert.deepEqual([runtime.journal.listTurns(critic.id).length, model(critic)], [1, 'fake-smart']);
+    assert.match(String(items(critic).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Critic ran out of usage\. Its next option is Other Tool · x, on another AI tool, which cannot pick up this chat's memory\. Start a new chat/);
+    // No other option at all
+    const lead = await open('Lead');
+    send(lead, script({ say: 'Rate limit exceeded.' }));
+    await runtime.sessions.settled(lead.id);
+    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Lead ran out of usage and has nothing else set to run on\./);
+    // An ordinary reply changes nothing
+    const other = await open('Docs');
+    send(other, script({ say: 'All done.' }));
+    await runtime.sessions.settled(other.id);
+    assert.deepEqual(items(other).filter((item) => item.kind === 'notice'), []);
+  });
+
+  test('a chat marked done closes its agent at once; a message to it starts the agent again and opens the chat', async () => {
+    const coder = await open('Coder');
+    send(coder, script({ say: 'done' }));
+    await runtime.sessions.settled(coder.id);
+    value(await runtime.request('session.setDone', { sessionId: coder.id, done: true }) as Outcome<Session>);
+    assert.equal(typeof runtime.journal.getSession(coder.id)?.doneAt, 'number');
+    // Nothing is left for it to do: its agent is closed now, not after sitting idle
+    await waitFor('its agent to close', () => !runtime.sessions.isLive(coder.id) && state(coder) === 'stopped');
+    assert.equal(runtime.sessions.wasRetired(coder.id), true);
+    // A message sent while that close is still under way is not refused: it waits, then starts the agent again
+    const quick = await open('Quick');
+    value(runtime.sessions.send(quick.id, { source: 'user', text: script({ say: 'one' }) }));
+    await runtime.sessions.settled(quick.id);
+    value(await runtime.request('session.setDone', { sessionId: quick.id, done: true }) as Outcome<Session>);
+    value(await runtime.request('session.send', { sessionId: quick.id, text: script({ say: 'two' }) }) as Outcome<Turn>);
+    await runtime.sessions.settled(quick.id);
+    assert.equal(items(quick).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'one|two');
+    // The user writes in it again: the agent starts and answers, and the chat is no longer done
+    value(await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'more' }) }) as Outcome<Turn>);
+    await runtime.sessions.settled(coder.id);
+    assert.equal(runtime.journal.getSession(coder.id)?.doneAt, null);
+    assert.equal(items(coder).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'done|more');
+  });
+
+  test('a chat is named after what was first asked in it, until the user names it; an empty name goes back', async () => {
+    const coder = await open('Coder');
+    const title = () => chatTitleOf(runtime.journal.getSession(coder.id)?.runner);
+    assert.equal(title(), undefined);
+    send(coder, 'Add a parser\nwith tests');
+    await runtime.sessions.settled(coder.id);
+    send(coder, 'and docs');
+    await runtime.sessions.settled(coder.id);
+    assert.equal(title(), 'Add a parser');
+    const named = await runtime.request('session.setTitle', { sessionId: coder.id, title: '  Parser work  ' });
+    assert.equal(named.ok && named.value.runner?.title, 'Parser work');
+    assert.equal(title(), 'Parser work');
+    // The Dashboard uses the same name
+    const work = await runtime.request('session.work', { sessionId: coder.id });
+    assert.equal(work.ok && work.value.title, 'Parser work');
+    await runtime.request('session.setTitle', { sessionId: coder.id, title: '' });
+    assert.equal(title(), 'Add a parser');
+    // What the chat runs on is untouched by naming it
+    assert.equal(Array.isArray(runtime.journal.getSession(coder.id)?.runner?.options), true);
+  });
+
+  test('a chat routed away from its agent\'s own model starts there, says why, and stays there when it is continued', async () => {
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Coder: { model: 'fake-smart', effort: 'high' } };
+    const asked: unknown[] = [];
+    world.routeFor = (agentName, need) => {
+      asked.push([agentName, need.differFromSession]);
+      return agentName === 'Coder' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'fake-fast', why: 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.', tag: 'fake-smart at 97% of its usage' } : undefined;
+    };
+    const coder = await open('Coder');
+    const stored = () => runtime.journal.getSession(coder.id)?.runner as { route?: { runner: string; model: string; tag: string }; options: { category: string; current: string }[] };
+    const current = () => Object.fromEntries(stored().options.map((option) => [option.category, option.current]));
+    // The route's model, and the tool's own effort: the agent's "high" belongs to its own tool
+    assert.deepEqual([stored().route?.runner, current().model, current().effort], ['Other Tool', 'fake-fast', 'medium']);
+    assert.deepEqual(items(coder).map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.']]);
+    // Its card says why in a few words
+    const work = await runtime.request('session.work', { sessionId: coder.id });
+    assert.deepEqual(work.ok && work.value.root.reasons, ['fake-fast · medium', 'fake-smart at 97% of its usage']);
+    // Continued later: not asked again, and still where it started
+    value(await runtime.sessions.close(coder.id));
+    value(await runtime.sessions.resume(coder.id));
+    assert.deepEqual([asked, stored().route?.runner, current().model], [[['Coder', undefined]], 'Other Tool', 'fake-fast']);
+    // An agent that is not routed runs on what its file says
+    const critic = await open('Critic');
+    assert.equal(runtime.journal.getSession(critic.id)?.runner?.route, undefined);
+  });
+
+  test('with automatic permissions, agents get on with it: automatic mode, requests allowed at once and recorded, nothing waits on the user', async () => {
+    await world.shutdown();
+    world = new TestWorld();
+    world.permissions = 'auto';
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Careful: { access: 'ask' } };
+    runtime = world.open();
+    const coder = await open('Coder');
+    const modeOf = (session: Session) => ((runtime.journal.getSession(session.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current;
+    assert.equal(modeOf(coder), 'auto');
+    // An agent set to ask is put in the mode that asks, and its requests reach the user
+    const careful = await open('Careful');
+    assert.equal(modeOf(careful), 'default');
+    send(careful, script({ permission: { id: 'c', title: 'Edit a.ts', kind: 'edit' } }, { say: ' done' }));
+    await waitFor('the card', () => items(careful).some((item) => item.kind === 'question' && item.payload.state === 'open'));
+    assert.equal(runtime.journal.getSession(careful.id)?.state, 'needs_user');
+    value(runtime.sessions.answer(careful.id, items(careful).find((item) => item.kind === 'question')?.itemId as string, { optionId: 'allow' }));
+    await runtime.sessions.settled(careful.id);
+    const asked = world.events('question.asked').length;
+    assert.equal(asked, 1);
+    // A tool that changes a file without asking (as real ones do): Relay asks instead, after the reply
+    const repo = path.join(world.dir, 'asks');
+    fs.mkdirSync(repo);
+    for (const args of [['init', '-q'], ['config', 'user.email', 't@localhost'], ['config', 'user.name', 'T']]) {
+      execFileSync('git', args, { cwd: repo });
+    }
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
+    const quiet = value(await runtime.sessions.open({ agentName: 'Careful', runnerKind: 'generic', cwd: repo }));
+    const review = () => items(quiet).filter((item) => item.kind === 'question' && item.payload.changeReview).at(-1);
+    send(quiet, script({ write: { path: 'a.txt', text: 'changed\n' } }, { say: 'done' }));
+    await runtime.sessions.settled(quiet.id);
+    assert.deepEqual([review()?.payload.title, review()?.payload.state, runtime.journal.getSession(quiet.id)?.state], ['Careful changed 1 file without asking: a.txt. Keep the change?', 'open', 'needs_user']);
+    // Typing in the chat does not wave it through: only its own buttons settle it
+    send(quiet, script({ say: 'ok' }));
+    await runtime.sessions.settled(quiet.id);
+    assert.equal(review()?.payload.state, 'open');
+    // Undo puts the file back and tells the agent
+    value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'undo' }));
+    await waitFor('the file to be put back', () => fs.existsSync(path.join(repo, 'a.txt')) && fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'original\n');
+    await waitFor('the agent to be told', () => items(quiet).some((item) => item.kind === 'user_message' && String(item.payload.text).startsWith('The user undid the changes you made to: a.txt.')));
+    await runtime.sessions.settled(quiet.id);
+    // Keep makes the change the chat's new starting point: nothing is left to review
+    send(quiet, script({ write: { path: 'a.txt', text: 'changed again\n' } }, { say: 'done' }));
+    await runtime.sessions.settled(quiet.id);
+    value(runtime.sessions.answer(quiet.id, review()?.itemId as string, { optionId: 'keep' }));
+    await waitFor('nothing left to review', () => runtime.journal.getSession(quiet.id)?.state === 'idle');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const pending = await runtime.request('session.changes', { sessionId: quiet.id });
+    assert.deepEqual(pending.ok && pending.value.files, []);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'changed again\n');
+
+    send(coder, script({ permission: { id: 'e', title: 'Edit a.ts' } }, { say: ' carried on' }));
+    await runtime.sessions.settled(coder.id);
+    const card = items(coder).find((item) => item.kind === 'question');
+    assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.automatic], ['answered', 'allow', true]);
+    assert.equal(items(coder).at(-1)?.payload.text, 'permission: allow carried on');
+    // (nothing more was asked than the one card of the agent that is set to ask)
+    assert.equal(world.events('question.asked').length, 1);
+    assert.deepEqual(world.events('question.allowed'), [{ sessionId: coder.id, questionId: card?.itemId as string, reason: 'automatic' }]);
+    // A project's own commands are not asked about either
+    assert.equal(runtime.consents.allowed('check:anything'), true);
+  });
+
+  test('a read-only agent: never the planning mode, edits refused at once, everything else let through, and any change it makes is flagged', async () => {
+    const repo = path.join(world.dir, 'ws');
+    fs.mkdirSync(repo);
+    for (const args of [['init', '-q'], ['config', 'user.email', 't@localhost'], ['config', 'user.name', 'T']]) {
+      execFileSync('git', args, { cwd: repo });
+    }
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
+    world.fakeArgs = ['--options', '--all-options'];
+    world.settings = { Reviewer: { readOnly: true } };
+    const reviewer = value(await runtime.sessions.open({ agentName: 'Reviewer', runnerKind: 'generic', cwd: repo }));
+    // It is put in the mode that asks before acting, never in the planning mode, where
+    // an agent writes a plan and waits for approval instead of doing what it was asked
+    assert.equal(((runtime.journal.getSession(reviewer.id)?.runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'permission_mode')?.current, 'default');
+    assert.equal(runtime.journal.getSession(reviewer.id)?.runner?.readOnly, true);
+
+    // Asking permission gets a refusal without the user being involved
+    send(reviewer, script({ permission: { id: 'w', title: 'Edit a.txt' } }, { say: ' then looked only' }));
+    await runtime.sessions.settled(reviewer.id);
+    const card = items(reviewer).find((item) => item.kind === 'question');
+    assert.deepEqual([card?.payload.state, card?.payload.answer, card?.payload.refused], ['answered', 'reject', 'read_only']);
+    assert.equal(items(reviewer).at(-1)?.payload.text, 'permission: reject then looked only');
+    assert.equal(world.events('question.asked').length, 0);
+    assert.equal(items(reviewer).some((item) => item.payload.noticeKind === 'read_only_broken'), false);
+    // Running a command, reading, or reporting back is let through without the user, and recorded
+    for (const [id, title, kind] of [['x', 'git diff', 'execute'], ['r', 'report_done', 'other'], ['s', 'Search the code', undefined]] as const) {
+      send(reviewer, script({ permission: { id, title, ...(kind ? { kind } : {}) } }, { say: ' ok' }));
+      await runtime.sessions.settled(reviewer.id);
+      const allowed = items(reviewer).filter((item) => item.kind === 'question').at(-1);
+      assert.deepEqual([allowed?.payload.title, allowed?.payload.answer, allowed?.payload.automatic, allowed?.payload.refused], [title, 'allow', true, undefined]);
+    }
+    // An edit is refused whether the tool says its kind or only its title does
+    send(reviewer, script({ permission: { id: 'k', title: 'Change the file', kind: 'edit' } }, { say: ' ok' }));
+    await runtime.sessions.settled(reviewer.id);
+    assert.equal(items(reviewer).filter((item) => item.kind === 'question').at(-1)?.payload.refused, 'read_only');
+    assert.equal(world.events('question.asked').length, 0);
+
+    // A runner that writes anyway (as real ones can) is caught by the files themselves
+    const turn = send(reviewer, script({ write: { path: 'a.txt', text: 'changed by a reviewer\n' } }, { say: 'reviewed' }));
+    await runtime.sessions.settled(reviewer.id);
+    const flagged = items(reviewer).filter((item) => item.turnId === turn.id && (item.kind === 'notice' || item.kind === 'edits'));
+    assert.deepEqual(
+      flagged.map((item) => [item.kind, item.payload.noticeKind ?? null, item.payload.readOnlyBroken ?? null, item.payload.files]),
+      [
+        ['edits', null, true, [{ path: 'a.txt', status: 'modified', added: 1, removed: 1 }]],
+        ['notice', 'read_only_broken', null, ['a.txt']],
+      ],
+    );
+    assert.deepEqual(world.warnings('session.read_only_broken'), [{ sessionId: reviewer.id, turnId: turn.id, files: 1 }]);
+    // ... and the change can be undone like any other
+    const undone = await runtime.request('session.undo', { sessionId: reviewer.id, path: 'a.txt' });
+    assert.equal(undone.ok, true);
+    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'original\n');
+  });
+
+  test('log lines of concurrent turns carry their own turn ids', async () => {
+    const a = await open('A');
+    const b = await open('B');
+    const turnA = send(a, script({ say: 'a1' }, { wait: 60 }, { unknown: true }, { say: 'a2' }));
+    const turnB = send(b, script({ say: 'b1' }, { wait: 30 }, { unknown: true }, { say: 'b2' }));
+    await Promise.all([runtime.sessions.settled(a.id), runtime.sessions.settled(b.id)]);
+    const withTurn = world.logged.filter((line) => typeof line.facts.turnId === 'string');
+    const pairs = new Set(withTurn.map((line) => `${line.facts.sessionId}|${line.facts.turnId}`));
+    assert.deepEqual([...pairs].sort(), [`${a.id}|${turnA.id}`, `${b.id}|${turnB.id}`].sort());
+    for (const event of ['turn.started', 'turn.sent', 'acp.update_ignored', 'turn.returned', 'turn.ended']) {
+      assert.deepEqual(
+        world.events(event).map((facts) => facts.turnId).sort(),
+        [turnA.id, turnB.id].sort(),
+        event,
+      );
+    }
+    // No line carries message text
+    assert.equal(JSON.stringify(world.logged).includes('a1'), false);
+  });
+
+  test('idle sessions are retired after the timeout; busy and recently used ones are not', async () => {
+    const old = await open('Old');
+    const busy = await open('Busy');
+    send(busy, script({ wait: 400 }));
+    world.time += 60_000;
+    const fresh = await open('Fresh');
+    assert.deepEqual(await runtime.sessions.retireIdle(30_000), [old.id]);
+    assert.deepEqual([state(old), state(fresh), runtime.sessions.isLive(busy.id)], ['stopped', 'idle', true]);
+    assert.equal(runtime.journal.listItems(old.id).length, 0);
+  });
+});
