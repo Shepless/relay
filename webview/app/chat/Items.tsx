@@ -300,6 +300,18 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
           </div>
         );
       }
+      if (item.payload.noticeKind === 'slice_result') {
+        // A slice's end, in one line: done and where it was merged, or failed and why
+        const failed = item.payload.state === 'failed';
+        return (
+          <div className={`slice-result${failed ? ' sr-failed' : ''}`}>
+            <NextMark of={failed ? 'prob' : 'done'} />
+            <span className="sr-text">
+              <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
+            </span>
+          </div>
+        );
+      }
       if (item.payload.noticeKind === 'loop') {
         const story = actions.loops?.get(String(item.payload.loopId));
         return story ? <JobCard story={story} actions={actions} /> : null;

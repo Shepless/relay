@@ -15,7 +15,8 @@ import { useFeedback, Feedback } from '../feedback';
 import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
-import { PlanBoard, SpecText, landingAdvice } from './PlanBoard';
+import { SpecText, landingAdvice } from './PlanBoard';
+import { RoadmapList, slicePage, sliceRows, type RoadmapActions } from './Roadmap';
 import { JobGit, ProjectCard, gitActions, gitNeedsRows, gitSubject, overlapRows, useGit, usePreviews } from './GitPanel';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
@@ -127,21 +128,36 @@ export function Relay({ bridge }: { bridge: Bridge }) {
   const openSlice = opened?.kind === 'slice' ? findSlice(plan.plan, opened.specPath) : undefined;
   const openWork = opened?.kind === 'job' ? works.find((work) => work.sessionId === opened.sessionId) : undefined;
   const gitAct = gitActions(bridge, feedback.tell, () => setOpened({ kind: 'git' }));
+  // The roadmap's own actions: each one request, saying how it went
+  const roadmap: RoadmapActions = {
+    retry: (specPath) => void bridge.host('host.plan.retry', { specPath }).then((answer) => feedback.tell(answer, 'Trying again.')),
+    retryMilestone: (id) => void bridge.host('host.plan.retryMilestone', { id }).then((answer) => feedback.tell(answer, 'Merging it again.')),
+    commitFirst: () => void bridge.host('host.plan.commitFirst', {}).then((answer) => feedback.tell(answer)),
+  };
   const subject =
     opened?.kind === 'git'
       ? { ...gitSubject(git, gitAct, Math.max(now, minute)), said: feedback.said }
       : opened?.kind === 'subs'
       ? { ...subsSubject({ subs, now: Math.max(now, minute), reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), said: feedback.said }
       : openSlice
-        ? sliceSubject(openSlice.slice, openSlice.milestone, act, bridge)
+        ? { ...slicePage(openSlice.slice, openSlice.milestone, { build: plan.actions.build, agree: plan.actions.agree, open: plan.actions.open, openChat: plan.actions.openChat, retry: roadmap.retry }, bridge), said: feedback.said }
         : openWork
           ? jobSubject(openWork, now, bridge)
           : undefined;
   const closePanel = () => setOpened(undefined);
   // (what Relay left behind with git and the user must decide about, after the rest)
   const showOverlap = (worktreeId: string, path: string) => void bridge.host('host.git.showOverlap', { worktreeId, path }).then((answer) => feedback.tell(answer));
+  // Each slice of the roadmap is on Home as its one status line: failed ones (and a milestone waiting on
+  // "commit first") need you, ones being built, checked or merged are working, ones merged today are done
+  const slices = sliceRows(plan.plan, { ...roadmap, openSlice: act.openSlice }, Math.max(now, minute));
+  const started = new Set((plan.plan?.milestones ?? []).flatMap((milestone) => milestone.slices).filter((slice) => slice.record));
+  const sliceRuns = new Set([...started].map((slice) => slice.record?.runId).filter(Boolean));
+  const sliceSpecs = new Set([...started].map((slice) => `land:${slice.specPath}`));
+  // (a slice's own job is not listed a second time as a chat at work)
+  const otherWork = dashboard && { ...dashboard, now: dashboard.now.filter((work) => !work.runId || !sliceRuns.has(work.runId)) };
   const needs = [
-    ...needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act),
+    ...slices.needs,
+    ...needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act).filter((row) => !sliceSpecs.has(row.key)),
     ...overlapRows(previews, plan.plan, { combine: act.fixLanding, show: showOverlap, openSlice: act.openSlice }),
     ...gitNeedsRows(git, gitAct),
   ];
@@ -166,7 +182,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
         ))}
       </nav>
       <div className="rn-body">
-        {place === 'home' ? <HomeView needs={needs} working={workingRows(dashboard, now, act)} next={nextRows(plan.plan, act)} done={doneRows(plan.plan, dashboard, Math.max(now, minute), act)} onNewChat={() => void bridge.host('host.newChat', {})} project={<ProjectCard view={git} jobsToAdd={(plan.plan?.milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.landing).length ?? 0) + pending.copies.filter((copy) => copy.files.length).length} open={() => setOpened({ kind: 'git' })} />} /> : null}
+        {place === 'home' ? <HomeView needs={needs} working={[...slices.working, ...workingRows(otherWork, now, act)]} next={nextRows(plan.plan, act)} done={[...slices.done, ...doneRows(plan.plan, dashboard, Math.max(now, minute), act).filter((row) => !(slices.done.length && row.meta?.startsWith('Built and checked')))]} onNewChat={() => void bridge.host('host.newChat', {})} project={<ProjectCard view={git} jobsToAdd={(plan.plan?.milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.landing).length ?? 0) + pending.copies.filter((copy) => copy.files.length).length} open={() => setOpened({ kind: 'git' })} />} /> : null}
         {plan.asking ? (
           <div className="pb-ask" role="alert">
             <Mark of="needs" />
@@ -179,7 +195,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
             </Button>
           </div>
         ) : null}
-        {place === 'plan' ? plan.plan ? <PlanBoard plan={plan.plan} actions={plan.actions} onSlice={(slice) => setOpened({ kind: 'slice', specPath: slice.specPath })} /> : <p className="empty">Loading…</p> : null}
+        {place === 'plan' ? plan.plan ? <RoadmapList plan={plan.plan} actions={plan.actions} more={roadmap} onSlice={(slice) => setOpened({ kind: 'slice', specPath: slice.specPath })} /> : <p className="empty">Loading…</p> : null}
         {place === 'library' ? <Library bridge={bridge} dashboard={dashboard} now={Math.max(now, minute)} /> : null}
       </div>
       {feedback.said ?? plan.said ? (

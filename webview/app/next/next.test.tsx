@@ -15,6 +15,8 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import { JobGitSections, ProjectCard, byDay, gitNeedsRows, gitSubject, overlapRows } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
+import { RoadmapList, markOf, receiptOf, slicePage, sliceRows, stepOf } from './Roadmap';
+import type { PlanActions } from '../cockpit/Plan';
 
 suite('The redesign: one status language', () => {
   test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
@@ -200,6 +202,83 @@ suite('The redesign: the Plan board', () => {
     const unplanned = renderToStaticMarkup(<PlanBoard plan={{ ...plan, total: 0, done: 0, milestones: [{ ...ms('foundation-and-scrapbook', 'idle', []), canPlan: true }, { ...ms('character-voices', 'idle', []), canPlan: true }] }} actions={actions} onSlice={noop} />);
     assert.match(unplanned, /<b>Calculator<\/b><span class="sp-note">2 milestones, none planned yet<\/span>/);
     assert.equal(/pb-dots|not planned yet/.test(unplanned), false);
+  });
+});
+
+suite('The roadmap: one slice, one status line', () => {
+  const noop = () => undefined;
+  const did: string[] = [];
+  const planActions = { build: (specPath: string) => did.push(`build:${specPath}`), review: noop, agree: (specPath: string) => did.push(`agree:${specPath}`), tick: noop, open: (target: string) => did.push(`open:${target}`), openChat: noop, planMilestone: (id: string) => did.push(`plan:${id}`), planRoadmap: noop, cancel: noop } as unknown as PlanActions;
+  const more = { retry: (specPath: string) => did.push(`retry:${specPath}`), retryMilestone: (id: string) => did.push(`retryMilestone:${id}`), commitFirst: () => did.push('commitFirst') };
+  const record = (state: 'building' | 'checking' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: 'x', project: '/w', specPath: 'x', state, reason: null, runId: 'r', mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: 1, updatedAt: 1, detail: '', tries: null, retry: null, ...extra });
+  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
+  const slices = [
+    slice('01', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: new Date(2026, 10, 20, 16, 4).getTime() }) as never }),
+    slice('02', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging') as never }),
+    slice('03', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', { record: record('failed', { reason: 'the tests still fail after 3 tries (npm test)', retry: 'build' }) as never }),
+    slice('04', 'Prompts', 'Planned'),
+    slice('05', 'Arcs', 'Planned · its spec is to be agreed', { status: 'draft' }),
+    slice('06', 'Voices', 'Planned · waits for Prompts', { blockedOn: ['Prompts'] }),
+  ];
+  const milestone = (extra: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'v1', title: 'Foundation', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: 6, done: 1, canPlan: false, next: null, ready: ['.relay/milestones/v1/04.md'], serial: false, planning: null, slices, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'open', reason: null, mergeCommit: null, mergedAt: null }, ...extra });
+  const plan = (m: PlanMilestone): Plan => ({ title: 'WAN Editor roadmap', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: 6, done: 1, milestones: [m] });
+
+  test('each slice is one row: its mark, its one status line, and at most one button', () => {
+    const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
+    assert.match(html, /<b>Foundation<\/b><code>milestone\/v1<\/code>/);
+    assert.match(html, /1 of 6 done/);
+    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line">(.*?)<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], row[3], row[4]?.replace(/<[^>]+>/g, '') ?? null]);
+    assert.deepEqual(rows, [
+      ['done', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', null],
+      ['merging', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', null],
+      ['failed', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', 'Retry'],
+      ['planned', 'Prompts', 'Planned', 'Build'],
+      ['planned', 'Arcs', 'Planned · its spec is to be agreed', 'Read and agree'],
+      ['planned', 'Voices', 'Planned · waits for Prompts', null],
+    ]);
+    assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
+    assert.deepEqual([stepOf(slices[0]), markOf(slices[2]), markOf(slices[4]), markOf(slices[5])], ['done', 'prob', 'needs', 'idle']);
+    // A slice ticked off before slices had records is done
+    assert.equal(stepOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
+  });
+
+  test('a finished milestone that cannot be merged says why, with the one step: commit first, or retry', () => {
+    const waiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } });
+    const html = renderToStaticMarkup(<RoadmapList plan={plan(waiting)} actions={planActions} more={more} onSlice={noop} />);
+    assert.match(html, /Every slice is done, but it is not merged into <code>main<\/code> yet\. Commit first: your uncommitted changes to notes\.txt are in the way\./);
+    assert.match(html, /Commit and carry on/);
+    const clash = renderToStaticMarkup(<RoadmapList plan={plan(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } }))} actions={planActions} more={more} onSlice={noop} />);
+    assert.match(clash, /It clashes with main in a\.txt\..*>Retry</);
+    assert.match(renderToStaticMarkup(<RoadmapList plan={plan(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } }))} actions={planActions} more={more} onSlice={noop} />), /Merged into <code>main<\/code> as <code>abc1234<\/code>\./);
+    // Home: the same, as rows
+    did.length = 0;
+    const rows = sliceRows(plan(waiting), { ...more, openSlice: noop }, new Date(2026, 10, 20, 18, 0).getTime());
+    assert.deepEqual(rows.needs.map((row) => [row.status, row.title, row.actions.map((a) => a.label)]), [
+      ['needs', 'Foundation is ready to merge: commit first', ['Commit and carry on']],
+      ['prob', 'Scrapbook grid', ['Retry']],
+    ]);
+    assert.deepEqual(rows.working.map((row) => [row.title, row.meta]), [['Job queue', 'Merging · settling a clash in index.ts, then the tests again']]);
+    assert.deepEqual(rows.done.map((row) => [row.title, row.meta]), [['Core backend', 'Done · merged into milestone/v1 as 3f2a91c']]);
+    rows.needs.forEach((row) => row.actions[0].run());
+    assert.deepEqual(did, ['commitFirst', 'retry:.relay/milestones/v1/03.md']);
+  });
+
+  test('the slice page: where it is on the one path, what happens next, and the one thing to do', () => {
+    const page = (s: PlanSlice) => slicePage(s, milestone(), { build: planActions.build, agree: planActions.agree, open: planActions.open, openChat: noop, retry: more.retry } as never);
+    const failed = page(slices[2]);
+    assert.deepEqual([failed.kind, failed.title, failed.status, failed.actions.map((a) => a.label)], ['Slice · Foundation', 'Scrapbook grid', 'prob', ['Retry', 'Receipt', 'Read the spec']]);
+    const html = renderToStaticMarkup(<>{failed.body}</>);
+    assert.match(html, /<h5>It failed<\/h5><p>The tests still fail after 3 tries \(npm test\)\.<\/p><p class="sp-note">Retry builds it again\.<\/p>/);
+    assert.match(html, /class="here"><span class="mk mk-prob"[^>]*>.*?<\/span><span>Building<\/span>/);
+    const merging = renderToStaticMarkup(<>{page(slices[1]).body}</>);
+    assert.match(merging, /<h5>Now<\/h5><p>Merging · settling a clash in index\.ts, then the tests again\.<\/p><p class="sp-note">Next, by itself: done, once it is merged\.<\/p>/);
+    assert.match(merging, /Being merged into <code>milestone\/v1<\/code>/);
+    const done = page(slices[0]);
+    assert.deepEqual(done.actions.map((a) => a.label), ['Receipt', 'Read the spec']);
+    assert.match(renderToStaticMarkup(<>{done.body}</>), /Merged into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>\./);
+    assert.equal(receiptOf(slices[0]), '.relay/reports/slice-01.md');
+    assert.deepEqual(page(slices[3]).actions.map((a) => a.label), ['Build', 'Read the spec']);
+    assert.deepEqual(page(slices[4]).actions.map((a) => a.label), ['Agree', 'Read the spec']);
   });
 });
 

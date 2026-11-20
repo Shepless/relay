@@ -208,20 +208,20 @@ export function overlapRows(previews: GitPreview[], plan: Plan | undefined, act:
  * A job's git in its side panel: its own copy, its work, what its tests passed on, a dry run of adding
  * it to your project, and what Relay did. Kept fresh while the panel is open.
  */
-export function JobGit({ bridge, runId, now }: { bridge: Pick<Bridge, 'host'>; runId: string; now: number }) {
+export function JobGit({ bridge, runId, now, folded }: { bridge: Pick<Bridge, 'host'>; runId: string; now: number; /** On the slice page: what changed and the checks are shown, the rest is under "Git details", closed until asked for. */ folded?: boolean }) {
   const job = useQuery(bridge as Bridge, async () => {
     const answer = await bridge.host('host.git.job', { runId });
     return answer.ok ? (answer.value ?? null) : undefined;
   }, { tables: ['git_actions', 'worktrees', 'checks'], everyMs: 4000 }).value;
-  return job ? <JobGitSections job={job} now={now} show={(file) => void bridge.host('host.git.showOverlap', { worktreeId: job.worktreeId, path: file })} /> : null;
+  return job ? <JobGitSections job={job} now={now} folded={folded} show={(file) => void bridge.host('host.git.showOverlap', { worktreeId: job.worktreeId, path: file })} /> : null;
 }
 
 /** The sections, from one job's git (separate, so they can be drawn from data alone). */
-export function JobGitSections({ job, now, show }: { job: GitJob; now: number; show?(file: string): void }) {
+export function JobGitSections({ job, now, show, folded }: { job: GitJob; now: number; show?(file: string): void; folded?: boolean }) {
   const combines = job.preview.filter((file) => file.state === 'combines');
   const overlaps = job.preview.filter((file) => file.state === 'overlaps');
   const same = job.preview.filter((file) => file.state === 'same');
-  return (
+  const copy = (
     <>
       <PanelSection title="Its own copy">
         <dl className="git-kv">
@@ -243,41 +243,10 @@ export function JobGitSections({ job, now, show }: { job: GitJob; now: number; s
           </dd>
         </dl>
       </PanelSection>
-      <PanelSection title={`Its work · ${job.commits.length} commit${job.commits.length === 1 ? '' : 's'} · ${job.files.length} file${job.files.length === 1 ? '' : 's'}`}>
-        {job.commits.length ? (
-          <ul className="git-commits">
-            {job.commits.map((commit) => (
-              <li key={commit.sha}>
-                <code className="git-ref">{commit.sha}</code> {commit.subject} <span className="sp-note">· {commit.author}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {job.uncommitted ? <p className="sp-note">{job.uncommitted} file{job.uncommitted === 1 ? '' : 's'} not committed yet: Relay commits them in its copy before adding.</p> : null}
-        <ul className="git-files">
-          {job.files.slice(0, 12).map((file) => (
-            <li key={file.path}>
-              <code>{file.path}</code>
-              <span className="sp-note">{file.added === null ? 'new or binary' : `+${file.added} −${file.removed}`}</span>
-            </li>
-          ))}
-          {job.files.length > 12 ? <li className="sp-note">and {job.files.length - 12} more</li> : null}
-          {job.links.map((link) => (
-            <li key={link} className="sp-note">
-              <code>{link}</code> · a link Relay made, left out
-            </li>
-          ))}
-        </ul>
-      </PanelSection>
-      <PanelSection title="Tested">
-        {job.tested ? (
-          <span className="git-tested">
-            <Mark of={job.tested.passed ? 'done' : 'prob'} /> <code>{job.tested.command}</code> {job.tested.passed ? 'passed' : 'failed'} at {TIME.format(job.tested.at)} on exactly these files <span className="sp-note">(snapshot <code>{job.tested.stamp.slice(0, 7)}</code>). Any change since means testing again before adding.</span>
-          </span>
-        ) : (
-          <span className="sp-note">Not tested yet. Relay runs the tests on exactly what goes in, before adding it.</span>
-        )}
-      </PanelSection>
+    </>
+  );
+  const rest = (
+    <>
       <PanelSection title="Adding it to your project">
         <p className="sp-note">
           One merge commit on {job.yourBranch ? <code>{job.yourBranch}</code> : 'your branch'}. Checked against your uncommitted edits just now; nothing was touched.
@@ -338,6 +307,55 @@ export function JobGitSections({ job, now, show }: { job: GitJob; now: number; s
           </ol>
         </PanelSection>
       ) : null}
+    </>
+  );
+  return (
+    <>
+      {folded ? null : copy}
+      <PanelSection title={folded ? `What changed · ${job.files.length} file${job.files.length === 1 ? '' : 's'}` : `Its work · ${job.commits.length} commit${job.commits.length === 1 ? '' : 's'} · ${job.files.length} file${job.files.length === 1 ? '' : 's'}`}>
+        {job.commits.length ? (
+          <ul className="git-commits">
+            {job.commits.map((commit) => (
+              <li key={commit.sha}>
+                <code className="git-ref">{commit.sha}</code> {commit.subject} <span className="sp-note">· {commit.author}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {job.uncommitted ? <p className="sp-note">{job.uncommitted} file{job.uncommitted === 1 ? '' : 's'} not committed yet: Relay commits them in its copy before adding.</p> : null}
+        <ul className="git-files">
+          {job.files.slice(0, 12).map((file) => (
+            <li key={file.path}>
+              <code>{file.path}</code>
+              <span className="sp-note">{file.added === null ? 'new or binary' : `+${file.added} −${file.removed}`}</span>
+            </li>
+          ))}
+          {job.files.length > 12 ? <li className="sp-note">and {job.files.length - 12} more</li> : null}
+          {job.links.map((link) => (
+            <li key={link} className="sp-note">
+              <code>{link}</code> · a link Relay made, left out
+            </li>
+          ))}
+        </ul>
+      </PanelSection>
+      <PanelSection title={folded ? 'Checks' : 'Tested'}>
+        {job.tested ? (
+          <span className="git-tested">
+            <Mark of={job.tested.passed ? 'done' : 'prob'} /> <code>{job.tested.command}</code> {job.tested.passed ? 'passed' : 'failed'} at {TIME.format(job.tested.at)} on exactly these files <span className="sp-note">(snapshot <code>{job.tested.stamp.slice(0, 7)}</code>). Any change since means testing again before adding.</span>
+          </span>
+        ) : (
+          <span className="sp-note">Not tested yet. Relay runs the tests on exactly what goes in, before adding it.</span>
+        )}
+      </PanelSection>
+      {folded ? (
+        <details className="sp-fold">
+          <summary>Git details</summary>
+          {copy}
+          {rest}
+        </details>
+      ) : (
+        rest
+      )}
     </>
   );
 }
