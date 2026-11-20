@@ -34,7 +34,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts')], edges: [] } as unknown as JobView;
-const sliceAct = { build: noop, agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop };
+const sliceAct = { build: noop, agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -112,16 +112,12 @@ suite('The full layout: the Slices list and the slice page', () => {
     const picked = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} showDone={false} onShowDone={noop} others={others} need="milestone:v1" now={NOW} />);
     assert.equal((picked.match(/aria-current="true"/g) ?? []).length, 1, 'the open one is marked, and the slice is not');
     assert.match(picked, /class="rl-item rl-item-need" aria-current="true"/);
-    // Its page: what is asked, every answer, the files it is about, and the chat it was asked in, to read before answering
-    const opened: string[] = [];
-    const page = renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'need:1', status: 'needs', title: 'Lead asks', meta: 'M4 plan is drafted.\nHow do you want to proceed?', actions: ['Approve as written', 'Get a mock-up first', 'Change some decisions', 'Find another way'].map((label) => ({ label, run: noop })), open: noop, chat: { sessionId: 's1', questionId: 'q1', agent: 'Lead' }, files: [{ path: '.relay/milestones/M4/01-tape-model.md', open: () => opened.push('01') }] }} />);
-    assert.match(page, /<span class="rl-badge rl-b-needs">Needs you<\/span>.*<h1>Lead asks<\/h1>.*<p class="rl-need-text">M4 plan is drafted\.\nHow do you want to proceed\?<\/p><div class="rl-answers"><button type="button" class="rb rb-primary rb-md">Approve as written<\/button><button type="button" class="rb rb-secondary rb-md">Get a mock-up first<\/button>/);
+    // Its page: what is asked, whole, every answer, and a way to its chat. Nothing else.
+    const page = renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'need:1', status: 'needs', title: 'Lead asks', meta: 'Which name?\nPick one.', actions: ['One', 'Two', 'Three', 'Four'].map((label) => ({ label, run: noop })), open: noop, chat: { sessionId: 's1', questionId: 'q1' } }} />);
+    assert.match(page, /^<div class="rl-top"><span class="rl-badge rl-b-needs">Needs you<\/span><span class="rl-grow"><\/span><button[^>]*>Open its chat<\/button><\/div>.*<h1>Lead asks<\/h1>.*<p class="rl-need-text">Which name\?\nPick one\.<\/p><div class="rl-answers"><button type="button" class="rb rb-primary rb-md">One<\/button><button type="button" class="rb rb-secondary rb-md">Two<\/button>/);
     assert.equal((page.match(/class="rb rb-(primary|secondary) rb-md"/g) ?? []).length, 4, 'every answer, not the first three');
-    assert.match(page, /The files · click one to read it<\/span><b>1<\/b>.*<button type="button" class="rl-file"><code>\.relay\/milestones\/M4\/01-tape-model\.md<\/code><\/button>/);
-    assert.match(page, /What Lead wrote · files it names open when clicked<\/span><button type="button" class="rl-link">Open the chat<\/button><\/div><div class="rl-need-chat">/);
-    const plain = renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'x', status: 'prob', title: 'Foundation could not be merged', actions: [{ label: 'Retry', run: noop }] }} />);
-    assert.match(plain, /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
-    assert.doesNotMatch(plain, /rl-need-chat|rl-file/);
+    assert.match(page, /<\/div><\/section>$/, 'the answers are the last thing on it');
+    assert.match(renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'x', status: 'prob', title: 'Lead was cut off', actions: [{ label: 'Carry on', run: noop }] }} />), /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
     assert.match(html, /Active<\/span><span class="rl-c">2<\/span>.*Up next<\/span><span class="rl-c">1<\/span>/);
     assert.match(html, />Show done · 1<\/button>$/);
     const withDone = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} showDone onShowDone={noop} others={[]} now={NOW} />);
@@ -165,6 +161,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(done, /Done\. Merged into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>\..*>Open its receipt<\/button>/);
     assert.match(done, /Work complete<\/div><div class="rl-bar"><span>1 \/ 1<\/span>/);
     assert.equal(receiptOf('.relay/milestones/v1/01-core.md'), '.relay/reports/slice-01-core.md');
+    // A slice can be deleted from its page, except while it is being worked on
+    assert.deepEqual([done, agree, failed, page('07'), page('02')].map((html) => />Delete<\/button>/.test(html)), [true, true, true, false, false]);
   });
 
   test('Phases shows the path with where it is; a failed slice shows where it stopped; Evidence and Revisions say there is nothing yet', () => {
@@ -305,14 +303,13 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.equal(deletedSaid({ deleted: 0, kept: [], problem: null }), undefined, 'cancelled: nothing to say');
   });
 
-  test('what chats need of the owner: questions with their answers as buttons, problems first; a slice\'s own work is not offered to add', () => {
+  test('what needs the owner besides slices: what agents ask, problems first, and code a job outside the roadmap built; never a slice\'s work or what was written under .relay/', () => {
     const calls: string[] = [];
     const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : '…')).join(',')}`) }) as never;
     const rows = chatNeeds(
       {
         dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never] }),
-        chats: [],
-        copies: [{ worktree: { id: 'w1', runId: 'run-building' } as never, files: [{ path: 'a.ts' } as never] }, { worktree: { id: 'w2', runId: 'free-job' } as never, files: [{ path: 'b.ts' } as never] }],
+        copies: [{ worktree: { id: 'w1', runId: 'run-building' } as never, files: [{ path: 'a.ts' } as never] }, { worktree: { id: 'w2', runId: 'free-job' } as never, files: [{ path: 'b.ts' } as never] }, { worktree: { id: 'w3', runId: 'planning' } as never, files: [{ path: '.relay/milestones/M4/01-tape.md' } as never, { path: '.relay/roadmap.md' } as never] }],
         sliceRuns: new Set(['run-building']),
       },
       act,
@@ -322,11 +319,10 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
       ['copy:w2', 'needs', "Add a job's work to your project?", ['Add to project', 'Throw away']],
     ]);
-    assert.deepEqual([rows[1].chat, rows[2].files?.map((file) => file.path)], [{ sessionId: 's2', questionId: 'q1', agent: 'Coder' }, ['b.ts']]);
-    rows[2].files?.[0].open();
+    assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1' });
     rows[1].actions[0].run();
     rows[1].open?.();
-    assert.deepEqual(calls, ['openCopyFile:…,b.ts', 'answer:…,deg', 'openChat:s1']);
+    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {

@@ -1,10 +1,8 @@
-import type { GitAction, GitActivityView, GitJob, GitLeftover, GitPreview } from '../../../src/shared/contracts/git';
-import type { Plan, PlanSlice } from '../../../src/shared/contracts/plan';
+import type { GitAction, GitActivityView, GitJob, GitLeftover } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { useFeedback } from '../feedback';
 import { useQuery } from '../query';
-import type { InboxRow } from './Needs';
 import { PanelSection, type PanelSubject } from './SidePanel';
 import { Mark, type Status } from './status';
 
@@ -64,23 +62,6 @@ const statusOf = (action: GitAction): Status => (action.outcome === 'failed' ? '
 /** What is left behind that the user has to decide about (what was certainly safe has already gone by itself). */
 export function needsDeciding(view: GitActivityView | undefined): GitLeftover[] {
   return (view?.leftovers ?? []).filter((left) => left.kind === 'stash' ? left.differs.length > 0 : true);
-}
-
-/** Home's rows for what Relay left behind: a stash of the user's changes that differs from their files now. */
-export function gitNeedsRows(view: GitActivityView | undefined, act: GitActions): InboxRow[] {
-  return needsDeciding(view)
-    .filter((left) => left.kind === 'stash')
-    .map((left) => ({
-      key: `git:${left.id}`,
-      status: 'needs' as const,
-      title: 'An older set of your changes is in git\'s stash',
-      meta: `Left from adding a job's work at ${TIME.format(left.at)}. ${left.differs.length} of its ${left.files.length} file${left.files.length === 1 ? '' : 's'} differ from yours now.`,
-      actions: [
-        { label: 'Compare', run: () => act.compare(left.id) },
-        { label: 'Drop it', run: () => act.drop(left.id) },
-      ],
-      open: act.open,
-    }));
 }
 
 /** Library › Git in the side panel: what was left behind, then everything Relay did, by day. */
@@ -153,55 +134,6 @@ export function gitSubject(view: GitActivityView | undefined, act: GitActions, n
       </>
     ),
   };
-}
-
-/** For each job under way, what adding it would do to your uncommitted edits: a dry run, every few seconds (the owner's choice: it is fast). */
-export function usePreviews(bridge: Bridge): GitPreview[] {
-  return (
-    useQuery(bridge, async () => {
-      const answer = await bridge.host('host.git.preview', {});
-      return answer.ok ? answer.value : undefined;
-    }, { tables: ['worktrees', 'git_actions'], everyMs: 4000 }).value ?? []
-  );
-}
-
-const files = (paths: string[]) => `${paths.slice(0, 2).join(', ')}${paths.length > 2 ? ` and ${paths.length - 2} more` : ''}`;
-
-/** The slice whose job's copy a preview is of. */
-export function sliceOfRun(plan: Plan | undefined, runId: string | null): PlanSlice | undefined {
-  return runId ? plan?.milestones.flatMap((milestone) => milestone.slices).find((slice) => slice.copyRunId === runId || slice.runId === runId) : undefined;
-}
-
-/**
- * Home's heads-up, before adding goes wrong: a job under way changes the same lines as your uncommitted
- * edits. Says which of your files combine cleanly (put back on top when it is added) and which overlap,
- * with the one step to take. Not for a slice whose card already says it could not be added.
- */
-export function overlapRows(previews: GitPreview[], plan: Plan | undefined, act: { combine(specPath: string): void; show(worktreeId: string, path: string): void; openSlice(specPath: string): void }): InboxRow[] {
-  const rows: InboxRow[] = [];
-  for (const preview of previews) {
-    const overlaps = preview.yours.filter((file) => file.state === 'overlaps').map((file) => file.path);
-    if (!overlaps.length) {
-      continue;
-    }
-    const combines = preview.yours.filter((file) => file.state === 'combines').map((file) => file.path);
-    const slice = sliceOfRun(plan, preview.runId);
-    const landing = slice?.landing?.state;
-    if (landing && landing !== 'waiting') {
-      continue;
-    }
-    const waiting = landing === 'waiting';
-    const shown = preview.yours.filter((file) => file.state !== 'same').length;
-    rows.push({
-      key: `overlap:${preview.worktreeId}`,
-      status: 'needs',
-      title: `Your edits overlap ${slice ? slice.title : "a job's work"}`,
-      meta: `It also changes ${shown} file${shown === 1 ? '' : 's'} you have edited and not committed. ${combines.length ? `${combines.length === 1 ? 'One combines' : `${combines.length} combine`} cleanly: Relay puts yours back on top when it adds it. ` : ''}In ${files(overlaps)} you both changed the same lines.${waiting ? '' : ' It is still being built: you are asked how to combine them when it is added.'}`,
-      actions: [...(waiting && slice ? [{ label: 'Add and combine my changes', run: () => act.combine(slice.specPath) }] : []), { label: 'Show the overlap', run: () => act.show(preview.worktreeId, overlaps[0]) }],
-      open: slice ? () => act.openSlice(slice.specPath) : undefined,
-    });
-  }
-  return rows;
 }
 
 /**

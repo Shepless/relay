@@ -6,7 +6,7 @@ import * as nodePath from 'node:path';
 
 import {
   deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
-  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem,
+  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
 import { hadLastWord } from '../roadmap/Finished';
@@ -246,6 +246,18 @@ suite('Roadmap', () => {
     assert.deepStrictEqual(s.tasks, [{ checked: true, text: 'Add the queue service' }, { checked: false, text: 'Show the drawer' }]);
     // Ticking a task or a check is progress, not a change to what was agreed
     assert.strictEqual(parseSliceSpec(text.replace('- [ ] Show the drawer', '- [x] Show the drawer'), '/x').bodyHash, s.bodyHash);
+  });
+
+  test('deleting: a slice leaves its milestone\'s list, a milestone leaves the roadmap with everything under it', () => {
+    const list = '# M1\n\n- [x] `01-a.md` A\n- [ ] `02-b.md` B (depends: `01-a.md`)\n- [ ] 03-c.md C\n';
+    assert.strictEqual(withoutSliceLine(list, '02-b.md'), '# M1\n\n- [x] `01-a.md` A\n- [ ] 03-c.md C\n');
+    assert.strictEqual(withoutSliceLine(list, '03-c.md'), '# M1\n\n- [x] `01-a.md` A\n- [ ] `02-b.md` B (depends: `01-a.md`)\n');
+    assert.strictEqual(withoutSliceLine(list, '09-none.md'), undefined);
+    const roadmap = '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## M2: Graphs\n\n- status: scoped\n- Plot a function.\n\n## History tape\n\n- status: horizon\n';
+    assert.strictEqual(withoutMilestone(roadmap, 'M2'), '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## History tape\n\n- status: horizon\n');
+    assert.strictEqual(withoutMilestone(roadmap, 'history-tape'), '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## M2: Graphs\n\n- status: scoped\n- Plot a function.\n');
+    assert.deepStrictEqual(parseProjectRoadmap(withoutMilestone(roadmap, 'M1') as string, '/r').milestones.map((m) => m.id), ['M2', 'history-tape']);
+    assert.strictEqual(withoutMilestone(roadmap, 'M9'), undefined);
   });
 
   test('agreed-hash: agreed when it matches the body, drifted after an edit', () => {

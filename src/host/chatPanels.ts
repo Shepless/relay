@@ -326,6 +326,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       await vscode.workspace.getConfiguration('relay').update('openFull', openFull, vscode.ConfigurationTarget.Global);
       return {};
     },
+    'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
+    'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
@@ -453,7 +455,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     } finally {
       const took = Date.now() - began;
       // (a request that waits on the user, such as a file dialog or a question, or on an agent being started, is not slow)
-      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
+      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
         health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
       }
     }

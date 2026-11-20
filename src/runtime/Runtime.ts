@@ -497,7 +497,15 @@ export class Runtime {
         const session = this.journal.getSession(caller);
         const proposal = this.orchestration.createProposal({ ...input, agent: session?.agentName ?? 'An agent', sessionId: session?.id ?? null });
         log.info('knowledge.proposed', { sessionId: caller, kind: input.kind });
-        return ok({ proposalId: proposal.id, next: 'Suggested. The user decides whether to keep it; carry on with your task.' });
+        // Added to the project's knowledge at once, not asked about: the owner removes what they do not want from the
+        // Knowledge screen. Only one that could not be written is kept as a suggestion to deal with there.
+        if (deps.applyProposal) {
+          void deps
+            .applyProposal(proposal)
+            .then((problem) => (problem ? log.warn('knowledge.proposal_not_added', { proposalId: proposal.id }) : void this.orchestration.resolveProposal(proposal.id, 'accepted')))
+            .catch(() => log.warn('knowledge.proposal_not_added', { proposalId: proposal.id }));
+        }
+        return ok({ proposalId: proposal.id, next: 'Noted in the project\'s knowledge. Carry on with your task.' });
       },
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
@@ -1149,7 +1157,7 @@ export class Runtime {
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
-  async land(runId: string, options: { setAside?: boolean } = {}): Promise<LandResult> {
+  async land(runId: string, options: { setAside?: boolean; /** Only Relay's own files (under .relay/) are being added: there is nothing for the tests to say about them. */ ownFiles?: boolean } = {}): Promise<LandResult> {
     const next = this.landing.then(async () => {
       // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
       // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
@@ -1294,6 +1302,40 @@ export class Runtime {
     return this.worktrees.settled(input.worktreeId);
   }
 
+  /** Jobs whose own files were added here by Relay itself, or tried: each once. */
+  private readonly ownLanded = new Set<string>();
+  private ownSoon: NodeJS.Timeout | undefined;
+
+  /**
+   * What agents write under `.relay/` (a roadmap, a milestone's slices and their plans, knowledge, the
+   * recipe for running the product) is Relay's own, asked for by the owner: it is added to the project by
+   * itself the moment the job that wrote it has come to rest, so it shows on the Roadmap at once and is
+   * never a question. Only a job whose every change is under `.relay/`, and that is not a slice's (a
+   * slice is merged down its own path). Anything else waits as before.
+   */
+  async landOwnFiles(): Promise<void> {
+    if (!this.worktrees || this.sessions.closing) {
+      return;
+    }
+    for (const worktree of this.worktrees.list()) {
+      const runId = worktree.runId;
+      if (worktree.state !== 'ready' || worktree.kind === 'milestone' || !runId || this.ownLanded.has(runId)) {
+        continue;
+      }
+      const run = this.orchestration.getRun(runId);
+      if (!run || run.specPath || this.sliceRecords.ofRun(runId) || this.activity.busy(runId) || this.chatBusy(run.coordinatorSessionId)) {
+        continue;
+      }
+      const changed = await this.worktrees.diff(worktree.id);
+      if (!changed.ok || !changed.value.length || !changed.value.every((file) => file.path.replace(/\\/g, '/').startsWith('.relay/'))) {
+        continue;
+      }
+      this.ownLanded.add(runId);
+      const result = await this.land(runId, { ownFiles: true }).catch(() => undefined);
+      this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.value.length });
+    }
+  }
+
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
   holdsWork(runId: string): boolean {
     const run = this.orchestration.getRun(runId);
@@ -1319,7 +1361,7 @@ export class Runtime {
     return closed;
   }
 
-  private async landNow(runId: string, options: { setAside?: boolean }): Promise<LandResult> {
+  private async landNow(runId: string, options: { setAside?: boolean; ownFiles?: boolean }): Promise<LandResult> {
     {
       const run = this.orchestration.getRun(runId);
       const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1364,7 +1406,7 @@ export class Runtime {
       if (!stamp) {
         return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
       }
-      if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
+      if (!options.ownFiles && !earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
         const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
         if (checked.kind === 'no_stamp') {
           return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
@@ -1461,6 +1503,14 @@ export class Runtime {
     // Slices are brought in step with what was carried on or cut off, and approved work that was never
     // merged (the window closed first) is merged now
     this.sliceRecords.start();
+    // Relay's own files written by a job are added the moment that job comes to rest
+    this.core.onChange((event) => {
+      if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs') {
+        this.ownSoon ??= setTimeout(() => ((this.ownSoon = undefined), void this.landOwnFiles().catch(() => undefined)), 1500);
+        this.ownSoon.unref?.();
+      }
+    });
+    void this.landOwnFiles().catch(() => undefined);
     this.milestones.start();
     return report;
   }
@@ -1547,6 +1597,7 @@ export class Runtime {
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
     this.sliceRecords.stop();
+    clearTimeout(this.ownSoon);
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

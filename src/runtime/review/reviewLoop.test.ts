@@ -415,6 +415,22 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([standing(), runtime.sliceRecords.tasksDone(repo, spec)], [[], []]);
   });
 
+  test('what a job writes under .relay/ (a plan, knowledge) is added to the project by itself when the job comes to rest: it is never asked about, and no tests run for it', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.agents.Coder.onDispatch = [{ write: { path: '.relay/milestones/v2/01-tape.md', text: '# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n' } }, report({ files: ['.relay/milestones/v2/01-tape.md'] })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    await waitFor('the plan to be in the project', () => fs.existsSync(path.join(repo, '.relay/milestones/v2/01-tape.md')) && !runtime.holdsWork(runId), 20000);
+    assert.equal(git('status', '--porcelain', '--', '.relay/milestones').trim(), '', 'committed, not left as a change of the user\'s');
+    await waitFor('it to be recorded as added', () => runtime.orchestration.landedAt(runId) !== null);
+    // (only the build's own test run: adding plan files needs none)
+    assert.equal((world.commands as ScriptedCommands).calls.length, 1);
+    assert.equal(world.events('question.asked').length, 0);
+  });
+
   test('a reviewer that approved without listing the acceptance items is asked for them once, in the chat it reviewed in', async () => {
     world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }]);
     world.permissions = 'auto';

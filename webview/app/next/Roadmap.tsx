@@ -28,6 +28,8 @@ export interface RoadmapActions {
   retry(specPath: string): void;
   retryMilestone(id: string): void;
   commitFirst(): void;
+  /** Deletes a milestone and its slices, after asking once. */
+  deleteMilestone?(id: string): void;
 }
 
 /** The one thing to do about a slice from its row, when there is one: retry a failed one, build a ready one, agree a spec. */
@@ -105,6 +107,11 @@ function MilestoneCard({ milestone, actions, more, onSlice }: { milestone: PlanM
         <div className="rm-ms-title">
           <b>{milestone.title}</b>
           {record ? <code>{record.branch}</code> : null}
+          {more.deleteMilestone && record?.state !== 'merging' ? (
+            <button type="button" className="rm-delete" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
+              Delete
+            </button>
+          ) : null}
         </div>
         {total ? (
           <div className="rm-progress">

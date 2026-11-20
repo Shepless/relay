@@ -131,6 +131,23 @@ the click-through, until the later stages exist:
 - **Not yet tried in a real window:** filling the window by itself when Relay opens. The commands it uses
   exist in VS Code 1.146; the screens were checked in a browser with the real bundle and sample data.
 
+### What needs the owner (agreed 2026-11-20, after trying stage A)
+
+Kept simple, on the owner's word: "Needs you" holds slices and questions, and nothing else.
+
+- **A slice** needs the owner when its plan is to be agreed, or when it failed (later: its outcome to review).
+- **A question** an agent asks is one plain item; its page is the question whole and every answer.
+- **What agents write under `.relay/`** (a roadmap, a milestone's slices and plans, knowledge, the run
+  recipe) is never asked about. It is added to the project by itself when the job that wrote it comes to
+  rest, and shows on the Roadmap at once. The owner removes what they do not want: a slice and a milestone
+  each have Delete; a knowledge topic already had Remove. What an agent suggests for knowledge is added too.
+- **After planning, Lead does not ask whether to go ahead.** The review is each slice's "Agree the plan".
+- **A milestone that cannot be merged** is one item that leads to the Roadmap, where its one step is.
+- **Code a job outside the roadmap built in its own copy** is still an item (add it, or throw it away): it is
+  the owner's code, not Relay's own files.
+- Not under "Needs you": leftover stashes and copies (Git), changes a chat made in the project's folder (that
+  chat), what is left to set up and what Relay noticed about itself (Settings).
+
 ### B. The plan: checks and tasks
 
 - Checks in the spec file with a kind and an id, each tracked on its own (today acceptance items are a list

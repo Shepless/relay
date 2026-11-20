@@ -3,7 +3,6 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
-import { ChatView } from '../chat/ChatView';
 import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
@@ -21,6 +20,8 @@ export interface SliceActions {
   openChat(sessionId: string): void;
   openFile(path: string): void;
   openAgent(name: string): void;
+  /** Deletes the slice, after asking once. */
+  remove(specPath: string): void;
 }
 
 const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
@@ -121,11 +122,7 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
   );
 }
 
-/**
- * Something that needs the owner and is not a slice, open in the middle: what it says in full, everything
- * that can be done about it, the files it is about (each opens to be read), and the chat it was asked in,
- * so what the agent wrote can be read before answering.
- */
+/** Something that needs the owner and is not a slice, open in the middle: what it says, whole, and every answer. */
 export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
   const bad = row.status === 'prob';
   // (the list is given a short form of a question; here it is read whole, from the chat it was asked in)
@@ -141,6 +138,8 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
     <>
       <div className="rl-top">
         <span className={`rl-badge ${bad ? 'rl-b-bad' : 'rl-b-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>
+        <span className="rl-grow" />
+        {row.open ? <Button onClick={row.open}>Open its chat</Button> : null}
       </div>
       <div className="rl-head">
         <Num big bad={bad}>
@@ -160,36 +159,6 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
           ))}
         </div>
       </section>
-      {row.files?.length ? (
-        <>
-          <div className="rl-h rl-h-row">
-            <span>The files · click one to read it</span>
-            <b>{row.files.length}</b>
-          </div>
-          <div className="rl-stack">
-            {row.files.map((file) => (
-              <button type="button" key={file.path} className="rl-file" onClick={file.open}>
-                <code>{file.path}</code>
-              </button>
-            ))}
-          </div>
-        </>
-      ) : null}
-      {row.chat ? (
-        <>
-          <div className="rl-h rl-h-row">
-            <span>What {row.chat.agent} wrote · files it names open when clicked</span>
-            {row.open ? (
-              <button type="button" className="rl-link" onClick={row.open}>
-                Open the chat
-              </button>
-            ) : null}
-          </div>
-          <div className="rl-need-chat">
-            <ChatView key={row.chat.sessionId} bridge={bridge} sessionId={row.chat.sessionId} embedded />
-          </div>
-        </>
-      ) : null}
     </>
   );
 }
@@ -513,6 +482,11 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
         </span>
         <span className="rl-grow" />
         {chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null}
+        {phase === 'plan' || phase === 'failed' || phase === 'done' ? (
+          <Button variant="link" title="Removes its plan and its line in its milestone, after asking once" onClick={() => act.remove(slice.specPath)}>
+            Delete
+          </Button>
+        ) : null}
       </div>
       <div className="rl-head">
         <Num big bad={phase === 'failed'}>

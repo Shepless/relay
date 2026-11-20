@@ -7,7 +7,7 @@ import { addedNot } from '../shell/Shell';
 import { subStatus, subsSubject } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { JobGitSections, byDay, gitNeedsRows, gitSubject, overlapRows } from './GitPanel';
+import { JobGitSections, byDay, gitSubject } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, stepOf } from './Roadmap';
 import type { PlanActions } from '../cockpit/Plan';
@@ -179,39 +179,6 @@ suite('Git: what Relay did with git', () => {
       action(1, now - 86_400_000, 'copy_made', 'Made a copy of the project for a job', { place: 'copy' }),
     ],
   };
-
-  test('Needs you asks about a stash only when it differs from your files; its buttons compare or drop it', () => {
-    calls.length = 0;
-    const rows = gitNeedsRows(view, act);
-    assert.deepEqual(rows.map((row) => [row.status, row.title, row.actions.map((a) => a.label)]), [['needs', "An older set of your changes is in git's stash", ['Compare', 'Drop it']]]);
-    assert.match(rows[0].meta ?? '', /3 of its 5 files differ from yours now\.$/);
-    rows[0].actions[1].run();
-    assert.deepEqual(calls, [`drop:${'a'.repeat(40)}`]);
-    assert.deepEqual(gitNeedsRows({ ...view, leftovers: [] }, act), []);
-  });
-
-  test('Needs you warns before adding goes wrong: which of your edits combine and which overlap, with the one step to take', () => {
-    const slice = (state: 'waiting' | 'in_the_way' | null): never => ({ specPath: 'm1/core.md', title: 'Core Backend', copyRunId: 'r1', runId: null, landing: state ? { state, files: [], text: '' } : null }) as never;
-    const plan = (s: never): never => ({ milestones: [{ slices: [s] }] }) as never;
-    const preview = { worktreeId: 'w1', runId: 'r1', jobFiles: 17, yours: [{ path: 'a.md', state: 'combines' as const }, { path: 'b.md', state: 'combines' as const }, { path: 'daemon.md', state: 'overlaps' as const }, { path: 'c.md', state: 'same' as const }] };
-    const did: string[] = [];
-    const acts = { combine: (specPath: string) => did.push(`combine:${specPath}`), show: (worktreeId: string, file: string) => did.push(`show:${worktreeId}:${file}`), openSlice: noop };
-    const rows = overlapRows([preview], plan(slice('waiting')), acts);
-    assert.deepEqual([rows[0].title, rows[0].meta, rows[0].actions.map((a) => a.label)], [
-      'Your edits overlap Core Backend',
-      'It also changes 3 files you have edited and not committed. 2 combine cleanly: Relay puts yours back on top when it adds it. In daemon.md you both changed the same lines.',
-      ['Add and combine my changes', 'Show the overlap'],
-    ]);
-    rows[0].actions.forEach((a) => a.run());
-    assert.deepEqual(did, ['combine:m1/core.md', 'show:w1:daemon.md']);
-    // Still being built: a heads-up, with only the overlap to look at
-    const building = overlapRows([preview], plan(slice(null)), acts);
-    assert.match(building[0].meta ?? '', /still being built/);
-    assert.deepEqual(building[0].actions.map((a) => a.label), ['Show the overlap']);
-    // Its card already says it could not be added; and nothing overlapping is nothing to say
-    assert.deepEqual(overlapRows([preview], plan(slice('in_the_way')), acts), []);
-    assert.deepEqual(overlapRows([{ ...preview, yours: preview.yours.filter((f) => f.state !== 'overlaps') }], plan(slice('waiting')), acts), []);
-  });
 
   test('a job\'s git sections', () => {
     const job: GitJob = {

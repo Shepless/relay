@@ -11,7 +11,7 @@ import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
 import { Feedback, useFeedback } from '../feedback';
 import { CommandBar, type Command } from '../next/CommandBar';
-import { gitActions, gitNeedsRows, gitSubject, needsDeciding, overlapRows, useGit, usePreviews } from '../next/GitPanel';
+import { gitActions, gitSubject, needsDeciding, useGit } from '../next/GitPanel';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import type { RoadmapActions } from '../next/Roadmap';
 import { RunControl, runActions, useProduct } from '../next/RunControl';
@@ -188,7 +188,6 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const health = useHealth(bridge);
   const team = useTeam(bridge);
   const git = useGit(bridge);
-  const previews = usePreviews(bridge);
   const product = useProduct(bridge);
   const now = useNow(true, 20_000);
 
@@ -226,8 +225,6 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
-    markDone: (sessionId) => void bridge.request('session.setDone', { sessionId, done: true }).then((answer) => told(answer)),
-    keepAll: (sessionId) => void bridge.request('session.keep', { sessionId }).then((answer) => told(answer, 'Kept.')),
     // (a job's work goes in the one safe way: combined with the project as it is now, tested, then added)
     addCopy: (worktree) => {
       feedback.done('Adding it: combined with your project as it is now, and tested first…');
@@ -242,12 +239,12 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
       });
     },
     discardCopy: (worktree) => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => told(answer, 'Thrown away.')),
-    openCopyFile: (worktree, path) => void bridge.host('host.openFile', { path: `${worktree.path}/${path}` }).then((answer) => feedback.tell(answer)),
   };
   const roadmap: RoadmapActions = {
     retry: (specPath) => void bridge.host('host.plan.retry', { specPath }).then((answer) => feedback.tell(answer, 'Trying again.')),
     retryMilestone: (id) => void bridge.host('host.plan.retryMilestone', { id }).then((answer) => feedback.tell(answer, 'Merging it again.')),
     commitFirst: () => void bridge.host('host.plan.commitFirst', {}).then((answer) => feedback.tell(answer)),
+    deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
   };
   // (the plan's own actions, with chats opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat };
@@ -269,6 +266,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     openChat: (sessionId) => setPlace((current) => (selected && (selected.slice.chatId ?? selected.slice.sessionId) === sessionId ? go.sliceChat(current, selected.slice.specPath) : go.chat(current, sessionId))),
     openFile: (path) => plan.actions.open(path),
     openAgent: (name) => setPlace((current) => go.agent(current, name)),
+    remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
   const readUsage = (kind?: string) => {
@@ -276,23 +274,18 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {}).finally(() => setReading(false));
   };
 
-  // What needs the owner that is not a slice: a milestone that could not be merged, what chats ask, edits that overlap a job's work, a stash left behind
+  // What needs the owner that is not a slice: a milestone that could not be merged (its step is on the Roadmap), and what agents ask
   const sliceRuns = new Set(entries.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
   const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? []).filter((milestone) => milestone.record?.state === 'failed').map((milestone) => milestoneRow(milestone, roadmap));
-  const chatRowsNeeding = chatNeeds({ dashboard, chats: pending.chats, copies: pending.copies, sliceRuns }, act);
-  const others: InboxRow[] = [
-    ...milestoneRows,
-    ...chatRowsNeeding,
-    ...overlapRows(previews, plan.plan, { combine: (specPath) => plan.actions.fixLanding?.(specPath), show: (worktreeId, path) => void bridge.host('host.git.showOverlap', { worktreeId, path }).then((answer) => feedback.tell(answer)), openSlice: (specPath) => setPlace((current) => go.slice(current, specPath)) }),
-    ...gitNeedsRows(git, gitAct),
-  ];
+  const others: InboxRow[] = [...milestoneRows, ...chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act)];
   // (one that was dealt with is gone from the list, and the slice is shown again)
   const openNeed = place.section === 'slices' ? others.find((row) => row.key === place.need) : undefined;
   const chats = chatRows(sessions ?? [], entries, dashboard);
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
-    slices: entries.filter((entry) => entry.group === 'needs').length + milestoneRows.length,
+    // (the same number as the list's own "Needs you")
+    slices: entries.filter((entry) => entry.group === 'needs').length + others.length,
     chats: chats.filter((row) => row.state === 'needs').length,
     usage: (subs ?? []).filter((sub) => subStatus(sub) === 'needs' || subStatus(sub) === 'prob').length,
     knowledge: proposals.length,
@@ -328,7 +321,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         top={<RunControl view={product} actions={runActions(bridge, feedback.tell)} />}
         others={others}
         need={openNeed?.key}
-        onNeed={(key) => setPlace((current) => go.need(current, key))}
+        onNeed={(key) => setPlace((current) => (key.startsWith('milestone:') ? go.section(current, 'roadmap') : go.need(current, key)))}
         now={now}
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />

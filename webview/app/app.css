@@ -6644,3 +6644,16 @@ body.vscode-high-contrast .rl-linkish {
 .rl-need-chat .question.question-open {
   display: none;
 }
+
+.rm-delete {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rm-delete:hover {
+  color: var(--failed);
+  text-decoration: underline;
+}

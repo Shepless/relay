@@ -402,23 +402,22 @@ suite('Orchestration', function () {
     assert.match(String(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'user_message').at(-1)?.payload.text), /Decision: no$/);
   });
 
-  test('an agent suggests a note or a new topic; nothing is written until the user accepts, and each suggestion is settled once', async () => {
+  test('what an agent suggests for knowledge is added at once, never asked about; only one that could not be written waits, to be settled once', async () => {
     world.packs = [{ name: 'ingest', summary: 'How files are read in', text: 'x', hash: 'h' }];
     const written: unknown[] = [];
-    let fail = false;
+    let fail = true;
     world.applyProposal = async (proposal) => (fail ? 'The disk is full.' : (written.push([proposal.kind, proposal.topic, proposal.title, proposal.text, proposal.agent]), null));
     runtime = await world.start();
     const coder = await open('Coder');
     const call = (tool: string, args: Record<string, unknown>) => callTool(runtime.tools, coder.id, tool, args);
-    assert.match((await call('propose_note', { pack: 'ingest', note: 'Files over 2 MB are skipped on purpose.', why: 'It looked like a bug twice.' })).text, /Suggested\. The user decides whether to keep it/);
-    assert.match((await call('propose_knowledge', { title: 'Payments', covers: 'How card payments are taken and refunded' })).text, /Suggested/);
+    assert.match((await call('propose_note', { pack: 'ingest', note: 'Files over 2 MB are skipped on purpose.', why: 'It looked like a bug twice.' })).text, /Noted in the project's knowledge\. Carry on/);
+    assert.match((await call('propose_knowledge', { title: 'Payments', covers: 'How card payments are taken and refunded' })).text, /Noted/);
     // A note needs a topic that exists
     assert.deepEqual(await call('propose_note', { pack: 'nope', note: 'Something worth knowing here.' }), { text: 'Refused: there is no pack named nope. Packs: ingest. To suggest a new one, use propose_knowledge.', isError: true });
     const waiting = value(await runtime.request('proposals.list', {}) as Outcome<{ id: string; kind: string; agent: string; topic: string | null; title: string | null; why: string | null }[]>);
     assert.deepEqual(waiting.map((proposal) => [proposal.kind, proposal.agent, proposal.topic, proposal.title, proposal.why]), [['note', 'Coder', 'ingest', null, 'It looked like a bug twice.'], ['topic', 'Coder', null, 'Payments', null]]);
     assert.deepEqual(written, []);
-    // Accepting writes it; if writing fails it is still waiting and the user is told why
-    fail = true;
+    // (those two could not be written, so they wait.) Accepting writes it; if writing fails it is still waiting and the user is told why
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: 'The disk is full.' });
     fail = false;
     // (settling it is announced at once, so the list on screen drops it without waiting for other work)
@@ -432,6 +431,10 @@ suite('Orchestration', function () {
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[1].id, accept: false }) as Outcome<{ problem: string | null }>), { problem: null });
     assert.deepEqual(value(await runtime.request('proposals.resolve', { id: waiting[0].id, accept: true }) as Outcome<{ problem: string | null }>), { problem: 'That suggestion has already been dealt with.' });
     assert.deepEqual([written.length, value(await runtime.request('proposals.list', {}) as Outcome<unknown[]>).length], [1, 0]);
+    // Written at once when it can be: nothing waits, and nothing is asked
+    await call('propose_note', { pack: 'ingest', note: 'Empty files are read as no rows.' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([written.at(-1), value(await runtime.request('proposals.list', {}) as Outcome<unknown[]>).length], [['note', 'ingest', null, 'Empty files are read as no rows.', 'Coder'], 0]);
   });
 
   test('a worker starts its task with the knowledge that fits it, once; its card says what it was given and why', async () => {

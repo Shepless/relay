@@ -8,7 +8,7 @@ import { getAgentConfigs } from '../config/AgentConfig';
 import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
@@ -641,6 +641,77 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const answer = root ? await runtime.request('slice.history', { project: root, specPath }) : undefined;
       return answer?.ok ? answer.value : [];
     },
+    /**
+     * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
+     * once; refused while it is being built or merged. What was already merged stays in the project.
+     */
+    async deleteSlice(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (!root || !found) {
+        return 'That slice is no longer in the roadmap.';
+      }
+      const state = runtime.sliceRecords.get(root, specPath)?.state;
+      if (state === 'building' || state === 'checking' || state === 'merging') {
+        return 'It is being worked on. Stop its chat first, then delete it.';
+      }
+      const answer = await vscode.window.showWarningMessage(`Delete the slice "${found.slice.title}"?`, { modal: true, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}` }, 'Delete');
+      if (answer !== 'Delete') {
+        return null;
+      }
+      const touched = [specPath];
+      try {
+        if (found.milestone.roadmapPath) {
+          const file = path.join(root, found.milestone.roadmapPath);
+          const without = withoutSliceLine(fs.readFileSync(file, 'utf8'), found.slice.specFile);
+          if (without !== undefined) {
+            fs.writeFileSync(file, without);
+            touched.push(found.milestone.roadmapPath);
+          }
+        }
+        fs.rmSync(path.join(root, specPath), { force: true });
+      } catch {
+        return 'It could not be deleted: its files could not be changed.';
+      }
+      await runtime.worktrees?.commitOwn(root, touched, `Relay: deleted the slice ${found.slice.title}`).catch(() => undefined);
+      changed();
+      return null;
+    },
+    /** Deletes a milestone the owner no longer wants: its entry in the roadmap, and its folder with every slice plan in it. */
+    async deleteMilestone(id: string): Promise<string | null> {
+      const root = rootOf();
+      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
+      if (!root || !milestone) {
+        return 'That milestone is no longer in the roadmap.';
+      }
+      const busy = milestone.slices.some((slice) => ['building', 'checking', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? ''));
+      if (busy) {
+        return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
+      }
+      const answer = await vscode.window.showWarningMessage(`Delete the milestone "${milestone.title}"?`, { modal: true, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.` }, 'Delete');
+      if (answer !== 'Delete') {
+        return null;
+      }
+      const touched = ['.relay/roadmap.md'];
+      try {
+        const file = path.join(root, '.relay', 'roadmap.md');
+        const without = withoutMilestone(fs.readFileSync(file, 'utf8'), id);
+        if (without !== undefined) {
+          fs.writeFileSync(file, without);
+        }
+        // (its own folder, and only when that is inside .relay/milestones)
+        const folder = milestone.roadmapPath ? path.posix.dirname(milestone.roadmapPath) : `.relay/milestones/${id}`;
+        if (/^\.relay\/milestones\/[^/]+$/.test(folder)) {
+          fs.rmSync(path.join(root, folder), { recursive: true, force: true });
+          touched.push(folder);
+        }
+      } catch {
+        return 'It could not be deleted: its files could not be changed.';
+      }
+      await runtime.worktrees?.commitOwn(root, touched, `Relay: deleted the milestone ${milestone.title}`).catch(() => undefined);
+      changed();
+      return null;
+    },
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
     async retry(specPath: string): Promise<string | null> {
       const root = rootOf();
@@ -756,7 +827,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
           `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and has these three sections. "## Outcome": one sentence, in the user\'s words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
-          'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
+          'Read roadmap_status first. If the milestone is not in .relay/roadmap.md yet, add it there as part of this. Do not build anything, and do not ask me whether to go ahead: what you write under .relay/ appears on my Roadmap by itself, and I agree each slice there before it is built. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
         ].join('\n\n'),
         `Plan: ${title || id}`,
         id,
@@ -779,7 +850,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         [
           'This project has no roadmap yet. Help me write one.',
           'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
-          'Do not build anything. When it is written, tell me the milestones so I can plan the first one from the Plan tab.',
+          'Do not build anything. When it is written it appears on my Roadmap by itself: tell me the milestones in a short list, and do not ask whether to go ahead.',
         ].join('\n\n'),
         'Plan the roadmap',
         '',

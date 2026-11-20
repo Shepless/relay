@@ -121,6 +121,9 @@ export const hostRequests = {
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** Whether Relay opens filling the window. */
   'host.window.setOpenFull': { params: z.object({ openFull: z.boolean() }), result: z.object({}) },
+  /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
+  'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

@@ -594,6 +594,37 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
   return { ok: true, changed };
 }
 
+/** A milestone's roadmap without the line that lists one slice; undefined when it lists no such slice. */
+export function withoutSliceLine(text: string, specFile: string): string | undefined {
+  const want = posix(specFile);
+  const lines = text.split(/(\r?\n)/);
+  let found = false;
+  for (let i = lines.length - (lines.length % 2 ? 1 : 2); i >= 0; i -= 2) {
+    const m = /^\s*[-*]\s+\[[ xX]\]\s+`?([^\s`]+?\.md)(?=[`\s]|$)/.exec(lines[i]);
+    if (m && posix(m[1]) === want) {
+      lines.splice(i, 2);
+      found = true;
+    }
+  }
+  return found ? lines.join('') : undefined;
+}
+
+/** The project's roadmap without one milestone: its heading and everything under it, up to the next milestone. Undefined when it has no such milestone. */
+export function withoutMilestone(text: string, id: string): string | undefined {
+  const lines = text.split(/\r?\n/);
+  const idOf = (line: string) => {
+    const h2 = /^##\s+(.+?)\s*$/.exec(line);
+    return h2 ? (/^(\S+?):\s+(.+)$/.exec(h2[1])?.[1] ?? slugOf(h2[1])) : undefined;
+  };
+  const start = lines.findIndex((line) => idOf(line) === id);
+  if (start < 0) {
+    return undefined;
+  }
+  const next = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
+  const kept = [...lines.slice(0, start), ...(next < 0 ? [] : lines.slice(next))];
+  return `${kept.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '')}\n`;
+}
+
 /** What git has said about whether a commit is in the branch checked out (or main, or master), by repository and commit. */
 const ancestors = new Map<string, { yes: boolean; at: number } | 'asking'>();
 /** A "not yet" is asked again after this long: adding work moves the branch. A "yes" stays yes. */
