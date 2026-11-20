@@ -303,4 +303,12 @@ CREATE TABLE proposals (
 CREATE INDEX proposals_state ON proposals(state);
 `,
   },
+  {
+    // How a task's agent is to be started (only looking, on a given model, differing from another chat),
+    // kept so a task restarted after the window closed is started the same way.
+    version: 11,
+    sql: `
+ALTER TABLE tasks ADD COLUMN options_json TEXT;
+`,
+  },
 ];

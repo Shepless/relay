@@ -547,7 +547,25 @@ export class SessionManager {
    * Closes a session: its running turn is stopped, its runner is asked to close, and every process
    * recorded for it is closed. The journal stays; the session can be resumed.
    */
-  async close(sessionId: string): Promise<Outcome<Session>> {
+  /** Closes under way: asked twice, a close is done once; a message waits for it before starting the chat again. */
+  private readonly closings = new Map<string, Promise<Outcome<Session>>>();
+
+  /** Resolves when a close under way (if any) is done. */
+  async closed(sessionId: string): Promise<void> {
+    await this.closings.get(sessionId);
+  }
+
+  close(sessionId: string): Promise<Outcome<Session>> {
+    const under = this.closings.get(sessionId);
+    if (under) {
+      return under;
+    }
+    const closing = this.closeNow(sessionId).finally(() => this.closings.delete(sessionId));
+    this.closings.set(sessionId, closing);
+    return closing;
+  }
+
+  private async closeNow(sessionId: string): Promise<Outcome<Session>> {
     const { journal, registry } = this.deps;
     const live = this.live.get(sessionId);
     if (!live) {

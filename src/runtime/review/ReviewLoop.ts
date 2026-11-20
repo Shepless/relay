@@ -527,7 +527,11 @@ export class ReviewLoop {
       // reviewed again as it now stands, on the same try. A review cut off by a restart is simply asked
       // again; real failures to give a verdict are counted, and after as many as there are tries, the user decides.
       if (!verdicts.some(({ event }) => event.kind === 'reported' && event.verdict === 'changes_needed')) {
-        if (verdicts.some(({ event }) => !(event.kind === 'ended' && (event.reason === 'interrupted' || event.reason === 'abandoned')))) {
+        // (a real failure to give one: a reviewer that ended without reporting for a reason of its own, or reported
+        // no verdict that counts, such as an approval Relay set aside. A recorded approval is a verdict, and a review
+        // cut off by a restart is no one's failure)
+        const recorded = new Set(store.listReviews(run.id).filter((review) => review.verdict === 'approved').map((review) => review.dispatchId));
+        if (verdicts.some(({ event }) => (event.kind === 'ended' && event.reason !== 'interrupted' && event.reason !== 'abandoned') || (event.kind === 'reported' && (event.verdict !== 'approved' || !recorded.has(event.dispatchId))))) {
           unanswered += 1;
         }
         if (unanswered >= maxRounds) {

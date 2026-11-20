@@ -688,6 +688,23 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
   });
 
+  test('while a job\'s work is being added, no new work starts in its copy; a task\'s way of starting is kept for a restart', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    const run = runtime.orchestration.getRun(runId) as NonNullable<ReturnType<typeof runtime.orchestration.getRun>>;
+    runtime.orchestrator.landing.add(runId);
+    const refused = runtime.orchestrator.startTask(run, { title: 'One more thing', spec: 'x', role: 'other', agent: 'Coder' });
+    assert.equal(refused.ok, false);
+    assert.match(refused.ok ? '' : refused.detail ?? '', /being added to the project right now/);
+    runtime.orchestrator.landing.delete(runId);
+    const asked = value(runtime.orchestrator.startTask(run, { title: 'Look only', spec: 'x', role: 'other', agent: 'Critic', lookOnly: true }));
+    assert.deepEqual(runtime.orchestration.taskOptions(asked.taskId), { lookOnly: true });
+  });
+
   test('a job is not added to the project while a knowledge check still works in its copy: adding waits, and the check\'s edit goes in with the code', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
     world.permissions = 'auto';

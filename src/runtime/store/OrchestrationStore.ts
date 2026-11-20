@@ -163,6 +163,16 @@ export class OrchestrationStore {
     return row && toTask(row);
   }
 
+  /** How a task's agent is to be started, saved so a restart starts it the same way. */
+  setTaskOptions(taskId: string, options: Json): void {
+    this.core.run('UPDATE tasks SET options_json = ? WHERE id = ?', JSON.stringify(options), taskId);
+  }
+
+  taskOptions(taskId: string): Json | undefined {
+    const row = this.core.get<{ optionsJson: string | null }>('SELECT options_json AS optionsJson FROM tasks WHERE id = ?', taskId);
+    return row?.optionsJson ? (JSON.parse(row.optionsJson) as Json) : undefined;
+  }
+
   listTasks(runId: string): Task[] {
     return this.core.all<TaskRow>(`SELECT ${TASK_COLUMNS} FROM tasks WHERE run_id = ? ORDER BY created_at, rowid`, runId).map(toTask);
   }

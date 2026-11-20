@@ -490,6 +490,14 @@ suite('Sessions on the fake runner', function () {
     // Nothing is left for it to do: its agent is closed now, not after sitting idle
     await waitFor('its agent to close', () => !runtime.sessions.isLive(coder.id) && state(coder) === 'stopped');
     assert.equal(runtime.sessions.wasRetired(coder.id), true);
+    // A message sent while that close is still under way is not refused: it waits, then starts the agent again
+    const quick = await open('Quick');
+    value(runtime.sessions.send(quick.id, { source: 'user', text: script({ say: 'one' }) }));
+    await runtime.sessions.settled(quick.id);
+    value(await runtime.request('session.setDone', { sessionId: quick.id, done: true }) as Outcome<Session>);
+    value(await runtime.request('session.send', { sessionId: quick.id, text: script({ say: 'two' }) }) as Outcome<Turn>);
+    await runtime.sessions.settled(quick.id);
+    assert.equal(items(quick).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text).join('|'), 'one|two');
     // The user writes in it again: the agent starts and answers, and the chat is no longer done
     value(await runtime.request('session.send', { sessionId: coder.id, text: script({ say: 'more' }) }) as Outcome<Turn>);
     await runtime.sessions.settled(coder.id);

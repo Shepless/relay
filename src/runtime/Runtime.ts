@@ -577,7 +577,9 @@ export class Runtime {
         return journal.getSession(opened.value.id) as Session;
       },
       'session.send': async (params) => {
-        // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message
+        // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message,
+        // once a close still under way (the chat was marked done a moment ago) is done
+        await sessions.closed(params.sessionId);
         const session = journal.getSession(params.sessionId);
         if (session && session.state === 'stopped' && !sessions.isLive(session.id)) {
           const resumed = await sessions.resume(session.id);
@@ -986,17 +988,31 @@ export class Runtime {
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
   async land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
-    // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
-    // the copy is removed once its work is added
-    await this.upkeep.quietFor(runId);
-    const deadline = Date.now() + 30 * 60_000;
-    while (this.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')) {
-      if (Date.now() > deadline || this.sessions.closing) {
-        return { state: 'blocked', files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
     const next = this.landing.then(async () => {
+      // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
+      // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
+      // starts in it until this is done
+      await this.upkeep.quietFor(runId);
+      const deadline = Date.now() + 30 * 60_000;
+      while (this.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')) {
+        if (Date.now() > deadline || this.sessions.closing) {
+          return { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      this.orchestrator.landing.add(runId);
+      try {
+        return await this.landNow(runId);
+      } finally {
+        this.orchestrator.landing.delete(runId);
+      }
+    });
+    this.landing = next.catch(() => undefined);
+    return next;
+  }
+
+  private async landNow(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+    {
       const run = this.orchestration.getRun(runId);
       const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
       if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
@@ -1039,6 +1055,10 @@ export class Runtime {
           return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000) };
         }
       }
+      // (exactly what was tested goes in: files changed since, by anything, stop it)
+      if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
+        return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
+      }
       const merged = await this.worktrees.merge(worktree.id, title);
       if (!merged.ok) {
         // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
@@ -1047,9 +1067,7 @@ export class Runtime {
       await this.worktrees.remove(worktree.id).catch(() => undefined);
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
       return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '' };
-    });
-    this.landing = next.catch(() => undefined);
-    return next;
+    }
   }
 
   /** Whether a chat, or any agent it handed work to, is still working. */
@@ -1100,7 +1118,7 @@ export class Runtime {
     this.workflows.resume(this.carryOn);
     if (this.carryOn) {
       await this.continueAfterRestart(cut);
-      this.orchestrator.restartUnconfirmed();
+      this.orchestrator.restartUnconfirmed(cut);
     }
     // Work that could not be continued has no runner any more
     this.orchestrator.recover(cut);

@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
@@ -55,6 +56,8 @@ export class Orchestrator {
    */
   private readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
+  /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
+  readonly landing = new Set<string>();
   private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean }>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
@@ -107,7 +110,10 @@ export class Orchestrator {
     const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
     const ended = this.observe(taskId);
     if (input.differFromSession || input.route || input.lookOnly) {
-      this.rivals.set(taskId, { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly });
+      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, route: input.route, lookOnly: input.lookOnly };
+      this.rivals.set(taskId, options);
+      // (kept with the task too: one restarted after the window closed is started the same way)
+      this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
     }
     const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true });
     if (!started.ok) {
@@ -134,11 +140,15 @@ export class Orchestrator {
    * agent never got the task) is started afresh, with the same agent, and its chat if it had one.
    * The task stays the same, so whatever waits on it (a build, check and review) hears its report.
    */
-  restartUnconfirmed(): number {
+  restartUnconfirmed(cutLoops: string[] = []): number {
     const { store, journal, sessions } = this.deps;
     let restarted = 0;
-    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
-      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'start_unknown')) {
+    // (a build that could not be picked up is handed back to its coordinator: its workers are not started again)
+    const cutRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
+    // A go cut off before its agent got the task: still starting, or marked ready a moment before the task was sent
+    const neverGot = (dispatch: Dispatch) => dispatch.state === 'start_unknown' || (dispatch.state === 'ready' && !!dispatch.sessionId && !journal.listTurns(dispatch.sessionId).some((turn) => turn.source === 'dispatch' && turn.createdAt >= dispatch.createdAt));
+    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active' && !cutRuns.has(candidate.id))) {
+      for (const dispatch of this.activeDispatches(run.id).filter(neverGot)) {
         if (dispatch.sessionId && sessions.isLive(dispatch.sessionId)) {
           continue;
         }
@@ -288,6 +298,9 @@ export class Orchestrator {
     if (task.state !== 'ready') {
       return refuse('conflict', `task ${task.id} is ${task.state}; only a ready task can be started`);
     }
+    if (this.landing.has(task.runId)) {
+      return refuse('conflict', 'this job\'s work is being added to the project right now; give the task again in a minute, when that is done');
+    }
     if (!this.deps.agents().some((agent) => agent.name === input.agent)) {
       return refuse('conflict', `there is no agent named ${input.agent}. Agents: ${this.deps.agents().map((agent) => agent.name).join(', ')}`);
     }
@@ -301,10 +314,12 @@ export class Orchestrator {
       return refuse('conflict', `${running} workers are already running in this run (limit ${this.limits.maxParallel}); wait for one to report`);
     }
     // A follow-up goes to the same session, which already has the earlier conversation
-    const reuse = input.sessionId ? journal.getSession(input.sessionId) : undefined;
-    if (input.sessionId && (!reuse || reuse.parentSessionId !== caller || reuse.agentName !== input.agent)) {
+    const asked = input.sessionId ? journal.getSession(input.sessionId) : undefined;
+    if (input.sessionId && (!asked || asked.parentSessionId !== caller || asked.agentName !== input.agent)) {
       return refuse('conflict', `session ${input.sessionId} is not one of your ${input.agent} workers`);
     }
+    // (a chat whose folder is gone, such as a job's copy removed when its work was added, is not reused: a new one is opened)
+    const reuse = asked && (!asked.cwd || fs.existsSync(asked.cwd)) ? asked : undefined;
     const created = store.createDispatch({ taskId: task.id, agentName: input.agent, sessionId: reuse?.id });
     if (!created.ok) {
       return created;
@@ -342,7 +357,7 @@ export class Orchestrator {
           worktreeId: folder.worktreeId,
           parentSessionId: coordinator.id,
           dispatchId: dispatch.id,
-          ...(this.rivals.get(task.id) ?? {}),
+          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; lookOnly?: boolean } | undefined) ?? {}),
         });
         this.rivals.delete(task.id);
         session = opened.ok ? opened.value : undefined;
