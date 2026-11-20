@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
@@ -25,6 +25,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
   const [narrow, setNarrow] = useState(false);
+  // (the step last picked in the job strip: several runs of the tests all open the job, only that one shows as chosen)
+  const [picked, setPicked] = useState<string | undefined>();
   // (a helper's chat shown beside another is read until the user chooses to step in)
   const [speaking, setSpeaking] = useState(!embedded);
   const frame = useRef<HTMLDivElement>(null);
@@ -234,8 +236,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const question = data.items.find((item) => item.kind === 'question' && item.payload.state === 'open');
   const running = work?.loops.filter((story) => story.state === 'running').at(-1);
 
+  // In a narrow window the job strip is the tabs: the title and the strip stay put, what is under them changes
+  const tabbed = !!open && narrow && !!job && !embedded;
   const chat = (
-    <div className={`chat${embedded ? ' embedded' : ''}`} hidden={!!open && narrow}>
+    <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
       <header className="chat-head">
         <span className="agent-face" aria-hidden="true">
           <Icon name={icons.get(session.agentName) ?? 'person'} />
@@ -266,7 +270,25 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
         {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
-      {job && !embedded ? <JobStrip view={job} tries={running ? `try ${running.tries} of ${running.maxTries}` : ''} onPick={(node) => setPane(node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job')} /> : null}
+      {job && !embedded ? (
+        <JobStrip
+          view={job}
+          tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
+          chosen={(node) => (node.kind === 'lead' ? !open : node.kind === 'agent' && !!node.sessionId && node.sessionId === open) || (open === 'job' && node.id === picked)}
+          onPick={(node) => {
+            setPicked(node.id);
+            // (the agent in charge is this chat itself: picking it shows this chat again)
+            setPane(node.kind === 'lead' ? undefined : node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job');
+          }}
+          extra={
+            tabbed && open ? (
+              <button type="button" className="icon-btn" title={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} aria-label={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} onClick={() => void (open === 'job' && job ? bridge.host('host.openRun', { runId: job.runId }) : bridge.host('host.openChat', { sessionId: open }))}>
+                <Icon name={open === 'job' ? 'screen-full' : 'link-external'} />
+              </button>
+            ) : null
+          }
+        />
+      ) : null}
       <div
         className="transcript"
         ref={scroller}
@@ -375,11 +397,11 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     return chat;
   }
   return (
-    <div ref={frame} className={`chat-split${open ? ' open' : ''}`}>
+    <div ref={frame} className={`chat-split${open ? ' open' : ''}${tabbed ? ' tabbed' : ''}`}>
       {chat}
       {open ? (
-        <aside className="chat-pane" aria-label="Beside this chat">
-          <div className="pane-head">
+        <aside className="chat-pane" aria-label={tabbed ? 'Chosen in the job strip' : 'Beside this chat'}>
+          {tabbed ? null : <div className="pane-head">
             {narrow ? (
               <button type="button" className="link" onClick={() => setPane(undefined)}>
                 ‹ {session.agentName}'s chat
@@ -412,7 +434,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
                 <Icon name="close" />
               </button>
             ) : null}
-          </div>
+          </div>}
           {open === 'job' && job ? (
             <div className="pane-job">
               <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(id === sessionId ? undefined : helpers.some((node) => node.sessionId === id) ? id : 'job')} />
@@ -430,7 +452,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
  * The job at a glance, under the chat's title: each go at a task and each run of the tests, in the
  * order they happened. A step opens that agent's chat beside this one; the tests open the job.
  */
-export function JobStrip({ view, tries, onPick }: { view: JobView; tries: string; onPick(node: JobView['nodes'][number]): void }) {
+export function JobStrip({ view, tries, onPick, chosen, extra }: { view: JobView; tries: string; onPick(node: JobView['nodes'][number]): void; /** The step whose chat (or the job) is being shown. */ chosen?(node: JobView['nodes'][number]): boolean; extra?: ReactNode }) {
   const steps = view.nodes;
   const last = Math.max(1, ...steps.map((node) => node.attempt));
   return (
@@ -442,7 +464,7 @@ export function JobStrip({ view, tries, onPick }: { view: JobView; tries: string
         return (
           <span key={node.id} className="job-step-wrap">
             {index ? back ? <span className="job-back" title="Sent back for another try">↩</span> : <span className="job-join" /> : null}
-            <button type="button" className={`job-step${node.attempt < last && node.kind !== 'lead' ? ' was' : ''}`} title={`${node.agent}: ${node.word}${node.attempt > 1 ? ` (try ${node.attempt})` : ''}`} onClick={() => onPick(node)}>
+            <button type="button" aria-pressed={chosen?.(node) ?? undefined} className={`job-step${node.attempt < last && node.kind !== 'lead' ? ' was' : ''}${chosen?.(node) ? ' chosen' : ''}`} title={`${node.agent}: ${node.word}${node.attempt > 1 ? ` (try ${node.attempt})` : ''}`} onClick={() => onPick(node)}>
               {node.kind === 'lead' ? <span className="tl-mark say" aria-hidden="true" /> : <span className={`tl-mark st-${node.tone}`} aria-hidden="true" />}
               {node.agent}
             </button>
@@ -450,6 +472,12 @@ export function JobStrip({ view, tries, onPick }: { view: JobView; tries: string
         );
       })}
       {tries ? <span className="job-tries">{tries}</span> : null}
+      {extra ? (
+        <>
+          <span className="spacer" />
+          {extra}
+        </>
+      ) : null}
     </div>
   );
 }

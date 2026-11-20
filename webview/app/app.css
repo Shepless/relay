@@ -3345,6 +3345,32 @@ button.tree-ref:hover {
 .job-step.was {
   opacity: 0.55;
 }
+/* The step being shown: the strip works as tabs */
+.job-step.chosen {
+  opacity: 1;
+  border-color: var(--working);
+  box-shadow: inset 0 0 0 1px var(--working);
+  background: color-mix(in srgb, var(--working) 14%, var(--vscode-input-background));
+}
+/* A narrow window: the title and the strip stay at the top, the chosen chat (or the job) fills the rest */
+.chat-split.tabbed {
+  flex-direction: column;
+}
+.chat-split.tabbed > .chat.tabbed {
+  flex: none;
+  height: auto;
+}
+.chat.tabbed > :not(.chat-head):not(.job-strip) {
+  display: none;
+}
+.chat-split.tabbed > .chat-pane {
+  width: 100%;
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  border-left: 0;
+  background: none;
+}
 .job-step .tl-mark {
   position: static;
   box-shadow: none;

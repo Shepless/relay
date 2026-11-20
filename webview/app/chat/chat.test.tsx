@@ -188,6 +188,11 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<span class="job-join"><\/span><button type="button" class="job-step was" title="Coder: Built"><span class="tl-mark st-done" aria-hidden="true"><\/span>Coder<\/button>.*<button type="button" class="job-step was" title="Tests: Failed \(2\)"><span class="tl-mark st-failed"/);
     assert.match(html, /<span class="job-back" title="Sent back for another try">↩<\/span><button type="button" class="job-step" title="Coder: Fixed \(try 2\)">.*<button type="button" class="job-step" title="Reviewer: Reviewing \(try 2\)"><span class="tl-mark st-working" aria-hidden="true"><\/span>Reviewer<\/button><\/span><span class="job-tries">try 2 of 3<\/span>/);
     assert.equal(count(html, 'job-back'), 1);
+    // Working as tabs: the step being shown is marked, and only that one
+    const tabs = renderToStaticMarkup(<JobStrip view={view} tries="" onPick={() => undefined} chosen={(node) => node.id === 'r2'} extra={<button type="button">open</button>} />);
+    assert.match(tabs, /<button type="button" aria-pressed="true" class="job-step chosen" title="Reviewer: Reviewing \(try 2\)">/);
+    assert.equal(count(tabs, 'chosen'), 1);
+    assert.match(tabs, /<span class="spacer"><\/span><button type="button">open<\/button><\/div>$/);
   });
 
   test('the message box offers the workflows that can be started with a slash, and while an agent works, a way to interrupt it', () => {
