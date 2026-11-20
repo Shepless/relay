@@ -35,6 +35,7 @@ export interface ToolContext {
     check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
     roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
     writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
+    taskDone(caller: string, input: { task: number }): Outcome<Record<string, unknown>>;
   };
 }
 
@@ -228,6 +229,13 @@ export const TOOLS: readonly Tool[] = [
     description: 'Leave your coordinator a short progress note. It does not interrupt them.',
     input: z.object({ text: z.string().min(1) }),
     run: (context, caller, args) => context.orchestrator.status(caller, args),
+  }),
+  tool({
+    name: 'task_done',
+    audience: 'worker',
+    description: 'Tick one task of your slice\'s plan as done, by its number in the list you were given. Call it as you finish each task, not all at the end: it is how the user sees how far the slice is.',
+    input: z.object({ task: z.number().int().min(1).describe('The task\'s number in the plan\'s list.') }),
+    run: (context, caller, args) => context.procedures.taskDone(caller, args),
   }),
   tool({
     name: 'ask_user',

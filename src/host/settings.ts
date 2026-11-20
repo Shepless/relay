@@ -10,6 +10,7 @@ export const DEFAULTS = {
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 3,
+  'plan.review': 'required',
   'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
@@ -43,6 +44,8 @@ export const settings = {
   /** How many slices may be built at once: 1 to 8. */
   buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
   addWhenChecked: () => setting('plan.addWhenChecked'),
+  /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
+  planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),
   tickWhenDone: () => setting('plan.tickWhenDone'),
   healthWatch: () => setting('health.watch'),
   /** Relay opens filling the window. */

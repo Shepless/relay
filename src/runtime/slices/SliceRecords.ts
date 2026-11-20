@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { SliceEvent, SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { SliceCheck, SliceEvent, SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -104,6 +104,52 @@ export class SliceRecords {
       : [];
   }
 
+  /** Where each check of a slice stands, as last ruled, in the order of its plan. */
+  checks(project: string, specPath: string): SliceCheck[] {
+    const record = this.get(project, specPath);
+    const rows = record ? this.deps.core.all<Omit<SliceCheck, 'evidence'> & { evidence: string }>('SELECT check_id AS checkId, n, status, reason, evidence, spec, ruled_by AS ruledBy, ruled_at AS ruledAt FROM slice_checks WHERE slice_id = ? ORDER BY n', record.id) : [];
+    return rows.map((row) => ({ ...row, evidence: JSON.parse(row.evidence) as string[] }));
+  }
+
+  /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
+  tasksDone(project: string, specPath: string): number[] {
+    const record = this.get(project, specPath);
+    return record ? this.deps.core.all<{ n: number }>('SELECT n FROM slice_tasks WHERE slice_id = ? ORDER BY n', record.id).map((row) => row.n) : [];
+  }
+
+  /** A builder ticked a task of its slice's plan. False when the job is not a slice's. */
+  taskDone(runId: string, n: number, by: string): boolean {
+    const record = this.ofRun(runId);
+    if (!record) {
+      return false;
+    }
+    const { core } = this.deps;
+    core.run('INSERT OR IGNORE INTO slice_tasks (slice_id, n, done_by, done_at) VALUES (?, ?, ?, ?)', record.id, n, by, core.clock.now());
+    core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+    return true;
+  }
+
+  /**
+   * A job's checks were ruled on (after a round of reviews, or when its build was approved): each check
+   * now stands as this ruling says, by its id. Checks the ruling does not name are left as they were.
+   */
+  ruled(runId: string, ruling: { spec: string; verifier: string; results: { n: number; status: string; reason?: string; evidence: string[] }[] }, idOf: (n: number) => string): void {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return;
+    }
+    const { core } = this.deps;
+    const now = core.clock.now();
+    for (const row of ruling.results) {
+      core.run(
+        `INSERT INTO slice_checks (slice_id, check_id, n, status, reason, evidence, spec, run_id, ruled_by, ruled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (slice_id, check_id) DO UPDATE SET n = excluded.n, status = excluded.status, reason = excluded.reason, evidence = excluded.evidence, spec = excluded.spec, run_id = excluded.run_id, ruled_by = excluded.ruled_by, ruled_at = excluded.ruled_at`,
+        record.id, idOf(row.n), row.n, row.status, row.reason ?? null, JSON.stringify(row.evidence), ruling.spec, runId, ruling.verifier, now,
+      );
+    }
+    core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+  }
+
   /** A clash between a job's work and work merged before it was settled by its builder, or could not be. */
   clashed(runId: string, files: string[], settled: boolean): void {
     const record = this.ofRun(runId);
@@ -129,6 +175,9 @@ export class SliceRecords {
       return existing;
     }
     if (existing) {
+      // (built again: what was ruled of its checks was ruled of other code)
+      core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
+      core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
       core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
     } else {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);

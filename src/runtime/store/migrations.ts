@@ -433,4 +433,33 @@ INSERT INTO slice_events (slice_id, run_id, at, kind, state, text)
   SELECT id, run_id, updated_at, 'state', state, coalesce(reason, '') FROM slices;
 `,
   },
+  {
+    // Where each check of a slice stands, each on its own: met, not met, or not known, as last ruled from
+    // what its reviewers said and showed. Kept by the check's id, never its words (they are in its plan).
+    // And the tasks of its plan its builder has ticked as done, by their place in the plan's list. A slice built
+    // again starts with neither.
+    version: 18,
+    sql: `
+CREATE TABLE slice_checks (
+  slice_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  evidence TEXT NOT NULL DEFAULT '[]',
+  spec TEXT NOT NULL,
+  run_id TEXT,
+  ruled_by TEXT NOT NULL DEFAULT '',
+  ruled_at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, check_id)
+);
+CREATE TABLE slice_tasks (
+  slice_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  done_by TEXT NOT NULL DEFAULT '',
+  done_at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, n)
+);
+`,
+  },
 ];

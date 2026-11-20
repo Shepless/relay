@@ -7,7 +7,7 @@ import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { CHECK_KIND_WORD, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
@@ -130,7 +130,11 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       acceptance: {
         items: ({ root, specPath }) => {
           const spec = readSliceSpec(root, specPath);
-          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text })) };
+          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text, id: item.id, ...(item.kind ? { proof: CHECK_KIND_WORD[item.kind].toLowerCase() } : {}) })) };
+        },
+        tasks: ({ root, specPath }) => {
+          const spec = readSliceSpec(root, specPath);
+          return typeof spec === 'string' ? [] : spec.tasks.map((task) => task.text);
         },
         rule: ({ root, folder, specPath, reply, checkPassed }) => {
           const spec = readSliceSpec(root, specPath);

@@ -11,6 +11,8 @@ export interface SliceReceiptFacts {
   specPath: string;
   /** How many acceptance items its spec lists, when Relay could read them. */
   acceptance: number | null;
+  /** How many of its checks were met when they were last ruled on, of how many ruled. Null: they were never ruled on. */
+  checks?: { met: number; of: number } | null;
   /** What the merge changed. */
   changed: { files: number; added: number; removed: number } | null;
   tests: { command: string; passed: boolean; passCount: number | null } | null;
@@ -41,7 +43,8 @@ export function sliceResultLine(facts: Pick<SliceReceiptFacts, 'state' | 'reason
 export function sliceReceipt(facts: SliceReceiptFacts): string {
   const rows: [string, string][] = [
     ['Result', facts.state === 'done' ? `Done, merged into ${facts.mergedInto ?? 'your branch'}${facts.mergeCommit ? ` as ${facts.mergeCommit}` : ''} on ${when(facts.at)}` : `Failed on ${when(facts.at)}: ${facts.reason ?? 'it could not be finished'}`],
-    ['Asked', `${facts.specPath}${facts.acceptance !== null ? ` (${facts.acceptance} acceptance item${facts.acceptance === 1 ? '' : 's'})` : ''}`],
+    ['Asked', `${facts.specPath}${facts.acceptance !== null ? ` (${facts.acceptance} check${facts.acceptance === 1 ? '' : 's'})` : ''}`],
+    ['Checks', facts.checks ? `${facts.checks.met} of ${facts.checks.of} met` : facts.acceptance ? 'not ruled on' : 'none written'],
     ['Changed', facts.changed ? `${facts.changed.files} file${facts.changed.files === 1 ? '' : 's'} (+${facts.changed.added} −${facts.changed.removed})` : facts.state === 'done' ? 'not recorded' : 'nothing merged'],
     ['Tests', facts.tests ? `${facts.tests.command} ${facts.tests.passed ? 'passed' : 'failed'}${facts.tests.passCount !== null ? `, ${facts.tests.passCount} test${facts.tests.passCount === 1 ? '' : 's'}` : ''}` : 'none ran'],
     ['Review', facts.reviews.length ? facts.reviews.map((review) => `${review.reviewer} ${review.verdict === 'approved' ? 'approved' : review.verdict === 'changes_needed' ? 'asked for changes' : 'gave no verdict'}`).join('; ') : 'not reviewed'],

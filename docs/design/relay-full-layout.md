@@ -1,7 +1,7 @@
 # Relay's layout and evidence workflow
 
-Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stage A is built
-(branch `feat/slice-workflow`, unreleased); B to D are not; E is parked. It replaces the screens of
+Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stages A and B are
+built (branch `feat/slice-workflow`, unreleased); C and D are not; E is parked. It replaces the screens of
 `slice-workflow.md` (the roadmap rows, the slice page, Home's slice rows); the engine that document describes
 stays, and is what this is built on.
 
@@ -137,6 +137,28 @@ the click-through, until the later stages exist:
   the reviewers rule on together).
 - Tasks: the plan's checklist, kept by the agents as they work, for "Work complete" and the Tasks column.
 - The Plan phase and its review: building starts when the owner agrees the checks. A setting: off, or required.
+
+Built on 2026-11-20. How it works, and what it leaves for the later stages:
+
+- **The plan file** (a slice's spec) has three sections Relay reads. `## Outcome`: its first line is the
+  outcome. `## Acceptance`: one check per line, `- [ ] A sentence (proof: tests | id: short-name)`, where
+  proof is "in the product", "tests" or "by hand". `## Tasks`: `- [ ] ...` lines. Lead is told this format
+  when it plans a milestone.
+- **Plans written before this** still work: a check with no id is `c1`, `c2`… by its place; one with no
+  proof is shown as "Judged by the reviewers"; with no Outcome the slice's status line stays under its title;
+  with no Tasks, the Tasks column shows what the job handed out, as in stage A.
+- **Each check is tracked on its own** (`slice_checks`, by id): met, not met or not known, with the files
+  that show it and, when not met, why. It is ruled on after each round of reviews and when the build is
+  approved; before the first review a check has no standing. A slice built again starts with none.
+- **Who rules, for now:** the reviewers, for every kind of check, from the code. A check with proof "tests"
+  must be shown by a test file. Evidence of each kind recorded on the exact code is stage C; the owner
+  saying an "in the product" check is met is stage D.
+- **Tasks** are ticked by the builder with a tool (`task_done`, by the task's number), not by editing the
+  file: the builder works in its own worktree and may not have the plan file there.
+- **Plan review** is the setting `relay.plan.review` (Settings, "Do you agree each plan?"): required (the
+  default) or off. "Agree the plan" agrees it and starts its build when nothing stands in the way; with the
+  setting off, a plan is taken as written and its slice is listed under "Up next".
+- **The receipt** has a line for the checks: how many were met of how many.
 
 ### C. Evidence and revisions
 

@@ -356,6 +356,8 @@ suite('Review loop, checks and receipts', function () {
     }
     // Ruled against the job's folder, with the tests having passed on these files
     assert.deepEqual(asked, [[true, true]]);
+    // Each check stands as it was ruled, by its id (its place in the list, when its plan gives it none)
+    assert.deepEqual(runtime.sliceRecords.checks(repo, '.relay/milestones/v1/parser.md').map((check) => [check.checkId, check.status, check.ruledBy, check.spec]), [['c1', 'met', 'Critic', '120c#abcd1234'], ['c2', 'not-met', 'Critic', '120c#abcd1234']]);
     // The report carries the ruling, and names a commit that holds the work
     const receipt = receiptOf(loopId);
     assert.deepEqual(['acceptance-met', 'acceptance-total', 'acceptance-spec', 'verdict'].map((key) => front(receipt, key)), ['1', '2', '120c#abcd1234', 'approved']);
@@ -370,6 +372,47 @@ suite('Review loop, checks and receipts', function () {
     await ended(plain.loopId);
     assert.equal(front(receiptOf(plain.loopId), 'acceptance-total'), undefined);
     assert.equal(asked.length, 1);
+  });
+
+  test('each check of a slice is tracked on its own, by its id, from the first round of reviews; its builder ticks the plan\'s tasks as it goes', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0, tail: '  4 passing\n' })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/parser.md';
+    world.acceptance = {
+      items: () => ({ spec: 'plan-1', items: [{ n: 1, text: 'a.txt is written', id: 'file-written', proof: 'tests' }, { n: 2, text: 'There is a readme', id: 'c2' }] }),
+      tasks: () => ['Write the parser', 'Write its tests'],
+      rule: ({ reply }) => ({ spec: 'plan-1', verifier: '', results: [1, 2].map((n) => (new RegExp(`ACCEPTANCE ${n}: MET`).test(reply) ? { n, hash: `h${n}`, status: 'met' as const, evidence: ['a.txt'] } : { n, hash: `h${n}`, status: 'not-met' as const, reason: 'claimed-not-met', evidence: [] })) }),
+    };
+    // The builder ticks task 1, and a task the plan does not have; the reviewer finds one check met and one not
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'task_done', args: { task: 1 } } }, { relay: { tool: 'task_done', args: { task: 9 } } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Critic.onDispatch = [{ echoPrompt: true }, report({ verdict: 'changes_needed', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: NOT MET' })];
+    runtime = await world.start();
+    const lead = await open();
+    const standing = () => runtime.sliceRecords.checks(repo, spec).map((check) => [check.checkId, check.n, check.status, check.reason]);
+    const { loopId, runId } = start(lead, { specPath: spec, maxRounds: 2 });
+    // After the first round, while it is still being worked on: each check stands on its own, by its id
+    await waitFor('the first ruling', () => standing().length === 2);
+    assert.deepEqual(standing(), [['file-written', 1, 'met', null], ['c2', 2, 'not-met', 'claimed-not-met']]);
+    await ended(loopId);
+    await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, spec)?.state === 'failed');
+    assert.deepEqual(value((await runtime.request('slice.checks', { project: repo, specPath: spec })) as Outcome<{ checkId: string; evidence: string[] }[]>).map((check) => [check.checkId, check.evidence]), [['file-written', ['a.txt']], ['c2', []]]);
+    // The builder was given the plan's tasks by number; the task it ticked is kept, the one the plan lacks was refused
+    const sessions = runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.sessionId as string);
+    const told = (agent: string) => sessions.filter((id) => runtime.journal.getSession(id)?.agentName === agent).flatMap((id) => runtime.journal.listItems(id)).map((item) => String(item.payload.text ?? '')).join('\n');
+    assert.match(told('Coder'), /The plan lists these tasks:\n1\. Write the parser\n2\. Write its tests\n\nAs you finish each one, call task_done with its number\./);
+    assert.deepEqual(value((await runtime.request('slice.tasksDone', { project: repo, specPath: spec })) as Outcome<number[]>), [1]);
+    // The reviewer was given each check with the kind of proof it asks for
+    assert.match(told('Critic'), /Acceptance items:\n1\. a\.txt is written \(proof: tests\)\n2\. There is a readme\n\nAn item marked "proof: tests" is met only when a test covers it/);
+    // Its receipt says how its checks came out
+    const receiptFile = path.join(repo, '.relay', 'reports', 'slice-parser.md');
+    await waitFor('its receipt', () => fs.existsSync(receiptFile));
+    assert.match(fs.readFileSync(receiptFile, 'utf8'), /^Asked:    \.relay\/milestones\/v1\/parser\.md \(2 checks\)\nChecks:   1 of 2 met$/m);
+    // An agent that is not working on a slice has no plan to tick
+    assert.equal(runtime.orchestrator.runOfWorker(lead.id), undefined);
+    // Built again: what was ruled of other code, and the ticks, are gone
+    start(lead, { specPath: spec });
+    assert.deepEqual([standing(), runtime.sliceRecords.tasksDone(repo, spec)], [[], []]);
   });
 
   test('a reviewer that approved without listing the acceptance items is asked for them once, in the chat it reviewed in', async () => {
@@ -528,6 +571,7 @@ suite('Review loop, checks and receipts', function () {
           '```',
           `Result:   Done, merged into main as ${record.mergeCommit} on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d`,
           'Asked:    \\.relay/milestones/v1/parser\\.md',
+          'Checks:   none written',
           'Changed:  1 file \\(\\+1 −1\\)',
           'Tests:    \\./run-checks passed',
           'Review:   Critic approved',

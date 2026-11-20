@@ -513,6 +513,11 @@ export class Orchestrator {
   }
 
   /** A short progress note to the coordinator. It does not start a turn there. */
+  /** The job a worker's current task belongs to, when it is working on one. */
+  runOfWorker(caller: string): string | undefined {
+    return this.dispatchOf(caller)?.run.id;
+  }
+
   status(caller: string, input: { text: string }): Reply {
     const found = this.dispatchOf(caller);
     if (!found) {

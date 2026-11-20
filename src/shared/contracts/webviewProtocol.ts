@@ -114,7 +114,9 @@ export const hostRequests = {
    * Relay's place in the window. `openFull`: it opens filling the window (the setting). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.
    */
-  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable() }) },
+  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable(), planReview: z.enum(['required', 'off']) }) },
+  /** Whether the owner agrees each slice's plan before it is built. */
+  'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** Whether Relay opens filling the window. */

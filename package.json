@@ -215,6 +215,19 @@
           "default": true,
           "description": "Open Relay filling the window. Collapse, at the top of Relay, puts it beside your code; Open full view fills the window again. Turn this off to always open it beside your code."
         },
+        "relay.plan.review": {
+          "type": "string",
+          "enum": [
+            "required",
+            "off"
+          ],
+          "enumDescriptions": [
+            "You agree each slice's plan (its outcome and its checks) before it is built.",
+            "A slice is built from its plan as written, without waiting for you."
+          ],
+          "default": "required",
+          "description": "Whether you agree a slice's plan before it is built."
+        },
         "relay.plan.buildAtOnce": {
           "type": "number",
           "default": 3,

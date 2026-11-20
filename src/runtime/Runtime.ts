@@ -435,6 +435,11 @@ export class Runtime {
       settled: (sessionId) => this.sessions.settled(sessionId),
       onApproved: (run) => this.upkeep.afterApproved(run),
       acceptance: deps.acceptance,
+      onRuled: (run, ruling) => {
+        const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
+        const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
+        this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`);
+      },
       onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
       journal: this.journal,
@@ -497,6 +502,20 @@ export class Runtime {
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
+        // A builder ticks a task of its slice's plan as it finishes it
+        taskDone: (caller, input) => {
+          const runId = this.orchestrator.runOfWorker(caller);
+          const record = runId ? this.sliceRecords.ofRun(runId) : undefined;
+          if (!runId || !record) {
+            return refuse('conflict', 'your task is not part of a roadmap slice, so it has no plan to tick');
+          }
+          const tasks = deps.acceptance?.tasks?.({ root: record.project, specPath: record.specPath }) ?? [];
+          if (input.task > tasks.length) {
+            return refuse('not_found', tasks.length ? `the plan lists ${tasks.length} task${tasks.length === 1 ? '' : 's'}; there is no task ${input.task}` : 'the plan lists no tasks');
+          }
+          this.sliceRecords.taskDone(runId, input.task, this.journal.getSession(caller)?.agentName ?? '');
+          return ok({ next: 'Ticked. Carry on.' });
+        },
         // A quick question to another agent: it looks and answers, held to read only; the answer comes back as mail
         consult: (caller, input) => {
           const session = this.journal.getSession(caller);
@@ -955,6 +974,8 @@ export class Runtime {
       },
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
       'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
+      'slice.checks': (params) => this.sliceRecords.checks(params.project, params.specPath),
+      'slice.tasksDone': (params) => this.sliceRecords.tasksDone(params.project, params.specPath),
       'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
       'milestones.list': (params) =>
         this.milestones.list(params.project).map((record) => ({
@@ -1203,6 +1224,7 @@ export class Runtime {
       at: record.mergedAt ?? record.updatedAt,
       specPath: record.specPath,
       acceptance: this.acceptanceItems?.({ root: record.project, specPath: record.specPath })?.items.length ?? null,
+      checks: ((ruled) => (ruled.length ? { met: ruled.filter((check) => check.status === 'met').length, of: ruled.length } : null))(this.sliceRecords.checks(record.project, record.specPath)),
       changed: counted ? { files: Number(counted[1]), added: Number(counted[2] ?? 0), removed: Number(counted[3] ?? 0) } : null,
       tests: check ? { command: check.command, passed: check.state === 'passed', passCount: check.passCount } : null,
       reviews,

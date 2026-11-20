@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
-import { sliceEventSchema, sliceViewSchema } from './slices';
+import { sliceCheckSchema, sliceEventSchema, sliceViewSchema } from './slices';
 import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -224,6 +224,10 @@ export const runtimeRequests = {
   'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
   /** What happened to a slice and when, oldest first: each move, each clash, each retry. */
   'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /** Where each check of a slice stands, as last ruled. Empty before its first review. */
+  'slice.checks': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceCheckSchema) },
+  /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
+  'slice.tasksDone': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(z.number()) },
   /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */
   'slice.retry': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ did: z.enum(['merge', 'build']).nullable() }) },
   /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */

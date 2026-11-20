@@ -55,6 +55,21 @@ export const sliceEventSchema = z.object({
 });
 export type SliceEvent = z.infer<typeof sliceEventSchema>;
 
+/** Where one check of a slice stands, as last ruled: by its id, with the files that show it. */
+export const sliceCheckSchema = z.object({
+  checkId: z.string(),
+  n: z.number(),
+  status: z.enum(['met', 'not-met', 'unknown']),
+  /** Why it is not met, in the engine's own short words ("claimed-not-met", "no-evidence"). Null when met. */
+  reason: z.string().nullable(),
+  evidence: z.array(z.string()),
+  /** The fingerprint of the plan it was ruled against. */
+  spec: z.string(),
+  ruledBy: z.string(),
+  ruledAt: z.number(),
+});
+export type SliceCheck = z.infer<typeof sliceCheckSchema>;
+
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
 export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', merging: 'Merging', done: 'Done', failed: 'Failed' };
 

@@ -278,9 +278,11 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
 /** Settings: how Relay sits in the window, what is left to set up in this project, what Relay noticed about itself, then the rest. */
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [openFull, setOpenFull] = useState<boolean | undefined>();
+  const [review, setReview] = useState<'required' | 'off' | undefined>();
   useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && setOpenFull(answer.value.openFull));
+    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setOpenFull(answer.value.openFull), setReview(answer.value.planReview)));
   }, [bridge]);
+  const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const choose = (value: boolean) => (setOpenFull(value), void bridge.host('host.window.setOpenFull', { openFull: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   return (
@@ -300,6 +302,23 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             ] as const
           ).map(([value, title, detail]) => (
             <button type="button" key={title} className="rl-opt" role="radio" aria-checked={openFull === value} onClick={() => choose(value)}>
+              <span className="rl-radio" aria-hidden="true" />
+              <b>{title}</b>
+              <span className="rl-d">{detail}</span>
+            </button>
+          ))}
+        </div>
+        <div className="rl-h">
+          <span>Do you agree each plan?</span>
+        </div>
+        <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="rl-stack">
+          {(
+            [
+              ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks; building starts when you do."],
+              ['off', 'No', 'A slice is built from its plan as written. Its checks are still there to read.'],
+            ] as const
+          ).map(([value, title, detail]) => (
+            <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
               <span className="rl-radio" aria-hidden="true" />
               <b>{title}</b>
               <span className="rl-d">{detail}</span>

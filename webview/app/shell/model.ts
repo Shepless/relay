@@ -49,7 +49,7 @@ export function numberOf(slice: Pick<PlanSlice, 'specFile' | 'specPath'>, index:
 
 const toAgree = (slice: PlanSlice) => slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted');
 
-export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'>): Group {
+export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'>, review: 'required' | 'off' = 'required'): Group {
   const phase = phaseOf(slice);
   if (phase === 'done') {
     return 'done';
@@ -61,7 +61,8 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
     // (approved, with merging by itself turned off: it waits for the owner)
     return phase === 'merging' && /^waiting for you/.test(slice.record?.detail ?? '') ? 'needs' : 'active';
   }
-  if (toAgree(slice) && !slice.blockedOn.length) {
+  // (with plan review off, a plan is taken as written: nothing waits on the owner)
+  if (review === 'required' && toAgree(slice) && !slice.blockedOn.length) {
     return 'needs';
   }
   return milestone.ready.includes(slice.specPath) ? 'next' : 'later';
@@ -70,7 +71,7 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
 /** Every slice of the roadmap, in its order, with where it is listed. */
 export function entriesOf(plan: Plan | undefined): SliceEntry[] {
   return (plan?.milestones ?? []).flatMap((milestone) =>
-    milestone.slices.map((slice, index) => ({ slice, milestone, n: numberOf(slice, index), phase: phaseOf(slice), group: groupOf(slice, milestone), at: slice.record?.updatedAt ?? null })),
+    milestone.slices.map((slice, index) => ({ slice, milestone, n: numberOf(slice, index), phase: phaseOf(slice), group: groupOf(slice, milestone, plan?.planReview ?? 'required'), at: slice.record?.updatedAt ?? null })),
   );
 }
 
@@ -152,6 +153,23 @@ export function onTheWay(slice: Pick<PlanSlice, 'record'>, events: SliceEvent[])
     retries ? `Retried ${retries === 1 ? 'once' : `${retries} times`}.` : '',
   ].filter(Boolean);
   return parts.join(' ');
+}
+
+/** How many of a slice's checks are met, of how many it has, and whether they have been ruled on at all. */
+export function checksOf(slice: Pick<PlanSlice, 'checks'>): { met: number; total: number; ruled: boolean } {
+  const checks = slice.checks ?? [];
+  return { met: checks.filter((check) => check.status === 'met').length, total: checks.length, ruled: checks.some((check) => check.status !== null) };
+}
+
+export const KIND_WORD = { product: 'In the product', tests: 'Tests', hand: 'By hand' } as const;
+
+/**
+ * A slice's tasks: its plan's own list, ticked by its builder, when its plan has one; otherwise what its
+ * job handed out (build, tests, review).
+ */
+export function tasksFor(slice: Pick<PlanSlice, 'tasks'>, job: JobView | undefined): TaskRow[] {
+  const planned = slice.tasks ?? [];
+  return planned.length ? planned.map((task, index) => ({ key: `plan-${index}`, title: task.text, who: '', state: task.done ? 'done' : 'todo' })) : tasksOf(job);
 }
 
 export interface TaskRow {

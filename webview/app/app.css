@@ -6514,3 +6514,52 @@ h2.rl-s {
   color: var(--muted);
   white-space: nowrap;
 }
+
+/* Stage B: a slice's checks and tasks */
+.rl-checksline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  text-align: left;
+  color: var(--rl-soft);
+  flex: none;
+}
+.rl-checksline:hover {
+  border-color: var(--rl-line-strong);
+}
+.rl-linkish {
+  color: var(--accent);
+  font-weight: 500;
+}
+body.vscode-dark .rl-linkish,
+body.vscode-high-contrast .rl-linkish {
+  color: #a9a9ff;
+}
+.rl-ok-text {
+  color: var(--done);
+}
+.rl-h.rl-h-row {
+  margin-top: 6px;
+}
+.rl-outcome {
+  font-size: 15px;
+}
+.rl-task.rl-task-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+}
+.rl-fold > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+.rl-fold[open] > summary {
+  margin-bottom: 6px;
+}

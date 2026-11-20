@@ -314,7 +314,12 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
-      return { openFull: settings.openFull(), show };
+      return { openFull: settings.openFull(), show, planReview: settings.planReview() };
+    },
+    'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
+      await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
+      tell('plan');
+      return {};
     },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
     'host.window.setOpenFull': async ({ openFull }: { openFull: boolean }) => {

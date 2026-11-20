@@ -270,6 +270,17 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     return null;
   };
 
+  /** Why a check is not met, from the engine's short reason, in plain words. */
+  const whyNotMet = (reason: string | null): string =>
+    ({
+      'claimed-not-met': 'The reviewers found it is not met.',
+      'no-claim': 'The reviewers did not say whether it is met.',
+      'no-evidence': 'It was said to be met, with no file to show it.',
+      'evidence-missing': 'The files named to show it are not there.',
+      'evidence-outside': 'The files named to show it are not in the project.',
+      'check-not-passed': 'The tests did not pass on this code.',
+    })[reason ?? ''] ?? 'Not shown to be met.';
+
   type Loaded = ReturnType<typeof load>;
   /** One milestone as the tab shows it. */
   const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
@@ -291,7 +302,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
           const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
           const ready: typeof milestone.slices = [];
           const slots = inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
-          for (const slice of buildable.filter((candidate) => candidate.status === 'agreed')) {
+          for (const slice of buildable.filter((candidate) => candidate.status === 'agreed' || settings.planReview() === 'off')) {
             if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
               ready.push(slice);
             }
@@ -317,6 +328,9 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
               const report = slice.receipt;
               const record = records.get(slice.specPath) ?? null;
+              // Where each of its checks stands, as last ruled on the plan as it is now; and the tasks its builder has ticked
+              const ruled = new Map((record ? runtime.sliceRecords.checks(root, slice.specPath) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
+              const ticked = new Set(record ? runtime.sliceRecords.tasksDone(root, slice.specPath) : []);
               const waitsFor = slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency);
               // Its one status line: from its record once it has been started; before that, what it is waiting on
               const line = record
@@ -328,7 +342,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                     : !slice.spec
                       ? 'Plan · its spec is not written yet'
                       : slice.status === 'draft' || slice.status === 'drifted'
-                        ? 'Plan · to agree'
+                        ? settings.planReview() === 'off' ? 'Plan · ready to build' : 'Plan · to agree'
                         : 'Plan · agreed, ready to build';
               return {
                 specPath: slice.specPath,
@@ -343,7 +357,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
                 blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
-                acceptance: { total: slice.spec?.acceptance.length ?? 0, met: report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
+                acceptance: { total: slice.spec?.acceptance.length ?? 0, met: ruled.size ? [...ruled.values()].filter((check) => check.status === 'met').length : report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
+                outcome: slice.spec?.outcome ?? null,
+                checks: (slice.spec?.acceptance ?? []).map((item) => {
+                  const ruling = ruled.get(item.id);
+                  return { id: item.id, text: item.text, kind: item.kind, status: ruling?.status ?? null, why: ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: ruling?.evidence ?? [] };
+                }),
+                tasks: (slice.spec?.tasks ?? []).map((task, index) => ({ text: task.text, done: task.checked || ticked.has(index + 1) || (!!record && record.state === 'done') })),
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
                 landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {
@@ -410,6 +430,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         done: roadmap.shippedOrVerifiedCount,
         parallel: inGit,
         limit,
+        planReview: settings.planReview(),
         check: resolveProjectCheck(root).command ?? null,
         news,
         recent,
@@ -468,7 +489,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null };
       }
       if (slice.status === 'draft' || slice.status === 'drifted') {
-        if (!agree) {
+        // (with plan review off, a plan is taken as written: agreed as it is built)
+        if (!agree && settings.planReview() === 'required') {
           return { problem: null, needsAgreement: slice.status };
         }
         const problem = agreeSpec(root, specPath);
@@ -733,7 +755,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return ask(
         [
           `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
-          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and ends with a "## Acceptance" list of checkable items ("- [ ] ...") that say what done means.`,
+          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and has these three sections. "## Outcome": one sentence, in the user\'s words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
           'Read roadmap_status first. Do not build anything: when the plan is written, tell me the slices in a short list so I can read them in the Plan tab.',
         ].join('\n\n'),
         `Plan: ${title || id}`,

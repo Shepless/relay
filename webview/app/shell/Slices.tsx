@@ -7,7 +7,7 @@ import { JobGit } from '../next/GitPanel';
 import { Row, type InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
-import { PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, inGroup, lineOf, onTheWay, reachedAt, tasksOf, timelineOf, type Phase, type SliceEntry } from './model';
+import { KIND_WORD, PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 export type SliceTab = 'overview' | 'phases' | 'plan' | 'evidence' | 'revisions' | 'git';
 export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan'], ['evidence', 'Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
@@ -140,6 +140,7 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
   const chat = slice.chatId ?? slice.sessionId;
   const into = slice.record?.mergedInto ?? milestone.record?.branch ?? "its milestone's branch";
   const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
+  const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
   if (phase === 'failed') {
     return (
       <>
@@ -149,6 +150,12 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
             <span className="rl-badge rl-b-bad rl-sm">Failed</span>
           </div>
           <h3>{sentence(slice.record?.reason ?? 'it could not be finished')}</h3>
+          {unmet.length ? (
+            <p className="rl-muted">
+              {unmet.length === 1 ? 'One of its checks is not met' : `${unmet.length} of its checks are not met`}: {unmet.slice(0, 3).map((check) => `"${check.text}"`).join(', ')}
+              {unmet.length > 3 ? ` and ${unmet.length - 3} more` : ''}.
+            </p>
+          ) : null}
           <p className="rl-muted">{slice.record?.retry === 'merge' ? 'Its work is approved and kept. Retry merges the same work again; nothing is built again.' : 'Retry builds it again, with what went wrong told to its builder.'}</p>
           <div className="rl-row">
             <Button variant="primary" onClick={() => act.retry(slice.specPath)}>
@@ -172,10 +179,10 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
             <div className="rl-row">
               <span className="rl-badge rl-b-needs rl-sm">Plan to agree</span>
             </div>
-            <h3>Is this the right plan?</h3>
+            <h3>Are these the right checks?</h3>
             <p className="rl-muted">
-              {slice.acceptance.total ? `${slice.acceptance.total} thing${slice.acceptance.total === 1 ? '' : 's'} it must do, written before any code.` : 'Written before any code.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
-              Agents build exactly what an agreed plan says.
+              {slice.acceptance.total ? `${slice.acceptance.total} check${slice.acceptance.total === 1 ? '' : 's'}, written before any code.` : 'Its plan lists no checks yet.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
+              Building starts when you agree them.
             </p>
             <div className="rl-row">
               <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
@@ -263,8 +270,9 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
 
 function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[]; job: JobView | undefined }) {
   const { slice, milestone, phase } = entry;
-  const tasks = tasksOf(job);
-  // Work complete: the pieces of work its job handed out; before it has a job, the phases it has passed
+  const tasks = tasksFor(slice, job);
+  const checks = checksOf(slice);
+  // Work complete: its plan's tasks (or, when its plan lists none, what its job handed out); with neither, the phases it has passed
   const reached = phase === 'failed' ? 0 : PHASES.indexOf(phase);
   const [did, of] = phase === 'done' ? [Math.max(tasks.length, 1), Math.max(tasks.length, 1)] : tasks.length ? [tasks.filter((task) => task.state === 'done').length, tasks.length] : [reached, PHASES.length - 1];
   const way = onTheWay(slice, history);
@@ -283,6 +291,13 @@ function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act:
         </div>
       </div>
       <Waiting entry={entry} act={act} onTab={onTab} />
+      {checks.total && phase !== 'plan' ? (
+        <button type="button" className="rl-checksline" onClick={() => onTab('plan')}>
+          <Dot of={checks.ruled ? (checks.met === checks.total ? 'ok' : 'no') : 'no'} />
+          <span className="rl-grow">{checks.ruled ? `${checks.met} of ${checks.total} checks met` : `${checks.total} check${checks.total === 1 ? '' : 's'}, not ruled on yet: that happens when it is reviewed`}</span>
+          <span className="rl-linkish">See the checks</span>
+        </button>
+      ) : null}
       <h2 className="rl-s">The slice</h2>
       <div className="rl-two">
         <div className="rl-mini">
@@ -330,6 +345,78 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
   );
 }
 
+/** The Plan tab: the outcome, the checks written before any code with where each stands, the tasks, and the plan as written. */
+function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; job: JobView | undefined }) {
+  const { slice, phase } = entry;
+  const checks = slice.checks ?? [];
+  const counted = checksOf(slice);
+  const tasks = (slice.tasks ?? []).length ? tasksFor(slice, job) : [];
+  const toAgree = phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted');
+  if (!slice.hasSpec) {
+    return <p className="rl-muted">Its plan is not written yet.</p>;
+  }
+  return (
+    <>
+      <div className="rl-mini">
+        <div className="rl-h">
+          <span>Outcome</span>
+        </div>
+        <span className="rl-outcome">{slice.outcome ?? 'Its plan does not say, in a sentence, what it is for.'}</span>
+      </div>
+      <div className="rl-h rl-h-row">
+        <span>Checks · written before any code</span>
+        <b className={counted.ruled && counted.met === counted.total ? 'rl-ok-text' : ''}>{counted.ruled ? `${counted.met} of ${counted.total} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
+      </div>
+      <div className="rl-stack">
+        {checks.map((check) => (
+          <div key={check.id} className="rl-check">
+            <Dot of={check.status === 'met' ? 'ok' : check.status === 'not-met' ? 'bd' : 'no'} />
+            <span>{check.text}</span>
+            <span className="rl-k">
+              {check.kind ? KIND_WORD[check.kind] : 'Judged by the reviewers'}
+              {check.status === 'met' && check.evidence.length ? ` · shown by ${check.evidence.slice(0, 2).join(', ')}${check.evidence.length > 2 ? ` and ${check.evidence.length - 2} more` : ''}` : ''}
+              {check.status && check.status !== 'met' && check.why ? ` · ${check.why}` : ''}
+            </span>
+          </div>
+        ))}
+        {!checks.length ? <p className="rl-muted">Its plan lists no checks. They go under "## Acceptance" in its file.</p> : null}
+      </div>
+      {tasks.length ? (
+        <>
+          <div className="rl-h rl-h-row">
+            <span>Tasks</span>
+            <b>
+              {tasks.filter((task) => task.state === 'done').length} / {tasks.length}
+            </b>
+          </div>
+          <div className="rl-stack">
+            {tasks.map((task) => (
+              <div key={task.key} className="rl-task rl-task-row">
+                <span>{task.title}</span>
+                <Dot of={task.state === 'done' ? 'ok' : 'no'} />
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+      <div className="rl-row">
+        {toAgree ? (
+          <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
+            Agree the plan
+          </Button>
+        ) : null}
+        <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button>
+      </div>
+      <details className="rl-fold">
+        <summary>The plan as written</summary>
+        <div className="rl-mini rl-spec">
+          <SpecText bridge={bridge} specPath={slice.specPath} />
+        </div>
+      </details>
+    </>
+  );
+}
+
 /** The slice page: where it is, its title and its one line, and its tabs. */
 export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
   const { slice, milestone, phase } = entry;
@@ -353,7 +440,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
         </Num>
         <div>
           <h1>{slice.title}</h1>
-          <p>{lineOf(slice)}</p>
+          <p>{slice.outcome || lineOf(slice)}</p>
         </div>
       </div>
       <div className="rl-tabs" role="tablist">
@@ -365,29 +452,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
       </div>
       {tab === 'overview' ? <Overview entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
       {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
-      {tab === 'plan' ? (
-        <>
-          <div className="rl-row">
-            <span className="rl-soft rl-grow">
-              {slice.acceptance.total ? `${slice.acceptance.total} thing${slice.acceptance.total === 1 ? '' : 's'} it must do` : 'Its plan lists nothing it must do yet'}
-              {slice.acceptance.met !== null ? ` · ${slice.acceptance.met} met in its last report` : ''} · {slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since it was agreed' : 'agreed'}
-            </span>
-            {phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? (
-              <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
-                Agree the plan
-              </Button>
-            ) : null}
-            {slice.hasSpec ? <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button> : null}
-          </div>
-          {slice.hasSpec ? (
-            <div className="rl-mini rl-spec">
-              <SpecText bridge={bridge} specPath={slice.specPath} />
-            </div>
-          ) : (
-            <p className="rl-muted">Its plan is not written yet.</p>
-          )}
-        </>
-      ) : null}
+      {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} /> : null}
       {tab === 'evidence' ? (
         <div className="rl-stack">
           <p className="rl-muted">Nothing here yet. Relay does not record evidence for each thing a slice must do; that is built next. What there is today, the tests Relay ran and what the reviewers said, is in its receipt.</p>
@@ -419,7 +484,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
 /** Beside a slice: the agents on it, what its job handed out, and what happened to it. */
 export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceEntry; history: SliceEvent[]; job: JobView | undefined; now: number; onAgent(name: string): void }) {
   const agents = agentsOf(job);
-  const tasks = tasksOf(job);
+  const tasks = tasksFor(entry.slice, job);
   const timeline = timelineOf(history);
   return (
     <>
@@ -446,7 +511,8 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
         {tasks.map((task) => (
           <div key={task.key} className="rl-task">
             <span>
-              {task.title} <span className="rl-muted">· {task.who}</span>
+              {task.title}
+              {task.who ? <span className="rl-muted"> · {task.who}</span> : null}
             </span>
             <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
           </div>

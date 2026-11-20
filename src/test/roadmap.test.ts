@@ -212,11 +212,40 @@ suite('Roadmap', () => {
     const s = parseSliceSpec(specText(), '/x/01-journal.md');
     assert.deepStrictEqual([s.title, s.milestone, s.slice, s.issue], ['Journal', 'v2-live', '01', '12']);
     assert.deepStrictEqual(s.lanes, ['src/trace/**', 'src/chat/**']);
-    assert.deepStrictEqual(s.acceptance, [{ checked: false, text: 'Events are written.' }, { checked: true, text: 'Nothing has text.' }]);
+    assert.deepStrictEqual(s.acceptance, [{ checked: false, text: 'Events are written.', kind: null, id: 'c1' }, { checked: true, text: 'Nothing has text.', kind: null, id: 'c2' }]);
+    assert.deepStrictEqual([s.outcome, s.tasks], [undefined, []]);
     assert.strictEqual(s.agreedHash, undefined);
     const ticked = parseSliceSpec(specText().replace('- [ ] Events', '- [x] Events'), '/x');
     assert.strictEqual(ticked.bodyHash, s.bodyHash);
     assert.notStrictEqual(parseSliceSpec(specText('', 'Other body.'), '/x').bodyHash, s.bodyHash);
+  });
+
+  test('level 3: the outcome, each check with its kind of proof and its id, and the tasks', () => {
+    const text = [
+      '# Queue', '', '## Outcome', '', 'Long-running jobs show in a drawer.', 'A second line is not the outcome.', '',
+      '## Acceptance', '',
+      '- [ ] The drawer opens from any screen (proof: in the product | id: Drawer opens!)',
+      '- [x] A failed job says why (proof: tests)',
+      '- [ ] It looks right on a phone (proof: by hand | id: phone)',
+      '- [ ] Nothing else broke (see the notes)',
+      '- [ ] A second with the same id (id: phone)',
+      '- [ ] Proof nobody knows (proof: vibes)',
+      '', '## Tasks', '', '- [x] Add the queue service', '- [ ] Show the drawer', '', '## Notes', '', '- [ ] not a task',
+    ].join('\n');
+    const s = parseSliceSpec(text, '/x/04-queue.md');
+    assert.strictEqual(s.outcome, 'Long-running jobs show in a drawer.');
+    assert.deepStrictEqual(s.acceptance.map((item) => [item.id, item.kind, item.text, item.checked]), [
+      ['drawer-opens', 'product', 'The drawer opens from any screen', false],
+      ['c2', 'tests', 'A failed job says why', true],
+      ['phone', 'hand', 'It looks right on a phone', false],
+      ['c4', null, 'Nothing else broke (see the notes)', false],
+      ['c5', null, 'A second with the same id', false],
+      ['c6', null, 'Proof nobody knows', false],
+    ]);
+    assert.deepStrictEqual(s.errors, ['acceptance item 5: the id "phone" is used twice']);
+    assert.deepStrictEqual(s.tasks, [{ checked: true, text: 'Add the queue service' }, { checked: false, text: 'Show the drawer' }]);
+    // Ticking a task or a check is progress, not a change to what was agreed
+    assert.strictEqual(parseSliceSpec(text.replace('- [ ] Show the drawer', '- [x] Show the drawer'), '/x').bodyHash, s.bodyHash);
   });
 
   test('agreed-hash: agreed when it matches the body, drifted after an edit', () => {
