@@ -179,15 +179,38 @@ In this order, each step usable on its own:
 4. **The screens**: the roadmap rows, the slice page, the chat line, the receipt.
 5. **Removing what goes away**, once each replacement has been seen working.
 
+6. **Running the product**: the run recipe, the Start / Stop control with its dropdown, the copy of the content.
+
 Before any of it is released, one test runs the whole path for real: plan a roadmap, build three slices in
 parallel that touch the same file, and end with all three Done, merged, and the roadmap saying so.
 
-## Still to decide
+## Running the product
 
-1. **Merging a milestone into `main`: by itself, or with a button?** Proposed: by itself, when every slice is
-   Done and the tests and the build pass on the milestone branch.
-2. **Seeing a milestone's work before it reaches `main`.** The owner's folder stays on `main`, so a milestone's
-   work is not there until it is merged. Proposed: an "Open this milestone" button that opens its worktree in
-   a new window, to run the app from.
-3. **Roadmaps already under way** in the old model. Proposed: slices already merged are recorded as Done;
-   anything unmerged is rebuilt under the new model rather than converted.
+The owner does not read code: they test the product. Relay runs it for them.
+
+- **A run recipe, worked out once.** Lead reads the project (its Docker files, scripts and README) and proposes
+  how to start it, how to stop it, the address it opens at, and where the product keeps its content (its
+  database, uploads). The owner confirms it once, as with the test command. It is saved with the project. From
+  then on the engine runs the recipe; no agent is involved in starting or stopping. When the recipe stops
+  working, Lead is asked to fix the recipe.
+- **One Start / Stop control, for the whole project**, with a dropdown of what to run: `main`, or any milestone
+  that has work. The last choice is remembered. One thing runs at a time: starting another stops the first.
+- **It runs from the chosen milestone's worktree**, so with live reload each slice shows up in the running
+  product as it is merged.
+- **It runs on a copy of the owner's content**, taken when Start is pressed, so unfinished work cannot damage
+  the real content. Where Lead cannot find where the content is kept, the product starts empty, and the
+  control says so.
+- **When it does not start**, the control says what failed in a line ("the backend container exits"), with the
+  log one click away.
+
+Later, "the product starts" can become one of the checks a slice must pass, with the tests and the build.
+
+## Decided by the owner (2026-11-20)
+
+- A milestone is merged into `main` by itself, when every slice is Done and the tests and the build pass on the
+  milestone branch.
+- The work in progress is seen by running the product (above), not by opening the milestone's folder in another
+  window.
+- Roadmaps already under way in the old model: slices already merged are recorded as Done; anything unmerged is
+  rebuilt under the new model. When that is a struggle, a chat with Lead to bring the project to a clean,
+  working state is the way out.
