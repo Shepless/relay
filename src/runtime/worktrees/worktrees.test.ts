@@ -179,6 +179,51 @@ suite('Worktrees', function () {
     assert.equal(git(repo, 'worktree', 'list').trim().split('\n').length, 1);
   });
 
+  test('your own uncommitted changes in the way: carried over on top when they do not overlap the job\'s; named when they do; set aside in a named stash when asked', async () => {
+    const lines = (...changed: [number, string][]) => ['1', '2', '3', '4', '5', '6', '7'].map((line, at) => changed.find(([index]) => index === at)?.[1] ?? line).join('\n') + '\n';
+    write('notes.txt', lines());
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'notes');
+    const report = { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } };
+    const lead = await open('Lead');
+    const build = async (text: string) => {
+      world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text } }, report];
+      const run = startRun(lead, 'Notes');
+      await done(run.taskId);
+      await runtime.orchestrator.quiet();
+      return trees().get(runtime.orchestration.getRun(run.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    };
+    const read = () => fs.readFileSync(path.join(repo, 'notes.txt'), 'utf8');
+    const stashes = () => git(repo, 'stash', 'list').trim();
+
+    // The job changes line 2, you line 6: the job goes in and your change is back on top, still uncommitted
+    const first = await build(lines([1, 'job']));
+    write('notes.txt', lines([5, 'yours']));
+    const carried = value(await trees().merge(first.id, 'Notes one'));
+    assert.deepEqual([carried.merged, carried.carried, carried.setAside], [true, ['notes.txt'], undefined]);
+    assert.equal(read(), lines([1, 'job'], [5, 'yours']));
+    assert.equal(git(repo, 'show', 'HEAD:notes.txt'), lines([1, 'job']));
+    assert.deepEqual([git(repo, 'status', '--porcelain').trim(), stashes()], ['M notes.txt', '']);
+    git(repo, 'checkout', '--', 'notes.txt');
+
+    // Both change line 2: nothing is merged, and the file is named with why
+    const second = await build(lines([1, 'job again']));
+    write('notes.txt', lines([1, 'yours too']));
+    const head = git(repo, 'rev-parse', 'HEAD');
+    const refused = await trees().merge(second.id, 'Notes two');
+    assert.equal(refused.ok, false);
+    assert.equal(refused.ok ? '' : refused.detail, "in the way: notes.txt. Your uncommitted changes to it overlap the job's own changes, so Relay cannot simply put yours back on top.");
+    assert.deepEqual([git(repo, 'rev-parse', 'HEAD'), read(), stashes()], [head, lines([1, 'yours too']), '']);
+
+    // Asked to set them aside: the job goes in, and yours wait in a stash named for what happened, nothing lost
+    const aside = value(await trees().merge(second.id, 'Notes two', { setAside: true }));
+    assert.equal(read(), lines([1, 'job again']));
+    assert.deepEqual(aside.setAside?.files, ['notes.txt']);
+    assert.match(stashes(), /Relay: your changes to notes\.txt, kept aside while adding "Notes two"/);
+    assert.equal(git(repo, 'show', `${aside.setAside?.stash}:notes.txt`), lines([1, 'yours too']));
+    assert.equal(git(repo, 'status', '--porcelain').trim(), '');
+  });
+
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
     const lead = await open('Lead');
     const here = startRun(lead, 'In place', 'current');

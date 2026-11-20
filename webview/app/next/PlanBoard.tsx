@@ -27,6 +27,27 @@ export function columnOf(slice: Pick<PlanSlice, 'status' | 'checked' | 'runId'>)
 }
 
 /** What a slice's card says under its title: what it waits for, or where it stands. */
+/**
+ * Why a slice's work was not added, and the one step Relay proposes for it (null: only trying again
+ * makes sense). Said the same on Home, in the side panel and on the board.
+ */
+export function landingAdvice(landing: NonNullable<PlanSlice['landing']>): { problem: string; fix: string | null } {
+  const named = (files: string[]) => `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
+  if (landing.state === 'clash') {
+    return { problem: `It clashes with newer work in ${named(landing.files)}.`, fix: 'Have it fixed' };
+  }
+  if (landing.state === 'tests_failed') {
+    return { problem: 'The tests fail once it is combined with newer work.', fix: 'Have it fixed' };
+  }
+  if (landing.state === 'in_the_way') {
+    return {
+      problem: `Your uncommitted changes to ${named(landing.files)} overlap the job's. Relay can keep yours aside, add the job's work, then have its chat put yours back on top, combined. Nothing of yours is committed or lost.`,
+      fix: 'Add it and combine my changes',
+    };
+  }
+  return { problem: landing.text || 'Adding it was stopped.', fix: null };
+}
+
 export function cardNote(slice: PlanSlice): string {
   if (slice.blockedOn.length) {
     return `Waits for ${slice.blockedOn.join(', ')}`;
@@ -46,6 +67,9 @@ export function cardNote(slice: PlanSlice): string {
   }
   if (landing === 'tests_failed') {
     return 'Tests fail once combined';
+  }
+  if (landing === 'in_the_way') {
+    return 'Your changes are in the way';
   }
   if (landing) {
     return 'Could not be added';

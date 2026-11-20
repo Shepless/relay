@@ -79,6 +79,7 @@ const LANDING: Record<NonNullable<PlanSlice['landing']>['state'], string> = {
   tests_failed: 'Not added: once combined with what was added since, the tests fail.',
   refused: 'Not added: the tests were not allowed to run on the combined work.',
   blocked: 'Not added.',
+  in_the_way: 'Not added: your uncommitted changes overlap its own. "Add it and combine my changes" keeps yours aside, adds it, and has its chat put yours back on top.',
 };
 
 /** Where a finished slice's work stands on its way into the project, with what can be done about it. */
@@ -93,12 +94,17 @@ export function Landing({ slice, actions }: { slice: PlanSlice; actions: PlanAct
       {landing.state === 'adding' ? <RelayMark /> : <Icon name={stopped ? 'warning' : 'info'} />}
       <span>
         {LANDING[landing.state]}
-        {landing.state === 'clash' && landing.files.length ? ` Files: ${landing.files.join(', ')}.` : ''}
+        {(landing.state === 'clash' || landing.state === 'in_the_way') && landing.files.length ? ` Files: ${landing.files.join(', ')}.` : ''}
         {landing.state === 'blocked' && landing.text ? ` ${landing.text}` : ''}
       </span>
       {(landing.state === 'clash' || landing.state === 'tests_failed') && actions.fixLanding ? (
         <Button variant="primary" title="Tells the chat that built it what went wrong, so its builder can settle it in the build's own copy. When that is done, Relay tries adding it again by itself." onClick={() => actions.fixLanding?.(slice.specPath)}>
           Have it fixed
+        </Button>
+      ) : null}
+      {landing.state === 'in_the_way' && actions.fixLanding ? (
+        <Button variant="primary" title="Keeps your changes in git's stash, adds its work, then has the chat that built it put yours back on top, combined. Nothing of yours is committed." onClick={() => actions.fixLanding?.(slice.specPath)}>
+          Add it and combine my changes
         </Button>
       ) : null}
       {landing.state !== 'adding' && actions.land ? (

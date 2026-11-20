@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.2 (2026-11-20)
+
+- **Your own uncommitted changes no longer stop a job's work going in.** When they change other lines than the
+  job's, Relay adds the work and puts yours back on top, still uncommitted (held in git's stash until they are
+  back, so nothing can be lost). When they overlap, the card names the files and proposes one step, "Add it and
+  combine my changes": yours are kept in a named stash, the work is added, and the chat that built it puts yours
+  back on top, combined. Nothing of yours is committed.
+- "Have it fixed" is offered only where an agent can fix it; for anything else, "Try again".
+
 ## 0.6.1 (2026-11-20)
 
 - **Knowledge upkeep no longer undoes your edits.** A quick check or deep research working in your own project

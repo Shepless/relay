@@ -254,8 +254,15 @@ export const runtimeRequests = {
    * or tests that fail on the combined work, stops it with the project as it was.
    */
   'run.land': {
-    params: z.object({ runId: z.string().min(1) }),
-    result: z.object({ state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked']), files: z.array(z.string()), text: z.string() }),
+    // (setAside: the user's own changes in the way are kept in git's stash, named, and the stash is returned)
+    params: z.object({ runId: z.string().min(1), setAside: z.boolean().optional() }),
+    result: z.object({
+      state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']),
+      files: z.array(z.string()),
+      text: z.string(),
+      carried: z.array(z.string()).optional(),
+      setAside: z.object({ stash: z.string(), label: z.string(), files: z.array(z.string()) }).optional(),
+    }),
   },
   /** One job as a graph of who was given what, with its story in plain words. */
   'job.view': { params: z.object({ runId: z.string().min(1) }), result: jobViewSchema },

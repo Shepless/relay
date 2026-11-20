@@ -328,7 +328,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 acceptance: { total: slice.spec?.acceptance.length ?? 0, met: report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
-                landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string } | null => {
+                landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {
                   const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
                   if (!entry || landedOf(entry) || !holdsWork(entry.runId)) {
                     return null;
@@ -534,9 +534,36 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!entry || !landing || !run || !copy) {
         return 'There is nothing to fix for this slice.';
       }
+      if (landing.state !== 'clash' && landing.state !== 'tests_failed' && landing.state !== 'in_the_way') {
+        // (nothing for an agent to fix: whatever stopped it is tried again)
+        await landNow(entry);
+        return null;
+      }
       const session = runtime.journal.getSession(run.coordinatorSessionId);
       if (session && session.state !== 'idle' && session.state !== 'working') {
         await runtime.request('session.resume', { sessionId: session.id });
+      }
+      if (landing.state === 'in_the_way') {
+        // The user's own changes overlap the job's: they are kept in git's stash, the work goes in, and the
+        // chat that built it puts theirs back on top, combined. Nothing of the user's is committed or lost.
+        const added = await runtime.request('run.land', { runId: entry.runId, setAside: true });
+        changed();
+        if (!added.ok) {
+          return added.error.issues[0] ?? 'It could not be added.';
+        }
+        const aside = added.value.setAside;
+        if (added.value.state !== 'added' || !aside) {
+          return null; // (its card says how it went: added with nothing in the way any more, or why not)
+        }
+        const brought = await runtime.request('session.send', {
+          sessionId: run.coordinatorSessionId,
+          text: `The work for "${entry.title}" has been added to the project. To make room for it, Relay kept the user's own uncommitted changes to ${aside.files.join(', ')} aside in git's stash, named "${aside.label}" (commit ${aside.stash}), because they overlap what the job changed. Bring them back now, on top of the project as it is, as uncommitted changes: run \`git stash apply ${aside.stash}\` in the project folder and settle each overlap, keeping what both the user's change and the job's were for (for a file that is new on both sides, \`git show ${aside.stash}^3:<file>\` shows the user's version). Do not commit, and change no other files. When every file is settled, drop that stash entry (\`git stash list\` shows it by that name), then say in a line or two what you combined.`,
+        });
+        if (!brought.ok) {
+          return `It was added. Your changes are kept in git's stash as "${aside.label}"; the chat could not be asked to bring them back (${brought.error.issues[0] ?? 'it did not answer'}).`;
+        }
+        openChat(run.coordinatorSessionId);
+        return null;
       }
       const text =
         landing.state === 'clash'

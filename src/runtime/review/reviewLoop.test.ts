@@ -742,10 +742,16 @@ suite('Review loop, checks and receipts', function () {
     // (the same file, made in the project folder too, and never committed)
     fs.writeFileSync(path.join(repo, 'b.txt'), 'the user\'s own\n');
     const landed = value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; files: string[]; text: string }>);
-    assert.deepEqual([landed.state, landed.files], ['blocked', ['b.txt']]);
-    assert.match(landed.text, /^Your project folder already has this file, not in git, and the job's work would replace it\. Move or delete your copy \(or commit it\), then try again\.$/);
+    assert.deepEqual([landed.state, landed.files], ['in_the_way', ['b.txt']]);
+    assert.equal(landed.text, "Your project folder already has a file of your own by that name, not in git, that differs from the job's.");
     assert.equal(read('b.txt'), 'the user\'s own\n');
-    assert.deepEqual([runtime.orchestration.landingOf(job.runId)?.state, runtime.orchestration.landingOf(job.runId)?.files], ['blocked', ['b.txt']]);
+    assert.deepEqual([runtime.orchestration.landingOf(job.runId)?.state, runtime.orchestration.landingOf(job.runId)?.files], ['in_the_way', ['b.txt']]);
+    // What Relay proposes: the user's file kept in a named stash, the job's work added, the stash given back to bring it back
+    const aside = value(await runtime.request('run.land', { runId: job.runId, setAside: true }) as Outcome<{ state: string; setAside?: { stash: string; label: string; files: string[] } }>);
+    assert.deepEqual([aside.state, aside.setAside?.files, read('b.txt')], ['added', ['b.txt'], 'from the job\n']);
+    assert.equal(git('show', `${aside.setAside?.stash}^3:b.txt`), 'the user\'s own\n');
+    assert.match(git('stash', 'list'), /Relay: your changes to b\.txt, kept aside while adding/);
+    assert.equal(runtime.orchestration.landingOf(job.runId), null);
   });
 
   test('a file the user already has, exactly as the job adds it, is not in the way: the work is added', async () => {

@@ -15,7 +15,7 @@ import { useFeedback, Feedback } from '../feedback';
 import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
-import { PlanBoard, SpecText } from './PlanBoard';
+import { PlanBoard, SpecText, landingAdvice } from './PlanBoard';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
 import { nextSlices } from '../cockpit/Plan';
@@ -236,7 +236,8 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
   const landing = slice.landing;
   const actions: PanelSubject['actions'] = [];
   if (landing && landing.state !== 'waiting' && landing.state !== 'adding') {
-    actions.push({ label: 'Have it fixed', run: () => act.fixLanding(slice.specPath) }, { label: 'Try adding again', run: () => act.land(slice.specPath) });
+    const fix = landingAdvice(landing).fix;
+    actions.push(...(fix ? [{ label: fix, run: () => act.fixLanding(slice.specPath) }] : []), { label: 'Try adding again', run: () => act.land(slice.specPath) });
   } else if (slice.status === 'draft' || slice.status === 'drifted') {
     actions.push({ label: 'Agree', icon: 'check', run: () => act.agree(slice.specPath) });
   } else if (slice.status === 'agreed' && !slice.blockedOn.length) {
@@ -262,7 +263,7 @@ export function sliceSubject(slice: PlanSlice, milestone: PlanMilestone, act: Pi
           <Pip steps={pip} /> <span className="sp-note">{SLICE_STEPS.map((step, index) => `${step}${pip[index] === 'done' ? ' ✓' : ''}`).join(' · ')}</span>
         </PanelSection>
         {landing && landing.state !== 'waiting' ? (
-          <PanelSection title="Adding it to the project">{landing.state === 'adding' ? 'Being added now.' : landing.state === 'clash' ? `It clashes with newer work in ${landing.files.join(', ')}. Nothing in your project was touched.` : landing.text || 'It was not added.'}</PanelSection>
+          <PanelSection title="Adding it to the project">{landing.state === 'adding' ? 'Being added now.' : landingAdvice(landing).problem}</PanelSection>
         ) : null}
         {slice.blockedOn.length ? <PanelSection title="Waits for">{slice.blockedOn.join(', ')}</PanelSection> : null}
         <PanelSection title="Done means">{slice.acceptance.total ? `${slice.acceptance.total} acceptance item${slice.acceptance.total === 1 ? '' : 's'}${slice.acceptance.met !== null ? `, ${slice.acceptance.met} met in its last report` : ''}` : 'Its spec lists no acceptance items yet.'}</PanelSection>

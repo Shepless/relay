@@ -105,6 +105,16 @@ suite('The redesign: Home', () => {
     rows[3].actions[0].run();
     rows[4].actions[1].run();
     assert.deepEqual(calls, ['fixLanding:m1/trig.md', 'answer:,rad', 'addCopy:w1', 'agree:m1/ee.md']);
+    // The user's own changes in the way: what Relay proposes, as the first button, not just what went wrong
+    const inWay = needsYouRows({ dashboard: dashboard(), plan: plan([slice({ specPath: 'm1/core.md', title: 'Core', status: 'verified', landing: { state: 'in_the_way', files: ['server/db.ts', 'server/media.ts'], text: '' } })]), setup: null, health: null, chats: [], copies: [], proposals: [] } as never, act);
+    assert.deepEqual([inWay[0].title, inWay[0].meta, inWay[0].actions.map((action) => action.label)], [
+      'Core could not be added',
+      "Your uncommitted changes to server/db.ts, server/media.ts overlap the job's. Relay can keep yours aside, add the job's work, then have its chat put yours back on top, combined. Nothing of yours is committed or lost.",
+      ['Add it and combine my changes', 'Try again'],
+    ]);
+    // Stopped for a reason no agent can fix: only trying again is offered
+    const other = needsYouRows({ dashboard: dashboard(), plan: plan([slice({ specPath: 'm1/core.md', title: 'Core', status: 'verified', landing: { state: 'blocked', files: [], text: 'Your project has a different branch checked out.' } })]), setup: null, health: null, chats: [], copies: [], proposals: [] } as never, act);
+    assert.deepEqual(other[0].actions.map((action) => action.label), ['Try again']);
     const html = renderToStaticMarkup(<Row row={rows[2]} />);
     assert.match(html, /^<div class="in-row in-needs"><span class="mk mk-needs".*<span class="in-title">Coder asks<\/span><span class="in-meta"> Which angle mode by default\?<\/span><\/button><span class="in-actions"><button type="button" class="rb rb-primary rb-sm">Degrees<\/button><button type="button" class="rb rb-secondary rb-sm">Radians<\/button><\/span><\/div>$/);
   });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { FileChange } from '../../shared/contracts/changes';
 import { relativeInside } from '../../shared/contracts/changes';
@@ -300,7 +301,13 @@ export class Worktrees {
     return !!worktree && (await this.deps.git.run(worktree.repoRoot, ['merge-base', '--is-ancestor', worktree.baseCommit, 'HEAD'])).code === 0;
   }
 
-  async merge(id: string, message: string): Promise<Outcome<{ merged: boolean; files: FileChange[] }>> {
+  /**
+   * Adds the job's branch to the project. Changes of the user's own to files the job also changed are
+   * carried over when they combine cleanly with the job's (they are put back on top, as uncommitted
+   * changes). Ones that overlap the job's stop it, named, unless `setAside` is given: then they are
+   * kept in git's stash under a plain name, and that stash is returned so they can be brought back.
+   */
+  async merge(id: string, message: string, options: { setAside?: boolean } = {}): Promise<Outcome<{ merged: boolean; files: FileChange[]; carried?: string[]; setAside?: { stash: string; label: string; files: string[] } }>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
@@ -380,11 +387,42 @@ export class Worktrees {
       };
       const untracked = inWay(/untracked working tree files would be (overwritten|removed)/i);
       const changed = inWay(/local changes to the following files would be overwritten/i);
+      // The user's own changes in the way: carried over when each combines cleanly with the job's
+      // version, or set aside when asked. Either way they are first kept in git's stash, so nothing of
+      // theirs can be lost: the stash goes only once they are back.
+      const own = [...changed, ...untracked];
+      const carry = own.length && !untracked.length ? await this.combine(worktree.repoRoot, worktree.path, changed) : undefined;
+      if (own.length && (carry || options.setAside)) {
+        const label = `Relay: your changes to ${own.join(', ')}, kept aside while adding "${message.split('\n')[0].slice(0, 80)}"`;
+        const pushed = await git.run(worktree.repoRoot, ['stash', 'push', ...(untracked.length ? ['--include-untracked'] : []), '-m', label, '--', ...own]);
+        const stash = pushed.code === 0 ? (await git.run(worktree.repoRoot, ['rev-parse', '-q', '--verify', 'stash@{0}'])).stdout.trim() : '';
+        if (stash) {
+          const again = await mergeOnce();
+          if (again.code !== 0) {
+            // (it failed for another reason: their changes are put back exactly as they were)
+            await git.run(worktree.repoRoot, ['merge', '--abort']);
+            await this.stashDo(worktree.repoRoot, 'pop', stash);
+            return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);
+          }
+          if (carry) {
+            for (const [file, bytes] of carry) {
+              fs.writeFileSync(path.join(worktree.repoRoot, file), bytes);
+            }
+            await this.stashDo(worktree.repoRoot, 'drop', stash);
+            this.deps.log.info('worktree.own_changes_carried', { worktreeId: id, files: carry.size });
+            this.deps.log.info('worktree.merged', { worktreeId: id });
+            return ok({ merged: true, files: files.ok ? files.value : [], carried: [...carry.keys()] });
+          }
+          this.deps.log.info('worktree.own_changes_set_aside', { worktreeId: id, files: own.length });
+          this.deps.log.info('worktree.merged', { worktreeId: id });
+          return ok({ merged: true, files: files.ok ? files.value : [], setAside: { stash, label, files: own } });
+        }
+      }
       if (untracked.length) {
-        return refuse('conflict', `in the way: ${untracked.join(', ')}. Your project folder already has ${untracked.length === 1 ? 'this file' : 'these files'}, not in git, and the job's work would replace ${untracked.length === 1 ? 'it' : 'them'}. Move or delete your copy (or commit it), then try again.`);
+        return refuse('conflict', `in the way: ${untracked.join(', ')}. Your project folder already has ${untracked.length === 1 ? 'a file' : 'files'} of your own by ${untracked.length === 1 ? 'that name' : 'those names'}, not in git, that ${untracked.length === 1 ? 'differs' : 'differ'} from the job's.`);
       }
       if (changed.length) {
-        return refuse('conflict', `in the way: ${changed.join(', ')}. You have changes of your own to ${changed.length === 1 ? 'this file' : 'these files'} that the job's work would overwrite. Commit them or put them aside, then try again.`);
+        return refuse('conflict', `in the way: ${changed.join(', ')}. Your uncommitted changes to ${changed.length === 1 ? 'it' : 'them'} overlap the job's own changes, so Relay cannot simply put yours back on top.`);
       }
       return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);
     }
@@ -419,6 +457,50 @@ export class Worktrees {
     this.move(id, 'removed');
     this.deps.log.info('worktree.removed', { worktreeId: id, discarded: !!options.discard });
     return ok(this.get(id) as Worktree);
+  }
+
+  /**
+   * The user's changes to these files, each combined with the job's version of it (three ways, from
+   * the commit both started at), when every one combines without overlapping. Undefined otherwise:
+   * an overlap, a file that is new or gone on either side, or one that is not plain text.
+   */
+  private async combine(repoRoot: string, copy: string, files: string[]): Promise<Map<string, Buffer> | undefined> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-carry-'));
+    try {
+      const out = new Map<string, Buffer>();
+      for (const [index, file] of files.entries()) {
+        const base = await this.deps.git.run(repoRoot, ['show', `HEAD:${file}`]);
+        const theirs = path.join(copy, file);
+        const ours = path.join(repoRoot, file);
+        // (read as text: anything that is not, or does not read back exactly, is not combined)
+        if (base.code !== 0 || base.stdout.includes('\0') || base.stdout.includes('\uFFFD') || !fs.existsSync(theirs) || !fs.existsSync(ours)) {
+          return undefined;
+        }
+        const [mine, job] = [fs.readFileSync(ours), fs.readFileSync(theirs)];
+        if (mine.includes(0) || job.includes(0)) {
+          return undefined;
+        }
+        const [cur, start, other] = ['job', 'base', 'yours'].map((name) => path.join(dir, `${index}.${name}`));
+        fs.writeFileSync(cur, job);
+        fs.writeFileSync(start, base.stdout);
+        fs.writeFileSync(other, mine);
+        if ((await this.deps.git.run(dir, ['merge-file', cur, start, other])).code !== 0) {
+          return undefined;
+        }
+        out.set(file, fs.readFileSync(cur));
+      }
+      return out;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** Pops or drops one stash of Relay's, wherever it is in the list now (others may have been added on top); never another. */
+  private async stashDo(repoRoot: string, action: 'pop' | 'drop', stash: string): Promise<void> {
+    const at = (await this.deps.git.run(repoRoot, ['stash', 'list', '--format=%H'])).stdout.split('\n').map((line) => line.trim()).indexOf(stash);
+    if (at >= 0) {
+      await this.deps.git.run(repoRoot, ['stash', action, ...(action === 'pop' ? ['--index'] : []), `stash@{${at}}`]);
+    }
   }
 
   private async ignored(repoRoot: string, file: string): Promise<boolean> {

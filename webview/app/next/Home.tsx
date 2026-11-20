@@ -10,6 +10,7 @@ import { stepStatus, stepsOf } from '../cockpit/Cockpit';
 import { completedWork, nextSlices } from '../cockpit/Plan';
 import { Icon, ago, elapsed } from '../ui';
 import { Mark, Pip, slicePip, statusOfWork, type Status, type Step } from './status';
+import { landingAdvice } from './PlanBoard';
 
 /** One row of Home: what it is, how it stands, and what can be done about it right there. */
 export interface InboxRow {
@@ -96,8 +97,8 @@ export function needsYouRows(input: { dashboard?: Dashboard; plan?: Plan; setup?
           key: `land:${slice.specPath}`,
           status: 'prob',
           title: `${slice.title} could not be added`,
-          meta: landing.state === 'clash' ? `It clashes with newer work in ${landing.files.join(', ')}` : landing.state === 'tests_failed' ? 'The tests fail once it is combined with newer work' : landing.text || 'Adding it was stopped',
-          actions: [{ label: 'Have it fixed', run: () => act.fixLanding(slice.specPath) }, { label: 'Try again', run: () => act.land(slice.specPath) }],
+          meta: landingAdvice(landing).problem,
+          actions: [...(landingAdvice(landing).fix ? [{ label: landingAdvice(landing).fix as string, run: () => act.fixLanding(slice.specPath) }] : []), { label: 'Try again', run: () => act.land(slice.specPath) }],
           open: () => act.openSlice(slice.specPath),
         });
       }

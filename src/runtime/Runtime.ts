@@ -129,6 +129,9 @@ const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value ==
  * The headless core (brief, section 6). It owns the store, and answers its clients (the VS Code
  * host and the MCP server) through `request` and `onChange`. No `vscode` here.
  */
+/** How adding a job's work went. `carried`: the user's own changes that were put back on top of it; `setAside`: ones kept in git's stash to be brought back. */
+export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; carried?: string[]; setAside?: { stash: string; label: string; files: string[] } };
+
 export class Runtime {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -878,7 +881,7 @@ export class Runtime {
         const files = await this.worktrees?.diff(params.worktreeId);
         return files?.ok ? { files: files.value } : (files ?? undefined);
       },
-      'run.land': (params) => this.land(params.runId),
+      'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
       'usage.get': () => ({ limits: this.usage.list() }),
@@ -1001,7 +1004,7 @@ export class Runtime {
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
-  async land(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+  async land(runId: string, options: { setAside?: boolean } = {}): Promise<LandResult> {
     const next = this.landing.then(async () => {
       // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
       // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
@@ -1017,7 +1020,7 @@ export class Runtime {
       this.orchestrator.landing.add(runId);
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       try {
-        const result = await this.landNow(runId);
+        const result = await this.landNow(runId, options);
         // The one record of how it went, kept with the job: in, or why not
         if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
           this.orchestration.markLanded(runId);
@@ -1063,7 +1066,7 @@ export class Runtime {
     return closed;
   }
 
-  private async landNow(runId: string): Promise<{ state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked'; files: string[]; text: string }> {
+  private async landNow(runId: string, options: { setAside?: boolean }): Promise<LandResult> {
     {
       const run = this.orchestration.getRun(runId);
       const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1111,13 +1114,14 @@ export class Runtime {
       if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
         return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
       }
-      const merged = await this.worktrees.merge(worktree.id, title);
+      const merged = await this.worktrees.merge(worktree.id, title, { setAside: options.setAside });
       if (!merged.ok) {
         // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
         // (said as git said it: the user's own files in the way, named; a merge of theirs under way; no branch checked out)
         const inWay = /^in the way: (.+?)\. /.exec(merged.detail);
         return {
-          state: 'blocked' as const,
+          // (the user's own changes, overlapping the job's: Relay proposes setting them aside and combining them after)
+          state: inWay ? ('in_the_way' as const) : ('blocked' as const),
           files: inWay ? inWay[1].split(', ') : [],
           text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
         };
@@ -1127,7 +1131,7 @@ export class Runtime {
       const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
       const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length, receipts: filed.length });
-      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '' };
+      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside };
     }
   }
 

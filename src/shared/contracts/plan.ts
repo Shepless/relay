@@ -29,7 +29,7 @@ export const planSliceSchema = z.object({
   /** Its last job report, when it has one. */
   report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
   /** Where its finished work stands on its way into the project (a project in git): waiting to be added, being added, or stopped and why. Null when there is nothing to add. */
-  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked']), files: z.array(z.string()), text: z.string() }).nullable(),
+  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']), files: z.array(z.string()), text: z.string() }).nullable(),
   /** Its last job ran no tests (the project has none): reviewers and the acceptance items are what it was judged by. */
   noTests: z.boolean(),
   /** The job and the chat building it now. */
