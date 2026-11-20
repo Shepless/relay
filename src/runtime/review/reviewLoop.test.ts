@@ -692,6 +692,23 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.worktrees?.get(runtime.orchestration.getRun(one.runId)?.worktreeId as string)?.state, 'removed');
   });
 
+  test('a file of the user\'s own, not in git, in the way of a job\'s new file: nothing is added, and the file is named with what to do', async () => {
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'from the job\n' } }, report({ files: ['b.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const job = start(lead, { title: 'Add b', builder: 'Second' });
+    await ended(job.loopId);
+    // (the same file, made in the project folder too, and never committed)
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'the user\'s own\n');
+    const landed = value(await runtime.request('run.land', { runId: job.runId }) as Outcome<{ state: string; files: string[]; text: string }>);
+    assert.deepEqual([landed.state, landed.files], ['blocked', ['b.txt']]);
+    assert.match(landed.text, /^Your project folder already has this file, not in git, and the job's work would replace it\. Move or delete your copy \(or commit it\), then try again\.$/);
+    assert.equal(read('b.txt'), 'the user\'s own\n');
+    assert.deepEqual([runtime.orchestration.landingOf(job.runId)?.state, runtime.orchestration.landingOf(job.runId)?.files], ['blocked', ['b.txt']]);
+  });
+
   test('while a job\'s work is being added, no new work starts in its copy; a task\'s way of starting is kept for a restart', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     world.permissions = 'auto';

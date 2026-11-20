@@ -1107,7 +1107,13 @@ export class Runtime {
       const merged = await this.worktrees.merge(worktree.id, title);
       if (!merged.ok) {
         // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
-        return { state: 'blocked' as const, files: [], text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}` };
+        // (said as git said it: the user's own files in the way, named; a merge of theirs under way; no branch checked out)
+        const inWay = /^in the way: (.+?)\. /.exec(merged.detail);
+        return {
+          state: 'blocked' as const,
+          files: inWay ? inWay[1].split(', ') : [],
+          text: /did not apply cleanly/.test(merged.detail) ? 'Your project folder has changes of its own in the way. Commit or put them aside, then try again.' : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
+        };
       }
       await this.worktrees.remove(worktree.id).catch(() => undefined);
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });

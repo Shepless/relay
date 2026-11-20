@@ -97,7 +97,19 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
     markDone: (sessionId) => void bridge.request('session.setDone', { sessionId, done: true }).then((answer) => told(answer)),
     keepAll: (sessionId) => void bridge.request('session.keep', { sessionId }).then((answer) => told(answer, 'Kept.')),
     // (a job's work goes in the one safe way: combined with the project as it is now, tested, then added)
-    addCopy: (worktree) => void (worktree.runId ? bridge.request('run.land', { runId: worktree.runId }) : bridge.request('worktree.merge', { worktreeId: worktree.id, message: "Add a Relay job's changes" })).then((answer) => told(answer, 'Added to your project.')),
+    addCopy: (worktree) => {
+      feedback.done('Adding it: combined with your project as it is now, and tested first…');
+      void (worktree.runId ? bridge.request('run.land', { runId: worktree.runId }) : bridge.request('worktree.merge', { worktreeId: worktree.id, message: "Add a Relay job's changes" })).then((answer) => {
+        // (what adding did, not only that the request was answered: a clash, failing tests or files in the way are said)
+        const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
+        if (result?.state && result.state !== 'added' && result.state !== 'nothing' && result.state !== undefined && 'text' in result) {
+          feedback.fail(result.state === 'clash' ? `It was not added: it clashes with newer work in ${(result.files ?? []).join(', ')}.` : result.state === 'tests_failed' ? 'It was not added: the tests fail once it is combined with your project.' : `It was not added. ${result.text ?? ''}`.trim());
+          pending.refresh();
+          return;
+        }
+        told(answer, result?.state === 'nothing' ? 'There was nothing to add.' : 'Added to your project.');
+      });
+    },
     discardCopy: (worktree) => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => told(answer, 'Thrown away.')),
     agree: (specPath) => plan.actions.agree(specPath),
     openSpec: (specPath) => plan.actions.open(specPath),
@@ -144,7 +156,6 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
           </button>
         ))}
       </nav>
-      <Feedback said={feedback.said ?? plan.said} />
       <div className="rn-body">
         {place === 'home' ? <HomeView needs={needs} working={workingRows(dashboard, now, act)} next={nextRows(plan.plan, act)} done={doneRows(plan.plan, dashboard, Math.max(now, minute), act)} onNewChat={() => void bridge.host('host.newChat', {})} /> : null}
         {plan.asking ? (
@@ -162,6 +173,14 @@ export function Relay({ bridge, onClassic }: { bridge: Bridge; onClassic(): void
         {place === 'plan' ? plan.plan ? <PlanBoard plan={plan.plan} actions={plan.actions} onSlice={(slice) => setOpened({ kind: 'slice', specPath: slice.specPath })} /> : <p className="empty">Loading…</p> : null}
         {place === 'library' ? <Library bridge={bridge} dashboard={dashboard} now={Math.max(now, minute)} /> : null}
       </div>
+      {feedback.said ?? plan.said ? (
+        <div className="rn-said">
+          <Feedback said={feedback.said ?? plan.said} />
+          <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={feedback.clear}>
+            <Icon name="close" />
+          </button>
+        </div>
+      ) : null}
       <footer className="rn-foot">
         <button type="button" className="link" title="The tabs Relay had before (kept until the new view has been seen working)" onClick={onClassic}>
           Classic view

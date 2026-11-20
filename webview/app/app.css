@@ -5023,3 +5023,18 @@ button.composer-file {
   padding: 8px;
   color: var(--muted);
 }
+
+/* How the last action went: a bar at the bottom of the panel, seen whatever is scrolled */
+.rn-said {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+.rn-said > .problem,
+.rn-said > .said {
+  flex: 1;
+  margin: 0;
+}

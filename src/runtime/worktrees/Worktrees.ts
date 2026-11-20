@@ -305,6 +305,20 @@ export class Worktrees {
       // (only a merge Relay itself just started is undone)
       await git.run(worktree.repoRoot, ['merge', '--abort']);
       this.deps.log.info('worktree.merge_refused', { worktreeId: id });
+      // Files of the user's own in the way: git names them, one per line, under what it would do to them
+      const inWay = (heading: RegExp) => {
+        const lines = `${merged.stderr}\n${merged.stdout}`.split('\n');
+        const at = lines.findIndex((line) => heading.test(line));
+        return at < 0 ? [] : lines.slice(at + 1).filter((line) => /^\s+\S/.test(line)).map((line) => line.trim());
+      };
+      const untracked = inWay(/untracked working tree files would be (overwritten|removed)/i);
+      const changed = inWay(/local changes to the following files would be overwritten/i);
+      if (untracked.length) {
+        return refuse('conflict', `in the way: ${untracked.join(', ')}. Your project folder already has ${untracked.length === 1 ? 'this file' : 'these files'}, not in git, and the job's work would replace ${untracked.length === 1 ? 'it' : 'them'}. Move or delete your copy (or commit it), then try again.`);
+      }
+      if (changed.length) {
+        return refuse('conflict', `in the way: ${changed.join(', ')}. You have changes of your own to ${changed.length === 1 ? 'this file' : 'these files'} that the job's work would overwrite. Commit them or put them aside, then try again.`);
+      }
       return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged. Merge the branch by hand, or let an agent resolve it in the worktree.`);
     }
     this.deps.log.info('worktree.merged', { worktreeId: id });
