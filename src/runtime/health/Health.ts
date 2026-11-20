@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isWorking, type Activity } from '../activity';
 import type { HealthFinding } from '../../shared/contracts/health';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
@@ -21,6 +22,7 @@ export interface HealthDeps {
   journal: JournalStore;
   store: OrchestrationStore;
   worktrees: Worktrees | undefined;
+  activity: Activity;
   isLive(sessionId: string): boolean;
   /** Whether a process is still there (a pid can be checked without touching the process). */
   pidAlive?(pid: number): boolean;
@@ -106,7 +108,7 @@ export class Health {
       const runs = store.listRuns();
       for (const run of runs.filter((candidate) => candidate.state === 'active')) {
         for (const dispatch of store.listRunDispatches(run.id)) {
-          if ((dispatch.state === 'starting' || dispatch.state === 'ready') && now - dispatch.updatedAt > UNATTENDED && dispatch.sessionId && !this.deps.isLive(dispatch.sessionId) && byId.get(dispatch.sessionId)?.state !== 'working') {
+          if (isWorking(dispatch) && dispatch.state !== 'stopping' && now - dispatch.updatedAt > UNATTENDED && dispatch.sessionId && !this.deps.isLive(dispatch.sessionId) && byId.get(dispatch.sessionId)?.state !== 'working') {
             unattended.push(dispatch.id);
           }
         }
@@ -116,7 +118,7 @@ export class Health {
       // Builds: running, with no agent at work in them and no tests running
       const stalled: string[] = [];
       for (const loop of store.listLoops().filter((candidate) => candidate.state === 'running' && now - candidate.createdAt > UNATTENDED)) {
-        const busy = store.listRunDispatches(loop.runId).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping') || store.listChecks(loop.runId).some((check) => check.state === 'running');
+        const busy = this.deps.activity.working(loop.runId).length > 0 || this.deps.activity.testing(loop.runId);
         const lastMoved = Math.max(loop.createdAt, ...store.listRunDispatches(loop.runId).map((dispatch) => dispatch.updatedAt), ...store.listChecks(loop.runId).map((check) => check.endedAt ?? check.startedAt));
         if (!busy && now - lastMoved > UNATTENDED) {
           stalled.push(loop.id);
@@ -127,8 +129,7 @@ export class Health {
       // Jobs left open: nothing at work in them for an hour, and their chat finished or closed
       const forgotten = runs
         .filter((run) => run.state === 'active' && now - run.updatedAt > FORGOTTEN)
-        .filter((run) => !store.listLoops(run.id).some((loop) => loop.state === 'running'))
-        .filter((run) => !store.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping'))
+        .filter((run) => !this.deps.activity.busy(run.id))
         .filter((run) => {
           const chat = byId.get(run.coordinatorSessionId);
           return !chat || !!chat.doneAt || chat.state === 'stopped' || chat.state === 'failed';

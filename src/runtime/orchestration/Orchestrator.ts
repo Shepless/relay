@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isOpen } from '../activity';
 import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
@@ -877,8 +878,9 @@ export class Orchestrator {
     }
   }
 
+  /** The goes at tasks in a job that have not finished (unknown ones after a restart included: see `isOpen`). */
   private activeDispatches(runId: string): Dispatch[] {
-    return this.deps.store.listRunDispatches(runId).filter((dispatch) => !isTerminal(DISPATCH_TRANSITIONS, dispatch.state));
+    return this.deps.store.listRunDispatches(runId).filter(isOpen);
   }
 
   /** The run, when it is active and the caller coordinates it. */

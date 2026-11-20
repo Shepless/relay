@@ -1,4 +1,5 @@
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
+import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { ownChanges, type Kept } from './changes/pending';
@@ -146,6 +147,8 @@ export class Runtime {
   readonly upkeep: Upkeep;
   /** Relay watching itself for the kinds of trouble it has had (see `Health`). */
   readonly health: Health;
+  /** Whether anything is still working on a job, a chat or a slice: the one answer everywhere (see `Activity`). */
+  readonly activity: Activity;
   readonly slices: SliceRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
@@ -160,12 +163,13 @@ export class Runtime {
   constructor(deps: RuntimeDeps) {
     this.carryOn = deps.continueAfterRestart !== false;
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
-    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
+    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
     // (every warning Relay logs is counted, so one that keeps coming back is noticed)
     const watched = this.health.watch(deps.log ?? silentLog);
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
+    this.activity = new Activity(this.orchestration, this.journal);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
     if (Object.values(this.recovery).some((count) => count > 0)) {
       this.core.log.info('runtime.recovered', { ...this.recovery });
@@ -936,28 +940,9 @@ export class Runtime {
    * that was left open with nothing happening in it does not count.
    */
   activeSpecs(): { specPath: string; runId: string; sessionId: string }[] {
-    return this.orchestration
-      .listRuns()
-      .filter((run) => run.state === 'active' && run.specPath)
-      // (reviewers reading a spec before it is built are not building it)
-      .filter((run) => {
-        const loops = this.orchestration.listLoops(run.id);
-        return !loops.length || loops.some((loop) => loop.kind !== 'spec_signoff');
-      })
-      .filter((run) => {
-        const loops = this.orchestration.listLoops(run.id);
-        const chat = this.journal.getSession(run.coordinatorSessionId);
-        return (
-          loops.some((loop) => loop.state === 'running') ||
-          this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready') ||
-          // (its agent is at it, or asked the user something on the way)
-          ['working', 'starting', 'needs_user'].includes(chat?.state ?? '') ||
-          // (getting going: no build started yet, in a chat that is still open)
-          (!loops.some((loop) => loop.kind !== 'spec_signoff') && !!chat && !chat.doneAt && chat.state !== 'stopped' && chat.state !== 'failed')
-        );
-      })
-      .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
+    return this.activity.buildingSpecs();
   }
+
 
   /**
    * When a consulted agent answers (or cannot), the one who asked is told, and the question's own
@@ -1007,7 +992,7 @@ export class Runtime {
       // starts in it until this is done
       await this.upkeep.quietFor(runId);
       const deadline = Date.now() + 30 * 60_000;
-      while (this.orchestration.listRunDispatches(runId).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')) {
+      while (this.activity.working(runId).length) {
         if (Date.now() > deadline || this.sessions.closing) {
           return { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
         }
@@ -1200,7 +1185,7 @@ export class Runtime {
       this.orchestration
         .listRuns()
         .filter((run) => run.state === 'active')
-        .filter((run) => this.orchestration.listLoops(run.id).some((loop) => loop.state === 'running' && !cut.has(loop.id)) || this.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready'))
+        .filter((run) => this.activity.busy(run.id, cut))
         .map((run) => run.coordinatorSessionId),
     );
     await Promise.all(

@@ -144,7 +144,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         latest.set(run.specPath.replace(/\\/g, '/'), run);
       }
     }
-    const unseen = [...latest].filter(([, run]) => !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running'));
+    const unseen = [...latest].filter(([, run]) => !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.activity.building(run.id));
     let changedNews = false;
     if (unseen.length) {
       const { roadmap } = load(root);
@@ -167,7 +167,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
       // (only when the follow-up was itself approved: work sent back, or stopped, is not announced or added)
       const lastEnded = [...loops].filter((loop) => loop.endedAt).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0)).at(-1);
-      if (ended > entry.at && lastEnded?.state === 'approved' && !loops.some((loop) => loop.state === 'running') && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
+      if (ended > entry.at && lastEnded?.state === 'approved' && !runtime.activity.building(entry.runId) && holdsWork(entry.runId) && entry.landing?.state !== 'adding') {
         Object.assign(entry, { at: ended, landed: false, landing: undefined, chatDone: false, dismissed: false, fixing: undefined });
         changedNews = true;
       }
@@ -185,7 +185,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const asking = runtime.journal.listItems(session.id).some((item) => item.kind === 'question' && item.payload.state === 'open');
       // (a chat in charge of other work still under way is not done, whatever this one slice did)
       // (nor while an agent it handed work to is still at it: a knowledge check after the build, say)
-      const stillRunning = runtime.orchestration.listRuns().some((run) => run.coordinatorSessionId === session.id && (runtime.orchestration.listLoops(run.id).some((loop) => loop.state === 'running') || runtime.orchestration.listRunDispatches(run.id).some((dispatch) => dispatch.state === 'starting' || dispatch.state === 'ready' || dispatch.state === 'stopping')));
+      const stillRunning = runtime.activity.inCharge(session.id);
       if (spoke && !asking && !stillRunning && !runtime.chatBusy(session.id)) {
         entry.chatDone = true;
         changedNews = true;

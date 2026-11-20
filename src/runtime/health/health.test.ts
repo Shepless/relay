@@ -18,7 +18,7 @@ suite('Relay watching itself', function () {
   };
   const open = async (agentName = 'Coder'): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: world.dir }));
   /** A health check on this runtime, started at the world's time, with the process check given. */
-  const watcher = (pidAlive?: (pid: number) => boolean) => new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, isLive: (id) => runtime.sessions.isLive(id), pidAlive, startedAt: 1000 }));
+  const watcher = (pidAlive?: (pid: number) => boolean) => new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, activity: runtime.activity, isLive: (id) => runtime.sessions.isLive(id), pidAlive, startedAt: 1000 }));
   const kinds = (found: { kind: string }[]) => found.map((finding) => finding.kind).sort();
 
   setup(() => {
