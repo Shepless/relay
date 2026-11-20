@@ -41,7 +41,7 @@ suite('Process ownership', function () {
     return { runtime, registry, session };
   };
 
-  test('on activation only a process whose pid, start time and command all match is killed', async () => {
+  test('on activation only a process whose pid and start time match is killed, though it renamed itself as it started', async () => {
     const fake = new FakeProcesses();
     const { runtime, registry, session } = fakeRegistry(fake);
     fake.table.set(100, { startedAt: 5000, command: 'runner --acp', obeys: true });
@@ -50,21 +50,22 @@ suite('Process ownership', function () {
     fake.table.set(400, { startedAt: 8000, command: 'runner --acp', obeys: true });
     const ours = registry.record(100, session.id);
     const reusedByTime = registry.record(200, session.id);
-    const reusedByCommand = registry.record(300, session.id);
+    const renamed = registry.record(300, session.id);
     const gone = registry.record(400, session.id);
-    // "A restart": pid 200 and 300 now belong to other processes, 400 has exited
+    // "A restart": pid 200 now belongs to another process, 300 is ours but renamed itself (a login shell that became npx,
+    // then `npm exec`), 400 has exited
     fake.table.set(200, { startedAt: 6001, command: 'runner --acp', obeys: true });
-    fake.table.set(300, { startedAt: 7000, command: 'someone-elses-editor', obeys: true });
+    fake.table.set(300, { startedAt: 7000, command: 'npm exec runner --acp', obeys: true });
     fake.table.delete(400);
 
-    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 1, unknown: 0, reused: 2 });
-    assert.deepEqual(fake.signals, [[100, 'SIGTERM']]);
-    assert.deepEqual([...fake.table.keys()], [200, 300]);
+    assert.deepEqual(await registry.reconcile(), { gone: 1, orphansKilled: 2, unknown: 0, reused: 1 });
+    assert.deepEqual(fake.signals, [[100, 'SIGTERM'], [300, 'SIGTERM']]);
+    assert.deepEqual([...fake.table.keys()], [200]);
     assert.deepEqual(
-      [ours, reusedByTime, reusedByCommand, gone].map((record) => runtime.orchestration.getProcess(record?.id as string)?.state),
+      [ours, reusedByTime, renamed, gone].map((record) => runtime.orchestration.getProcess(record?.id as string)?.state),
       ['exited', 'exited', 'exited', 'exited'],
     );
-    assert.deepEqual(world.warnings('process.pid_reused').map((facts) => facts.pid), [200, 300]);
+    assert.deepEqual(world.warnings('process.pid_reused').map((facts) => facts.pid), [200]);
     // A second look finds nothing to do
     assert.deepEqual(await registry.reconcile(), { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 });
   });
@@ -109,5 +110,27 @@ suite('Process ownership', function () {
     assert.equal(alive(orphan.pid), false);
     assert.equal(alive(process.pid), true);
     assert.deepEqual(second.orchestration.listProcesses({ sessionId: session.id }).map((process) => process.state), ['exited', 'exited']);
+  });
+
+  test('a real runner whose command changes as it starts (a login shell that becomes npx) is still ended when its chat closes', async () => {
+    const runtime = world.open();
+    const session = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    // (as Relay starts a runner: a shell that replaces itself with the runner, so the process keeps its pid and changes its command)
+    const child = new NodeProcessSpawner().spawn({ command: '/bin/sh', args: ['-c', 'sleep 0.3; exec "$0" -e "setInterval(() => {}, 1000)"', process.execPath], shell: 'none' });
+    assert.ok(runtime.processes.track(child, session.id));
+    const deadline = Date.now() + 5000;
+    while (/^\/bin\/sh/.test(new NodeProcessInspector().inspect(child.pid)?.command ?? '/bin/sh') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.doesNotMatch(new NodeProcessInspector().inspect(child.pid)?.command ?? '', /^\/bin\/sh/, 'the shell has become the runner');
+    assert.deepEqual(await runtime.processes.closeSession(session.id), { closed: 1, unknown: 0 });
+    // (gone by the time closing says so: before, it was taken for someone else's process, recorded as exited and left running)
+    const stillThere = alive(child.pid);
+    if (stillThere) {
+      new NodeProcessInspector().kill(child.pid, 'SIGKILL');
+    }
+    assert.equal(stillThere, false);
+    assert.deepEqual(world.warnings('process.pid_reused'), []);
+    runtime.close();
   });
 });

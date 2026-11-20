@@ -257,6 +257,21 @@ suite('Sessions on the fake runner', function () {
     assert.equal(runtime.journal.getSession(session.id)?.runnerSessionId, session.runnerSessionId);
   });
 
+  test('asked to start again twice at once (cut off mid-reply and in charge of running work, after a restart): one start, both get it, no warning', async () => {
+    const session = await open();
+    send(session, script({ say: 'one' }));
+    await runtime.sessions.settled(session.id);
+    await runtime.sessions.close(session.id);
+    const [first, second] = await Promise.all([runtime.sessions.resume(session.id), runtime.sessions.resume(session.id)]);
+    assert.deepEqual([first.ok, second.ok], [true, true]);
+    assert.equal(runtime.sessions.isLive(session.id), true);
+    assert.deepEqual(world.warnings('store.transition_refused'), []);
+    send(session, script({ say: 'two' }));
+    await runtime.sessions.settled(session.id);
+    assert.deepEqual(items(session).filter((item) => item.kind === 'assistant_message').map((item) => item.payload.text), ['one', 'two']);
+    assert.equal(runtime.journal.getSession(session.id)?.runnerSessionId, session.runnerSessionId, 'the same conversation, resumed once');
+  });
+
   test('a runner that cannot resume starts fresh: the transcript says so and the preamble is sent again', async () => {
     world.fakeArgs = ['--no-resume'];
     world.preamble = 'RULES';

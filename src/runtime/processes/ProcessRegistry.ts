@@ -73,14 +73,17 @@ export class ProcessRegistry {
   }
 
   /**
-   * Run on activation. A recorded process that is still alive is an orphan only if pid, start time
-   * and command all match the record; only those are killed. Anything else is reported, not touched.
+   * Run on activation. A recorded process that is still alive is an orphan only if its pid and its
+   * start time (to the second) both match the record; only those are killed. Anything else is reported,
+   * not touched. The command is not compared: a runner started through the user's login shell and npx
+   * renames itself as it starts (`zsh -l -c …` → `npm exec …`), and judged by its command it was taken
+   * for someone else's process and never ended, left running after every chat closed.
    */
   async reconcile(): Promise<ReconcileReport> {
     const report: ReconcileReport = { gone: 0, orphansKilled: 0, unknown: 0, reused: 0 };
     for (const record of this.store.listProcesses().filter((candidate) => candidate.state !== 'exited')) {
       const seen = this.inspector.inspect(record.pid);
-      if (seen && (seen.startedAt !== record.startedAt || hash(seen.command) !== record.commandHash)) {
+      if (seen && (seen.startedAt !== record.startedAt)) {
         // The pid was given to another process, so ours has exited. That other process is not ours to touch.
         this.log.warn('process.pid_reused', { processId: record.id, pid: record.pid });
         this.markExited(record.id, {});
@@ -102,12 +105,13 @@ export class ProcessRegistry {
 
   /**
    * True when the recorded process and everything in its group have gone. A pid that now belongs to
-   * another process also means ours has gone: a pid is not reused while its old group still has members.
+   * another process (it started at another time) also means ours has gone: a pid is not reused while
+   * its old group still has members.
    */
   private gone(record: ProcessRecord): boolean {
     const seen = this.inspector.inspect(record.pid);
     if (seen) {
-      return seen.startedAt !== record.startedAt || hash(seen.command) !== record.commandHash;
+      return seen.startedAt !== record.startedAt;
     }
     return !this.inspector.groupAlive(record.pid);
   }

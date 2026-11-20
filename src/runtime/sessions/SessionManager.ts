@@ -207,6 +207,12 @@ export class SessionManager {
    * session when the runner can. Never called without the user (brief, section 8.3).
    */
   async resume(sessionId: string): Promise<Outcome<Session>> {
+    // (asked again while it is still being started, as after a restart when it was both cut off mid-reply
+    // and in charge of running work: the second asker waits for the same start instead of tripping over it)
+    const opening = this.resuming.get(sessionId);
+    if (opening) {
+      return opening;
+    }
     if (this.live.has(sessionId)) {
       return refuse('conflict', `session ${sessionId} is already running`);
     }
@@ -214,8 +220,14 @@ export class SessionManager {
     if (!moved.ok) {
       return moved;
     }
-    return this.start(moved.value, moved.value.runnerSessionId ?? undefined);
+    const started = this.start(moved.value, moved.value.runnerSessionId ?? undefined);
+    this.resuming.set(sessionId, started);
+    void started.finally(() => this.resuming.get(sessionId) === started && this.resuming.delete(sessionId));
+    return started;
   }
+
+  /** Chats being started again right now, by id. */
+  private readonly resuming = new Map<string, Promise<Outcome<Session>>>();
 
   /** Signs in to the session's runner with the method the user chose on the sign-in card, then starts the session. */
   async signIn(sessionId: string, methodId: string): Promise<Outcome<Session>> {
