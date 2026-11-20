@@ -208,6 +208,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       continueAfterRestart: settings.continueAfterRestart(),
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: settings.permissions(),
+      // Approved work of a slice is merged by the engine itself (the setting can turn this off)
+      autoMerge: () => settings.addWhenChecked(),
       // Antigravity prints its usage for `<its command> -p /usage`
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // The agent file decides what a chat runs on, and whether its agent may only look

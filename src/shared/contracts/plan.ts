@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sliceViewSchema } from './slices';
 
 /**
  * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
@@ -35,6 +36,10 @@ export const planSliceSchema = z.object({
   /** The job and the chat building it now. */
   runId: z.string().nullable(),
   sessionId: z.string().nullable(),
+  /** The engine's record of the slice: the only truth about where it is. Null: planned (never started). */
+  record: sliceViewSchema.nullable().optional(),
+  /** Its one status line, the same wherever it is shown ("Done · merged into main as 3f2a91c"). */
+  line: z.string().optional(),
   /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });

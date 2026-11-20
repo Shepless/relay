@@ -12,6 +12,7 @@ import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, mil
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
+import { sliceLine } from '../shared/contracts/slices';
 
 /**
  * The Plan tab's side of the host: the roadmap read from the project's `.relay/` files, and what
@@ -219,12 +220,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         void landNow(entry);
       }
     }
-    // Built and checked work is added to the project by itself, one job at a time (the setting can turn this off)
-    if (settings.addWhenChecked()) {
-      for (const entry of finished.filter((candidate) => !landedOf(candidate) && !landingOf(candidate) && holdsWork(candidate.runId))) {
-        void landNow(entry);
-      }
-    }
+    // (approved work is merged by the engine itself, the moment it is approved: see SliceRecords. Nothing here starts it.)
   };
   let settling: NodeJS.Timeout | undefined;
   const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
@@ -274,6 +270,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   type Loaded = ReturnType<typeof load>;
   /** One milestone as the tab shows it. */
   const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number): Plan['milestones'][number] => {
+          // The engine's own record of each slice that has been started: the only truth about where it is
+          const records = new Map(runtime.sliceRecords.list(root).map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -314,10 +312,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
               const report = slice.receipt;
+              const record = records.get(slice.specPath) ?? null;
               return {
                 specPath: slice.specPath,
                 specFile: slice.specFile,
                 title: slice.title,
+                record,
+                line: sliceLine(record),
                 hasSpec: !!slice.spec,
                 step: steps.get(slice.specPath)?.step ?? 1,
                 needs: steps.get(slice.specPath)?.needs ?? [],

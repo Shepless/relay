@@ -341,4 +341,31 @@ CREATE TABLE git_actions (
 CREATE INDEX git_actions_repo ON git_actions(repo_root, at);
 `,
   },
+  {
+    // One record per roadmap slice, the only truth about where it is: building, checking, merging, done
+    // (merged, and nothing else), or failed with one reason. Slices whose work was already merged are
+    // recorded as done; anything unmerged from before is rebuilt, not converted.
+    version: 14,
+    sql: `
+CREATE TABLE slices (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  spec_path TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  run_id TEXT,
+  merge_commit TEXT,
+  merged_into TEXT,
+  merged_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (project, spec_path)
+);
+INSERT OR IGNORE INTO slices (id, project, spec_path, state, run_id, merged_at, created_at, updated_at)
+  SELECT lower(hex(randomblob(16))), s.cwd, replace(r.spec_path, '\\', '/'), 'done', r.id, r.landed_at, r.created_at, r.landed_at
+  FROM runs r JOIN sessions s ON s.id = r.coordinator_session_id
+  WHERE r.spec_path IS NOT NULL AND r.landed_at IS NOT NULL
+  ORDER BY r.landed_at DESC;
+`,
+  },
 ];

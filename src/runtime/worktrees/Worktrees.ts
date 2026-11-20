@@ -326,7 +326,7 @@ export class Worktrees {
    * changes). Ones that overlap the job's stop it, named, unless `setAside` is given: then they are
    * kept in git's stash under a plain name, and that stash is returned so they can be brought back.
    */
-  async merge(id: string, message: string, options: { setAside?: boolean } = {}): Promise<Outcome<{ merged: boolean; files: FileChange[]; carried?: string[]; setAside?: { stash: string; label: string; files: string[] } }>> {
+  async merge(id: string, message: string, options: { setAside?: boolean } = {}): Promise<Outcome<{ merged: boolean; files: FileChange[]; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string }>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
@@ -433,15 +433,15 @@ export class Worktrees {
             await this.stashDo(worktree.repoRoot, 'drop', stash);
             this.deps.log.info('worktree.own_changes_carried', { worktreeId: id, files: carry.size });
             this.deps.log.info('worktree.merged', { worktreeId: id });
-            await this.noteAdded(worktree, files.ok ? files.value.length : 0);
+            const at = await this.noteAdded(worktree, files.ok ? files.value.length : 0);
             this.note(worktree, 'checkout', 'carried', `Put your changes to ${carry.size} file${carry.size === 1 ? '' : 's'} back on top of it, uncommitted`, { detail: [...carry.keys()].join(', ') });
-            return ok({ merged: true, files: files.ok ? files.value : [], carried: [...carry.keys()] });
+            return ok({ merged: true, files: files.ok ? files.value : [], carried: [...carry.keys()], ...at });
           }
           this.deps.log.info('worktree.own_changes_set_aside', { worktreeId: id, files: own.length });
           this.deps.log.info('worktree.merged', { worktreeId: id });
           this.note(worktree, 'checkout', 'set_aside', `Set aside your changes to ${own.length} file${own.length === 1 ? '' : 's'} in git's stash: they overlap the job's, and its chat is asked to combine them`, { detail: own.join(', '), ref: stash });
-          await this.noteAdded(worktree, files.ok ? files.value.length : 0);
-          return ok({ merged: true, files: files.ok ? files.value : [], setAside: { stash, label, files: own } });
+          const at = await this.noteAdded(worktree, files.ok ? files.value.length : 0);
+          return ok({ merged: true, files: files.ok ? files.value : [], setAside: { stash, label, files: own }, ...at });
         }
       }
       // (refused for good: said in the record with what git said; a first attempt that made way for the user's changes is not)
@@ -455,8 +455,8 @@ export class Worktrees {
       return refuse('conflict', `merging ${worktree.branch} did not apply cleanly, so nothing was merged: ${gitSaid(merged)}`);
     }
     this.deps.log.info('worktree.merged', { worktreeId: id });
-    await this.noteAdded(worktree, files.ok ? files.value.length : 0);
-    return ok({ merged: true, files: files.ok ? files.value : [] });
+    const at = await this.noteAdded(worktree, files.ok ? files.value.length : 0);
+    return ok({ merged: true, files: files.ok ? files.value : [], ...at });
   }
 
   /**
@@ -537,16 +537,18 @@ export class Worktrees {
   }
 
   /** Records the job's work going into the user's branch, with the merge it made. */
-  private async noteAdded(worktree: Worktree, files: number): Promise<void> {
+  private async noteAdded(worktree: Worktree, files: number): Promise<{ commit: string; into: string }> {
     const branch = (await this.deps.git.run(worktree.repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim();
-    this.note(worktree, 'checkout', 'added', `Added the job's work to ${branch || 'your branch'}, ${files} file${files === 1 ? '' : 's'}`, { ref: await this.headOf(worktree.repoRoot) });
+    const commit = await this.headOf(worktree.repoRoot);
+    this.note(worktree, 'checkout', 'added', `Added the job's work to ${branch || 'your branch'}, ${files} file${files === 1 ? '' : 's'}`, { ref: commit });
+    return { commit, into: branch };
   }
 
   /**
    * Removes a worktree and its branch. Refused while it holds unmerged work, unless `discard` says
    * the user has confirmed that the work is to be thrown away.
    */
-  async remove(id: string, options: { discard?: boolean; byItself?: boolean } = {}): Promise<Outcome<Worktree>> {
+  async remove(id: string, options: { discard?: boolean; byItself?: boolean; /** An earlier build of a slice, replaced by a newer one that is merged. */ superseded?: boolean } = {}): Promise<Outcome<Worktree>> {
     const { git } = this.deps;
     const worktree = this.get(id);
     if (!worktree) {
@@ -572,7 +574,7 @@ export class Worktrees {
       worktree,
       'copy',
       'copy_removed',
-      options.discard ? 'Threw away a job\'s copy of the project and its work, as you asked' : options.byItself ? 'Removed a finished job\'s copy of the project, by itself: it held nothing that is not in your project' : 'Removed the job\'s copy of the project: its work is in your project',
+      options.superseded ? 'Removed an earlier build of a slice, by itself: a newer build of it is merged' : options.discard ? 'Threw away a job\'s copy of the project and its work, as you asked' : options.byItself ? 'Removed a finished job\'s copy of the project, by itself: it held nothing that is not in your project' : 'Removed the job\'s copy of the project: its work is in your project',
       { ref: worktree.branch },
     );
     return ok(this.get(id) as Worktree);

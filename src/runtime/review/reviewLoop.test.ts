@@ -11,6 +11,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
+import { sliceLine, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -482,6 +483,98 @@ suite('Review loop, checks and receipts', function () {
     // And writing the topic is not a read-only agent breaking its rule
     assert.equal(docs.runner?.mayChange, true);
     assert.equal(world.warnings('session.read_only_broken').length, 0);
+  });
+
+  test('a slice has one record, and one path: building, checking, merging, done. Approved work is merged by the engine itself, and done means merged', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/parser.md';
+    runtime = await world.start();
+    const lead = await open();
+    const seen: string[] = [];
+    runtime.onChange((event) => {
+      const state = event.table === 'slices' ? runtime.sliceRecords.get(repo, spec)?.state : undefined;
+      if (state && seen.at(-1) !== state) {
+        seen.push(state);
+      }
+    });
+    const { loopId, runId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
+    // It went down the one path, and nothing but the engine asked for the merge
+    assert.deepEqual(seen, ['building', 'checking', 'merging', 'done']);
+    const record = runtime.sliceRecords.get(repo, spec) as SliceRecord;
+    assert.equal(record.runId, runId);
+    assert.equal(record.mergedInto, 'main');
+    assert.match(record.mergeCommit ?? '', /^[0-9a-f]{7,}$/);
+    assert.match(git('log', '--format=%h %s', '-3'), new RegExp(`^${record.mergeCommit} Add the parser$`, 'm'));
+    assert.match(read('a.txt'), /^built by /);
+    assert.equal(sliceLine(runtime.sliceRecords.view(record)), `Done · merged into main as ${record.mergeCommit}`);
+    assert.equal(runtime.holdsWork(runId), false);
+    // The Plan is given the same record
+    const listed = value((await runtime.request('slices.list', { project: repo })) as Outcome<SliceView[]>);
+    assert.deepEqual(listed.map((slice) => [slice.specPath, slice.state, slice.retry]), [[spec, 'done', null]]);
+  });
+
+  test('a slice that fails says why in one line; Retry merges approved work again, or says it must be built again', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'from the job\n' } }, report({ files: ['b.txt'] })] };
+    runtime = await world.start();
+    const lead = await open();
+    // Approved, but a file of the user's own is in the way of merging it
+    fs.writeFileSync(path.join(repo, 'b.txt'), 'the user\'s own\n');
+    const merge = '.relay/milestones/v1/b.md';
+    const first = start(lead, { title: 'Add b', builder: 'Second', specPath: merge });
+    await ended(first.loopId);
+    await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, merge)?.state === 'failed');
+    const failed = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, merge) as SliceRecord);
+    assert.deepEqual([sliceLine(failed), failed.retry], ['Failed · commit first: your uncommitted changes to b.txt are in the way', 'merge']);
+    assert.equal(read('b.txt'), 'the user\'s own\n');
+    // Out of the way: Retry merges the same approved work, with nothing built again
+    fs.rmSync(path.join(repo, 'b.txt'));
+    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: merge })) as Outcome<{ did: string | null }>), { did: 'merge' });
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, merge)?.state === 'done');
+    assert.equal(read('b.txt'), 'from the job\n');
+    assert.equal(runtime.orchestration.listLoops(first.runId).length, 1);
+
+    // The reviewers never approve: failed, with the tries, and Retry means building it again
+    world.agents.Critic.onDispatch = [report({ verdict: 'changes_needed', findings: [{ text: 'not yet' }] })];
+    const build = '.relay/milestones/v1/parser.md';
+    const second = start(lead, { specPath: build, maxRounds: 2 });
+    await ended(second.loopId);
+    await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, build)?.state === 'failed');
+    const stuck = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, build) as SliceRecord);
+    assert.deepEqual([sliceLine(stuck), stuck.retry], ['Failed · the reviewers still ask for changes after 2 tries', 'build']);
+    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: build })) as Outcome<{ did: string | null }>), { did: 'build' });
+    // Built again: the same record, building once more
+    const again = start(lead, { specPath: build, maxRounds: 2 });
+    assert.deepEqual([runtime.sliceRecords.get(repo, build)?.state, runtime.sliceRecords.get(repo, build)?.runId, runtime.sliceRecords.list(repo).length], ['building', again.runId, 2]);
+    await ended(again.loopId);
+  });
+
+  test('approved work that was never merged (merging was off, or the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/parser.md';
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    await waitFor('the slice to wait', () => runtime.sliceRecords.get(repo, spec)?.state === 'merging');
+    // Merging by itself is off: it waits, and says so; nothing is merged
+    assert.equal(sliceLine(runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord)), 'Merging · waiting for you: merging by itself is turned off');
+    assert.equal(read('a.txt'), 'original\n');
+    await settle(lead);
+    await runtime.shutdown();
+    // The next start, with merging on: the engine picks it up with nothing asking
+    world.autoMerge = true;
+    runtime = await world.start();
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    assert.match(read('a.txt'), /^built by /);
+    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
   });
 
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {

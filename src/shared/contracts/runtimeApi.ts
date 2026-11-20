@@ -7,6 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
+import { sliceViewSchema } from './slices';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -35,6 +36,7 @@ export const STORE_TABLES = [
   'loops',
   'usage_limits',
   'git_actions',
+  'slices',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -215,6 +217,10 @@ export const runtimeRequests = {
   'gate.resolve': { params: z.object({ gateId: z.string().min(1), resolution: z.string().min(1) }), result: z.object({ gateId: z.string(), state: z.string() }) },
   /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
   'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
+  /** The engine's record of each slice of a project that has been started: the only truth about where a slice is. One with no record is planned. */
+  'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
+  /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */
+  'slice.retry': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ did: z.enum(['merge', 'build']).nullable() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
@@ -272,6 +278,8 @@ export const runtimeRequests = {
       state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']),
       files: z.array(z.string()),
       text: z.string(),
+      commit: z.string().optional(),
+      into: z.string().optional(),
       carried: z.array(z.string()).optional(),
       setAside: z.object({ stash: z.string(), label: z.string(), files: z.array(z.string()) }).optional(),
     }),

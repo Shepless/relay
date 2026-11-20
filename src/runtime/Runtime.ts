@@ -32,6 +32,7 @@ import { Checks } from './checks/Checks';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import { SliceRuns } from './slices/SliceRuns';
+import { SliceRecords } from './slices/SliceRecords';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
@@ -66,6 +67,8 @@ export interface RuntimeDeps {
    * continue the chats that were working, with their memory, and let mail start the others. Default true.
    */
   continueAfterRestart?: boolean;
+  /** Approved work of a slice is merged by itself (the default when not given). */
+  autoMerge?(): boolean;
   /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
   permissions?: 'auto' | 'ask';
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
@@ -131,7 +134,7 @@ const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value ==
  * host and the MCP server) through `request` and `onChange`. No `vscode` here.
  */
 /** How adding a job's work went. `carried`: the user's own changes that were put back on top of it; `setAside`: ones kept in git's stash to be brought back. */
-export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; carried?: string[]; setAside?: { stash: string; label: string; files: string[] } };
+export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string };
 
 export class Runtime {
   readonly journal: JournalStore;
@@ -162,6 +165,8 @@ export class Runtime {
     return this.core.clock.now();
   }
   readonly slices: SliceRuns;
+  /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
+  readonly sliceRecords: SliceRecords;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
   /** Everything Relay does with git, and what it left behind (Library › Git). */
@@ -405,6 +410,24 @@ export class Runtime {
       },
       workflowsFor: (cwd) => deps.workflowsFor?.(cwd) ?? [],
       agreeSpec: deps.agreeSpec,
+    });
+    this.sliceRecords = new SliceRecords({
+      core: this.core,
+      store: this.orchestration,
+      journal: this.journal,
+      log,
+      land: (runId) => this.land(runId),
+      holdsWork: (runId) => this.holdsWork(runId),
+      chatBusy: (sessionId) => this.chatBusy(sessionId),
+      autoMerge: () => deps.autoMerge?.() ?? true,
+      supersede: (project, specPath, keepRunId) => {
+        // An earlier build of the slice, never merged: the merged one replaces it
+        for (const run of this.orchestration.listRuns().filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
+          if (this.holdsWork(run.id) && !this.activity.busy(run.id)) {
+            void this.worktrees?.remove(run.worktreeId as string, { discard: true, superseded: true }).catch(() => undefined);
+          }
+        }
+      },
     });
     this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
@@ -879,6 +902,8 @@ export class Runtime {
           startingSlices.delete(spec);
         }
       },
+      'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
+      'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
         return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
@@ -1067,6 +1092,11 @@ export class Runtime {
       }
     });
     this.landing = next.catch(() => undefined);
+    // The slice's own record follows, whoever asked for the merge
+    void next.then(
+      (result) => this.sliceRecords.landed(runId, result),
+      () => this.sliceRecords.sync(),
+    );
     return next;
   }
 
@@ -1162,7 +1192,7 @@ export class Runtime {
       const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
       const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length, receipts: filed.length });
-      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside };
+      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside, commit: merged.value.commit, into: merged.value.into };
     }
   }
 
@@ -1221,6 +1251,9 @@ export class Runtime {
     this.orchestration.lastRecovery = { loops: [] };
     // (jobs left open from before jobs were closed when over)
     this.closeFinishedJobs();
+    // Slices are brought in step with what was carried on or cut off, and approved work that was never
+    // merged (the window closed first) is merged now
+    this.sliceRecords.start();
     return report;
   }
 
@@ -1305,6 +1338,7 @@ export class Runtime {
 
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
+    this.sliceRecords.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
     // driving, the runners are ended without a word written, and the next start carries everything
