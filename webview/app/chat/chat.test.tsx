@@ -10,7 +10,7 @@ import { Composer } from './Composer';
 import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import { Previews, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
+import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -424,5 +424,13 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(factsOf(new TypeError('cannot read the file /Users/someone/secret-plans.md')).fingerprint, facts.fingerprint);
     assert.notEqual(fingerprintOf('a'), fingerprintOf('b'));
     assert.deepEqual([factsOf('a string').kind, factsOf(undefined).where], ['Error', 'unknown']);
+  });
+
+  test('a permission Relay allowed by itself is not a card; one it refused, and one waiting on the user, are', () => {
+    const permission = (more: Record<string, unknown>) => item('question', 't1', { questionId: 'perm:1', questionKind: 'permission', title: 'git status', options: [{ id: 'allow-once', label: 'Yes', kind: 'allow_once' }, { id: 'reject', label: 'No', kind: 'reject_once' }], ...more });
+    assert.equal(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'allow-once', automatic: true })} actions={actions} />), '');
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'reject', refused: 'read_only' })} actions={actions} />), /Refused by Relay: this agent is read only/);
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'open' })} actions={actions} />), /Permission needed.*git status.*>Yes<\/button>/);
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'allow-once' })} actions={actions} />), /Permission needed/, 'answered by the user: kept');
   });
 });
