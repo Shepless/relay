@@ -370,6 +370,21 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const view = root ? await runtime.request('git.view', { cwd: root }) : undefined;
       return view?.ok ? view.value : { repoRoot: null, branch: null, leftovers: [], actions: [] };
     },
+    'host.git.preview': async () => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const previews = root ? await runtime.request('git.preview', { cwd: root }) : undefined;
+      return previews?.ok ? previews.value : [];
+    },
+    'host.git.showOverlap': async ({ worktreeId, path: file }: { worktreeId: string; path: string }) => {
+      const copies = await runtime.request('worktrees.list', {});
+      const copy = copies.ok ? copies.value.find((candidate) => candidate.id === worktreeId) : undefined;
+      if (!copy || copy.state !== 'ready') {
+        return { problem: 'That job\'s copy is gone.' };
+      }
+      // (the job's version on the left, yours on the right: yours is the one you edit)
+      await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(path.join(copy.path, file)), vscode.Uri.file(path.join(copy.repoRoot, file)), `${path.basename(file)}: the job's ↔ yours`);
+      return { problem: null };
+    },
     'host.git.drop': async ({ stash }: { stash: string }) => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const dropped = root ? await runtime.request('git.drop', { cwd: root, stash }) : undefined;

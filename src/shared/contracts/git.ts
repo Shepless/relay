@@ -44,3 +44,13 @@ export const gitActivitySchema = z.object({
   actions: z.array(gitActionSchema),
 });
 export type GitActivityView = z.infer<typeof gitActivitySchema>;
+
+/** What adding a job's work would do to the user's uncommitted edits (a dry run): each file both changed. */
+export const gitPreviewSchema = z.object({
+  worktreeId: z.string(),
+  runId: z.string().nullable(),
+  /** How many files the job changed. */
+  jobFiles: z.number(),
+  yours: z.array(z.object({ path: z.string(), state: z.enum(['combines', 'overlaps', 'same']) })),
+});
+export type GitPreview = z.infer<typeof gitPreviewSchema>;

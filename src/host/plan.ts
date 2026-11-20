@@ -336,6 +336,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                   return landingOf(entry) ?? { state: 'waiting', files: [], text: '' };
                 })(),
                 runId: running?.runId ?? null,
+                copyRunId: running?.runId ?? ((): string | null => {
+                  const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
+                  return entry && !landedOf(entry) && holdsWork(entry.runId) ? entry.runId : null;
+                })(),
                 sessionId: running?.sessionId ?? null,
               };
             }),
@@ -530,11 +534,13 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
       const run = entry && runtime.orchestration.getRun(entry.runId);
       const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
-      const landing = entry ? landingOf(entry) : undefined;
+      // (nothing recorded yet, with work in its copy: it is waiting to be added, as the Plan shows it)
+      const recorded = entry ? landingOf(entry) : undefined;
+      const landing: { state: NonNullable<typeof recorded>['state'] | 'waiting'; files: string[]; text: string } | undefined = recorded ?? (entry && !landedOf(entry) && holdsWork(entry.runId) ? { state: 'waiting', files: [], text: '' } : undefined);
       if (!entry || !landing || !run || !copy) {
         return 'There is nothing to fix for this slice.';
       }
-      if (landing.state !== 'clash' && landing.state !== 'tests_failed' && landing.state !== 'in_the_way') {
+      if (landing.state !== 'clash' && landing.state !== 'tests_failed' && landing.state !== 'in_the_way' && landing.state !== 'waiting') {
         // (nothing for an agent to fix: whatever stopped it is tried again)
         await landNow(entry);
         return null;
@@ -543,7 +549,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (session && session.state !== 'idle' && session.state !== 'working') {
         await runtime.request('session.resume', { sessionId: session.id });
       }
-      if (landing.state === 'in_the_way') {
+      // (in the way, or waiting to be added while the user's edits overlap it: the same one step)
+      if (landing.state === 'in_the_way' || landing.state === 'waiting') {
         // The user's own changes overlap the job's: they are kept in git's stash, the work goes in, and the
         // chat that built it puts theirs back on top, combined. Nothing of the user's is committed or lost.
         const added = await runtime.request('run.land', { runId: entry.runId, setAside: true });

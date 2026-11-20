@@ -306,6 +306,42 @@ suite('Worktrees', function () {
     assert.deepEqual([git(repo, 'stash', 'list').trim().split('\n').length, runtime.git.list(fs.realpathSync(repo))[0].kind], [1, 'dropped']);
   });
 
+  test('a dry run says, before adding, which of your uncommitted edits combine with a job\'s work and which overlap it, touching nothing', async () => {
+    write('notes.txt', '1\n2\n3\n4\n5\n6\n7\n');
+    write('other.txt', 'a\nb\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'notes');
+    world.agents.Coder.onDispatch = [
+      { write: { path: 'notes.txt', text: '1\njob\n3\n4\n5\n6\n7\n' } },
+      { write: { path: 'other.txt', text: 'a\njob\n' } },
+      { write: { path: 'new.txt', text: 'from the job\n' } },
+      { write: { path: 'same.txt', text: 'identical\n' } },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } },
+    ];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    // Yours: a different line of notes.txt, the same line of other.txt, your own new.txt, and same.txt exactly as the job has it
+    write('notes.txt', '1\n2\n3\n4\n5\n6\nyours\n');
+    write('other.txt', 'a\nyours\n');
+    write('new.txt', 'mine\n');
+    write('same.txt', 'identical\n');
+    write('untouched.txt', 'only yours\n');
+    const before = git(repo, 'status', '--porcelain');
+    const preview = await trees().preview(copy.id);
+    assert.deepEqual(
+      Object.fromEntries((preview?.yours ?? []).map((file) => [file.path, file.state])),
+      { 'notes.txt': 'combines', 'other.txt': 'overlaps', 'new.txt': 'overlaps', 'same.txt': 'same' },
+    );
+    assert.equal(git(repo, 'status', '--porcelain'), before);
+    assert.equal(fs.readFileSync(path.join(repo, 'notes.txt'), 'utf8'), '1\n2\n3\n4\n5\n6\nyours\n');
+    // The runtime asks it of every job still under way
+    const previews = await runtime.git.previews(fs.realpathSync(repo));
+    assert.deepEqual(previews.map((entry) => [entry.runId, entry.yours.length]), [[job.runId, 4]]);
+  });
+
   test('"current" works in the coordinator\'s folder; a folder outside git is worked in place, with a warning', async () => {
     const lead = await open('Lead');
     const here = startRun(lead, 'In place', 'current');

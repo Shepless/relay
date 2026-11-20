@@ -5,7 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
-import { gitActivitySchema } from './git';
+import { gitActivitySchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -82,6 +82,10 @@ export const hostRequests = {
   'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Library › Git: what Relay did with git in this project, and what it left behind. */
   'host.git.get': { params: z.object({}), result: gitActivitySchema },
+  /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run). */
+  'host.git.preview': { params: z.object({}), result: z.array(gitPreviewSchema) },
+  /** Opens a file as the job has it beside the user's own, to see where they overlap. */
+  'host.git.showOverlap': { params: z.object({ worktreeId: z.string().min(1), path: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Drops a stash Relay made of the user's changes. */
   'host.git.drop': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Opens a stash Relay made of the user's changes, as a patch beside the chat. */

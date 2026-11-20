@@ -13,7 +13,7 @@ import { outlineOf } from '../chat/ChatView';
 import { HomeView, doneRows, needsYouRows, nextRows, Row, type InboxActions } from './Home';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
-import { byDay, gitNeedsRows, gitSubject } from './GitPanel';
+import { byDay, gitNeedsRows, gitSubject, overlapRows } from './GitPanel';
 import type { GitAction, GitActivityView } from '../../../src/shared/contracts/git';
 
 suite('The redesign: one status language', () => {
@@ -212,6 +212,29 @@ suite('Library › Git: what Relay did with git', () => {
     rows[0].actions[1].run();
     assert.deepEqual(calls, [`drop:${'a'.repeat(40)}`]);
     assert.deepEqual(gitNeedsRows({ ...view, leftovers: [] }, act), []);
+  });
+
+  test('Home warns before adding goes wrong: which of your edits combine and which overlap, with the one step to take', () => {
+    const slice = (state: 'waiting' | 'in_the_way' | null): never => ({ specPath: 'm1/core.md', title: 'Core Backend', copyRunId: 'r1', runId: null, landing: state ? { state, files: [], text: '' } : null }) as never;
+    const plan = (s: never): never => ({ milestones: [{ slices: [s] }] }) as never;
+    const preview = { worktreeId: 'w1', runId: 'r1', jobFiles: 17, yours: [{ path: 'a.md', state: 'combines' as const }, { path: 'b.md', state: 'combines' as const }, { path: 'daemon.md', state: 'overlaps' as const }, { path: 'c.md', state: 'same' as const }] };
+    const did: string[] = [];
+    const acts = { combine: (specPath: string) => did.push(`combine:${specPath}`), show: (worktreeId: string, file: string) => did.push(`show:${worktreeId}:${file}`), openSlice: noop };
+    const rows = overlapRows([preview], plan(slice('waiting')), acts);
+    assert.deepEqual([rows[0].title, rows[0].meta, rows[0].actions.map((a) => a.label)], [
+      'Your edits overlap Core Backend',
+      'It also changes 3 files you have edited and not committed. 2 combine cleanly: Relay puts yours back on top when it adds it. In daemon.md you both changed the same lines.',
+      ['Add and combine my changes', 'Show the overlap'],
+    ]);
+    rows[0].actions.forEach((a) => a.run());
+    assert.deepEqual(did, ['combine:m1/core.md', 'show:w1:daemon.md']);
+    // Still being built: a heads-up, with only the overlap to look at
+    const building = overlapRows([preview], plan(slice(null)), acts);
+    assert.match(building[0].meta ?? '', /still being built/);
+    assert.deepEqual(building[0].actions.map((a) => a.label), ['Show the overlap']);
+    // Its card already says it could not be added; and nothing overlapping is nothing to say
+    assert.deepEqual(overlapRows([preview], plan(slice('in_the_way')), acts), []);
+    assert.deepEqual(overlapRows([{ ...preview, yours: preview.yours.filter((f) => f.state !== 'overlaps') }], plan(slice('waiting')), acts), []);
   });
 
   test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {

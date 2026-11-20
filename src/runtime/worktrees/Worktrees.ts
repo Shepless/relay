@@ -458,6 +458,44 @@ export class Worktrees {
     return ok({ merged: true, files: files.ok ? files.value : [] });
   }
 
+  /**
+   * What adding a copy's work would do to the user's own uncommitted edits, worked out without touching
+   * anything: each file both have changed, and whether the user's edit combines cleanly with the job's
+   * (it would be put back on top), overlaps it (the same lines), or is already the same. Undefined when the
+   * copy is not ready.
+   */
+  async preview(id: string): Promise<{ jobFiles: number; yours: { path: string; state: 'combines' | 'overlaps' | 'same' }[] } | undefined> {
+    const { git } = this.deps;
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+      return undefined;
+    }
+    const lines = (text: string) => text.split('\n').map((line) => line.trim()).filter(Boolean);
+    // What the job changed: its copy as it is now against where it and the project last met
+    const base = (await git.run(worktree.repoRoot, ['merge-base', 'HEAD', worktree.branch])).stdout.trim() || worktree.baseCommit;
+    const links = new Set(this.links(worktree));
+    const job = new Set([...lines((await git.run(worktree.path, ['diff', '--name-only', base])).stdout), ...lines((await git.run(worktree.path, ['ls-files', '--others', '--exclude-standard'])).stdout)].filter((file) => !links.has(file)));
+    // What the user has changed and not committed
+    // (a status line is two status letters, a space, then the path: not trimmed, or a leading space is lost)
+    const mine = (await git.run(worktree.repoRoot, ['status', '--porcelain', '-uall'])).stdout
+      .split('\n')
+      .filter((line) => line.length > 3)
+      .map((line) => ({ untracked: line.startsWith('??'), path: line.slice(3).replace(/^"|"$/g, '') }));
+    const yours: { path: string; state: 'combines' | 'overlaps' | 'same' }[] = [];
+    for (const file of mine.filter((candidate) => job.has(candidate.path))) {
+      const ours = path.join(worktree.repoRoot, file.path);
+      const theirs = path.join(worktree.path, file.path);
+      if (fs.existsSync(ours) && fs.existsSync(theirs) && fs.readFileSync(ours).equals(fs.readFileSync(theirs))) {
+        yours.push({ path: file.path, state: 'same' });
+      } else if (file.untracked) {
+        yours.push({ path: file.path, state: 'overlaps' });
+      } else {
+        yours.push({ path: file.path, state: (await this.combine(worktree.repoRoot, worktree.path, [file.path])) ? 'combines' : 'overlaps' });
+      }
+    }
+    return { jobFiles: job.size, yours };
+  }
+
   /** Records the job's work going into the user's branch, with the merge it made. */
   private async noteAdded(worktree: Worktree, files: number): Promise<void> {
     const branch = (await this.deps.git.run(worktree.repoRoot, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim();

@@ -35,6 +35,8 @@ export const planSliceSchema = z.object({
   /** The job and the chat building it now. */
   runId: z.string().nullable(),
   sessionId: z.string().nullable(),
+  /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
+  copyRunId: z.string().nullable().optional(),
 });
 export type PlanSlice = z.infer<typeof planSliceSchema>;
 

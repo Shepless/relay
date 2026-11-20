@@ -16,7 +16,7 @@ import { Icon, elapsed, useNow } from '../ui';
 import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActions } from './Home';
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
 import { PlanBoard, SpecText, landingAdvice } from './PlanBoard';
-import { gitActions, gitNeedsRows, gitSubject, useGit } from './GitPanel';
+import { gitActions, gitNeedsRows, gitSubject, overlapRows, useGit, usePreviews } from './GitPanel';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
 import { nextSlices } from '../cockpit/Plan';
@@ -64,6 +64,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
   // What the side panel shows: which thing, not a copy of it, so it is drawn from the latest data and follows the work
   const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | { kind: 'subs' } | { kind: 'git' } | undefined>();
   const git = useGit(bridge);
+  const previews = usePreviews(bridge);
   // (the subscriptions: their overview in the footer, their detail in the drawer it opens)
   const [reading, setReading] = useState(false);
   const subs = useQuery(bridge, async () => {
@@ -138,7 +139,12 @@ export function Relay({ bridge }: { bridge: Bridge }) {
           : undefined;
   const closePanel = () => setOpened(undefined);
   // (what Relay left behind with git and the user must decide about, after the rest)
-  const needs = [...needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act), ...gitNeedsRows(git, gitAct)];
+  const showOverlap = (worktreeId: string, path: string) => void bridge.host('host.git.showOverlap', { worktreeId, path }).then((answer) => feedback.tell(answer));
+  const needs = [
+    ...needsYouRows({ dashboard, plan: plan.plan, setup: setup.setup, health: health.report, chats: pending.chats, copies: pending.copies, proposals }, act),
+    ...overlapRows(previews, plan.plan, { combine: act.fixLanding, show: showOverlap, openSlice: act.openSlice }),
+    ...gitNeedsRows(git, gitAct),
+  ];
   return (
     <div className="relay-next">
       <header className="rn-head">

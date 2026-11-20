@@ -99,6 +99,22 @@ export class GitActivity {
     return gone;
   }
 
+  /**
+   * For each job still under way in this project (its copy ready), what adding its work would do to the
+   * user's uncommitted edits: a dry run, nothing touched. Only jobs that share a file with those edits.
+   */
+  async previews(repoRoot: string): Promise<{ worktreeId: string; runId: string | null; jobFiles: number; yours: { path: string; state: 'combines' | 'overlaps' | 'same' }[] }[]> {
+    const worktrees = this.deps.worktrees();
+    const out: { worktreeId: string; runId: string | null; jobFiles: number; yours: { path: string; state: 'combines' | 'overlaps' | 'same' }[] }[] = [];
+    for (const copy of worktrees?.list().filter((candidate) => candidate.state === 'ready' && candidate.repoRoot === repoRoot && !!candidate.runId && this.deps.runState(candidate.runId) === 'active') ?? []) {
+      const preview = await worktrees?.preview(copy.id);
+      if (preview?.yours.length) {
+        out.push({ worktreeId: copy.id, runId: copy.runId, ...preview });
+      }
+    }
+    return out;
+  }
+
   /** Drops one stash of Relay's. Null when it went; else why not. */
   async drop(repoRoot: string, sha: string, byItself = false): Promise<string | null> {
     const stash = (await this.stashes(repoRoot)).find((candidate) => candidate.sha === sha);
