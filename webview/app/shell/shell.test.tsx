@@ -251,7 +251,7 @@ suite('The plan: outcome, checks and tasks', () => {
 });
 
 suite('The full layout: getting around', () => {
-  test('the rail has New chat, then seven sections, with Settings last; four of them have a list', () => {
+  test('the rail has seven sections, Home first, with Settings last; four of them have a list', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git']);
     assert.deepEqual(LISTED, ['slices', 'chats', 'agents', 'knowledge']);
     assert.deepEqual([START.section, START.tab, START.opened], ['slices', 'overview', false]);

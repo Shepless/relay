@@ -135,7 +135,7 @@ the click-through, until the later stages exist:
 ### Names changed after trying it (2026-11-20)
 
 - The first section is **Home**, not "Slices" (the owner: "this is more like Home"). Its heading has New
-  chat, as well as the rail.
+  chat. The rail no longer has it (the owner removed it there); Chats has its own, and ⌘K.
 - The phases are Plan, Build, **Test**, **Code Review**, Merging, Done.
 
 ### What needs the owner (agreed 2026-11-20, after trying stage A)

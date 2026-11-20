@@ -34,7 +34,7 @@ export const NARROW_PX = 860;
 /** Below this, a slice's agents, tasks and timeline go under it and not beside it. */
 export const SIDE_PX = 1180;
 
-const ICONS: Record<Section | 'plus' | 'collapse', ReactNode> = {
+const ICONS: Record<Section | 'collapse', ReactNode> = {
   slices: (
     <>
       <path d="M4 11l8-7 8 7" />
@@ -84,7 +84,6 @@ const ICONS: Record<Section | 'plus' | 'collapse', ReactNode> = {
       <circle cx="10" cy="17" r="2" />
     </>
   ),
-  plus: <path d="M12 5v14M5 12h14" />,
   collapse: (
     <>
       <path d="M14 4h6v16h-6z" />
@@ -487,7 +486,6 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   return (
     <div className={`rl${hasList ? (beside ? '' : ' rl-noright') : ' rl-wide'}`}>
       <nav className="rl-rail" aria-label="Relay sections">
-        <RailButton icon="plus" label="New chat" extra="rl-new" onClick={() => setPlace(go.newChat)} />
         {sectionButtons}
         <span className="rl-grow" />
         <RailButton icon="collapse" label="Collapse" onClick={() => setFull(false)} />
