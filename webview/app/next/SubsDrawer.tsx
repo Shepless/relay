@@ -341,8 +341,6 @@ export function SubsOverview({
           </span>
         );
       })}
-      <span className="spacer" />
-      <Icon name={open ? "chevron-down" : "chevron-up"} />
     </button>
   );
 }
