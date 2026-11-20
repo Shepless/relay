@@ -1,5 +1,7 @@
 # The slice workflow: roadmap to merged, one path
 
+The screens described here are replaced by `relay-full-layout.md` (agreed 2026-11-20); the engine is kept.
+
 Status: built on branch `feat/slice-workflow` (2026-11-20), not released. Steps 1 to 4 and 6 below are built
 and tested. Step 5 (removing the old board, landing cards and per-attempt receipts) waits until the owner has
 used the new screens. Not yet done: a run of the whole path with real AI tools; a separate build command (the

@@ -1,0 +1,482 @@
+<title>Relay Click-through</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a VS Code window filled by Relay: icon rail · list · the selected thing · its agents, tasks and timeline. Dark first, as the editor is. */
+:root {
+  color-scheme: dark;
+  --page: #0b0c10; --win: #101217; --side: #16181e; --panel: #1b1d24; --card: #20232b; --sel: #262842;
+  --line: #2b2f3a; --line-strong: #3a3f4d; --fg: #e6e8ee; --soft: #c7ccd8; --muted: #a2a9b8;
+  --accent: #8f8fff; --accent-ink: #14152a; --accent-line: #6e6edc;
+  --needs: #f0b44c; --needs-ink: #2a1e05; --work: #6ea2ff; --done: #4fc483; --done-ink: #13301f; --prob: #ff8a8a; --prob-bg: #3b1717;
+  --shot: #e9ebf2; --shot-a: #c9cde0; --shot-b: #6e6edc;
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --page: #eceef3; --win: #ffffff; --side: #f5f6f9; --panel: #f7f8fb; --card: #ffffff; --sel: #ebebfb;
+    --line: #dfe2ea; --line-strong: #c7ccd8; --fg: #1d2129; --soft: #3a4150; --muted: #5d6576;
+    --accent: #5b5bd6; --accent-ink: #ffffff; --accent-line: #5b5bd6;
+    --needs: #b26a00; --needs-ink: #ffffff; --work: #2e6fdb; --done: #1f8a4c; --done-ink: #ffffff; --prob: #c93a3a; --prob-bg: #fde4e4;
+    --shot: #eef0f6; --shot-a: #cfd3e3; --shot-b: #5b5bd6;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #eceef3; --win: #ffffff; --side: #f5f6f9; --panel: #f7f8fb; --card: #ffffff; --sel: #ebebfb;
+  --line: #dfe2ea; --line-strong: #c7ccd8; --fg: #1d2129; --soft: #3a4150; --muted: #5d6576;
+  --accent: #5b5bd6; --accent-ink: #ffffff; --accent-line: #5b5bd6;
+  --needs: #b26a00; --needs-ink: #ffffff; --work: #2e6fdb; --done: #1f8a4c; --done-ink: #ffffff; --prob: #c93a3a; --prob-bg: #fde4e4;
+  --shot: #eef0f6; --shot-a: #cfd3e3; --shot-b: #5b5bd6;
+}
+* { box-sizing: border-box; }
+body { background: var(--page); color: var(--fg); font-family: var(--font); font-size: 13px; line-height: 1.45; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, .mono { font-family: var(--mono); font-size: 11.5px; }
+.page { padding-block: 18px 36px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 14px; max-width: 1500px; margin: 0 auto; }
+.intro { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; }
+.intro h1 { margin: 0; font-size: 17px; text-wrap: balance; }
+.intro p { margin: 0; color: var(--muted); flex: 1 1 320px; min-width: 0; }
+.scroller { overflow-x: auto; border-radius: 12px; }
+.win { min-width: 1180px; height: 860px; background: var(--win); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; display: grid; grid-template-rows: 32px minmax(0, 1fr); }
+.titlebar { display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--side); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.dots { display: flex; gap: 6px; } .dots i { width: 11px; height: 11px; border-radius: 50%; background: var(--line-strong); display: block; }
+.titlebar .t { flex: 1; text-align: center; }
+.app { display: grid; grid-template-columns: 72px 330px minmax(0, 1fr) 320px; min-height: 0; }
+.app.wide { grid-template-columns: 72px minmax(0, 1fr); }
+.app.noright { grid-template-columns: 72px 330px minmax(0, 1fr); }
+.win.narrow .app { grid-template-columns: minmax(0, 1fr) 400px; }
+.editor { padding: 18px 22px; color: var(--muted); font-family: var(--mono); font-size: 12px; line-height: 1.9; overflow: hidden; border-right: 1px solid var(--line); }
+.editor b { color: var(--soft); font-weight: 500; }
+.narrowpane { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; background: var(--win); }
+.rail { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; }
+.rail.row { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 8px; gap: 2px; }
+.rb { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 58px; padding: 7px 0; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 10.5px; font-weight: 500; position: relative; }
+.rail.row .rb { flex: 1 1 0; width: auto; }
+.rb svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.rb[aria-current="page"] { background: var(--sel); color: var(--fg); }
+.rb:hover { color: var(--fg); }
+.rb .n { position: absolute; top: 2px; right: 6px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; display: grid; place-items: center; }
+.rb.new { background: var(--accent); color: var(--accent-ink); margin-bottom: 6px; }
+.rb.new:hover { color: var(--accent-ink); }
+.grow { flex: 1; }
+.list { border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 9px; min-height: 0; overflow-y: auto; }
+.list h2 { margin: 0; font-size: 21px; font-weight: 600; flex: 1; }
+.lh { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; font-size: 11.5px; }
+.seg button { border: 0; background: none; padding: 4px 8px; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--sel); color: var(--fg); }
+.run { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--side); font-size: 12px; }
+.run select { min-width: 0; flex: 1; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--card); color: var(--fg); font: inherit; padding: 3px 4px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.dot.on { background: var(--done); }
+.sec { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); font-weight: 600; margin-top: 4px; }
+.sec .c { color: var(--muted); font-weight: 500; }
+.ring { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); text-align: left; width: 100%; }
+.item:hover { border-color: var(--line-strong); }
+.item[aria-current="true"] { border-color: var(--accent-line); background: var(--sel); }
+.item b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .sub { grid-column: 2 / 4; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.item .ago { font-size: 11.5px; color: var(--muted); }
+.ico { width: 30px; height: 30px; border-radius: 8px; background: var(--sel); color: var(--accent); display: grid; place-items: center; font-weight: 700; font-size: 11px; flex: none; }
+.ico.round { border-radius: 50%; }
+.ico.bad { background: var(--prob-bg); color: var(--prob); }
+.ico.big { width: 46px; height: 46px; border-radius: 11px; font-size: 15px; }
+.needs { color: var(--needs); } .bad { color: var(--prob); } .ok { color: var(--done); }
+.centre { padding: 18px 24px; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
+.top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 7px; font-weight: 600; font-size: 12px; background: var(--sel); color: var(--fg); }
+.badge.needs { background: var(--needs); color: var(--needs-ink); }
+.badge.bad { background: var(--prob-bg); color: var(--prob); }
+.badge.done { background: var(--done); color: var(--done-ink); }
+.badge.sm { padding: 2px 8px; font-size: 11.5px; border-radius: 5px; }
+.btn { border: 1px solid var(--line-strong); background: var(--card); color: var(--fg); border-radius: 7px; padding: 6px 12px; font-weight: 500; font-size: 12.5px; min-height: 32px; }
+.btn:hover { border-color: var(--accent-line); }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.sm { min-height: 26px; padding: 3px 9px; font-size: 12px; }
+.link { border: 0; background: none; color: var(--accent); padding: 0; font-weight: 500; }
+.head { display: flex; gap: 14px; align-items: flex-start; }
+.head h1 { margin: 0; font-size: 26px; font-weight: 600; line-height: 1.2; text-wrap: balance; }
+.head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+.tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.tab { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--soft); font-weight: 500; font-size: 12.5px; }
+.tab[aria-selected="true"] { background: var(--sel); border-color: var(--accent-line); color: var(--fg); }
+.bar { display: flex; align-items: center; gap: 10px; } .bar .track { flex: 1; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; } .bar .track i { display: block; height: 100%; background: var(--done); }
+h2.s { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.box h3 { margin: 0; font-size: 20px; font-weight: 600; text-wrap: balance; }
+.box.bad { border-color: var(--prob); }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.shots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.thumb { background: var(--side); border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; text-align: left; font-size: 12px; }
+.thumb[aria-pressed="true"] { border-color: var(--accent-line); background: var(--sel); }
+.shot { height: 84px; border-radius: 5px; background: var(--shot); position: relative; overflow: hidden; }
+.shot i { position: absolute; display: block; border-radius: 4px; background: var(--shot-a); }
+.shot .a { background: var(--shot-b); } .shot .g { background: var(--done); }
+.shot.term { background: var(--side); border: 1px solid var(--line); padding: 8px; font-family: var(--mono); font-size: 10.5px; color: var(--done); }
+.shot.lg { height: auto; flex: 1; min-height: 240px; border: 1px solid var(--line); }
+.shot.lg.cur { border: 2px solid var(--accent); }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mini { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; }
+.h { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); display: flex; gap: 8px; }
+.h span { flex: 1; }
+.right { border-left: 1px solid var(--line); background: var(--side); min-height: 0; overflow-y: auto; }
+.right section { padding: 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 9px; }
+.ag { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; border: 0; background: none; text-align: left; padding: 0; width: 100%; }
+.ag .sub { grid-column: 2 / 4; font-size: 12px; color: var(--muted); }
+.task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; font-size: 12.5px; }
+.task.in { padding-left: 14px; color: var(--soft); }
+.st { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 9px; font-weight: 700; }
+.st.ok { background: var(--done); color: var(--done-ink); } .st.no { box-shadow: inset 0 0 0 1.5px var(--muted); } .st.num { background: var(--sel); color: var(--accent); } .st.wk { box-shadow: inset 0 0 0 2px var(--work); } .st.bd { background: var(--prob-bg); color: var(--prob); }
+.tl { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 2px 8px; font-size: 12px; align-items: start; }
+.tl .d { grid-column: 2 / 4; color: var(--muted); }
+.tl .w { color: var(--muted); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 9px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12.5px; }
+.check .k { grid-column: 2; font-size: 11.5px; color: var(--muted); }
+.kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 12px; font-size: 12.5px; margin: 0; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.review { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0; min-height: 0; flex: 1; margin: -18px -24px 0; }
+.review .main { padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.review aside { border-left: 1px solid var(--line); background: var(--side); padding: 18px 14px; display: flex; flex-direction: column; gap: 9px; overflow-y: auto; }
+.ba { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; flex: 1; min-height: 0; }
+.ba figure { margin: 0; display: flex; flex-direction: column; gap: 6px; } .ba figcaption { font-size: 11.5px; color: var(--muted); }
+.strip { display: flex; gap: 8px; } .strip .thumb { flex: 1 1 0; padding: 6px 8px; } .strip .btn { padding: 6px 10px; }
+.foot { display: flex; align-items: center; gap: 10px; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--side); margin: 0 -24px -18px; flex-wrap: wrap; }
+.foot .say { flex: 1 1 240px; color: var(--soft); min-width: 0; }
+textarea, input.txt { width: 100%; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--card); color: var(--fg); padding: 9px 11px; font: inherit; }
+.chat { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+.msgs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
+.you { align-self: flex-end; max-width: 520px; background: var(--sel); border-radius: 12px 12px 4px 12px; padding: 9px 12px; }
+.them { max-width: 640px; } .them .who { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; display: flex; gap: 8px; align-items: center; }
+.result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: var(--card); max-width: 640px; }
+.composer { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.who-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--sel); color: var(--accent); font-size: 12px; font-weight: 500; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; } .meter i { display: block; height: 100%; background: var(--done); } .meter.hot i { background: var(--prob); }
+.ms { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.ms header { padding: 12px 14px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
+.ms .sl { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 14px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; width: 100%; }
+.ms .sl:last-child { border-bottom: 0; } .ms .sl:hover { background: var(--sel); }
+.ms .ft { padding: 9px 14px; font-size: 12px; color: var(--muted); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.opt { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); text-align: left; width: 100%; }
+.opt[aria-checked="true"] { border-color: var(--accent-line); background: var(--sel); }
+.opt .d { grid-column: 2; font-size: 12px; color: var(--muted); }
+.radio { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); margin-top: 3px; } .opt[aria-checked="true"] .radio { box-shadow: inset 0 0 0 4px var(--accent); }
+.toast { position: sticky; bottom: 10px; align-self: center; background: var(--card); border: 1px solid var(--accent-line); border-radius: 9px; padding: 8px 14px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); }
+.notes { color: var(--muted); max-width: 90ch; display: grid; gap: 4px; } .notes b { color: var(--fg); }
+.back { display: inline-flex; align-items: center; gap: 6px; }
+@media (prefers-reduced-motion: no-preference) { .spin { animation: sp 1.1s linear infinite; } @keyframes sp { to { transform: rotate(360deg); } } }
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--work); border-right-color: transparent; display: inline-block; flex: none; }
+</style>
+
+<div class="page">
+  <div class="intro">
+    <h1>Relay, filling the VS Code window</h1>
+    <p>A working mock-up. Click anything: sections on the left, a slice, its tabs, Review, Open its chat, New chat, Collapse. The data is made up, in the shape of WAN Editor's roadmap.</p>
+    <button type="button" class="btn sm" id="restart">Start again</button>
+  </div>
+  <div class="scroller"><div class="win" id="win"></div></div>
+  <div class="notes">
+    <span><b>Opens filling the window.</b> "Collapse" puts Relay back beside your code; "Open full view" brings it back.</span>
+    <span><b>Chats open inside Relay.</b> "Open its chat" shows the slice's chat in the middle, with the slice list and its agents still around it.</span>
+    <span><b>New chat</b> is the button at the top of the rail, on every screen. Every conversation is under Chats.</span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const I = {
+    slices: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    roadmap: '<path d="M5 4v16"/><path d="M5 5h11l-2 3.5 2 3.5H5"/>',
+    chats: '<path d="M4 5h16v11H9l-5 4z"/>',
+    agents: '<circle cx="12" cy="9" r="3.5"/><path d="M5 20c1-3.5 4-5 7-5s6 1.5 7 5"/>',
+    usage: '<path d="M4 16a8 8 0 0 1 16 0"/><path d="M12 16l4-5"/>',
+    knowledge: '<path d="M5 5h6a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H5z"/><path d="M19 5h-4a2 2 0 0 0-2 2"/><path d="M19 5v12h-4"/>',
+    git: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10"/><path d="M18 10c0 4-6 3-11.5 7.5"/>',
+    settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+  };
+  const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[name]}</svg>`;
+  const tick = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>';
+  const SECTIONS = [['slices', 'Slices'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Usage'], ['knowledge', 'Knowledge'], ['git', 'Git']];
+
+  // ---- made-up data, in the shape of a real roadmap ----
+  const fresh = () => ({
+    full: true, section: 'slices', view: 'slice', slice: '04', tab: 'overview', chat: null, step: 1, asking: false, showDone: false, group: 'status',
+    run: { on: true, target: 'Foundation and scrapbook' }, agent: 'Coder', topic: 'Queue and jobs', policy: 'slice', toast: '', narrowOpen: false, sug: [true, true],
+    slices: [
+      { n: '04', title: 'Async job queue drawer', outcome: 'Long-running jobs show in a drawer you can open from any screen.', phase: 'Review', needs: true, ago: 'just now', met: 6, of: 6, rev: 1, commit: 'c501327', tasks: 5, taskDone: 5 },
+      { n: '05', title: 'Scrapbook grid', outcome: 'Saved clips show as a grid you can sort and filter.', phase: 'Failed', needs: true, ago: '12m ago', met: 3, of: 5, rev: 0, commit: 'a91e044', reason: 'The tests still fail after 3 tries (npm test).', tasks: 4, taskDone: 3 },
+      { n: '06', title: 'Prompts, descriptors and arcs', outcome: 'Each channel builds its prompt from descriptors and a progression arc.', phase: 'Test', needs: false, ago: '1m ago', met: 4, of: 6, rev: 0, commit: '7be2f10', tasks: 6, taskDone: 5 },
+      { n: '07', title: 'Character voices', outcome: 'Each character can be given a voice and heard in a preview.', phase: 'Build', needs: false, ago: '3m ago', met: 0, of: 4, rev: 0, commit: '—', tasks: 5, taskDone: 2 },
+      { n: '08', title: 'Timeline and stitcher', outcome: 'Shots are ordered on a timeline and stitched into one video.', phase: 'Plan', needs: true, ago: '5m ago', met: 0, of: 5, rev: 0, commit: '—', tasks: 6, taskDone: 0 },
+      { n: '03', title: 'Aggregators, settings and models', outcome: 'Models and aggregators are chosen in Settings.', phase: 'Done', needs: false, ago: '1h ago', met: 5, of: 5, rev: 1, commit: '6962557', merged: '3f2a91c', tasks: 4, taskDone: 4 },
+      { n: '02', title: 'Frontend shell', outcome: 'The app has its frame, navigation and empty states.', phase: 'Done', needs: false, ago: '2h ago', met: 4, of: 4, rev: 1, commit: '079901c', merged: '8c1d02e', tasks: 4, taskDone: 4 },
+      { n: '01', title: 'Core backend and media', outcome: 'Media is stored and served safely.', phase: 'Done', needs: false, ago: '2h ago', met: 6, of: 6, rev: 2, commit: '677410e', merged: 'af2a178', tasks: 5, taskDone: 5 },
+    ],
+    chats: [
+      { id: 'c-clean', title: 'Get the project to a clean working state', who: 'Lead', ago: '3h ago', msgs: [['you', 'Get the project back to a clean, working state.'], ['Lead', 'Done. Everything is committed, the tests pass, and nothing is waiting to be merged.']] },
+      { id: 'c-plan', title: 'Plan the Foundation milestone', who: 'Lead', ago: 'yesterday', msgs: [['you', 'Break Foundation into slices.'], ['Lead', 'Eight slices, each with its checks written first. They are on the Roadmap.']] },
+    ],
+    sliceChats: {},
+  });
+  let S = fresh();
+  const sliceOf = (n) => S.slices.find((s) => s.n === n);
+  const cur = () => sliceOf(S.slice);
+  const PHASES = ['Plan', 'Build', 'Test', 'Review', 'Merging', 'Done'];
+  const tone = (s) => (s.phase === 'Failed' ? 'bad' : s.phase === 'Done' ? 'done' : s.needs ? 'needs' : '');
+  const lineOf = (s) => s.phase === 'Failed' ? 'Failed · tests still fail after 3 tries'
+    : s.phase === 'Review' ? `<span class="needs">Review</span> · ${s.needs ? 'needs you' : 'approved'}`
+    : s.phase === 'Plan' ? `<span class="needs">Plan</span> · checks to agree`
+    : s.phase === 'Test' ? `Test · ${s.met} of ${s.of} checks met`
+    : s.phase === 'Build' ? 'Build · Coder at work'
+    : s.phase === 'Merging' ? 'Merging into milestone/foundation'
+    : `Done · merged as ${s.merged}`;
+  const chatOf = (n) => (S.sliceChats[n] ??= [['you', `Build slice ${n}.`], ['Lead', `Coder is building it on its own branch, slice/${n}. Tester and Reviewer follow.`]]);
+
+  // ---- pieces ----
+  const shot = (i, cls = '') => i === 4
+    ? `<div class="shot term ${cls}">148 passed<br><span style="color:var(--muted)">0 failed</span></div>`
+    : `<div class="shot ${cls}">${[
+        '<i style="left:8%;top:10%;right:8%;height:9%"></i><i class="a" style="right:8%;top:28%;bottom:10%;width:42%"></i>',
+        '<i style="left:8%;top:10%;width:34%;height:9%"></i><i style="right:6%;top:10%;bottom:8%;width:50%"></i><i class="a" style="right:10%;top:22%;width:36%;height:8%"></i><i class="g" style="right:26%;top:42%;width:20%;height:7%"></i>',
+        '<i style="left:8%;top:10%;width:50%;height:9%"></i><i class="g" style="left:8%;bottom:10%;width:78%;height:36%;opacity:.55"></i>',
+      ][i - 1]}</div>`;
+  const STEPS = ['Drawer opens', 'Job progress shown', 'Stays after reload', 'Tests on this code'];
+  const CHECKS = [['The drawer opens from any screen', 'In the product · steps 1 to 2'], ['Each job shows how far it is', 'In the product · step 2'], ['Jobs are still there after a reload', 'In the product · step 3'], ['A failed job says why', 'Tests · 4 passed'], ['Jobs survive a restart of the server', 'Tests · 6 passed'], ['Nothing else in the project broke', 'All tests · 148 passed, run by Relay']];
+  const btn = (label, act, cls = '', arg = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-arg="${esc(arg)}">${label}</button>`;
+
+  const rail = (row) => `<nav class="rail${row ? ' row' : ''}" aria-label="Relay sections">
+    ${row ? '' : `<button type="button" class="rb new" data-act="newchat" title="New chat">${svg('plus')}New chat</button>`}
+    ${SECTIONS.map(([id, label]) => `<button type="button" class="rb" data-act="section" data-arg="${id}" ${S.section === id ? 'aria-current="page"' : ''}>${svg(id)}${label}${id === 'knowledge' && S.sug.filter(Boolean).length ? `<span class="n">${S.sug.filter(Boolean).length}</span>` : ''}</button>`).join('')}
+    ${row ? '' : `<span class="grow"></span><button type="button" class="rb" data-act="section" data-arg="settings" ${S.section === 'settings' ? 'aria-current="page"' : ''}>${svg('settings')}Settings</button>`}
+  </nav>`;
+
+  const runBar = () => `<div class="run"><span class="dot ${S.run.on ? 'on' : ''}"></span>
+    <select id="run-target" aria-label="What to run" ${S.run.on ? 'disabled' : ''}><option${S.run.target === 'Foundation and scrapbook' ? ' selected' : ''}>Foundation and scrapbook</option><option${S.run.target === 'main' ? ' selected' : ''}>main</option></select>
+    ${btn(S.run.on ? 'Stop' : 'Start', 'run', 'sm' + (S.run.on ? '' : ' pri'))}</div>`;
+
+  const sliceItem = (s) => `<button type="button" class="item" data-act="slice" data-arg="${s.n}" ${S.slice === s.n && S.section === 'slices' ? 'aria-current="true"' : ''}>
+    <span class="ico ${s.phase === 'Failed' ? 'bad' : ''}">${s.n}</span><b>${esc(s.title)}</b><span class="ago">${s.ago}</span>
+    <span class="sub ${s.phase === 'Failed' ? 'bad' : ''}">${lineOf(s)}</span></button>`;
+
+  const listCol = () => {
+    if (S.section === 'slices') {
+      const open = S.slices.filter((s) => s.phase !== 'Done');
+      const need = open.filter((s) => s.needs), active = open.filter((s) => !s.needs), done = S.slices.filter((s) => s.phase === 'Done');
+      return `<div class="lh"><h2>Slices</h2></div>${runBar()}
+        <div class="sec"><span class="ring" style="background:var(--needs)"></span><span class="grow">Needs you</span><span class="c">${need.length}</span></div>
+        ${need.map(sliceItem).join('') || '<p style="margin:0;color:var(--muted)">Nothing needs you.</p>'}
+        <div class="sec"><span class="ring" style="box-shadow:inset 0 0 0 2px var(--work)"></span><span class="grow">Active</span><span class="c">${active.length}</span></div>
+        ${active.map(sliceItem).join('')}
+        ${S.showDone ? `<div class="sec"><span class="ring" style="background:var(--done)"></span><span class="grow">Done</span><span class="c">${done.length}</span></div>${done.map(sliceItem).join('')}` : ''}
+        <span class="grow"></span>${btn(S.showDone ? 'Hide done' : `Show done · ${done.length}`, 'done')}`;
+    }
+    if (S.section === 'chats') {
+      const all = [...S.slices.filter((s) => S.sliceChats[s.n] || ['04', '05', '06', '07'].includes(s.n)).map((s) => ({ id: s.n, title: `${s.n} ${s.title}`, who: 'Lead', ago: s.ago, slice: true })), ...S.chats];
+      return `<div class="lh"><h2>Chats</h2>${btn('New chat', 'newchat', 'sm pri')}</div>
+        ${all.map((c) => `<button type="button" class="item" data-act="chat" data-arg="${c.id}" ${S.chat === c.id ? 'aria-current="true"' : ''}><span class="ico round">${c.who[0]}</span><b>${esc(c.title)}</b><span class="ago">${c.ago}</span><span class="sub">${c.slice ? 'Slice chat' : 'Chat'} · ${c.who}</span></button>`).join('')}`;
+    }
+    if (S.section === 'agents') {
+      const g = [['Needs attention', []], ['Running', ['Coder', 'Tester', 'Lead']], ['Idle', ['Reviewer', 'Security', 'Researcher']]];
+      return `<div class="lh"><h2>Agents</h2></div>${g.map(([name, list]) => `<div class="sec"><span class="grow">${name}</span><span class="c">${list.length}</span></div>${list.map((a) => `<button type="button" class="item" data-act="agent" data-arg="${a}" ${S.agent === a ? 'aria-current="true"' : ''}><span class="ico round">${a[0]}</span><b>${a}</b><span class="ago"></span><span class="sub">${AGENTS[a][0]}</span></button>`).join('')}`).join('')}`;
+    }
+    if (S.section === 'knowledge') {
+      return `<div class="lh"><h2>Knowledge</h2></div>${TOPICS.map(([t, st]) => `<button type="button" class="item" data-act="topic" data-arg="${t}" ${S.topic === t ? 'aria-current="true"' : ''}><span class="ico">${t[0]}</span><b>${t}</b><span class="ago"></span><span class="sub ${st.startsWith('Out') ? 'needs' : ''}">${st}</span></button>`).join('')}`;
+    }
+    return '';
+  };
+  const AGENTS = { Lead: ['Plans the work and hands it out', 'Antigravity · Gemini 4 Carbon'], Coder: ['Building 07 Character voices', 'Claude Code · Opus'], Tester: ['Recording evidence for 06', 'Antigravity · Gemini 4 Neon'], Reviewer: ['Checks code against the plan · read only', 'Antigravity · Gemini 4 Carbon'], Security: ['Reviews what touches secrets and input', 'Claude Code · Sonnet'], Researcher: ['Keeps knowledge up to date', 'Antigravity · Gemini 4 Neon'] };
+  const TOPICS = [['Queue and jobs', 'Up to date · checked today'], ['Media serving', 'Up to date · checked today'], ['Prompt blocks', 'Out of date: prompts.ts changed'], ['How we deploy', 'Up to date · checked yesterday']];
+
+  const overview = (s) => {
+    let waiting = '';
+    if (s.phase === 'Review' && s.needs) {
+      waiting = `<h2 class="s">Waiting on you</h2><section class="box"><div class="row"><span class="badge needs sm">Outcome review</span><span class="badge sm">R${s.rev}</span><span class="grow"></span><span style="color:var(--muted);font-size:11.5px">just now</span></div>
+        <h3>Does this do what was agreed?</h3>
+        <div class="shots">${STEPS.map((t, i) => `<button type="button" class="thumb" data-act="review" data-arg="${i + 1}">${shot(i + 1)}<span>${i + 1} · ${t}</span></button>`).join('')}</div>
+        <div class="row"><span class="st ok">${tick}</span><span class="grow" style="color:var(--soft)">${s.met} of ${s.of} checks met on this code</span>${btn('Review', 'review', 'pri', '1')}</div></section>`;
+    } else if (s.phase === 'Failed') {
+      waiting = `<h2 class="s">Waiting on you</h2><section class="box bad"><div class="row"><span class="badge bad sm">Failed</span></div><h3>${esc(s.reason)}</h3>
+        <p style="margin:0;color:var(--muted)">2 of its checks are not met: "Clips can be sorted by date" and "The grid keeps its place after a reload". Retry builds it again, with what failed told to the builder.</p>
+        <div class="row">${btn('Retry', 'retry', 'pri')}${btn('Open its chat', 'openchat')}</div></section>`;
+    } else if (s.phase === 'Plan') {
+      waiting = `<h2 class="s">Waiting on you</h2><section class="box"><div class="row"><span class="badge needs sm">Plan review</span></div><h3>Are these the right checks?</h3>
+        <p style="margin:0;color:var(--muted)">${s.of} checks, written before any code. Building starts when you agree them.</p>
+        <div class="row">${btn('Agree the plan', 'agree', 'pri')}${btn('Read the plan', 'tab', '', 'plan')}</div></section>`;
+    } else if (s.phase === 'Merging') {
+      waiting = `<section class="box"><div class="row"><span class="spin"></span><b>Merging into milestone/foundation</b></div><span style="color:var(--muted)">Brought up to date and tested first. Nothing is asked of you.</span></section>`;
+    } else if (s.phase === 'Done') {
+      waiting = `<section class="box"><div class="row"><span class="st ok">${tick}</span><b>Done. Merged into milestone/foundation as <code>${s.merged}</code>.</b></div></section>`;
+    } else {
+      waiting = `<section class="box"><div class="row"><span class="spin"></span><b>${s.phase === 'Test' ? 'Tester is recording evidence in the running product' : 'Coder is building it'}</b></div><span style="color:var(--muted)">Nothing is waiting on you. ${s.phase === 'Test' ? 'When every check is met, it comes to you for review.' : 'Next: the tests, then the evidence.'}</span></section>`;
+    }
+    return `<div><div style="font-size:12px;color:var(--muted);margin-bottom:6px">Work complete</div><div class="bar"><span style="font-size:12px;color:var(--soft)">${s.taskDone} / ${s.tasks}</span><div class="track"><i style="width:${Math.round((s.taskDone / s.tasks) * 100)}%"></i></div></div></div>
+      ${waiting}
+      <h2 class="s">The slice</h2><div class="two">
+        <div class="mini"><div class="h"><span>After you approve</span></div>Merged into <code>milestone/foundation</code> by itself. You are not asked to read code: Reviewer does that.</div>
+        <div class="mini"><div class="h"><span>On the way here</span></div>${s.n === '04' ? '1 try. A clash with slice 03 was settled by Coder, and the tests ran again.' : s.phase === 'Failed' ? '3 tries. The same two checks failed each time.' : 'On its own branch, <code>slice/' + s.n + '</code>.'}</div></div>`;
+  };
+  const tabBody = (s) => {
+    if (S.tab === 'overview') return overview(s);
+    if (S.tab === 'phases') {
+      const at = PHASES.indexOf(s.phase === 'Failed' ? 'Test' : s.phase);
+      return `<div style="display:grid;gap:8px">${PHASES.map((p, i) => `<div class="check"><span class="st ${i < at || s.phase === 'Done' ? 'ok' : i === at ? (s.phase === 'Failed' ? 'bd' : 'wk') : 'no'}">${i < at || s.phase === 'Done' ? tick : ''}</span><span><b style="font-weight:600">${p}</b>${i === at && s.phase !== 'Done' ? ' · now' : ''}</span><span class="k">${['The outcome and its checks, agreed before any code', 'Built on its own branch, in its own worktree', 'Relay runs the tests; Tester records evidence in the running product', 'You decide from the evidence: does it do what was agreed?', 'Merged into its milestone by itself; a clash is settled by its builder', 'Merged. Done means merged, nothing else'][i]}</span></div>`).join('')}</div>`;
+    }
+    if (S.tab === 'plan') return `<div class="mini"><div class="h"><span>Outcome</span></div><span style="font-size:15px">${esc(s.outcome)}</span></div>
+      <div class="h" style="margin-top:6px"><span>Checks · written before any code</span><b class="${s.met === s.of ? 'ok' : ''}">${s.met} of ${s.of} met</b></div>
+      <div style="display:grid;gap:8px">${CHECKS.slice(0, s.of).map(([t, k], i) => `<div class="check"><span class="st ${i < s.met ? 'ok' : 'no'}">${i < s.met ? tick : ''}</span><span>${t}</span><span class="k">${k.split(' · ')[0]}</span></div>`).join('')}</div>`;
+    if (S.tab === 'evidence') return s.met ? `<p style="margin:0;color:var(--muted)">Everything recorded on the code as it is now, <code>${s.commit}</code>. Evidence from older code is kept, and does not count.</p>
+      <div class="shots">${STEPS.map((t, i) => `<button type="button" class="thumb" data-act="${s.phase === 'Review' ? 'review' : 'noop'}" data-arg="${i + 1}">${shot(i + 1)}<span>${i + 1} · ${t}</span><span style="color:var(--muted)">${i < 3 ? 'Tester · in the product' : 'Relay · npm test'}</span></button>`).join('')}</div>` : '<p style="margin:0;color:var(--muted)">No evidence yet: nothing has been built to check.</p>';
+    if (S.tab === 'revisions') return s.rev ? `<div class="box"><div class="row"><span class="badge sm">R${s.rev}</span><b>Current</b><span class="grow"></span><code>${s.commit}</code></div>
+      <dl class="kv"><dt>Checks</dt><dd>${s.met} of ${s.of} met on this code</dd><dt>Outcome review</dt><dd>${s.phase === 'Review' && s.needs ? 'Waiting on you' : 'Approved by you'}</dd><dt>Code review</dt><dd>Reviewer approved</dd></dl></div>` : '<p style="margin:0;color:var(--muted)">No revision yet. One is put up when every check is met.</p>';
+    return `<dl class="kv"><dt>Branch</dt><dd><code>slice/${s.n}-${s.title.toLowerCase().replace(/[^a-z]+/g, '-').slice(0, 22)}</code></dd><dt>Merges into</dt><dd><code>milestone/foundation</code>, then <code>main</code> with the milestone</dd><dt>Worktree</dt><dd><code>~/.relay/worktrees/wan-editor/slice-${s.n}</code></dd><dt>Started from</dt><dd><code>a169c39</code></dd></dl>
+      <div class="h" style="margin-top:8px"><span>What Relay did with git</span></div>
+      <div style="display:grid;gap:10px">${[['Made its worktree and branch', '34m ago'], ['Committed the work', '14m ago'], ['Brought the milestone in: clashed in backend/src/index.ts', '9m ago'], ['Clash settled by Coder; tests ran again', '8m ago']].map(([t, w], i) => `<div class="tl"><span class="st num">${i + 1}</span><span>${t}</span><span class="w">${w}</span></div>`).join('')}</div>`;
+  };
+  const sliceView = (s) => `<div class="top"><span class="badge ${tone(s)}">${s.phase === 'Failed' ? 'Failed' : s.phase}</span><code style="color:var(--muted)">${s.commit}</code><span style="color:var(--soft)">Foundation <code style="color:var(--muted)">milestone/foundation</code></span><span class="grow"></span>${btn('Open its chat', 'openchat')}</div>
+    <div class="head"><span class="ico big ${s.phase === 'Failed' ? 'bad' : ''}">${s.n}</span><div style="min-width:0"><h1>${esc(s.title)}</h1><p>${esc(s.outcome)}</p></div></div>
+    <div class="tabs" role="tablist">${[['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan'], ['evidence', `${s.met ? 4 : 0} Evidence`], ['revisions', `${s.rev} Revisions`], ['git', 'Git']].map(([id, label]) => `<button type="button" role="tab" class="tab" data-act="tab" data-arg="${id}" aria-selected="${S.tab === id}">${label}</button>`).join('')}</div>
+    ${tabBody(s)}`;
+
+  const reviewView = (s) => `<div class="top"><button type="button" class="link back" data-act="back">← ${s.n} ${esc(s.title)}</button><span class="badge needs sm">Outcome review</span><span class="badge sm">R${s.rev}</span><span class="grow"></span><code style="color:var(--muted)">${s.commit}</code></div>
+    <div class="review"><div class="main"><div><div class="h"><span>What was agreed</span></div><h1 style="margin:0;font-size:20px;font-weight:600;line-height:1.3">${esc(s.outcome)}</h1></div>
+      <div class="ba"><figure><figcaption>Before</figcaption>${S.step === 4 ? '<div class="shot term lg">141 passed<br><span style="color:var(--muted)">0 failed</span></div>' : '<div class="shot lg"><i style="left:0;top:0;right:0;height:12%;border-radius:0"></i><i style="left:6%;top:22%;width:46%;height:6%"></i><i style="left:6%;top:36%;width:70%;height:44%"></i></div>'}</figure>
+        <figure><figcaption>After · step ${S.step} of 4 · ${STEPS[S.step - 1]}</figcaption>${shot(S.step, 'lg cur')}</figure></div>
+      <div class="strip">${btn('←', 'step', '', String(Math.max(1, S.step - 1)))}${STEPS.map((t, i) => `<button type="button" class="thumb" data-act="step" data-arg="${i + 1}" aria-pressed="${S.step === i + 1}">${i + 1} · ${t}</button>`).join('')}${btn('→', 'step', '', String(Math.min(4, S.step + 1)))}</div>
+      <p style="margin:0;font-size:12px;color:var(--muted)">Recorded by Tester on this exact code, in the product Relay started from the slice's own worktree.</p></div>
+      <aside><div class="h"><span>Checks</span><b class="ok">${s.met} of ${s.of} met</b></div>${CHECKS.map(([t, k]) => `<div class="check"><span class="st ok">${tick}</span><span>${t}</span><span class="k">${k}</span></div>`).join('')}<span class="grow"></span><p style="margin:0;font-size:12px;color:var(--muted)">You are not asked to read code. Reviewer has approved it.</p></aside></div>
+    ${S.asking ? `<div class="foot"><div style="flex:1 1 320px;min-width:0"><label for="changes" style="font-size:12px;color:var(--muted)">What should change? Your words go to the builder.</label><textarea id="changes" rows="2" placeholder="For example: the drawer should also open with a keyboard shortcut"></textarea></div>${btn('Cancel', 'ask')}${btn('Send to the builder', 'sendchanges', 'pri')}</div>`
+      : `<div class="foot"><span class="say">Approving merges it into <code>milestone/foundation</code> by itself.</span>${btn('Request changes', 'ask')}${btn(`Approve outcome R${s.rev}`, 'approve', 'pri')}</div>`}`;
+
+  const bubble = ([who, text]) => who === 'you' ? `<div class="you">${esc(text)}</div>` : who === 'result' ? `<div class="result"><span class="st ${text[0] === 'done' ? 'ok' : text[0] === 'bad' ? 'bd' : 'wk'}">${text[0] === 'done' ? tick : ''}</span><span>${text[1]}</span>${text[2] ? `<button type="button" class="link" data-act="slice" data-arg="${text[2]}">Open</button>` : '<span></span>'}</div>` : `<div class="them"><div class="who"><span class="ico round" style="width:20px;height:20px;font-size:10px">${who[0]}</span><b style="color:var(--fg)">${who}</b></div>${esc(text)}</div>`;
+  const chatView = () => {
+    const s = sliceOf(S.chat);
+    const free = S.chats.find((c) => c.id === S.chat);
+    const isNew = S.chat === 'new';
+    const msgs = s ? [...chatOf(s.n), ['result', [s.phase === 'Done' ? 'done' : s.phase === 'Failed' ? 'bad' : 'wk', `<b>${s.n} ${esc(s.title)}:</b> ${s.phase === 'Done' ? `Done. Merged into milestone/foundation as ${s.merged}.` : s.phase === 'Failed' ? `Failed. ${esc(s.reason)}` : s.phase === 'Review' ? 'Every check is met. Waiting on your review.' : `${s.phase}.`}`, s.n]]] : free ? free.msgs : [];
+    return `<div class="top">${s ? `<button type="button" class="link back" data-act="slice" data-arg="${s.n}">← ${s.n} ${esc(s.title)}</button>` : ''}<b style="font-size:15px">${isNew ? 'New chat' : s ? 'Its chat' : esc(free.title)}</b><span class="grow"></span><span class="who-chip">Lead · Gemini 4 Carbon</span></div>
+      <div class="chat"><div class="msgs">${isNew && !msgs.length ? '<p style="color:var(--muted);margin:auto;max-width:44ch;text-align:center">Say what you want. Lead plans it, adds it to the roadmap as slices, and builds them. You are asked only to agree the checks and review the result.</p>' : msgs.map(bubble).join('')}</div>
+      <form class="composer" id="composer"><textarea id="msg" rows="2" placeholder="${isNew ? 'What do you want built?' : 'Message Lead…'}"></textarea><div class="row"><span class="who-chip">Lead</span><span class="grow"></span>${btn('Send', 'send', 'pri')}</div></form></div>`;
+  };
+
+  const roadmapView = () => {
+    const f = S.slices.slice().sort((a, b) => a.n.localeCompare(b.n));
+    const done = f.filter((s) => s.phase === 'Done').length;
+    return `<div class="top"><h1 style="margin:0;font-size:22px;font-weight:600">Roadmap</h1><span style="color:var(--muted)">3 milestones · merges into <code>main</code></span></div>
+      <div class="ms"><header><div class="row"><b style="font-size:14px">1 · Foundation and scrapbook</b><code style="color:var(--muted)">milestone/foundation</code></div><div class="bar"><div class="track"><i style="width:${Math.round((done / f.length) * 100)}%"></i></div><span style="font-size:12px;color:var(--soft)">${done} of ${f.length} done</span></div></header>
+        ${f.map((s) => `<button type="button" class="sl" data-act="slice" data-arg="${s.n}"><span class="st ${s.phase === 'Done' ? 'ok' : s.phase === 'Failed' ? 'bd' : s.needs ? 'num' : 'wk'}">${s.phase === 'Done' ? tick : ''}</span><span><b style="font-weight:600">${s.n} ${esc(s.title)}</b><br><span style="font-size:12px;color:var(--muted)" class="${s.phase === 'Failed' ? 'bad' : ''}">${lineOf(s)}</span></span><span style="color:var(--muted);font-size:11.5px">${s.ago}</span></button>`).join('')}
+        <div class="ft">When all ${f.length} are done and the tests pass, this milestone is merged into <code>main</code> by itself.</div></div>
+      <div class="ms"><header><div class="row"><b style="font-size:14px">2 · Character studio 3D</b></div></header><div class="ft"><span class="grow">Planned · 5 slices · starts when Foundation is merged</span>${btn('Start now', 'noop', 'sm')}</div></div>
+      <div class="ms"><header><div class="row"><b style="font-size:14px">3 · Pose studio stencils</b></div></header><div class="ft"><span class="grow">Not broken into slices yet</span>${btn('Plan its slices', 'noop', 'sm')}</div></div>`;
+  };
+  const agentView = () => `<div class="head"><span class="ico big round">${S.agent[0]}</span><div><h1>${S.agent}</h1><p>${AGENTS[S.agent][0]}</p></div></div>
+    <dl class="kv"><dt>Runs on</dt><dd>${AGENTS[S.agent][1]}</dd><dt>May</dt><dd>${S.agent === 'Reviewer' ? 'Read only' : 'Change files in its slice\'s worktree'}</dd><dt>Slices</dt><dd>${S.agent === 'Coder' ? '07 Character voices, 04 Async job queue drawer' : S.agent === 'Tester' ? '06 Prompts, descriptors and arcs' : 'None right now'}</dd></dl>
+    <div class="row">${btn('Edit this agent', 'noop')}${btn('Its conversation', 'noop')}</div>`;
+  const usageView = () => `<div class="top"><h1 style="margin:0;font-size:22px;font-weight:600">Usage</h1></div><div class="cards">
+    <div class="box"><div class="row"><b>Claude Code</b><span class="grow"></span><span class="badge bad sm">Almost out</span></div><div class="meter hot"><i style="width:100%"></i></div><span style="color:var(--muted)">100% of this week used · resets Friday 17:00. Coder falls back to Antigravity meanwhile.</span></div>
+    <div class="box"><div class="row"><b>Antigravity</b><span class="grow"></span><span class="badge done sm">Plenty left</span></div><div class="meter"><i style="width:17%"></i></div><span style="color:var(--muted)">17% of this week used.</span></div></div>`;
+  const knowledgeView = () => `<div class="head"><span class="ico big">${S.topic[0]}</span><div><h1>${S.topic}</h1><p>${TOPICS.find(([t]) => t === S.topic)[1]}. Given to agents whose slice touches what it covers.</p></div></div>
+    ${S.sug.some(Boolean) ? `<h2 class="s">Suggested by agents</h2>${[['Record that jobs must survive a server restart', 'Coder found this while building slice 04.'], ['Note the clash-prone file backend/src/index.ts', 'Two slices clashed there this week.']].map(([t, d], i) => S.sug[i] ? `<div class="box"><b>${t}</b><span style="color:var(--muted)">${d}</span><div class="row">${btn('Accept', 'sug', 'pri sm', String(i))}${btn('Dismiss', 'sug', 'sm', String(i))}</div></div>` : '').join('')}` : '<p style="color:var(--muted);margin:0">No suggestions waiting.</p>'}`;
+  const gitView = () => `<div class="top"><h1 style="margin:0;font-size:22px;font-weight:600">Git activity</h1><span style="color:var(--muted)">on <code>main</code> · Relay never commits your own work, and never pushes</span></div>
+    <div style="display:grid;gap:12px;max-width:760px">${[['Settled a clash between slice 04 and slice 03, in backend/src/index.ts', 'slice worktree', '8m ago'], ['Merged slice 03 into milestone/foundation as 3f2a91c', 'milestone', '1h ago'], ['Removed slice 03\'s worktree and branch: it is merged', 'slice worktree', '1h ago'], ['Committed Relay\'s receipt for slice 03, on its own', 'your checkout', '1h ago'], ['Made the milestone\'s own worktree and branch, from a169c39', 'milestone', '2h ago']].map(([t, where, w], i) => `<div class="tl"><span class="st num">${5 - i}</span><span>${t} <span class="badge sm" style="margin-left:4px">${where}</span></span><span class="w">${w}</span></div>`).join('')}</div>`;
+  const settingsView = () => `<div class="top"><h1 style="margin:0;font-size:22px;font-weight:600">Settings</h1></div>
+    <div style="display:grid;gap:8px;max-width:620px"><div class="h"><span>When do you approve?</span></div>
+    ${[['slice', 'Each slice', 'You review the evidence for every slice before it is merged. This mock-up shows this one.'], ['milestone', 'Once per milestone', 'Slices merge by themselves; you review once, before the milestone goes into main.'], ['never', 'Never', 'Everything merges by itself. The evidence is there to read afterwards.']].map(([id, t, d]) => `<button type="button" class="opt" role="radio" aria-checked="${S.policy === id}" data-act="policy" data-arg="${id}"><span class="radio"></span><b style="font-weight:600">${t}</b><span class="d">${d}</span></button>`).join('')}
+    <div class="h" style="margin-top:10px"><span>Window</span></div><div class="opt" aria-checked="true"><span class="radio"></span><b style="font-weight:600">Open Relay filling the window</b><span class="d">Collapse puts it beside your code.</span></div></div>`;
+
+  const centre = () => {
+    if (S.section === 'slices') return S.view === 'review' ? reviewView(cur()) : S.view === 'chat' ? chatView() : sliceView(cur());
+    if (S.section === 'roadmap') return roadmapView();
+    if (S.section === 'chats') return S.chat ? chatView() : '<p style="color:var(--muted);margin:auto">Pick a chat, or start a new one.</p>';
+    if (S.section === 'agents') return agentView();
+    if (S.section === 'usage') return usageView();
+    if (S.section === 'knowledge') return knowledgeView();
+    if (S.section === 'git') return gitView();
+    return settingsView();
+  };
+  const right = () => {
+    const s = S.section === 'chats' ? sliceOf(S.chat) : cur();
+    if (!s) return '';
+    const tl = s.n === '04' ? [['Moved from Test to Review', 'just now', '6 of 6 checks met; revision R1 put up'], ['Clash with slice 03 settled', '8m ago', 'Coder, in backend/src/index.ts; tests ran again'], ['Moved from Build to Test', '14m ago', 'Relay ran npm test: 148 passed'], ['Moved from Plan to Build', '31m ago', 'On its own branch'], ['Plan agreed', '34m ago', '6 checks, written before any code']]
+      : [[s.phase === 'Done' ? 'Merged' : `Now in ${s.phase === 'Failed' ? 'Test: failed' : s.phase}`, s.ago, lineOf(s).replace(/<[^>]+>/g, '')], ['Plan agreed', '1h ago', `${s.of} checks, written before any code`]];
+    return `<aside class="right"><section><div class="h"><span>Agents</span><b>3</b></div>
+      ${[['Coder', s.phase === 'Build' ? 'Building it now' : 'Built it'], ['Tester', s.phase === 'Test' ? 'Recording evidence now' : s.met ? 'Ran the product · 3 screenshots' : 'Not started'], ['Reviewer', s.rev ? 'Approved the code' : 'Not started']].map(([a, d]) => `<button type="button" class="ag" data-act="agent" data-arg="${a}"><span class="ico round">${a[0]}</span><b style="font-weight:600">${a}</b><span></span><span class="sub">${d}</span></button>`).join('')}</section>
+      <section><div class="h"><span>Tasks</span><b>${s.taskDone} / ${s.tasks}</b></div>${['Add the queue service', 'Keep jobs across a restart', 'Show the drawer from any screen', "Show each job's progress", 'Record the evidence', 'Tidy up'].slice(0, s.tasks).map((t, i) => `<div class="task ${i % 2 ? 'in' : ''}"><span>${t}</span><span class="st ${i < s.taskDone ? 'ok' : 'no'}">${i < s.taskDone ? tick : ''}</span></div>`).join('')}</section>
+      <section style="border-bottom:0"><div class="h"><span>Timeline</span></div>${tl.map(([t, w, d], i) => `<div class="tl"><span class="st num">${tl.length - i}</span><b style="font-weight:600">${t}</b><span class="w">${w}</span><span class="d">${d}</span></div>`).join('')}</section></aside>`;
+  };
+
+  const render = () => {
+    const win = $('#win');
+    const hasList = ['slices', 'chats', 'agents', 'knowledge'].includes(S.section);
+    const hasRight = (S.section === 'slices' && S.view !== 'review') || (S.section === 'chats' && !!sliceOf(S.chat));
+    const toast = S.toast ? `<div class="toast" role="status">${S.toast}</div>` : '';
+    win.className = `win${S.full ? '' : ' narrow'}`;
+    const bar = `<div class="titlebar"><span class="dots"><i></i><i></i><i></i></span><span class="t">wan-editor · Visual Studio Code</span><button type="button" class="btn sm" data-act="full">${S.full ? 'Collapse' : 'Open full view'}</button></div>`;
+    if (!S.full) {
+      const inner = S.narrowOpen || !hasList ? `<div class="centre" style="padding:14px">${hasList ? '<button type="button" class="link back" data-act="narrowback">← Back to the list</button>' : ''}${centre()}${toast}</div>` : `<div class="list" style="border-right:0">${listCol()}</div>`;
+      win.innerHTML = `${bar}<div class="app"><div class="editor"><b>backend/src/index.ts</b><br>import { createServer } from './server';<br>import { queue } from './services/queue.service';<br><br>const app = createServer();<br>app.register(queue);<br>app.listen({ port: 3000 });<br><br><span style="opacity:.6">// your code stays here; Relay is beside it</span></div>
+        <div class="narrowpane"><div class="row" style="padding:9px 12px 6px"><b>Relay</b><span class="grow"></span>${btn('New chat', 'newchat', 'sm pri')}</div>${rail(true)}${inner}</div></div>`;
+      return;
+    }
+    win.innerHTML = `${bar}<div class="app ${hasList ? (hasRight ? '' : 'noright') : 'wide'}">${rail(false)}${hasList ? `<section class="list" aria-label="${S.section}">${listCol()}</section>` : ''}<main class="centre">${centre()}${toast}</main>${hasRight ? right() : ''}</div>`;
+  };
+  let toastTimer;
+  const say = (text) => { S.toast = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => { S.toast = ''; render(); }, 2600); };
+
+  const ACT = {
+    section: (id) => { S.section = id; S.view = 'slice'; S.asking = false; S.narrowOpen = false; if (id === 'chats' && !S.chat) S.chat = '04'; },
+    slice: (n) => { S.section = 'slices'; S.slice = n; S.view = 'slice'; S.tab = 'overview'; S.asking = false; S.narrowOpen = true; },
+    tab: (id) => { S.tab = id; },
+    review: (i) => { S.view = 'review'; S.step = Number(i) || 1; S.asking = false; },
+    step: (i) => { S.step = Number(i); },
+    back: () => { S.view = 'slice'; S.asking = false; },
+    ask: () => { S.asking = !S.asking; },
+    approve: () => {
+      const s = cur(); s.phase = 'Merging'; s.needs = false; s.ago = 'just now'; S.view = 'slice'; S.tab = 'overview'; say('Approved. Merging it into milestone/foundation.');
+      setTimeout(() => { s.phase = 'Done'; s.merged = '5e17c0a'; render(); say(`${s.n} ${s.title}: Done. Merged as 5e17c0a.`); render(); }, 1900);
+    },
+    sendchanges: () => {
+      const s = cur(); const words = ($('#changes')?.value || '').trim() || 'Please change it.';
+      s.phase = 'Build'; s.needs = false; s.ago = 'just now'; s.rev = 0; chatOf(s.n).push(['you', words], ['Lead', 'Understood. Coder is changing it; you get a new revision to review when every check is met again.']);
+      S.view = 'slice'; S.asking = false; S.tab = 'overview'; say('Sent to the builder. It is back in Build.');
+    },
+    retry: () => { const s = cur(); s.phase = 'Build'; s.needs = false; s.ago = 'just now'; say('Building it again.'); },
+    agree: () => { const s = cur(); s.phase = 'Build'; s.needs = false; s.ago = 'just now'; s.taskDone = 1; say('Plan agreed. Coder has started.'); },
+    openchat: () => { S.view = 'chat'; S.chat = S.slice; },
+    chat: (id) => { S.chat = id; S.narrowOpen = true; },
+    newchat: () => { S.section = 'chats'; S.chat = 'new'; S.narrowOpen = true; },
+    send: () => {
+      const text = ($('#msg')?.value || '').trim(); if (!text) return;
+      if (S.chat === 'new') { const id = `c-${Date.now()}`; S.chats.unshift({ id, title: text.slice(0, 46), who: 'Lead', ago: 'just now', msgs: [['you', text], ['Lead', 'I will plan that as slices in the roadmap, each with its checks written first. You are asked to agree the checks before anything is built.']] }); S.chat = id; }
+      else { const s = sliceOf(S.chat); (s ? chatOf(s.n) : S.chats.find((c) => c.id === S.chat).msgs).push(['you', text], ['Lead', 'Noted. I have passed that on.']); }
+    },
+    agent: (a) => { S.section = 'agents'; S.agent = a; S.narrowOpen = true; },
+    topic: (t) => { S.topic = t; S.narrowOpen = true; },
+    sug: (i) => { S.sug[Number(i)] = false; say('Done.'); },
+    policy: (id) => { S.policy = id; say(id === 'slice' ? 'You review each slice.' : id === 'milestone' ? 'Slices merge by themselves; you review each milestone.' : 'Everything merges by itself.'); },
+    run: () => { if (!S.run.on) S.run.target = $('#run-target')?.value || S.run.target; S.run.on = !S.run.on; say(S.run.on ? `Running ${S.run.target} at localhost:5173, on a copy of your content.` : 'Stopped.'); },
+    done: () => { S.showDone = !S.showDone; },
+    full: () => { S.full = !S.full; S.narrowOpen = false; },
+    narrowback: () => { S.narrowOpen = false; S.view = 'slice'; },
+    noop: () => say('Not part of this mock-up.'),
+  };
+  document.addEventListener('click', (event) => {
+    const el = event.target.closest('[data-act]');
+    if (!el) return;
+    event.preventDefault();
+    ACT[el.dataset.act]?.(el.dataset.arg);
+    render();
+  });
+  document.addEventListener('submit', (event) => { event.preventDefault(); ACT.send(); render(); });
+  $('#restart').addEventListener('click', () => { S = fresh(); render(); });
+  render();
+})();
+</script>
