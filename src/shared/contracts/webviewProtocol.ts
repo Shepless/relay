@@ -5,6 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
+import { productViewSchema } from './product';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
@@ -94,6 +95,17 @@ export const hostRequests = {
   'host.git.compare': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Removes a finished job's copy of the project; one still holding work is only thrown away once the user says so. */
   'host.git.removeCopy': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Home's "Run the product": the recipe, what can be run (main, or a milestone's work so far), and what is running. */
+  'host.run.get': { params: z.object({}), result: productViewSchema },
+  /** Starts the product from main or a milestone (the recipe's commands are allowed by the user once). */
+  'host.run.start': { params: z.object({ target: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.run.stop': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the running product in the browser. */
+  'host.run.open': { params: z.object({}), result: z.object({}) },
+  /** Shows what the last start or stop printed. */
+  'host.run.log': { params: z.object({}), result: z.object({}) },
+  /** Has Lead work out how the project is run, once, and write the recipe. */
+  'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */

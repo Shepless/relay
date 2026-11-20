@@ -5642,3 +5642,85 @@ button.composer-file {
 .sr-text {
   overflow-wrap: anywhere;
 }
+
+/* Home: "Run the product" */
+.run-control {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.run-control h3 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.rc-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.rc-pick {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rc-pick > span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.rc-pick select {
+  width: 100%;
+  min-height: 28px;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground, var(--vscode-foreground));
+  font: inherit;
+  padding: 3px 6px;
+}
+.rc-line {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.rc-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  transform: translateY(-1px);
+}
+.rc-running .rc-dot {
+  background: var(--done);
+}
+.rc-starting .rc-dot {
+  background: var(--working);
+}
+.rc-failed .rc-dot {
+  background: var(--failed);
+}
+.rc-failed {
+  color: var(--failed);
+}
+.rc-links {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rc-links:empty {
+  display: none;
+}

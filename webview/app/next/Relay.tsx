@@ -17,6 +17,7 @@ import { HomeView, doneRows, needsYouRows, nextRows, workingRows, type InboxActi
 import { PanelSection, SidePanel, Timeline, type PanelSubject } from './SidePanel';
 import { SpecText, landingAdvice } from './PlanBoard';
 import { RoadmapList, slicePage, sliceRows, type RoadmapActions } from './Roadmap';
+import { RunControl, runActions, useProduct } from './RunControl';
 import { JobGit, ProjectCard, gitActions, gitNeedsRows, gitSubject, overlapRows, useGit, usePreviews } from './GitPanel';
 import { Library } from './Library';
 import { CommandBar, type Command } from './CommandBar';
@@ -66,6 +67,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
   const [opened, setOpened] = useState<{ kind: 'slice'; specPath: string } | { kind: 'job'; sessionId: string } | { kind: 'subs' } | { kind: 'git' } | undefined>();
   const git = useGit(bridge);
   const previews = usePreviews(bridge);
+  const product = useProduct(bridge);
   // (the subscriptions: their overview in the footer, their detail in the drawer it opens)
   const [reading, setReading] = useState(false);
   const subs = useQuery(bridge, async () => {
@@ -182,7 +184,7 @@ export function Relay({ bridge }: { bridge: Bridge }) {
         ))}
       </nav>
       <div className="rn-body">
-        {place === 'home' ? <HomeView needs={needs} working={[...slices.working, ...workingRows(otherWork, now, act)]} next={nextRows(plan.plan, act)} done={[...slices.done, ...doneRows(plan.plan, dashboard, Math.max(now, minute), act).filter((row) => !(slices.done.length && row.meta?.startsWith('Built and checked')))]} onNewChat={() => void bridge.host('host.newChat', {})} project={<ProjectCard view={git} jobsToAdd={(plan.plan?.milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.landing).length ?? 0) + pending.copies.filter((copy) => copy.files.length).length} open={() => setOpened({ kind: 'git' })} />} /> : null}
+        {place === 'home' ? <HomeView needs={needs} working={[...slices.working, ...workingRows(otherWork, now, act)]} next={nextRows(plan.plan, act)} done={[...slices.done, ...doneRows(plan.plan, dashboard, Math.max(now, minute), act).filter((row) => !(slices.done.length && row.meta?.startsWith('Built and checked')))]} onNewChat={() => void bridge.host('host.newChat', {})} top={<RunControl view={product} actions={runActions(bridge, feedback.tell)} />} project={<ProjectCard view={git} jobsToAdd={(plan.plan?.milestones.flatMap((milestone) => milestone.slices).filter((slice) => slice.landing).length ?? 0) + pending.copies.filter((copy) => copy.files.length).length} open={() => setOpened({ kind: 'git' })} />} /> : null}
         {plan.asking ? (
           <div className="pb-ask" role="alert">
             <Mark of="needs" />

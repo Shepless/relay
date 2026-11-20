@@ -1,0 +1,202 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { relativeInside } from '../../shared/contracts/changes';
+import type { CommandRunner } from '../commands/CommandRunner';
+import type { Milestones } from '../slices/Milestones';
+import type { RuntimeLog, StoreCore } from '../store/StoreCore';
+import type { Worktrees } from '../worktrees/Worktrees';
+
+/** How long starting or stopping the product may take. */
+const RUN_MS = 10 * 60_000;
+
+interface Row extends ProductRun {
+  project: string;
+  folder: string;
+  log: string | null;
+}
+
+export interface ProductRunsDeps {
+  core: StoreCore;
+  commands: CommandRunner;
+  log: RuntimeLog;
+  worktrees: () => Worktrees | undefined;
+  milestones: () => Milestones;
+}
+
+/**
+ * Runs the product for the owner to test, from the recipe kept with the project. One thing runs at a
+ * time per project: the project as it is (main), or a milestone's work so far, from the milestone's
+ * own worktree (so each slice shows up in the running product as it is merged, where the product
+ * reloads itself). A milestone's trial run works on a copy of the owner's content, taken when it is
+ * started, so unfinished work cannot damage the real content.
+ */
+export class ProductRuns {
+  /** One start or stop at a time per project. */
+  private readonly busy = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly deps: ProductRunsDeps) {}
+
+  /** The project's run recipe, or why there is none to use. */
+  recipe(project: string): { recipe: RunRecipe | null; problem: string | null } {
+    const file = path.join(project, '.relay', 'run.json');
+    if (!fs.existsSync(file)) {
+      return { recipe: null, problem: null };
+    }
+    try {
+      const parsed = runRecipeSchema.safeParse(JSON.parse(fs.readFileSync(file, 'utf8')));
+      return parsed.success ? { recipe: parsed.data, problem: null } : { recipe: null, problem: '.relay/run.json does not say how to start and stop the product (it needs "start" and "stop").' };
+    } catch {
+      return { recipe: null, problem: '.relay/run.json cannot be read.' };
+    }
+  }
+
+  /** What can be run: main, and every milestone that has work in a worktree of its own. */
+  targets(project: string): RunTarget[] {
+    const worktrees = this.deps.worktrees();
+    const open = this.deps
+      .milestones()
+      .list(project)
+      .filter((milestone) => milestone.state !== 'done' && milestone.worktreeId && worktrees?.get(milestone.worktreeId)?.state === 'ready');
+    return [{ key: MAIN_TARGET, title: 'main (what is merged)' }, ...open.map((milestone) => ({ key: milestone.key, title: `${milestone.title} (in progress)` }))];
+  }
+
+  view(project: string): ProductView {
+    const row = this.row(project);
+    return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null };
+  }
+
+  /** The output of the last start or stop, to read when it failed. */
+  logOf(project: string): string {
+    return this.row(project)?.log ?? '';
+  }
+
+  /** Starts the product from a target. Whatever was running for the project is stopped first. */
+  start(project: string, target: string): Promise<ProductView> {
+    return this.inTurn(project, async () => {
+      const { recipe, problem } = this.recipe(project);
+      if (!recipe) {
+        this.save(project, { target, folder: project, state: 'failed', url: null, reason: problem ?? 'Relay does not know how to run this project yet.', log: null, copied: false });
+        return this.view(project);
+      }
+      const folder = this.folderOf(project, target);
+      if (!folder) {
+        this.save(project, { target, folder: project, state: 'failed', url: recipe.url ?? null, reason: 'That milestone has no work to run: it is merged, or not started.', log: null, copied: false });
+        return this.view(project);
+      }
+      await this.stopNow(project, recipe);
+      // A milestone's trial run: on a copy of the owner's content, never the real thing
+      const copied = folder !== project && this.copyContent(project, folder, recipe.content ?? []);
+      this.save(project, { target, folder, state: 'starting', url: recipe.url ?? null, reason: null, log: null, copied });
+      this.deps.log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : 'milestone' });
+      const result = await this.deps.commands.run({ cwd: folder, command: recipe.start, timeoutMs: RUN_MS });
+      const failed = result.code !== 0;
+      this.save(project, {
+        target,
+        folder,
+        state: failed ? 'failed' : 'running',
+        url: recipe.url ?? null,
+        reason: failed ? (result.timedOut ? 'it did not start within ten minutes' : lastLine(result.tail) || `its start command ended with exit code ${result.code ?? 'none'}`) : null,
+        log: result.tail,
+        copied,
+      });
+      this.deps.log.info('product.started', { ok: !failed, code: result.code, timedOut: result.timedOut });
+      return this.view(project);
+    });
+  }
+
+  /** Stops what is running for the project. */
+  stop(project: string): Promise<ProductView> {
+    return this.inTurn(project, async () => {
+      const { recipe } = this.recipe(project);
+      if (recipe) {
+        await this.stopNow(project, recipe);
+      }
+      return this.view(project);
+    });
+  }
+
+  private async stopNow(project: string, recipe: RunRecipe): Promise<void> {
+    const row = this.row(project);
+    if (!row || (row.state !== 'running' && row.state !== 'starting' && row.state !== 'failed')) {
+      return;
+    }
+    // (a failed start may have left part of it up: stopped all the same; its folder may be gone with its milestone)
+    const result = fs.existsSync(row.folder) ? await this.deps.commands.run({ cwd: row.folder, command: recipe.stop, timeoutMs: RUN_MS }) : { code: 0, tail: '', timedOut: false };
+    this.save(project, { target: row.target, folder: row.folder, state: 'stopped', url: row.url, reason: null, log: result.tail || row.log, copied: row.copied });
+    this.deps.log.info('product.stopped', { code: result.code });
+  }
+
+  /** The folder a target runs from: the project itself, or the milestone's own worktree. */
+  private folderOf(project: string, target: string): string | undefined {
+    if (target === MAIN_TARGET) {
+      return project;
+    }
+    const milestone = this.deps.milestones().get(project, target);
+    const worktree = milestone?.worktreeId ? this.deps.worktrees()?.get(milestone.worktreeId) : undefined;
+    return worktree?.state === 'ready' ? worktree.path : undefined;
+  }
+
+  /** Copies the owner's content into the trial run's folder. True when there was content to copy and it was. */
+  private copyContent(project: string, folder: string, content: string[]): boolean {
+    let copied = false;
+    for (const entry of content) {
+      const inside = relativeInside(project, entry);
+      const from = inside && path.join(project, inside);
+      if (!inside || !from || !fs.existsSync(from)) {
+        continue;
+      }
+      const to = path.join(folder, inside);
+      try {
+        fs.rmSync(to, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.cpSync(from, to, { recursive: true });
+        copied = true;
+      } catch {
+        this.deps.log.warn('product.copy_failed', {});
+      }
+    }
+    return copied;
+  }
+
+  private row(project: string): Row | undefined {
+    const row = this.deps.core.get<Omit<Row, 'copied'> & { copied: number }>('SELECT project, target, folder, state, url, reason, log, copied, started_at AS startedAt FROM product_runs WHERE project = ?', project);
+    return row && { ...row, copied: !!row.copied };
+  }
+
+  private save(project: string, run: Omit<Row, 'project' | 'startedAt'>): void {
+    const { core } = this.deps;
+    core.run(
+      'INSERT INTO product_runs (project, target, folder, state, url, reason, log, copied, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET target = excluded.target, folder = excluded.folder, state = excluded.state, url = excluded.url, reason = excluded.reason, log = excluded.log, copied = excluded.copied, started_at = excluded.started_at',
+      project,
+      run.target,
+      run.folder,
+      run.state,
+      run.url,
+      run.reason,
+      run.log,
+      run.copied ? 1 : 0,
+      core.clock.now(),
+    );
+    core.emit({ table: 'product_runs', op: 'update', id: project });
+  }
+
+  private inTurn<T>(project: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.busy.get(project) ?? Promise.resolve()).then(work, work);
+    this.busy.set(
+      project,
+      next.catch(() => undefined),
+    );
+    return next;
+  }
+}
+
+/** The last line a command printed that says something: why it failed, usually. */
+function lastLine(tail: string): string {
+  const line = tail
+    .split('\n')
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .at(-1);
+  return line ? line.slice(0, 200).replace(/\.$/, '') : '';
+}

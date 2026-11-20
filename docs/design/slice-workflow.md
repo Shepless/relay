@@ -1,6 +1,9 @@
 # The slice workflow: roadmap to merged, one path
 
-Status: design, for the owner's decision. Nothing in it is built. Written 2026-11-20.
+Status: built on branch `feat/slice-workflow` (2026-11-20), not released. Steps 1 to 4 and 6 below are built
+and tested. Step 5 (removing the old board, landing cards and per-attempt receipts) waits until the owner has
+used the new screens. Not yet done: a run of the whole path with real AI tools; a separate build command (the
+project's one check command is what is run where this says "the tests and the build").
 
 Mockup of the three screens: https://claude.ai/artifact/EBHWy17C5jGaNwknCeMV6D
 

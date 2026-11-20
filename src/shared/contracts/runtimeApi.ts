@@ -8,6 +8,7 @@ import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
 import { sliceViewSchema } from './slices';
+import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -38,6 +39,7 @@ export const STORE_TABLES = [
   'git_actions',
   'slices',
   'milestones',
+  'product_runs',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -231,6 +233,13 @@ export const runtimeRequests = {
   'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
   /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */
   'project.commitFirst': { params: z.object({ project: z.string().min(1), message: z.string() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Home's "Run the product": the project's run recipe, what can be run (main, or a milestone's work so far) and what is running. */
+  'product.get': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
+  /** Starts the product from a target, stopping whatever was running for the project first. A milestone runs on a copy of the owner's content. */
+  'product.start': { params: z.object({ project: z.string().min(1), target: z.string().min(1) }), result: productViewSchema },
+  'product.stop': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
+  /** What the last start or stop printed. */
+  'product.log': { params: z.object({ project: z.string().min(1) }), result: z.object({ log: z.string() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },

@@ -13,6 +13,7 @@ import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { sliceLine } from '../shared/contracts/slices';
+import type { ProductView } from '../shared/contracts/product';
 
 /**
  * The Plan tab's side of the host: the roadmap read from the project's `.relay/` files, and what
@@ -110,6 +111,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     }
     changed();
   };
+  /** The run recipe's commands the user has allowed Relay to run (asked again when they change). */
+  const RUN_ALLOWED = 'relay.run.allowed';
   const NEWS = 'relay.plan.finished';
   const FRESH_MS = 10 * 60_000;
   const NEWS_MS = 24 * 60 * 60_000;
@@ -544,6 +547,68 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       await landNow(entry);
       return null;
     },
+    /** Home's "Run the product": the recipe, what can be run, and what is running. */
+    async runGet(): Promise<ProductView> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      return view?.ok ? view.value : { recipe: null, problem: null, targets: [], run: null };
+    },
+    /** Starts the product from main or a milestone. The recipe's commands are run only once the user has allowed them (asked again when they change). */
+    async runStart(target: string): Promise<string | null> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      if (!root || !view?.ok || !view.value.recipe) {
+        return view?.ok ? (view.value.problem ?? 'Relay does not know how to run this project yet.') : 'Open a project folder first.';
+      }
+      const { start, stop } = view.value.recipe;
+      const asked = `${start}\n${stop}`;
+      if (context.workspaceState.get<string>(RUN_ALLOWED) !== asked) {
+        const answer = await vscode.window.showWarningMessage('Run this project with these commands?', { modal: true, detail: `To start it:\n${start}\n\nTo stop it:\n${stop}\n\nRelay runs them for you from now on. You are asked again if they change.` }, 'Allow');
+        if (answer !== 'Allow') {
+          return null;
+        }
+        await context.workspaceState.update(RUN_ALLOWED, asked);
+      }
+      const started = await runtime.request('product.start', { project: root, target });
+      changed();
+      return started.ok ? null : (started.error.issues[0] ?? 'It could not be started.');
+    },
+    async runStop(): Promise<string | null> {
+      const root = rootOf();
+      const stopped = root ? await runtime.request('product.stop', { project: root }) : undefined;
+      changed();
+      return stopped?.ok ? null : 'It could not be stopped.';
+    },
+    /** Opens the running product in the browser. */
+    async runOpen(): Promise<void> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      const url = view?.ok ? (view.value.run?.url ?? view.value.recipe?.url) : undefined;
+      if (url) {
+        await vscode.env.openExternal(vscode.Uri.parse(url));
+      }
+    },
+    /** What the last start or stop printed, beside the chat. */
+    async runLog(): Promise<void> {
+      const root = rootOf();
+      const read = root ? await runtime.request('product.log', { project: root }) : undefined;
+      const doc = await vscode.workspace.openTextDocument({ language: 'log', content: (read?.ok && read.value.log) || 'It printed nothing.' });
+      await vscode.window.showTextDocument(doc, { preview: true });
+    },
+    /** Has Lead work out, once, how the project's product is run, and write it to .relay/run.json. Nothing is started. */
+    runSetup: () =>
+      ask(
+        [
+          'Work out how this project\'s product is started, so its owner can try it, and write that to `.relay/run.json`. Do not start, stop or install anything.',
+          'Read what the project has: Docker and compose files, package scripts, a Makefile, the README. Then write `.relay/run.json` as JSON with these keys:',
+          '- "start": one command that starts the product and RETURNS once it is up (with Docker, `docker compose up -d`; never a command that stays in the foreground).',
+          '- "stop": the command that stops what "start" started (with Docker, `docker compose down`).',
+          '- "url": the address the running product is opened at, if it has one.',
+          '- "content": paths inside the project where the product keeps its own content (a database file, an uploads folder). Relay copies these for a trial run of unfinished work, so the real content cannot be damaged. Leave it out when the content is kept elsewhere (a Docker volume, a remote database) or you cannot tell.',
+          'Commit nothing. Then tell me, in a few lines: the two commands, the address, where the content is kept, and anything you were unsure of.',
+        ].join('\n\n'),
+        'Work out how to run this project',
+      ),
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
     async retry(specPath: string): Promise<string | null> {
       const root = rootOf();

@@ -12,6 +12,7 @@ import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
 import { sliceLine, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
+import type { ProductView } from '../../shared/contracts/product';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -695,6 +696,61 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.worktrees?.list().filter((worktree) => worktree.state === 'ready'), []);
     assert.equal(git('status', '--porcelain', '--', 'a.txt', 'notes.txt').trim(), '');
     assert.equal(world.events('question.asked').length, 0);
+  });
+
+  test('the product is run for the owner from its recipe: main, or a milestone\'s work so far on a copy of their content; one at a time; a start that fails says why', async () => {
+    const commands = (world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 }))));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec, '.relay/milestones/v1/02-later.md'] }];
+    runtime = await world.start();
+    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
+    // No recipe yet: nothing to run, and that is said
+    assert.deepEqual([(await get()).recipe, (await get()).run], [null, null]);
+    assert.equal(value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>).run?.reason, 'Relay does not know how to run this project yet.');
+    // The recipe, as Lead writes it once; and the owner's content, which is not in git
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5173', content: ['data', '../outside'] }));
+    fs.mkdirSync(path.join(repo, 'data'));
+    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'the real content\n');
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'data/\n');
+
+    // main: from the project's own folder, on the real content
+    const main = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
+    assert.deepEqual([main.run?.state, main.run?.target, main.run?.url, main.run?.copied, main.targets.map((target) => target.key)], ['running', 'main', 'http://localhost:5173', false, ['main']]);
+    assert.deepEqual(commands.calls.at(-1), { cwd: repo, command: 'docker compose up -d' });
+
+    // A milestone with work so far: it can be picked, and runs from its own worktree on a copy of the content
+    const lead = await open();
+    const { loopId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    assert.deepEqual((await get()).targets, [
+      { key: 'main', title: 'main (what is merged)' },
+      { key: 'v1', title: 'Version one (in progress)' },
+    ]);
+    const before = commands.calls.length;
+    const trial = value((await runtime.request('product.start', { project: repo, target: 'v1' })) as Outcome<ProductView>);
+    const home = runtime.worktrees?.get(runtime.milestones.get(repo, 'v1')?.worktreeId as string)?.path as string;
+    assert.deepEqual([trial.run?.state, trial.run?.target, trial.run?.copied], ['running', 'v1', true]);
+    // (what was running is stopped first, where it ran; then the milestone is started in its worktree)
+    assert.deepEqual(commands.calls.slice(before), [
+      { cwd: repo, command: 'docker compose down' },
+      { cwd: home, command: 'docker compose up -d' },
+    ]);
+    assert.equal(fs.readFileSync(path.join(home, 'data', 'app.db'), 'utf8'), 'the real content\n');
+    // The trial run changes its copy; the real content is untouched
+    fs.writeFileSync(path.join(home, 'data', 'app.db'), 'changed by unfinished work\n');
+    assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'the real content\n');
+
+    // Stopped; and a start that fails says why in a line, with its output kept to read
+    assert.equal(value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>).run?.state, 'stopped');
+    world.commands = undefined;
+    commands.calls.length = 0;
+    (commands as unknown as { results: { code: number; tail: string }[] }).results = [{ code: 1, tail: 'Pulling images\nError: port 5173 is already allocated.\n' }];
+    const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
+    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Error: port 5173 is already allocated']);
+    assert.match(value((await runtime.request('product.log', { project: repo })) as Outcome<{ log: string }>).log, /Pulling images/);
   });
 
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {

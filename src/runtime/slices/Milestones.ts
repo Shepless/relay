@@ -53,6 +53,8 @@ export interface MilestonesDeps {
   check(input: { runId: string; cwd: string; project: string }): Promise<CheckOutcome>;
   /** A finished milestone is merged by itself (the default). */
   autoMerge(): boolean;
+  /** The milestone is merged and its worktree is about to go: anything still using that folder (the product running from it) is stopped first. */
+  retiring?(project: string, key: string): Promise<void>;
   /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
   settle(input: { title: string; worktreeId: string; runId: string; files: string[] }): Promise<boolean>;
 }
@@ -273,8 +275,10 @@ export class Milestones {
       return this.set(record, 'failed', inWay ? `commit first: your uncommitted changes to ${inWay[1]} are in the way` : merged.detail.replace(/\.$/, ''));
     }
     this.deps.core.run('UPDATE milestones SET merge_commit = ?, merged_at = ?, worktree_id = NULL WHERE id = ?', merged.value.commit ?? null, this.deps.core.clock.now(), record.id);
-    // (its own worktree and branch go first, so "done" also means nothing of it is left behind)
-    await worktrees.remove(worktree.id, { byItself: true }).catch(() => undefined);
+    // (its own worktree and branch go first, so "done" also means nothing of it is left behind. Its work is merged:
+    // what else is in the folder is a trial run's copy of the owner's content, which goes with it)
+    await this.deps.retiring?.(record.project, record.key).catch(() => undefined);
+    await worktrees.remove(worktree.id, { byItself: true, discard: true }).catch(() => undefined);
     this.set(record, 'done', null);
     log.info('milestone.merged', { key: record.key, merged: merged.value.merged });
   }

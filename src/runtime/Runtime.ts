@@ -37,6 +37,7 @@ import { SliceRecords } from './slices/SliceRecords';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { SliceRecord } from '../shared/contracts/slices';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
+import { ProductRuns } from './product/ProductRuns';
 import { UsageService } from './usage/UsageService';
 import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
@@ -175,6 +176,8 @@ export class Runtime {
   readonly sliceRecords: SliceRecords;
   /** Milestones as branches: where slices are merged, and merged into the project when all are done. */
   readonly milestones: Milestones;
+  /** Running the product for the owner to test: main, or a milestone's work so far. */
+  readonly product: ProductRuns;
   readonly commands: CommandRunner;
   readonly worktrees: Worktrees | undefined;
   /** Everything Relay does with git, and what it left behind (Library › Git). */
@@ -343,6 +346,12 @@ export class Runtime {
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      retiring: async (project, key) => {
+        const running = this.product.view(project).run;
+        if (running?.target === key && running.state !== 'stopped') {
+          await this.product.stop(project);
+        }
+      },
       settle: async ({ title, worktreeId, runId, files }) => {
         // (settled by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
         const last = this.orchestration.getRun(runId);
@@ -360,6 +369,7 @@ export class Runtime {
         }
       },
     });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones });
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
@@ -959,6 +969,10 @@ export class Runtime {
         })),
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
       'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
+      'product.get': (params) => this.product.view(params.project),
+      'product.start': (params) => this.product.start(params.project, params.target),
+      'product.stop': (params) => this.product.stop(params.project),
+      'product.log': (params) => ({ log: this.product.logOf(params.project) }),
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
         return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
@@ -1194,15 +1208,16 @@ export class Runtime {
       tries: loop ? { n: loop.round, of: loop.maxRounds } : null,
     };
     const receipt = nodePath.posix.join('.relay', 'reports', `slice-${name}.md`);
+    // Its chat is told first, in one line; the receipt follows
+    if (run && this.journal.getSession(run.coordinatorSessionId)) {
+      this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
+    }
     try {
       fs.mkdirSync(nodePath.join(record.project, '.relay', 'reports'), { recursive: true });
       fs.writeFileSync(nodePath.join(record.project, receipt), sliceReceipt(facts));
       await this.worktrees?.commitOwn(record.project, [receipt], `Relay: receipt for ${title}`);
     } catch {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
-    }
-    if (run && this.journal.getSession(run.coordinatorSessionId)) {
-      this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
     }
     this.core.log.info('slice.ended', { sliceId: record.id, state: record.state });
   }

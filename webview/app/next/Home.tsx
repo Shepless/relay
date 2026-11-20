@@ -206,9 +206,10 @@ export function Lane({ title, rows, empty }: { title: string; rows: InboxRow[]; 
 }
 
 /** Home: what needs you, what is working, what can be built next, and what was just finished. */
-export function HomeView({ needs, working, next, done, onNewChat, project }: { needs: InboxRow[]; working: InboxRow[]; next: InboxRow[]; done: InboxRow[]; onNewChat(): void; /** "Your project": git at a glance, last. */ project?: ReactNode }) {
+export function HomeView({ needs, working, next, done, onNewChat, project, top }: { needs: InboxRow[]; working: InboxRow[]; next: InboxRow[]; done: InboxRow[]; onNewChat(): void; /** "Your project": git at a glance, last. */ project?: ReactNode; /** "Run the product", first. */ top?: ReactNode }) {
   return (
     <div className="home-next">
+      {top}
       <Lane title="Needs you" rows={needs} empty="Nothing needs you." />
       <Lane title="Working now" rows={working} empty="No agent is working." />
       {next.length ? <Lane title="Up next" rows={next} empty="" /> : null}

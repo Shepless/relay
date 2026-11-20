@@ -395,4 +395,22 @@ CREATE TABLE milestones (
 );
 `,
   },
+  {
+    // Running the product for the owner to test: what is running for a project now (main, or a milestone's
+    // work so far), where, and how starting it went. One per project: one thing runs at a time.
+    version: 16,
+    sql: `
+CREATE TABLE product_runs (
+  project TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  state TEXT NOT NULL,
+  url TEXT,
+  reason TEXT,
+  log TEXT,
+  copied INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL
+);
+`,
+  },
 ];

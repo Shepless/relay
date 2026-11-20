@@ -17,6 +17,8 @@ import { JobGitSections, ProjectCard, byDay, gitNeedsRows, gitSubject, overlapRo
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, receiptOf, slicePage, sliceRows, stepOf } from './Roadmap';
 import type { PlanActions } from '../cockpit/Plan';
+import { RunControl, runLine } from './RunControl';
+import type { ProductView } from '../../../src/shared/contracts/product';
 
 suite('The redesign: one status language', () => {
   test('every state the engine reports is one of five: needs you, working, done, problem, not started', () => {
@@ -279,6 +281,43 @@ suite('The roadmap: one slice, one status line', () => {
     assert.equal(receiptOf(slices[0]), '.relay/reports/slice-01.md');
     assert.deepEqual(page(slices[3]).actions.map((a) => a.label), ['Build', 'Read the spec']);
     assert.deepEqual(page(slices[4]).actions.map((a) => a.label), ['Agree', 'Read the spec']);
+  });
+});
+
+suite('Home: Run the product', () => {
+  const noop = () => undefined;
+  const did: string[] = [];
+  const actions = { start: (target: string) => did.push(`start:${target}`), stop: () => did.push('stop'), open: noop, log: noop, setup: () => did.push('setup') };
+  const recipe = { start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5173' };
+  const targets = [{ key: 'main', title: 'main (what is merged)' }, { key: 'v1', title: 'Foundation (in progress)' }];
+  const run = (state: 'starting' | 'running' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
+
+  test('until the project has a run recipe, the one step is to have Lead work it out', () => {
+    const html = renderToStaticMarkup(<RunControl view={{ recipe: null, problem: null, targets: [], run: null }} actions={actions} />);
+    assert.match(html, /Relay does not know how to start this project yet\..*Have Lead work it out/);
+    assert.equal(/<select/.test(html), false);
+    assert.equal(renderToStaticMarkup(<RunControl view={undefined} actions={actions} />), '');
+  });
+
+  test('pick main or a milestone and start it; while it runs, where it runs and on what content, with Stop', () => {
+    const stopped = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: null }} actions={actions} />);
+    assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
+    assert.match(stopped, />Start<\/button>.*Not running\./);
+    const running = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run('running') }} actions={actions} />);
+    assert.match(running, /<select disabled="">.*<option value="v1" selected="">/);
+    assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
+    assert.deepEqual(
+      [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
+      [
+        'Running at http://localhost:5173 · on your own content',
+        'Running at http://localhost:5173 · starting empty: Relay does not know where this project keeps its content',
+        'Starting…',
+        'It did not start: Error: port 5173 is already allocated.',
+        'Not running.',
+      ],
+    );
+    // A milestone that was running and is now merged (no longer offered): main is picked
+    assert.match(renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets: [targets[0]], run: run('stopped') }} actions={actions} />), /<option value="main" selected="">/);
   });
 });
 
