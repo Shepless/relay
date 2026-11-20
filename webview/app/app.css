@@ -4512,6 +4512,14 @@ button.composer-file {
   border-top: 1px solid var(--line);
   padding: 6px 10px 8px;
 }
+/* (inside a job card there is no timeline rail to the left: each line keeps its mark inside the card) */
+.jc-body .tl-row {
+  padding-left: 26px;
+}
+.jc-body .tl-mark {
+  left: 0;
+  box-shadow: none;
+}
 .job-card.jc-single {
   padding: 0 4px;
 }
