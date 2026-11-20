@@ -5092,3 +5092,26 @@ button.composer-file {
 .sd-more[open] > summary {
   margin-bottom: 6px;
 }
+.sd-sub > summary.sd-head {
+  cursor: pointer;
+  list-style: none;
+}
+.sd-sub > summary.sd-head::-webkit-details-marker {
+  display: none;
+}
+.sd-chev {
+  display: inline-flex;
+  transition: transform 0.12s;
+}
+.sd-sub[open] > summary .sd-chev {
+  transform: rotate(90deg);
+}
+.sd-sub:not([open]) {
+  gap: 0;
+}
+.sd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}

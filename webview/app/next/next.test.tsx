@@ -230,6 +230,9 @@ suite('The redesign: the subscriptions drawer', () => {
     assert.deepEqual(subject.actions.map((action) => action.label), ['Read usage again', 'Add an AI tool']);
     const html = renderToStaticMarkup(<SidePanel subject={subject} onClose={noop} />);
     assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
+    assert.equal((html.match(/<details class="sd-sub"/g) ?? []).length, 2, 'each folded until opened');
+    assert.doesNotMatch(html, /<details class="sd-sub"[^>]* open/);
+    assert.match(html, /<b>Claude Code<\/b>.*?<b>88%<\/b><\/span><\/summary>/, 'folded, it shows its fullest limit');
     assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
     assert.match(html, /Max plan/);
     assert.match(html, /2 working/);
