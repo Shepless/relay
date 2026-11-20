@@ -220,6 +220,7 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
     return () => {
       offTeam();
       offChanges();
+      window.clearTimeout(waiting);
     };
   }, [bridge]);
   if (!subs) {

@@ -369,28 +369,31 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
 
 /** On the Dashboard: slices that were just built and checked, each with what can be built next. */
 /** The slices that can be worked on next, in roadmap order: agreed ones to build, and specs waiting to be agreed. */
-export function nextSlices(plan: Plan, limit = 5): { milestone: PlanMilestone; slice: PlanSlice; ready: boolean }[] {
-  const found: { milestone: PlanMilestone; slice: PlanSlice; ready: boolean }[] = [];
-  for (const milestone of plan.milestones) {
+export function nextSlices(plan: Plan, limit = 5): { milestone: PlanMilestone; slice: PlanSlice; ready: boolean; state: 'ready' | 'waiting' | 'agree' }[] {
+  const found: { milestone: PlanMilestone; slice: PlanSlice; ready: boolean; state: 'ready' | 'waiting' | 'agree' }[] = [];
+  // (a milestone still being planned is not offered: its slices are being written)
+  for (const milestone of plan.milestones.filter((candidate) => !candidate.planning)) {
     for (const slice of milestone.slices) {
       const open = !slice.checked && slice.hasSpec && !slice.blockedOn.length && !slice.runId && (slice.status === 'agreed' || slice.status === 'draft' || slice.status === 'drifted');
       if (open) {
-        found.push({ milestone, slice, ready: milestone.ready.includes(slice.specPath) });
+        // Agreed: ready to build now, or waiting its turn (builds at the most allowed, or one that may change the same files is under way)
+        const state = slice.status !== 'agreed' ? 'agree' : milestone.ready.includes(slice.specPath) ? 'ready' : 'waiting';
+        found.push({ milestone, slice, ready: state === 'ready', state });
       }
     }
   }
-  // (ready to build first, then those waiting for a yes to their spec)
-  return [...found.filter((entry) => entry.ready), ...found.filter((entry) => !entry.ready)].slice(0, limit);
+  const order = { ready: 0, waiting: 1, agree: 2 };
+  return found.sort((a, b) => order[a.state] - order[b.state]).slice(0, limit);
 }
 
-/** The Dashboard's "Next": what can be built now, and what waits for its spec to be agreed. */
-export function PlanNext({ plan, actions }: { plan: Plan; actions: PlanActions }) {
+/** The Dashboard's "Next": what can be built now, what waits its turn, and what waits for its spec to be agreed. */
+export function PlanNext({ plan, actions, note, told }: { plan: Plan; actions: PlanActions; note?: string; told?: string }) {
   const next = nextSlices(plan);
   if (!next.length) {
     return null;
   }
-  // (several that can be built at once, in one milestone: one button starts them all)
-  const together = plan.parallel ? plan.milestones.find((milestone) => !milestone.serial && milestone.ready.length > 1) : undefined;
+  // (several that can be built at once in one milestone, by the Plan tab's own rule: one button starts them all)
+  const together = plan.milestones.find((milestone) => !milestone.planning && milestone.ready.length > 1);
   return (
     <section className="dz" aria-label="Next">
       <div className="dz-head">
@@ -398,26 +401,35 @@ export function PlanNext({ plan, actions }: { plan: Plan; actions: PlanActions }
         <span className="spacer" />
         {together && actions.buildReady ? (
           <button type="button" className="btn sm" title={`Builds up to ${plan.limit} at the same time, each in its own copy of the project`} onClick={() => actions.buildReady?.(together.id)}>
-            <Icon name="run-all" /> Build all that are ready
+            <Icon name="run-all" /> Build all {together.ready.length} ready in {together.title}
           </button>
         ) : null}
       </div>
-      {next.map(({ milestone, slice, ready }) => (
+      {note ? (
+        <div className="problem" role="alert">
+          {note}
+        </div>
+      ) : told ? (
+        <div className="said" role="status">
+          {told}
+        </div>
+      ) : null}
+      {next.map(({ milestone, slice, state }) => (
         <div key={slice.specPath} className="next-row">
-          <Icon name={ready ? 'circle-large-outline' : 'edit'} />
+          <Icon name={state === 'agree' ? 'edit' : 'circle-large-outline'} />
           <span className="next-text">
             <button type="button" className="link" title="Read its spec" onClick={() => actions.open(slice.specPath)}>
               {slice.title}
             </button>
-            <span className="next-where">{ready ? milestone.title : `${milestone.title} · spec to agree`}</span>
+            <span className="next-where">{state === 'ready' ? milestone.title : state === 'waiting' ? `${milestone.title} · waits its turn` : `${milestone.title} · spec to agree`}</span>
           </span>
-          {ready ? (
-            <button type="button" className="btn sm primary" title="Agents build it, review it and check it against its spec" onClick={() => actions.build(slice.specPath, false)}>
-              <Icon name="play" /> Build
-            </button>
-          ) : (
+          {state === 'agree' ? (
             <button type="button" className="btn sm" title="Agents build exactly what an agreed spec says" onClick={() => actions.agree(slice.specPath)}>
               <Icon name="check" /> Agree
+            </button>
+          ) : (
+            <button type="button" className={`btn sm${state === 'ready' ? ' primary' : ''}`} title={state === 'ready' ? 'Agents build it, review it and check it against its spec' : 'Other builds are under way (or may change the same files). Building now says why it has to wait.'} onClick={() => actions.build(slice.specPath, false)}>
+              <Icon name="play" /> Build
             </button>
           )}
         </div>
@@ -436,7 +448,7 @@ export interface Completed {
 }
 
 /** The last few things finished, newest first: slices built and checked, and chats that are done (a slice's own chat once). */
-export function completedWork(news: Plan['news'], recent: { sessionId: string; title: string; startedAt: number; endedAt: number | null }[], limit = 5): Completed[] {
+export function completedWork(news: Plan['recent'], recent: { sessionId: string; title: string; startedAt: number; endedAt: number | null }[], limit = 5): Completed[] {
   const slices: Completed[] = news.map((entry) => ({ title: entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: entry.reportPath, slice: true }));
   const shown = new Set(slices.map((entry) => entry.sessionId));
   const chats: Completed[] = recent.filter((work) => !shown.has(work.sessionId)).map((work) => ({ title: work.title, at: work.endedAt ?? work.startedAt, sessionId: work.sessionId, reportPath: null, slice: false }));

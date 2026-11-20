@@ -80,6 +80,8 @@ export const planSchema = z.object({
   check: z.string().nullable(),
   /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
+  /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */
+  recent: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable() })),
   /** Things in the roadmap files that could not be read as written. */
   problems: z.array(z.string()),
 });

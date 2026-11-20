@@ -56,7 +56,7 @@ export function Cockpit({ bridge }: { bridge: Bridge; popped?: boolean }) {
       setTab('dashboard');
     }
   }, [setup.setup?.openedAt]);
-  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) };
+  const badge: Partial<Record<Tab, number>> = { dashboard: dashboard?.needsYou.length ?? 0, knowledge: proposals.length, changes: pendingCount(pending.chats) + pendingCount(pending.copies) };
   return (
     <div className="cockpit">
       <header className="ck-header">
@@ -307,6 +307,8 @@ function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Brid
     asked.current = !!plan?.asking;
   }, [plan?.asking]);
   const now = useNow(dashboard.now.length > 0);
+  // ("6 min ago" in Recently completed stays true while nothing runs: a slower clock)
+  const minute = useNow(true, 60_000);
   const actions: NodeActions = {
     openChat: (sessionId) => void bridge.host('host.openChat', { sessionId }),
     stop: (sessionId) => void bridge.request('session.stop', { sessionId }),
@@ -360,8 +362,8 @@ function DashboardTab({ bridge, dashboard, plan, onPlan, setup }: { bridge: Brid
           </div>
         )}
       </section>
-      {plan?.plan ? <PlanNext plan={plan.plan} actions={plan.actions} /> : null}
-      <RecentlyCompleted items={completedWork(plan?.plan?.news ?? [], dashboard.recent)} now={now} actions={{ open: (file) => plan?.actions.open(file), openChat: actions.openChat }} />
+      {plan?.plan ? <PlanNext plan={plan.plan} actions={plan.actions} note={plan.note} told={plan.told} /> : null}
+      <RecentlyCompleted items={completedWork(plan?.plan?.recent ?? [], dashboard.recent)} now={Math.max(now, minute)} actions={{ open: (file) => plan?.actions.open(file), openChat: actions.openChat }} />
     </>
   );
 }
@@ -402,8 +404,12 @@ function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
         return { work, files: answer.ok ? answer.value.files : [] };
       }),
     ).then((all) => current && setChats(all.filter((entry) => entry.files.length)));
-    void bridge.request('worktrees.list', {}).then(async (answer) => {
-      const ready = answer.ok ? answer.value.filter((worktree) => worktree.state === 'ready') : [];
+    // A job's copy waits here only when nothing else deals with it: not a slice's (the Plan adds those and says
+    // when it cannot), and not one whose job is still at work
+    const busy = new Set((dashboard?.now ?? []).map((work) => work.runId).filter(Boolean));
+    void Promise.all([bridge.request('worktrees.list', {}), bridge.request('runs.list', {})]).then(async ([answer, runs]) => {
+      const slices = new Set(runs.ok ? runs.value.filter((run) => run.specPath).map((run) => run.id) : []);
+      const ready = answer.ok ? answer.value.filter((worktree) => worktree.state === 'ready' && !(worktree.runId && (slices.has(worktree.runId) || busy.has(worktree.runId)))) : [];
       const all = await Promise.all(
         ready.map(async (worktree) => {
           const changed = await bridge.request('worktree.changes', { worktreeId: worktree.id });

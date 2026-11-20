@@ -3881,8 +3881,12 @@ button.composer-file {
   padding: 7px 0;
   border-top: 1px solid var(--line);
 }
-.setup-row:first-of-type {
+.dz-head + .setup-row {
   border-top: 0;
+}
+.setup-actions .btn {
+  white-space: normal;
+  text-align: left;
 }
 .setup-row > .codicon {
   margin-top: 2px;

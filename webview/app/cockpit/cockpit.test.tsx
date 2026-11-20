@@ -327,7 +327,7 @@ suite('Cockpit and agent cards', () => {
   const planActions: PlanActions = { build: () => undefined, review: () => undefined, agree: () => undefined, tick: () => undefined, open: () => undefined, openChat: () => undefined, planMilestone: () => undefined, planRoadmap: () => undefined, cancel: () => undefined };
   const slice = (more: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: '.relay/milestones/m1/01-parser.md', specFile: '01-parser.md', title: 'Add the parser', hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 3, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, ...more });
   const milestone = (more: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'm1', title: 'First release', status: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.', summary: [], roadmapPath: '.relay/milestones/m1/roadmap.md', total: 2, done: 1, canPlan: false, next: null, ready: [], serial: false, planning: null, slices: [slice({ status: 'shipped', title: 'Set up' }), slice()], ...more });
-  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
+  const plan = (more: Partial<Plan> = {}): Plan => ({ title: 'Parser project', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], milestones: [milestone()], total: 2, done: 1, problems: [], ...more });
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
@@ -548,15 +548,21 @@ suite('Cockpit and agent cards', () => {
     const both = plan({ milestones: [milestone({ ready: ['m1/a.md', 'm1/b.md'], slices: [draft, a, b, locked, running, built] })] });
     assert.deepEqual(nextSlices(both).map((entry) => [entry.slice.title, entry.ready]), [['Convert', true], ['Stats', true], ['Trig', false]]);
     const html = renderToStaticMarkup(<PlanNext plan={both} actions={{ ...planActions, buildReady: () => undefined }} />);
-    assert.match(html, /<section class="dz" aria-label="Next"><div class="dz-head"><h2>Next<\/h2><span class="spacer"><\/span><button[^>]*>.*Build all that are ready<\/button>/);
+    assert.match(html, /<section class="dz" aria-label="Next"><div class="dz-head"><h2>Next<\/h2><span class="spacer"><\/span><button[^>]*>.*Build all 2 ready in First release<\/button>/);
     assert.match(html, /Convert<\/button><span class="next-where">First release<\/span><\/span><button type="button" class="btn sm primary"[^>]*>.*Build<\/button>/);
     assert.match(html, /Trig<\/button><span class="next-where">First release · spec to agree<\/span><\/span><button type="button" class="btn sm"[^>]*>.*Agree<\/button>/);
-    // One at a time when they may change the same files, and nothing at all when nothing can be worked on
-    assert.equal(renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ ready: ['m1/a.md', 'm1/b.md'], serial: true, slices: [a, b] })] })} actions={{ ...planActions, buildReady: () => undefined }} />).includes('Build all'), false);
+    // Agreed but not buildable now (builds at the most allowed, or files that may meet): it waits its turn, never "agree" again
+    const waiting = renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ ready: ['m1/a.md'], slices: [a, b] })] })} actions={{ ...planActions, buildReady: () => undefined }} note="3 builds are already under way." />);
+    assert.match(waiting, /Stats<\/button><span class="next-where">First release · waits its turn<\/span><\/span><button type="button" class="btn sm"[^>]*>.*Build<\/button>/);
+    assert.equal(waiting.includes('Agree'), false);
+    assert.equal(waiting.includes('Build all'), false);
+    assert.match(waiting, /<div class="problem" role="alert">3 builds are already under way\.<\/div>/);
+    // A milestone still being planned is not offered, and nothing at all when nothing can be worked on
+    assert.equal(renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ planning: 's9', ready: ['m1/a.md'], slices: [a, draft] })] })} actions={planActions} />), '');
     assert.equal(renderToStaticMarkup(<PlanNext plan={plan({ milestones: [milestone({ slices: [built, locked] })] })} actions={planActions} />), '');
   });
   test('Recently completed: the last five finished, newest first, a slice\'s own chat once', () => {
-    const news = [{ specPath: 'a.md', title: 'Operator precedence engine', at: 50, sessionId: 's1', reportPath: '.relay/reports/r.md', next: null }];
+    const news = [{ specPath: 'a.md', title: 'Operator precedence engine', at: 50, sessionId: 's1', reportPath: '.relay/reports/r.md' }];
     const chats = [1, 2, 3, 4, 5, 6].map((n) => ({ sessionId: `c${n}`, title: `Chat ${n}`, startedAt: n, endedAt: n * 10 }));
     const items = completedWork(news, [{ sessionId: 's1', title: 'Build: Operator precedence engine', startedAt: 1, endedAt: 50 }, ...chats]);
     assert.deepEqual(items.map((item) => item.title), ['Chat 6', 'Operator precedence engine', 'Chat 5', 'Chat 4', 'Chat 3']);

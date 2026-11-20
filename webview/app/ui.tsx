@@ -38,15 +38,15 @@ export function StateMark({ state }: { state: WorkState }) {
 }
 
 /** The time now, read again every second while anything on screen is timing. */
-export function useNow(active: boolean): number {
+export function useNow(active: boolean, everyMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) {
       return;
     }
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setNow(Date.now()), everyMs);
     return () => clearInterval(timer);
-  }, [active]);
+  }, [active, everyMs]);
   return now;
 }
 

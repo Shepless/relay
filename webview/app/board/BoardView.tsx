@@ -20,7 +20,7 @@ export function useLive<T>(bridge: Bridge, load: () => Promise<T | undefined>, e
         void reload();
       });
     };
-    return bridge.onChanges(() => {
+    const off = bridge.onChanges(() => {
       // A wide query (the whole Dashboard) is asked a few times a second at most, however fast replies stream
       if (!everyMs) {
         ask();
@@ -31,6 +31,12 @@ export function useLive<T>(bridge: Bridge, load: () => Promise<T | undefined>, e
         }, everyMs);
       }
     });
+    // (nothing asked after the screen is gone)
+    return () => {
+      off();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(waiting);
+    };
   }, [bridge, reload, everyMs]);
   return value;
 }

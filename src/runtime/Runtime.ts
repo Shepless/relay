@@ -759,6 +759,8 @@ export class Runtime {
           return refuse('conflict', 'that file has no pending change in this session');
         }
         await changes.restoreFile(session.cwd, session.baseTree, inside);
+        // (marked on the chat, as a keep is, so every screen that lists its changes reads them again)
+        journal.setRunnerInfo(session.id, { runner: { ...(journal.getSession(session.id)?.runner ?? {}), undoneAt: this.core.clock.now() } });
         return { files: (await pending(session.id))?.files ?? [] };
         }),
       'session.fileAtBase': async (params) => {

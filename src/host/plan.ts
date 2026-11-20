@@ -355,7 +355,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], recent: [], problems: [] };
       }
       const { active, roadmap } = load(root);
       const limit = Math.max(1, Math.min(8, Number(setting('buildAtOnce', 3)) || 3));
@@ -373,6 +373,16 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         lines.set(found.milestone.id, { specPath: entry.specPath, title: found.slice.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null });
       }
       const news = [...lines.values()].sort((a, b) => b.at - a.at).slice(0, 3);
+      // (every slice built and checked, newest first: not only one per milestone, nor only today's)
+      const recent = [...finished]
+        .sort((a, b) => b.at - a.at)
+        .map((entry) => ({ entry, found: findSlice(roadmap, entry.specPath) }))
+        .filter(({ found }) => !!found)
+        .slice(0, 5)
+        .map(({ entry, found }) => {
+          const report = found?.slice.receipt?.run === entry.runId ? found.slice.receipt?.file : undefined;
+          return { specPath: entry.specPath, title: found?.slice.title ?? entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null };
+        });
       return {
         title: roadmap.project?.title ?? 'Plan',
         hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
@@ -384,6 +394,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         limit,
         check: resolveProjectCheck(root).command ?? null,
         news,
+        recent,
         // (a slice listed before its spec is written is shown on its row, not as a fault)
         problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
         milestones,
