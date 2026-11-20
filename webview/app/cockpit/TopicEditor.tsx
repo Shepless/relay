@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Choice, Field, YesNo } from '../team/AgentEditor';
 import { Icon, RelayMark } from '../ui';
@@ -118,36 +119,31 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
 
 /** A knowledge topic's page: what it is, when agents get it, how it is kept right, and its files. */
 export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: string }) {
-  const [topic, setTopic] = useState<TopicEdit | undefined>();
   const [settings, setSettings] = useState<Settings | undefined>();
   const [note, setNote] = useState<{ text: string; bad: boolean } | undefined>();
-  const [gone, setGone] = useState(false);
-
+  // (read again when knowledge or the team changes; a topic no longer there says so)
+  const read = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.knowledge.read', { name: topicName });
+    return answer.ok && answer.value.topic ? { topic: answer.value.topic } : { topic: undefined };
+  }, { topics: ['knowledge', 'team'], key: [topicName] }).value;
+  const topic = read?.topic;
+  // (removed from here, or no longer there)
+  const [removed, setGone] = useState(false);
+  const gone = removed || (!!read && !topic);
+  // What the user is typing is not replaced when the files change underneath: only until they type
+  const typed = useRef(false);
   useEffect(() => {
-    let typed = false;
-    const load = (keepTyped: boolean) =>
-      void bridge.host('host.knowledge.read', { name: topicName }).then((answer) => {
-        if (answer.ok && answer.value.topic) {
-          setTopic(answer.value.topic);
-          // (what the user is typing is not replaced when the files change underneath)
-          if (!keepTyped || !typed) {
-            setSettings(answer.value.topic.settings);
-          }
-        } else {
-          setGone(true);
-        }
-      });
-    load(false);
-    const off = bridge.on(['knowledge', 'team'], () => load(true));
     const mark = () => {
-      typed = true;
+      typed.current = true;
     };
     window.addEventListener('input', mark);
-    return () => {
-      off();
-      window.removeEventListener('input', mark);
-    };
-  }, [bridge, topicName]);
+    return () => window.removeEventListener('input', mark);
+  }, []);
+  useEffect(() => {
+    if (topic && (!typed.current || !settings)) {
+      setSettings(topic.settings);
+    }
+  }, [topic]);
 
   if (gone) {
     return <p className="empty">This topic is no longer there. You can close this tab.</p>;

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { UsageRow } from '../../../src/shared/contracts/usage';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, RelayMark } from '../ui';
 
@@ -201,28 +202,12 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
 
 /** The Subscriptions tab: the AI tools Relay runs agents on. Add and remove them here, and see how much of each is used. */
 export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
-  const [subs, setSubs] = useState<Subscription[] | undefined>();
   const [reading, setReading] = useState(false);
-  useEffect(() => {
-    const load = () => void bridge.host('host.subs.get', {}).then((answer) => answer.ok && setSubs(answer.value));
-    load();
-    let waiting = 0;
-    const offTeam = bridge.on(['subs', 'team'], load);
-    // (usage and open chats change in the store)
-    const offChanges = bridge.onChanges((events) => {
-      if (events.some((event) => event.table === 'usage_limits' || event.table === 'sessions')) {
-        waiting ||= window.setTimeout(() => {
-          waiting = 0;
-          load();
-        }, 500);
-      }
-    });
-    return () => {
-      offTeam();
-      offChanges();
-      window.clearTimeout(waiting);
-    };
-  }, [bridge]);
+  // (usage, and which agents are at work, change in the store)
+  const subs = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.subs.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['subs', 'team'], tables: ['usage_limits', 'sessions'], everyMs: 500 }).value;
   if (!subs) {
     return <p className="empty">Loading…</p>;
   }

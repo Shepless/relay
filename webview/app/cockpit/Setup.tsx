@@ -1,19 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ProjectSetup, SetupItem } from '../../../src/shared/contracts/projectSetup';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
 
 /** What Relay checked about the project, kept up to date: read again when the host says something changed. */
 export function useSetup(bridge: Bridge): { setup: ProjectSetup | undefined; problem: string | undefined; fix(id: string): void; hide(): void } {
-  const [setup, setSetup] = useState<ProjectSetup | undefined>();
+  const setup = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.setup.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['setup', 'team', 'plan'] }).value;
+  // (an old problem is not shown again when the card comes back)
   const [problem, setProblem] = useState<string | undefined>();
-  useEffect(() => {
-    const load = () => void bridge.host('host.setup.get', {}).then((answer) => answer.ok && setSetup(answer.value));
-    // (an old problem is not shown again when the card comes back)
-    setProblem(undefined);
-    load();
-    return bridge.on(['setup', 'team', 'plan'], load);
-  }, [bridge]);
   return {
     setup,
     problem,

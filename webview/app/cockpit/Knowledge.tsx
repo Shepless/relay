@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { KnowledgeMap, KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, RelayMark, elapsed, useNow } from '../ui';
 
@@ -269,29 +270,14 @@ export function KnowledgeList({ map, filter, actions, now = 0 }: { map: Knowledg
 
 /** The Knowledge tab: what the project's agents know, what is out of date, and how much it is used. */
 export function KnowledgeTab({ bridge, proposals }: { bridge: Bridge; proposals: Proposal[] }) {
-  const [map, setMap] = useState<KnowledgeMap | undefined>();
+  const map = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.knowledge.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['knowledge', 'team'], tables: ['knowledge_deliveries'], everyMs: 800 }).value;
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState<string | undefined>();
   // (the clock ticks only while something is under way)
   const now = useNow(!!map?.topics.some((topic) => topic.upkeep.state === 'running'));
-  useEffect(() => {
-    const load = () => void bridge.host('host.knowledge.get', {}).then((answer) => answer.ok && setMap(answer.value));
-    load();
-    let waiting = 0;
-    const offTeam = bridge.on(['knowledge', 'team'], load);
-    const offChanges = bridge.onChanges((events) => {
-      if (events.some((event) => event.table === 'knowledge_deliveries')) {
-        waiting ||= window.setTimeout(() => {
-          waiting = 0;
-          load();
-        }, 800);
-      }
-    });
-    return () => {
-      offTeam();
-      offChanges();
-    };
-  }, [bridge]);
   if (!map) {
     return <p className="empty">Loading…</p>;
   }

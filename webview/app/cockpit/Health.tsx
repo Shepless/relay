@@ -1,16 +1,14 @@
-import { useEffect, useState } from 'react';
 import type { HealthReport } from '../../../src/shared/contracts/health';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, ago } from '../ui';
 
 /** What Relay last noticed about itself, read again whenever the host says it looked. */
 export function useHealth(bridge: Bridge): { report: HealthReport | undefined; copy(): void; clear(): void } {
-  const [report, setReport] = useState<HealthReport | undefined>();
-  useEffect(() => {
-    const load = () => void bridge.host('host.health.get', {}).then((answer) => answer.ok && setReport(answer.value));
-    load();
-    return bridge.on('health', load);
-  }, [bridge]);
+  const report = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.health.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['health'] }).value;
   return {
     report,
     copy: () => void bridge.host('host.health.copy', {}),

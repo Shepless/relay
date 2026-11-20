@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
 import type { Dashboard, WorkNode, WorkState } from '../../../src/shared/contracts/dashboard';
 import type { AgentSource, EditScope, Team, TeamAgent } from '../../../src/shared/contracts/team';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, STATE, StateMark } from '../ui';
 
@@ -16,13 +16,10 @@ export const scopeOf = (source: AgentSource): EditScope => (source === 'project'
 
 /** The team, read from the agent files, and read again whenever one changes. */
 export function useTeam(bridge: Bridge): Team | undefined {
-  const [team, setTeam] = useState<Team | undefined>();
-  useEffect(() => {
-    const load = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setTeam(answer.value));
-    load();
-    return bridge.on(['team', 'subs'], load);
-  }, [bridge]);
-  return team;
+  return useQuery(bridge, async () => {
+    const answer = await bridge.host('host.team.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['team', 'subs'] }).value;
 }
 
 /** What each agent is doing right now, from the Dashboard's trees: the busiest state wins. */

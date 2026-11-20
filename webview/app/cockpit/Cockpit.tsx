@@ -5,6 +5,7 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import type { UsageRow } from '../../../src/shared/contracts/usage';
 import type { Worktree } from '../../../src/shared/contracts/worktrees';
 import { useLive } from '../board/BoardView';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { changeCounts } from '../chat/model';
 import { TeamTab } from '../team/TeamTab';
@@ -392,39 +393,36 @@ export const pendingCount = (chats: { files: unknown[] }[]): number => chats.red
  */
 function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pending {
   const works = dashboard ? [...dashboard.now, ...dashboard.yourTurn, ...dashboard.recent] : [];
+  // (read again when a chat moves: a change made, kept or undone)
   const key = works.map((work) => `${work.sessionId}:${work.updatedAt}`).join(',');
-  const [chats, setChats] = useState<Pending['chats']>([]);
-  const [copies, setCopies] = useState<Pending['copies']>([]);
-  const [version, setVersion] = useState(0);
-  useEffect(() => {
-    let current = true;
-    void Promise.all(
-      works.map(async (work) => {
-        const answer = await bridge.request('session.changes', { sessionId: work.sessionId });
-        return { work, files: answer.ok ? answer.value.files : [] };
-      }),
-    ).then((all) => current && setChats(all.filter((entry) => entry.files.length)));
-    // A job's copy waits here only when nothing else deals with it: not a slice's (the Plan adds those and says
-    // when it cannot), and not one whose job is still at work
-    const busy = new Set((dashboard?.now ?? []).map((work) => work.runId).filter(Boolean));
-    void Promise.all([bridge.request('worktrees.list', {}), bridge.request('runs.list', {})]).then(async ([answer, runs]) => {
+  const busy = new Set((dashboard?.now ?? []).map((work) => work.runId).filter(Boolean));
+  const read = useQuery(
+    bridge,
+    async () => {
+      const [chats, [answer, runs]] = await Promise.all([
+        Promise.all(
+          works.map(async (work) => {
+            const changed = await bridge.request('session.changes', { sessionId: work.sessionId });
+            return { work, files: changed.ok ? changed.value.files : [] };
+          }),
+        ),
+        Promise.all([bridge.request('worktrees.list', {}), bridge.request('runs.list', {})]),
+      ]);
+      // A job's copy waits here only when nothing else deals with it: not a slice's (the Plan adds those and says
+      // when it cannot), and not one whose job is still at work
       const slices = new Set(runs.ok ? runs.value.filter((run) => run.specPath).map((run) => run.id) : []);
       const ready = answer.ok ? answer.value.filter((worktree) => worktree.state === 'ready' && !(worktree.runId && (slices.has(worktree.runId) || busy.has(worktree.runId)))) : [];
-      const all = await Promise.all(
+      const copies = await Promise.all(
         ready.map(async (worktree) => {
           const changed = await bridge.request('worktree.changes', { worktreeId: worktree.id });
           return { worktree, files: changed.ok ? changed.value.files : [] };
         }),
       );
-      if (current) {
-        setCopies(all);
-      }
-    });
-    return () => {
-      current = false;
-    };
-  }, [bridge, key, version]);
-  return { chats, copies, refresh: () => setVersion((n) => n + 1) };
+      return { chats: chats.filter((entry) => entry.files.length), copies };
+    },
+    { key: [key] },
+  );
+  return { chats: read.value?.chats ?? [], copies: read.value?.copies ?? [], refresh: read.reload };
 }
 
 /** Files agents changed that you have not kept or undone yet, by chat; and each job's separate copy of your project. */

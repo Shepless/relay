@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
+import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, RelayMark, ago } from '../ui';
 
@@ -487,29 +488,15 @@ export function RecentlyCompleted({ items, now, actions }: { items: Completed[];
 
 /** The plan, kept up to date, with everything that can be done to it. Shared by the Plan tab and the map. */
 export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; note: string | undefined; told?: string; actions: PlanActions } {
-  const [plan, setPlan] = useState<Plan | undefined>();
+  // (a job starting or ending changes where its slice stands)
+  const plan = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.plan.get', {});
+    return answer.ok ? answer.value : undefined;
+  }, { topics: ['plan', 'team'], tables: 'all', everyMs: 1000 }).value;
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
   const [note, setNote] = useState<string | undefined>();
   // (something done, said plainly: not a problem)
   const [told, setTold] = useState<string | undefined>();
-  useEffect(() => {
-    const load = () => void bridge.host('host.plan.get', {}).then((answer) => answer.ok && setPlan(answer.value));
-    load();
-    let waiting = 0;
-    const offTeam = bridge.on(['plan', 'team'], load);
-    // (a job starting or ending changes where its slice stands)
-    const offChanges = bridge.onChanges(() => {
-      waiting ||= window.setTimeout(() => {
-        waiting = 0;
-        load();
-      }, 1000);
-    });
-    return () => {
-      offTeam();
-      offChanges();
-      window.clearTimeout(waiting);
-    };
-  }, [bridge]);
   const said = (answer: { ok: true; value: { problem: string | null } } | { ok: false }, fallback: string) => setNote(answer.ok ? (answer.value.problem ?? undefined) : fallback);
   const actions: PlanActions = {
     build: (specPath, agree) => {
