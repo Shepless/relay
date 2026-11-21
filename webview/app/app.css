@@ -6667,3 +6667,108 @@ body.vscode-high-contrast .rl-linkish {
 .git-left-files code {
   overflow-wrap: anywhere;
 }
+
+/*
+ * The three panes, one job each: the rail and a section's list on the left, the one thing being looked at
+ * in the middle (with one way back), its context on the right.
+ */
+.rl.rl-nolist {
+  grid-template-columns: 72px minmax(0, 1fr) 320px;
+}
+.rl-back {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-weight: 500;
+  flex: none;
+}
+body.vscode-dark .rl-back,
+body.vscode-high-contrast .rl-back {
+  color: #a9a9ff;
+}
+.rl-back:hover {
+  text-decoration: underline;
+}
+/* (a chat, a file, a map: it fills the middle itself, under the way back) */
+.rl-centre.rl-centre-fill {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.rl-centre-fill > .rl-back {
+  margin: 10px 16px;
+}
+.rl-centre-fill > .rl-box {
+  margin: 0 16px 10px;
+}
+.rl-centre-fill > .rl-toast {
+  position: absolute;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.rl-centre-fill > .rl-chat,
+.rl-centre-fill > .rl-embed-fill {
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+.rl-chat > .chat-split,
+.rl-chat > .chat,
+.rl-chat > .start {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.rl-embed {
+  min-width: 0;
+}
+.rl-embed-fill {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.rl-embed .viewer {
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  background: none;
+}
+.rl-log {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  font-family: var(--code-font);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The roadmap as the left list: what is open beside it is marked */
+.rl-list .roadmap-list {
+  flex: none;
+}
+.rl-list .rm-head {
+  display: none;
+}
+.rm-ms-open {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-weight: 600;
+  text-align: left;
+  color: inherit;
+}
+.rm-ms-open:hover {
+  text-decoration: underline;
+}
+.rm-milestone.rm-current {
+  border-color: var(--rl-accent-line, var(--accent));
+}
+.rm-slice.rm-current {
+  background: var(--rl-sel, var(--accent-soft));
+  box-shadow: inset 2px 0 0 var(--accent);
+}

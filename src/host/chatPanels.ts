@@ -11,6 +11,7 @@ import type { AppBoot } from '../shared/contracts/appBoot';
 import type { TopicEdit } from '../shared/contracts/knowledge';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
+import { relayDir } from '../utils/RelayHome';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview, type UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
@@ -309,6 +310,31 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.run.stop': async () => ({ problem: await plan.runStop() }),
     'host.run.open': async () => (await plan.runOpen(), {}),
     'host.run.log': async () => (await plan.runLog(), {}),
+    'host.run.logText': async () => ({ log: await plan.runLogText() }),
+    'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
+      const cleaned = clean(target);
+      const { file, looked } = await resolveFile(cleaned, { cwd, sessionId });
+      const shown = file ?? cleaned;
+      if (file) {
+        viewerLooked.delete(file);
+      } else {
+        viewerLooked.set(cleaned, looked);
+      }
+      // A web page is shown live, its own scripts running: that stays a tab of its own
+      if (file && kindOf(file) === 'html') {
+        showPreview(file, sessionId);
+        return { file: shown, src: '', pdfWorker: '', external: true };
+      }
+      if (!cockpit) {
+        return undefined;
+      }
+      // (the panel loads the file itself from where it is: a picture, a PDF. A folder it was not already let into is let in for that)
+      if (file && !cockpitRoots.some((root) => relativeInside(root.fsPath, file) !== undefined)) {
+        cockpitRoots.push(vscode.Uri.file(path.dirname(file)));
+        cockpit.webview.options = { enableScripts: true, localResourceRoots: [media, icons, ...cockpitRoots] };
+      }
+      return { file: shown, src: cockpit.webview.asWebviewUri(vscode.Uri.file(shown)).toString(), pdfWorker: cockpit.webview.asWebviewUri(vscode.Uri.joinPath(media, 'pdf.worker.min.mjs')).toString(), external: false };
+    },
     'host.run.setup': async () => ({ problem: await plan.runSetup() }),
     'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
     'host.window.get': async () => {
@@ -354,7 +380,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.knowledge.check': async () => (void knowledge.check(), {}),
     'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
     'host.knowledge.settings': async () => (await knowledge.settings(), {}),
-    'host.knowledge.create': async () => (await knowledge.create(), {}),
+    'host.knowledge.create': async () => ({ name: await knowledge.create() }),
     'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
     'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
     'host.subs.get': async () => subs.get(),
@@ -778,6 +804,8 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
   // unless the setting says otherwise or the user collapsed it in this workspace: then it stays beside the
   // code until they ask for the full view again.
   const COLLAPSED = 'relay.window.collapsed';
+  /** Where Relay's panel may load a file from, to show it inside Relay: the project's folders, jobs' own copies, and what Relay keeps. */
+  const cockpitRoots: vscode.Uri[] = [...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri), vscode.Uri.file(relayDir()), context.globalStorageUri];
   /** A chat the panel is to show, asked for before the panel was there to be told. */
   let showNext: string | undefined;
   async function setFull(full: boolean, byUser: boolean): Promise<string | null> {
@@ -817,7 +845,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
         resolveWebviewView(view) {
           cockpit = view;
           badge();
-          const wired = wire(view.webview, { route: 'cockpit' });
+          const wired = wire(view.webview, { route: 'cockpit' }, undefined, cockpitRoots);
           // (put back by VS Code at start-up, showing: it fills the window as it does when opened)
           if (view.visible && settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
             void setFull(true, false);

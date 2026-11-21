@@ -6,8 +6,9 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
-import { AgentList, ChatList, TopicList } from './Sections';
-import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow } from './Shell';
+import { RoadmapList } from '../next/Roadmap';
+import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
+import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
 import { NeedPage, SliceList, SlicePage, SliceSide, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, tasksFor, tasksOf, timelineOf, worksOn } from './model';
 
@@ -34,7 +35,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts')], edges: [] } as unknown as JobView;
-const sliceAct = { agree: noop, roadmap: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
+const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -156,7 +157,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(agree, /Open its chat/, 'it has no chat yet');
     const ready = page('04');
     // Building is started from the Roadmap: never from here, and never by agreeing
-    assert.match(ready, /<h3>Ready to build<\/h3>.*You start it from the Roadmap.*>Go to the Roadmap<\/button>/);
+    assert.match(ready, /<h3>Ready to build<\/h3>.*Start it with Build, on its row in the Roadmap\./);
     assert.doesNotMatch(ready, /Build it/);
     assert.doesNotMatch(ready, /Waiting on you/);
     assert.match(page('06'), /Waits for Prompts\..*Nothing is waiting on you\./);
@@ -251,40 +252,91 @@ suite('The plan: outcome, checks and tasks', () => {
 });
 
 suite('The full layout: getting around', () => {
-  test('the rail has seven sections, Home first, with Settings last; four of them have a list', () => {
+  const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
+
+  test('the rail has seven sections, Home first, with Settings last; five of them have a list', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git']);
-    assert.deepEqual(LISTED, ['slices', 'chats', 'agents', 'knowledge']);
-    assert.deepEqual([START.section, START.tab, START.opened], ['slices', 'overview', false]);
+    assert.deepEqual(LISTED, ['slices', 'roadmap', 'chats', 'agents', 'knowledge']);
+    assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
   });
 
-  test('a slice opens on its Overview; its chat opens in its place and Back returns to it; New chat and other chats are under Chats', () => {
-    const at = go.slice(START, 'a.md');
-    assert.deepEqual([at.section, at.slice, at.tab, at.sliceChat, at.opened], ['slices', 'a.md', 'overview', false, true]);
-    assert.equal(go.slice(go.tab(at, 'git'), 'b.md').tab, 'overview', 'another slice starts at its Overview');
-    const inChat = go.sliceChat(at, 'a.md');
-    assert.deepEqual([inChat.section, inChat.slice, inChat.sliceChat], ['slices', 'a.md', true]);
-    assert.deepEqual([go.back(inChat).sliceChat, go.back(inChat).opened, go.back(at).opened], [false, true, false]);
-    const fresh = go.newChat(inChat);
-    assert.deepEqual([fresh.section, fresh.chat, fresh.sliceChat, fresh.slice], ['chats', 'new', false, 'a.md']);
-    assert.deepEqual([go.chat(at, 's9').section, go.chat(at, 's9').chat], ['chats', 's9']);
-    // Going to another section keeps what was selected in each, and (narrow) shows its list again
-    const away = go.section(go.agent(fresh, 'Coder'), 'slices');
-    assert.deepEqual([away.section, away.slice, away.agent, away.chat, away.opened, away.sliceChat], ['slices', 'a.md', 'Coder', 'new', false, false]);
-    assert.deepEqual([go.topic(at, 'queue').section, go.topic(at, 'queue').topic], ['knowledge', 'queue']);
-    // Something else that needs you opens in the slice's place; picking a slice puts the slice back
-    const need = go.need(inChat, 'need:1');
-    assert.deepEqual([need.section, need.need, need.sliceChat, need.opened, go.slice(need, 'b.md').need, go.sliceChat(need, 'a.md').need], ['slices', 'need:1', false, true, undefined, undefined]);
+  test('left: only the rail changes the section, and each section keeps what was picked in it', () => {
+    // A slice picked from the Roadmap is shown beside the roadmap: the section does not move to Home
+    const onRoadmap = go.pick(go.section(START, 'roadmap'), sliceView('a.md'));
+    assert.deepEqual([onRoadmap.section, shown(onRoadmap), onRoadmap.opened], ['roadmap', sliceView('a.md'), true]);
+    const home = go.pick(go.section(onRoadmap, 'slices'), sliceView('b.md'));
+    assert.deepEqual([home.section, shown(home)], ['slices', sliceView('b.md')]);
+    // Back on the Roadmap, its own pick is still there; narrow, the list is shown first
+    const again = go.section(home, 'roadmap');
+    assert.deepEqual([shown(again), again.opened, again.over], [sliceView('a.md'), false, []]);
   });
 
-  test('the command bar: New chat, the slices under way, chats, every section, and the window', () => {
+  test('middle: a link in it opens in place, in the same section, and Back returns to what was shown before', () => {
+    const at = go.pick(START, sliceView('a.md'));
+    // Its chat, then a file the chat names, then an agent: each over the last
+    const chat = go.open(at, { kind: 'chat', id: 's1' });
+    const file = go.open(chat, { kind: 'file', path: 'src/a.ts', sessionId: 's1' });
+    assert.deepEqual([file.section, shown(file)?.kind, file.over.length], ['slices', 'file', 2]);
+    assert.deepEqual([shown(go.back(file))?.kind, shown(go.back(go.back(file))), go.back(go.back(file)).opened], ['chat', sliceView('a.md'), true]);
+    // Back with nothing open over the pick: (narrow) to the list, the pick kept
+    const list = go.back(go.back(go.back(file)));
+    assert.deepEqual([list.opened, shown(list)], [false, sliceView('a.md')]);
+    // Another pick from the list clears what was open over the last one
+    assert.deepEqual(go.pick(file, sliceView('b.md')).over, []);
+    // The rail too
+    assert.deepEqual(go.section(file, 'agents').over, []);
+  });
+
+  test('what is in the middle can become something else in the same spot: a slice\'s other tab, a new chat that was started', () => {
+    const at = go.pick(START, sliceView('a.md'));
+    assert.deepEqual(shown(go.swap(at, { kind: 'slice', specPath: 'a.md', tab: 'git' })), { kind: 'slice', specPath: 'a.md', tab: 'git' });
+    const fresh = go.open(at, { kind: 'chat', id: 'new' });
+    const started = go.swap(fresh, { kind: 'chat', id: 's9' });
+    assert.deepEqual([shown(started), started.over.length, shown(go.back(started))], [{ kind: 'chat', id: 's9' }, 1, sliceView('a.md')]);
+  });
+
+  test('the command bar: New chat, the slices under way, chats, every section, and the window; each goes straight there', () => {
     const went: string[] = [];
-    const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(START))), newChat: noop, full: () => went.push('full'), narrow: false });
+    const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
     assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
-    assert.deepEqual([JSON.parse(went[0]).slice, went[1]], ['.relay/milestones/v1/03-grid.md', 'full']);
-    assert.equal(commandsOf({ entries: [], chats: [], go: noop, newChat: noop, full: noop, narrow: true }).at(-1)?.label, 'Open full view');
+    matchCommands(commands, 'new chat')[0].run();
+    const [slice, , chat] = [JSON.parse(went[0]) as Place, went[1], JSON.parse(went[2]) as Place];
+    assert.deepEqual([slice.section, shown(slice), slice.over, went[1]], ['slices', sliceView('.relay/milestones/v1/03-grid.md'), [], 'full']);
+    assert.deepEqual([chat.section, shown(chat)], ['chats', { kind: 'chat', id: 'new' }]);
+    assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true }).at(-1)?.label, 'Open full view');
+  });
+});
+
+suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
+  const noopPlan = { build: noop, review: noop, agree: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop, cancel: noop };
+  const more = { retry: noop, retryMilestone: noop, commitFirst: noop, deleteMilestone: noop };
+
+  test('the list marks what is open beside it: a slice, or a milestone', () => {
+    const list = (selected: string | undefined) => renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} selected={selected} />);
+    assert.match(list('.relay/milestones/v1/03-grid.md'), /<div class="rm-slice rm-failed rm-current">.*?Scrapbook grid/);
+    assert.equal((list('.relay/milestones/v1/03-grid.md').match(/rm-current/g) ?? []).length, 1);
+    assert.match(list('v1'), /<section class="rm-milestone rm-current" aria-label="Foundation">.*<button type="button" class="rm-ms-open" aria-current="true" title="Open this milestone">Foundation<\/button>/);
+    assert.doesNotMatch(list(undefined), /rm-current/);
+  });
+
+  test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {
+    const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} onSlice={noop} now={NOW} />);
+    const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
+    assert.match(open, /<span class="rl-badge">In progress<\/span><code class="rl-muted">milestone\/v1<\/code>.*>Delete<\/button>.*<h1>Foundation<\/h1><p>The scrapbook and the queue\.<\/p>/);
+    assert.match(open, /Slices done<\/div><div class="rl-bar"><span>1 \/ 8<\/span>/);
+    assert.match(open, /When all 8 are done and the tests pass, it is merged into <code>main<\/code> by itself\./);
+    assert.equal((open.match(/class="rl-item"/g) ?? []).length, 8, 'each of its slices, to open');
+    const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }));
+    assert.match(waiting, /<span class="rl-badge rl-b-needs">Commit first<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
+    assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /rl-b-bad">Not merged<\/span>.*rl-box rl-box-bad.*>Retry<\/button>/);
+    assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } })), /rl-b-done">Merged<\/span>.*Merged into <code>main<\/code> as <code>abc1234<\/code>/);
+    const unplanned = page(milestone({ slices: [], canPlan: true, record: null }), []);
+    assert.match(unplanned, /<h3>Not broken into slices yet<\/h3>.*>Plan its slices<\/button>/);
+    assert.doesNotMatch(unplanned, /Slices done|Its slices/);
+    assert.match(page(milestone({ slices: [], planning: 's1', record: null }), []), /Being broken into slices now.*>Open its chat<\/button>/);
   });
 });
 
@@ -341,5 +393,10 @@ suite('The full layout: chats, agents and knowledge', () => {
     const list = renderToStaticMarkup(<TopicList topics={topics} selected="queue" onPick={noop} onNew={noop} suggestions={2} />);
     assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true"><span class="rl-ico">Q<\/span><b>Queue and jobs<\/b>.*Up to date · checked 2026-11-20.*<span class="rl-sub rl-needs-text">Out of date: prompts\.ts changed\.<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
+    // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
+    const lead = { name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'Gemini 4 Carbon', effort: null, access: null, readOnly: false, fallbacks: [], handoffs: ['Coder', 'Critic'], knowledge: [] } as never;
+    assert.match(renderToStaticMarkup(<AgentPage agent={lead} onEdit={noop} onMap={noop} />), /<h1>Lead<\/h1><p>Plans the work<\/p>.*Antigravity · Gemini 4 Carbon.*>Edit this agent<\/button>.*>Show on the team map<\/button>/);
+    assert.match(renderToStaticMarkup(<AgentSide agent={lead} working={['Work in s1']} />), /<span>Working on<\/span><b>1<\/b>.*Work in s1.*<span>Hands work to<\/span><b>2<\/b>.*Coder.*Critic.*<span>Knows<\/span>.*No topic of its own\./);
+    assert.match(renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />), /<span>Given to<\/span><b>1<\/b>.*Coder.*12 times.*3 files.*This project.*No paths named\./);
   });
 });

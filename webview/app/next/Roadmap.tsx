@@ -55,7 +55,7 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  * The roadmap: each milestone with its branch and how far it is, and under it one row per slice with
  * one status line and, at most, one button. Everything else about a slice is on its own page.
  */
-export function RoadmapList({ plan, actions, more, onSlice }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void }) {
+export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string }) {
   if (!plan.hasRoadmap || !plan.milestones.length) {
     return (
       <div className="pb-empty">
@@ -90,22 +90,28 @@ export function RoadmapList({ plan, actions, more, onSlice }: { plan: Plan; acti
         </span>
       </div>
       {plan.milestones.map((milestone) => (
-        <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} />
+        <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} />
       ))}
     </div>
   );
 }
 
-function MilestoneCard({ milestone, actions, more, onSlice }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void }) {
+function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selected }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string }) {
   const done = doneIn(milestone);
   const total = milestone.slices.length;
   const record = milestone.record;
   const into = record?.baseBranch ?? 'your branch';
   return (
-    <section className="rm-milestone" aria-label={milestone.title}>
+    <section className={`rm-milestone${selected === milestone.id ? ' rm-current' : ''}`} aria-label={milestone.title}>
       <header className="rm-ms-head">
         <div className="rm-ms-title">
-          <b>{milestone.title}</b>
+          {onMilestone ? (
+            <button type="button" className="rm-ms-open" aria-current={selected === milestone.id ? 'true' : undefined} title="Open this milestone" onClick={() => onMilestone(milestone)}>
+              {milestone.title}
+            </button>
+          ) : (
+            <b>{milestone.title}</b>
+          )}
           {record ? <code>{record.branch}</code> : null}
           {more.deleteMilestone && record?.state !== 'merging' ? (
             <button type="button" className="rm-delete" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
@@ -127,7 +133,7 @@ function MilestoneCard({ milestone, actions, more, onSlice }: { milestone: PlanM
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
         return (
-          <div key={slice.specPath} className={`rm-slice rm-${stepOf(slice)}`}>
+          <div key={slice.specPath} className={`rm-slice rm-${stepOf(slice)}${selected === slice.specPath ? ' rm-current' : ''}`}>
             <Mark of={markOf(slice)} />
             <button type="button" className="rm-slice-main" onClick={() => onSlice(slice)} title="Open this slice">
               <span className="rm-slice-title">{slice.title}</span>

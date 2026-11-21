@@ -13,7 +13,7 @@ type Act = 'edit' | 'open' | 'reveal' | 'browser' | 'changes';
  * and sound, tables, JSON, code and text; anything else described, with a way to open it in VS Code.
  * One tab per file; it follows the file as it changes. Editing is one button away, never by accident.
  */
-export function Viewer({ bridge, file, src, line, sessionId, pdfWorker }: { bridge: Bridge; file: string; src: string; line?: number; sessionId?: string; pdfWorker?: string }) {
+export function Viewer({ bridge, file, src, line, sessionId, pdfWorker, onFile }: { bridge: Bridge; file: string; src: string; line?: number; sessionId?: string; pdfWorker?: string; /** Shown inside Relay: a file this one links to is opened by Relay, not in a tab. */ onFile?(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void }) {
   const [shown, setShown] = useState<ViewerFile | undefined>();
   const [version, setVersion] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -41,18 +41,23 @@ export function Viewer({ bridge, file, src, line, sessionId, pdfWorker }: { brid
   }
   // (the same address with the version on it, so a picture or a PDF that changed is loaded again)
   const address = version ? `${src}${src.includes('?') ? '&' : '?'}v=${version}` : src;
-  return <ViewerPage file={shown} src={address} line={line} pdfWorker={pdfWorker} onAct={act} onLink={(href) => openLink(bridge, href, shown.path, sessionId)} />;
+  return <ViewerPage file={shown} src={address} line={line} pdfWorker={pdfWorker} onAct={act} onLink={(href) => openLink(bridge, href, shown.path, sessionId, onFile)} />;
 }
 
 /** A link in a markdown file: a web page in the browser, a file (from the file's own folder) in the Viewer. */
-function openLink(bridge: Bridge, href: string, from: string, sessionId: string | undefined): void {
+function openLink(bridge: Bridge, href: string, from: string, sessionId: string | undefined, onFile?: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => void): void {
   if (isWebLink(href)) {
     void bridge.host('host.openExternal', { url: href });
     return;
   }
   const file = fileLink(href);
   if (file) {
-    void bridge.host('host.openFile', { path: file.path, cwd: from.replace(/[\\/][^\\/]*$/, ''), line: file.line, sessionId });
+    const cwd = from.replace(/[\\/][^\\/]*$/, '');
+    if (onFile) {
+      onFile(file.path, { cwd, line: file.line, sessionId });
+    } else {
+      void bridge.host('host.openFile', { path: file.path, cwd, line: file.line, sessionId });
+    }
   }
 }
 

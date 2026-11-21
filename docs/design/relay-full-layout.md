@@ -132,6 +132,33 @@ the click-through, until the later stages exist:
 - **Not yet tried in a real window:** filling the window by itself when Relay opens. The commands it uses
   exist in VS Code 1.146; the screens were checked in a browser with the real bundle and sample data.
 
+### Navigation: three panes, one job each (agreed 2026-11-21, before stage C)
+
+- **Left: where you are.** The rail picks a section; the list shows that section's things. Only the rail
+  (or ⌘K) changes the section. Nothing clicked in the list or the middle moves it.
+- **Middle: the one thing being looked at.** A click in the list shows that thing here. A link inside it to
+  another thing (a slice's chat, an agent, a plan file, a job) opens here too, in place, in the same
+  section, with one Back arrow that returns to what was shown before.
+- **Right: the context of what is in the middle.** Hidden when there is none.
+
+| Section | Left list | Middle | Right |
+| --- | --- | --- | --- |
+| Home | Needs you, Active, Up next, Done | A slice, a question | The slice's agents, tasks, timeline |
+| Roadmap | Milestones with their slices | A milestone, a slice | The same slice context |
+| Chats | Every chat | The chat | Its slice's context, when it has one |
+| Agents | Agents by what they are doing | The agent; its editor; the team map | What it works on, hands work to, knows |
+| Knowledge | Topics | The topic; its editor | Who it is given to, how much it is used |
+| Usage, Git, Settings | None | One page | None |
+
+Nothing Relay shows opens a VS Code tab: a plan file, a receipt, a file an agent names, the agent editor,
+the team map, a knowledge topic, a job's view and the run log all open in the middle. A chat has no "open
+in a tab" (the owner had it removed). Outside Relay only: the running product (the browser), code
+comparisons (VS Code's own side-by-side view), a web page an agent wrote (shown live in a tab), and "Edit"
+on a file (the editor).
+
+In the code: `Place` in `webview/app/shell/Shell.tsx` is the section, what was picked in each section, and
+the stack of what was opened in place; `go.pick`, `go.open`, `go.back`, `go.section` are the only moves.
+
 ### Names changed after trying it (2026-11-20)
 
 - The first section is **Home**, not "Slices" (the owner: "this is more like Home"). Its heading has New

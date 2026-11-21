@@ -16,8 +16,6 @@ export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['pha
 export interface SliceActions {
   /** Agrees the plan as it stands. It does not start a build. */
   agree(specPath: string): void;
-  /** Goes to the Roadmap, where building is started. */
-  roadmap(): void;
   retry(specPath: string): void;
   openChat(sessionId: string): void;
   openFile(path: string): void;
@@ -254,11 +252,8 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
       return (
         <section className="rl-box">
           <h3>Ready to build</h3>
-          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. You start it from the Roadmap; from there it is built on its own branch, tested, reviewed and merged by itself.</p>
+          <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. Start it with Build, on its row in the Roadmap. From there it is built on its own branch, tested, reviewed and merged by itself.</p>
           <div className="rl-row">
-            <Button variant="primary" onClick={act.roadmap}>
-              Go to the Roadmap
-            </Button>
             <Button onClick={() => onTab('plan')}>Read the plan</Button>
           </div>
         </section>

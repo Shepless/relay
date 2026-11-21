@@ -615,6 +615,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
     },
     /** What the last start or stop printed, beside the chat. */
+    /** What starting the product printed, as text. */
+    async runLogText(): Promise<string> {
+      const root = rootOf();
+      const read = root ? await runtime.request('product.log', { project: root }) : undefined;
+      return (read?.ok && read.value.log) || 'It printed nothing.';
+    },
     async runLog(): Promise<void> {
       const root = rootOf();
       const read = root ? await runtime.request('product.log', { project: root }) : undefined;

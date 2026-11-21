@@ -105,6 +105,16 @@ export const hostRequests = {
   'host.run.open': { params: z.object({}), result: z.object({}) },
   /** Shows what the last start or stop printed. */
   'host.run.log': { params: z.object({}), result: z.object({}) },
+  /** What starting the product printed, as text, to show inside Relay. */
+  'host.run.logText': { params: z.object({}), result: z.object({ log: z.string() }) },
+  /**
+   * A file to show inside Relay's own panel, not in a tab: where it is now, and the address the panel loads it
+   * from. `external`: it was opened outside (a web page is shown live, in its own tab).
+   */
+  'host.viewer.inRelay': {
+    params: z.object({ path: z.string().min(1), cwd: z.string().optional(), sessionId: z.string().optional() }),
+    result: z.object({ file: z.string(), src: z.string(), pdfWorker: z.string(), external: z.boolean() }),
+  },
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
@@ -167,7 +177,8 @@ export const hostRequests = {
   /** Deletes a topic, after asking. Its folder goes to the system's bin, so it can be got back. */
   'host.knowledge.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({ removed: z.boolean() }) },
   /** Makes a new topic in this project, after asking its name. */
-  'host.knowledge.create': { params: z.object({}), result: z.object({}) },
+  /** Asks for a new topic's name and what it covers, and makes it. `name`: the topic made, or null when it was not. */
+  'host.knowledge.create': { params: z.object({}), result: z.object({ name: z.string().nullable() }) },
   /** Gives a topic's essentials to every agent, or stops doing so. */
   'host.knowledge.everyone': { params: z.object({ name: z.string().min(1), on: z.boolean() }), result: z.object({}) },
   /** Opens a topic's front page in the editor. */

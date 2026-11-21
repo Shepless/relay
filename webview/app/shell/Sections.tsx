@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
 import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
-import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
+import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
@@ -10,11 +10,13 @@ import { SettingsView } from '../board/SettingsView';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
-import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
+import type { RoadmapActions } from '../next/Roadmap';
+import { useQuery } from '../query';
+import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
-import { Num } from './Slices';
-import { agoOf, type ChatRow } from './model';
+import { Dot, Num } from './Slices';
+import { agoOf, lineOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
 export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; icon?: ReactNode; lead?: ReactNode }) {
@@ -38,23 +40,6 @@ export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; ic
       ) : null}
       {lead}
       <div className="rl-subject">{subject.body}</div>
-    </>
-  );
-}
-
-/** The Roadmap: every milestone with its branch and how far it is, and one row per slice. A slice opens on its own page, under Home. */
-export function RoadmapSection({ plan, actions, more, onSlice }: { plan: Plan | undefined; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void }) {
-  return (
-    <>
-      <div className="rl-top">
-        <h1 className="rl-title">Roadmap</h1>
-        {plan?.hasRoadmap ? (
-          <span className="rl-muted">
-            {plan.done} of {plan.total} slices done
-          </span>
-        ) : null}
-      </div>
-      {plan ? <RoadmapList plan={plan} actions={actions} more={more} onSlice={onSlice} /> : <p className="rl-muted">Loading…</p>}
     </>
   );
 }
@@ -134,8 +119,8 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
 
 const ACCESS = { read: 'Read only', ask: 'Asks before it changes anything', auto: 'Changes files without asking' } as const;
 
-/** One agent: what it does, what it runs on, what it may do, who it hands work to. */
-export function AgentPage({ agent, working, onEdit, onMap }: { agent: TeamAgent; working: string[]; onEdit(): void; onMap(): void }) {
+/** One agent: what it does, what it runs on and what it may do. Editing it, and the team map, open here in its place. */
+export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit(): void; onMap(): void }) {
   return (
     <>
       <div className="rl-head">
@@ -152,20 +137,6 @@ export function AgentPage({ agent, working, onEdit, onMap }: { agent: TeamAgent;
         <dd>{[agent.runsOn, agent.model, agent.effort].filter(Boolean).join(' · ')}</dd>
         <dt>May</dt>
         <dd>{agent.access ? ACCESS[agent.access] : agent.readOnly ? ACCESS.read : "As Relay's own setting says"}</dd>
-        <dt>Working on</dt>
-        <dd>{working.length ? working.join(', ') : 'Nothing right now'}</dd>
-        {agent.handoffs.length ? (
-          <>
-            <dt>Hands work to</dt>
-            <dd>{agent.handoffs.join(', ')}</dd>
-          </>
-        ) : null}
-        {agent.knowledge.length ? (
-          <>
-            <dt>Knows</dt>
-            <dd>{agent.knowledge.join(', ')}</dd>
-          </>
-        ) : null}
         {agent.fallbacks.length ? (
           <>
             <dt>When its allowance runs low</dt>
@@ -179,6 +150,44 @@ export function AgentPage({ agent, working, onEdit, onMap }: { agent: TeamAgent;
         </Button>
         <Button onClick={onMap}>Show on the team map</Button>
       </div>
+    </>
+  );
+}
+
+const listed = (title: string, items: string[], none: string) => (
+  <section>
+    <div className="rl-h">
+      <span>{title}</span>
+      <b>{items.length || ''}</b>
+    </div>
+    {items.map((item) => (
+      <div key={item} className="rl-task">
+        <span>{item}</span>
+      </div>
+    ))}
+    {!items.length ? <p className="rl-none">{none}</p> : null}
+  </section>
+);
+
+/** Beside an agent: what it is working on now, who it hands work to, and what it knows. */
+export function AgentSide({ agent, working }: { agent: TeamAgent; working: string[] }) {
+  return (
+    <>
+      {listed('Working on', working, 'Nothing right now.')}
+      {listed('Hands work to', agent.handoffs, 'Nobody.')}
+      {listed('Knows', agent.knowledge, 'No topic of its own.')}
+    </>
+  );
+}
+
+/** Beside a knowledge topic: who it is given to, how much it is used, and where it is kept. */
+export function TopicSide({ topic }: { topic: KnowledgeTopic }) {
+  return (
+    <>
+      {listed('Given to', topic.everyone ? ['Every agent'] : topic.owners, 'Agents whose task touches what it covers.')}
+      {listed('Used', [`${topic.given} time${topic.given === 1 ? '' : 's'}`, `${topic.files} file${topic.files === 1 ? '' : 's'}`], '')}
+      {listed('Kept in', [topic.scope === 'project' ? 'This project' : 'Every project'], '')}
+      {listed('Covers', topic.covers, 'No paths named.')}
     </>
   );
 }
@@ -259,14 +268,10 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
         ) : null}
         <dt>Where it stands</dt>
         <dd>{topic.toCheck.length ? topic.toCheck.map((issue) => issue.text).join(' ') : `Up to date${topic.verified ? `, checked ${topic.verified}` : ''}.`}</dd>
-        <dt>Given to</dt>
-        <dd>{topic.everyone ? 'Every agent' : topic.owners.length ? topic.owners.join(', ') : 'Agents whose task touches what it covers'}</dd>
-        <dt>Used</dt>
-        <dd>{`${topic.given} time${topic.given === 1 ? '' : 's'} · ${topic.files} file${topic.files === 1 ? '' : 's'} · ${topic.scope === 'project' ? 'this project' : 'every project'}`}</dd>
       </dl>
       <div className="rl-row">
         <Button variant="primary" onClick={onOpen}>
-          Open it
+          Read and edit it
         </Button>
         <Button onClick={onCheck}>Quick check</Button>
         <Button onClick={onResearch}>Research it</Button>
@@ -380,6 +385,170 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
       <div className="rl-settings">
         <SettingsView bridge={bridge} />
       </div>
+    </>
+  );
+}
+
+const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+
+/**
+ * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
+ * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
+ */
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
+  const record = milestone.record;
+  const done = entries.filter((entry) => entry.phase === 'done').length;
+  const into = record?.baseBranch ?? 'your branch';
+  const commitFirst = /^commit first\b/i.test(record?.reason ?? '');
+  return (
+    <>
+      <div className="rl-top">
+        <span className={`rl-badge${record?.state === 'failed' ? (commitFirst ? ' rl-b-needs' : ' rl-b-bad') : record?.state === 'done' ? ' rl-b-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>
+        {record ? <code className="rl-muted">{record.branch}</code> : null}
+        <span className="rl-grow" />
+        {more.deleteMilestone && record?.state !== 'merging' ? (
+          <Button variant="link" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
+            Delete
+          </Button>
+        ) : null}
+      </div>
+      <div className="rl-head">
+        <Num big>{milestone.id.slice(0, 3).toUpperCase()}</Num>
+        <div>
+          <h1>{milestone.title}</h1>
+          <p>{milestone.summary[0] ?? milestone.hint}</p>
+        </div>
+      </div>
+      {entries.length ? (
+        <div>
+          <div className="rl-label">Slices done</div>
+          <div className="rl-bar">
+            <span>
+              {done} / {entries.length}
+            </span>
+            <div className="rl-track" role="img" aria-label={`${done} of ${entries.length} done`}>
+              <i style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {!entries.length ? (
+        <section className="rl-box">
+          <h3>{milestone.planning ? 'Being broken into slices now' : 'Not broken into slices yet'}</h3>
+          <p className="rl-muted">Lead and the Architect write its slices, each with what it is for and its checks. They appear here by themselves; nothing is built until you agree a slice and start it.</p>
+          <div className="rl-row">
+            {milestone.planning ? (
+              <Button onClick={() => actions.openChat(milestone.planning as string)}>Open its chat</Button>
+            ) : milestone.canPlan ? (
+              <Button variant="primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
+                Plan its slices
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : record?.state === 'failed' ? (
+        <>
+          <h2 className="rl-s">Waiting on you</h2>
+          <section className={`rl-box${commitFirst ? '' : ' rl-box-bad'}`}>
+            <h3>{sentence(record.reason ?? 'it could not be merged')}</h3>
+            <p className="rl-muted">
+              Every slice is done, but the milestone is not merged into <code>{into}</code> yet.
+            </p>
+            <div className="rl-row">
+              {commitFirst ? (
+                <Button variant="primary" title="Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself" onClick={more.commitFirst}>
+                  Commit and carry on
+                </Button>
+              ) : (
+                <Button variant="primary" onClick={() => more.retryMilestone(milestone.id)}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          </section>
+        </>
+      ) : (
+        <section className="rl-box">
+          <div className="rl-row">
+            {record?.state === 'done' ? <Dot of="ok" /> : record?.state === 'merging' ? <span className="rl-spin" aria-hidden="true" /> : <Dot of="no" />}
+            <b>
+              {record?.state === 'done' ? (
+                <>
+                  Merged into <code>{into}</code>
+                  {record.mergeCommit ? (
+                    <>
+                      {' '}
+                      as <code>{record.mergeCommit}</code>
+                    </>
+                  ) : null}
+                  .
+                </>
+              ) : record?.state === 'merging' ? (
+                <>
+                  Being merged into <code>{into}</code>: brought up to date with it and tested first.
+                </>
+              ) : (
+                <>
+                  When all {entries.length} are done and the tests pass, it is merged into <code>{into}</code> by itself.
+                </>
+              )}
+            </b>
+          </div>
+        </section>
+      )}
+      {entries.length ? (
+        <>
+          <h2 className="rl-s">Its slices</h2>
+          <div className="rl-stack">
+            {entries.map((entry) => (
+              <button type="button" key={entry.slice.specPath} className="rl-item" onClick={() => onSlice(entry.slice.specPath)}>
+                <Num bad={entry.phase === 'failed'}>{entry.n}</Num>
+                <b>{entry.slice.title}</b>
+                <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
+                <span className={`rl-sub${entry.phase === 'failed' ? ' rl-bad-text' : entry.group === 'needs' ? ' rl-needs-text' : ''}`}>{lineOf(entry.slice)}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** A file, shown inside Relay: a slice's plan, a receipt, a file an agent names. A file it links to opens the same way. */
+export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void }) {
+  const found = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.viewer.inRelay', { path, ...(cwd ? { cwd } : {}), ...(sessionId ? { sessionId } : {}) });
+    return answer.ok ? answer.value : null;
+  }, { key: [path, cwd, sessionId] }).value;
+  if (found === undefined) {
+    return <p className="rl-muted rl-mid">Opening {path}…</p>;
+  }
+  if (found === null) {
+    return <p className="rl-muted rl-mid">{path} could not be opened.</p>;
+  }
+  if (found.external) {
+    return <p className="rl-muted rl-mid">{path} is a web page: it is shown live, in a tab of its own.</p>;
+  }
+  return (
+    <div className="rl-embed rl-embed-fill">
+      <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
+    </div>
+  );
+}
+
+/** What starting the product printed, read again every few seconds while it is looked at. */
+export function LogView({ bridge }: { bridge: Bridge }) {
+  const log = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.run.logText', {});
+    return answer.ok ? answer.value.log : undefined;
+  }, { tables: ['product_runs'], everyMs: 2000 }).value;
+  return (
+    <>
+      <div className="rl-top">
+        <h1 className="rl-title">The log of the running product</h1>
+      </div>
+      <pre className="rl-log">{log ?? 'Reading it…'}</pre>
     </>
   );
 }

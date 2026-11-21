@@ -24,8 +24,17 @@ interface Data {
   draft: string;
 }
 
+/** What a chat shown inside Relay's own window hands back to Relay: nothing it links to opens a tab of its own. */
+export interface ChatInside {
+  /** A new chat became this one. */
+  started(sessionId: string): void;
+  openChat(sessionId: string): void;
+  openJob(runId: string): void;
+  openFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void;
+}
+
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
-export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: { started(sessionId: string): void; openChat(sessionId: string): void } }) {
+export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
@@ -194,6 +203,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const { session } = data;
   // Who this chat is waiting on, when it is not working itself
   const waitingOn = [...new Set([...helping.nodes.values()].filter((node) => node.state === 'working' || node.state === 'starting').map((node) => node.agent))];
+  // (inside Relay a file is shown in Relay; in a chat's own tab, beside it)
+  const openFile = (path: string, line?: number) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, line, sessionId }) : void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }));
+  const openJobFull = (runId: string) => (inside ? inside.openJob(runId) : void bridge.host('host.openRun', { runId }));
   const actions: ItemActions = {
     cwd: session.cwd,
     openLink: (href) => {
@@ -203,10 +215,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       }
       const file = fileLink(href);
       if (file) {
-        void bridge.host('host.openFile', { path: file.path, cwd: session.cwd ?? undefined, line: file.line, sessionId });
+        openFile(file.path, file.line);
       }
     },
-    openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }),
+    openFile,
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
     answer: (questionId, answer) => {
       // (the same question has buttons in two places, and a double click is easy: one answer is sent)
@@ -224,12 +236,12 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
-    openChat: (id) => (embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
+    openChat: (id) => (embedded ? (inside ? inside.openChat(id) : void bridge.host('host.openChat', { sessionId: id })) : setPane(id)),
     agent: session.agentName,
     iconOf: (name) => icons.get(name),
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
-    openJob: (runId) => (embedded || !job ? void bridge.host('host.openRun', { runId }) : setPane('job')),
+    openJob: (runId) => (embedded || !job ? openJobFull(runId) : setPane('job')),
     preview: (path) => void bridge.host('host.preview', { sessionId, path }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
@@ -291,9 +303,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
             setPane(node.kind === 'lead' ? undefined : node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job');
           }}
           extra={
-            tabbed && open ? (
-              <IconButton icon={open === 'job' ? 'screen-full' : 'link-external'} label={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} onClick={() => void (open === 'job' && job ? bridge.host('host.openRun', { runId: job.runId }) : bridge.host('host.openChat', { sessionId: open }))} />
-            ) : null
+            tabbed && open === 'job' && job ? <IconButton icon="screen-full" label="Open the job full size" onClick={() => openJobFull(job.runId)} /> : null
           }
         />
       ) : null}
@@ -426,11 +436,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
               ))}
             </div>
             <span className="spacer" />
-            {open === 'job' && job ? (
-              <IconButton icon="screen-full" label="Open the job full size" onClick={() => void bridge.host('host.openRun', { runId: job.runId })} />
-            ) : open !== 'job' ? (
-              <IconButton icon="link-external" label="Open this chat in its own tab" onClick={() => void bridge.host('host.openChat', { sessionId: open })} />
-            ) : null}
+            {open === 'job' && job ? <IconButton icon="screen-full" label="Open the job full size" onClick={() => openJobFull(job.runId)} /> : null}
             {!narrow ? (
               <IconButton icon="close" label="Close" onClick={() => setPane(undefined)} />
             ) : null}
@@ -440,7 +446,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
               <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(id === sessionId ? undefined : helpers.some((node) => node.sessionId === id) ? id : 'job')} />
             </div>
           ) : (
-            <ChatView key={open} bridge={bridge} sessionId={open} embedded />
+            <ChatView key={open} bridge={bridge} sessionId={open} embedded inside={inside} />
           )}
         </aside>
       ) : null}
