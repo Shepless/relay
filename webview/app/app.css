@@ -7508,3 +7508,27 @@ body.vscode-high-contrast .gg-l1 {
   font-size: 11.5px;
   color: var(--muted);
 }
+
+/* The owner's own review of an outcome: what is asked of them, and their words when they ask for changes */
+.rl-review {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+.rl-review .rl-outcome {
+  margin: 0;
+  font-size: 14px;
+}
+.rl-review-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-input-border, var(--line));
+  background: var(--vscode-input-background, transparent);
+  color: var(--vscode-input-foreground, inherit);
+  font: inherit;
+}
+.rl-review-text:focus {
+  outline: 1px solid var(--vscode-focusBorder, var(--accent));
+  outline-offset: -1px;
+}

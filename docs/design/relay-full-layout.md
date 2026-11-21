@@ -294,3 +294,19 @@ What the owner's first full milestone in the dev window changed:
   the slice's title again; the title as written is the row's tooltip.
 - **Relay's own files never ask for "commit first".** A finished milestone held up only by uncommitted files
   under `.relay/` commits them by themselves and merges.
+
+## Stage D as built (2026-11-21)
+
+- **A setting, "When do you approve?"** (Settings; `relay.review.outcome`): Never (the default, and what Relay
+  did before), Each slice, or Once per milestone.
+- **Each slice:** when the reviewers approve a slice it is put up as a revision (R1) and waits in a new phase,
+  **Your Review**, between Code Review and Merging. It is under "Needs you" as "Ready for your review". Its page
+  asks one thing, "Does it do what you asked?", above its outcome, its checks and their evidence, with two
+  buttons. **Approve R1** merges it, by the engine, as before. **Ask for changes** takes the owner's words to
+  the same builder on the same job; approved again it is R2, which asks again. The approval is for one revision.
+- **Once per milestone:** slices merge into their milestone by themselves. The finished milestone waits, under
+  "Needs you" and on its page, with Approve the milestone (it is merged into the owner's branch) and Ask for
+  changes (Lead plans them as new slices of the milestone; it is open again until they are done).
+- The owner's verdicts are in the slice's timeline and on its Revisions tab, in their own words.
+- Not built: before and after, and a strip of screenshots (that is stage E, parked). The owner judges from the
+  checks and what was recorded for each, and by running the product.

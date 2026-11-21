@@ -8,16 +8,16 @@ import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
-import { RoadmapList } from '../next/Roadmap';
+import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
-import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, worksOn } from './model';
+import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, worksOn } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
 const NOW = new Date(2026, 10, 20, 18, 0).getTime();
-const record = (state: 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: `rec-${state}`, project: '/w', specPath: 'x', state, reason: null, runId: `run-${state}`, mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: NOW - 60 * MIN, updatedAt: NOW - 3 * MIN, detail: '', tries: null, retry: null, ...extra });
+const record = (state: 'building' | 'checking' | 'reviewing' | 'awaiting' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: `rec-${state}`, project: '/w', specPath: 'x', state, reason: null, runId: `run-${state}`, mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: NOW - 60 * MIN, updatedAt: NOW - 3 * MIN, detail: '', tries: null, retry: null, ...extra });
 const slice = (file: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${file}`, specFile: file, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 4, met: null }, report: null, landing: null, noTests: false, runId: null, sessionId: null, line, ...extra });
 const slices = [
   slice('01-core.md', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: NOW - 120 * MIN, updatedAt: NOW - 120 * MIN }) as never, chatId: 'chat-1' }),
@@ -37,7 +37,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), { ...(node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts') as object), role: 'review' }], edges: [] } as unknown as JobView;
-const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
+const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -103,6 +103,53 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
     assert.equal(tasksOf(job)[0].full, 'Build the queue');
     assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
     assert.deepEqual([tasksOf(undefined), agentsOf(undefined)], [[], []]);
+  });
+});
+
+suite('Your Review: the owner\'s own review of an outcome', () => {
+  const waiting = slice('09-export.md', 'Export presets', 'Your Review · R1 waits for you', {
+    record: record('awaiting', { detail: 'R1 waits for you', updatedAt: NOW - 2 * MIN }) as never,
+    outcome: 'Presets can be saved and loaded.',
+    checks: [{ id: 'c1', text: 'A preset is saved', kind: 'tests', status: 'met', why: null, evidence: ['a.test.ts'] }, { id: 'c2', text: 'A preset loads', kind: 'product', status: 'met', why: null, evidence: [] }],
+    revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 2 * MIN, met: 2, total: 2, current: true }],
+  } as never);
+  const made = entriesOf({ ...plan(milestone({ slices: [waiting] })), outcomeReview: 'slice' })[0];
+  const render = (tab: 'overview' | 'phases' | 'plan' | 'revisions', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
+
+  test('a slice the reviewers approved, when the owner reviews each slice, is in Your Review: it needs them, and says so the same way everywhere', () => {
+    assert.deepEqual([made.phase, made.group, made.reviewed, standingOf(made)], ['yours', 'needs', true, { word: 'Ready for your review', tone: 'needs' }]);
+    assert.deepEqual([markOf(waiting), sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop)?.label], ['needs', 'Review']);
+  });
+
+  test('its page asks one thing, with Approve and Ask for changes; the evidence is under it on Plan & Evidence', () => {
+    const overview = render('overview');
+    assert.match(overview, /Waiting on you<\/h2><section class="rl-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. .*?You are not asked to read code\./);
+    assert.match(overview, /<button[^>]*>Approve R1<\/button><button[^>]*>Ask for changes<\/button><button[^>]*>See the evidence<\/button>/);
+    const evidence = render('plan');
+    assert.match(evidence, /Approve R1<\/button><button[^>]*>Ask for changes<\/button><\/div><\/section><div class="rl-mini">.*?<span>Outcome<\/span>.*?A preset is saved/);
+    assert.doesNotMatch(evidence, /See the evidence/);
+    // Its path has the owner's step in it, between Code Review and Merging; its revision says it waits for them
+    assert.deepEqual([...render('phases').matchAll(/<div class="rl-check"><span class="rl-st rl-st-(\w+)"[^>]*>.*?<\/span><span><b>([^<]+)<\/b>/g)].map((m) => `${m[2]}:${m[1]}`), ['Plan:ok', 'Build:ok', 'Test:ok', 'Code Review:ok', 'Your Review:wk', 'Merging:no', 'Done:no']);
+    assert.match(render('revisions'), /<dt>Your review<\/dt><dd>Waiting for you<\/dd>/);
+    assert.deepEqual(pathFor(false), ['plan', 'build', 'test', 'review', 'merging', 'done']);
+  });
+
+  test('the owner\'s verdicts are in its timeline and on its revisions, in their own words', () => {
+    assert.deepEqual(timelineOf([event(1, 'review', null, 'you asked for changes to R1: The button is too small.', 9), event(2, 'review', null, 'you approved the outcome of R2', 1)]).map((item) => [item.title, item.detail, item.tone]), [['You approved it', 'R2.', 'ok'], ['You asked for changes', 'R1: The button is too small.', 'plain']]);
+    const told = { ...made, phase: 'done' as const, slice: { ...waiting, revisions: [{ n: 1, commit: 'a', at: NOW - 30 * MIN, met: 2, total: 2, current: false, outcome: 'changes' as const, outcomeText: 'The button is too small.', outcomeAt: NOW - 20 * MIN }, { n: 2, commit: 'b', at: NOW - 5 * MIN, met: 2, total: 2, current: true, outcome: 'approved' as const, outcomeAt: NOW - 3 * MIN }] } };
+    const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={told as never} tab="revisions" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
+    assert.match(html, /R2<\/span>.*?<dd>You approved it 3m ago<\/dd>.*?R1<\/span>.*?<dd>You asked for changes: &quot;The button is too small\.&quot;<\/dd>/);
+  });
+
+  test('a finished milestone that waits for the owner: one row under Needs you, and its page asks with Approve and Ask for changes', () => {
+    const awaiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null, mergedAt: null } });
+    const calls: string[] = [];
+    const row = milestoneRow(awaiting, { retryMilestone: noop, commitFirst: noop, approveMilestone: (id) => void calls.push(`approve:${id}`) }, () => void calls.push('open'));
+    assert.deepEqual([row.status, row.title, row.actions.map((action) => action.label)], ['needs', 'Foundation is ready for your review', ['Approve the milestone', 'Open the milestone']]);
+    row.actions.forEach((action) => action.run());
+    assert.deepEqual(calls, ['approve:v1', 'open']);
+    const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} />);
+    assert.match(html, /Waiting on you<\/h2><section class="rl-box rl-review">.*?<h3>Does the milestone do what you asked\?<\/h3>.*?Approving merges the milestone into <code>main<\/code> by itself.*?<button[^>]*>Approve the milestone<\/button><button[^>]*>Ask for changes<\/button>/);
   });
 });
 

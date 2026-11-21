@@ -435,6 +435,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         parallel: inGit,
         limit,
         planReview: settings.planReview(),
+        outcomeReview: settings.outcomeReview(),
         check: resolveProjectCheck(root).command ?? null,
         news,
         recent,
@@ -734,6 +735,39 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       }
       changed();
       return tried.value.did === 'build' ? ((await this.build(specPath, false)).problem ?? null) : null;
+    },
+    /** The owner approves the outcome of a slice that waits for their review: it is merged. */
+    async approveSlice(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      const answer = root ? await runtime.request('slice.approve', { project: root, specPath }) : undefined;
+      changed();
+      return answer?.ok && answer.value.revision !== null ? null : 'This slice is not waiting for your review.';
+    },
+    /** The owner asks for changes to a slice that waits for their review, in their words: it goes back to its builder. */
+    async requestSliceChanges(specPath: string, text: string): Promise<string | null> {
+      const root = rootOf();
+      const answer = root ? await runtime.request('slice.requestChanges', { project: root, specPath, text }) : undefined;
+      changed();
+      return answer?.ok ? answer.value.problem : 'The changes could not be asked for.';
+    },
+    /** The owner approves a finished milestone that waits for their review: it is merged. */
+    async approveMilestone(id: string): Promise<string | null> {
+      const root = rootOf();
+      const answer = root ? await runtime.request('milestone.approve', { project: root, key: id }) : undefined;
+      changed();
+      return answer?.ok && answer.value.approved ? null : 'This milestone is not waiting for your review.';
+    },
+    /** The owner asks for changes to a finished milestone before it is merged: the agent in charge plans them as new slices of it. */
+    milestoneChanges(id: string, title: string, text: string): Promise<string | null> {
+      return ask(
+        [
+          `I reviewed the milestone "${title}" (${id}) now that all its slices are done, and I want changes before it is merged:\n\n${text}`,
+          `Plan these changes as one or more new slices of this milestone: add a line for each to .relay/milestones/${id}/roadmap.md and write its plan beside the others, in the same form as the slices already there. Read roadmap_status first.`,
+          'Do not build anything, and do not ask me whether to go ahead: the new slices appear on my Roadmap by themselves, and I agree and build them there. The milestone is merged once they are done and I approve it.',
+        ].join('\n\n'),
+        `Changes: ${title || id}`,
+        id,
+      );
     },
     /** Tries again to merge a milestone that could not be merged. */
     async retryMilestone(id: string): Promise<string | null> {

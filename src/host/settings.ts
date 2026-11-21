@@ -11,6 +11,7 @@ export const DEFAULTS = {
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 3,
   'plan.review': 'required',
+  'review.outcome': 'never',
   'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
@@ -46,6 +47,8 @@ export const settings = {
   addWhenChecked: () => setting('plan.addWhenChecked'),
   /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
   planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),
+  /** When the owner reviews an outcome before it is merged: never, each slice, or each milestone. */
+  outcomeReview: (): 'never' | 'slice' | 'milestone' => ((value) => (value === 'slice' || value === 'milestone' ? value : 'never'))(setting('review.outcome')),
   tickWhenDone: () => setting('plan.tickWhenDone'),
   healthWatch: () => setting('health.watch'),
   /** Relay opens filling the window. */

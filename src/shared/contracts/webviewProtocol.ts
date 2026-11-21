@@ -128,7 +128,7 @@ export const hostRequests = {
    * Relay's place in the window. `openFull`: it opens filling the window (the setting). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.
    */
-  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable(), planReview: z.enum(['required', 'off']) }) },
+  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
   /** Whether the owner agrees each slice's plan before it is built. */
   'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
@@ -140,6 +140,12 @@ export const hostRequests = {
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Tries again to merge a milestone that could not be merged. */
+  /** The owner's own review of an outcome: approve it (it is merged), or ask for changes in their words. */
+  'host.plan.approveSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.setOutcomeReview': { params: z.object({ review: z.enum(['never', 'slice', 'milestone']) }), result: z.object({}) },
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
   'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },

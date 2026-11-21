@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
@@ -9,7 +9,7 @@ import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASES, PHASE_MEANS, PHASE_NAME, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { PHASES, PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 export type SliceTab = 'overview' | 'phases' | 'plan' | 'revisions' | 'git';
 export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan & Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
@@ -24,6 +24,69 @@ export interface SliceActions {
   openAgent(name: string): void;
   /** Deletes the slice, after asking once. */
   remove(specPath: string): void;
+  /** The owner's own review of a slice that waits for it: approve the outcome (it is merged), or ask for changes in their words. */
+  approve(specPath: string): void;
+  requestChanges(specPath: string, text: string): void;
+}
+
+/**
+ * The owner's own review of an outcome, for a slice or a milestone: what is asked of them, then Approve, or
+ * "Ask for changes" with their own words. They judge what it does from the evidence; nobody asks them to read code.
+ */
+export function ReviewCard({ title, children, approve, onApprove, onChanges, sendTo, more }: { title: string; children?: ReactNode; /** The Approve button's words. */ approve: string; onApprove(): void; onChanges(text: string): void; /** Who the owner's words go to. */ sendTo: string; more?: ReactNode }) {
+  const [asking, setAsking] = useState(false);
+  const [text, setText] = useState('');
+  return (
+    <section className="rl-box rl-review">
+      <div className="rl-row">
+        <span className="rl-badge rl-b-needs rl-sm">Ready for your review</span>
+      </div>
+      <h3>{title}</h3>
+      {children}
+      {asking ? (
+        <>
+          <textarea className="rl-review-text" aria-label="What should change" placeholder="What should change? Say it in your own words." rows={4} value={text} autoFocus onChange={(event) => setText(event.target.value)} />
+          <div className="rl-row">
+            <Button variant="primary" disabled={!text.trim()} onClick={() => (onChanges(text.trim()), setAsking(false), setText(''))}>
+              Send to {sendTo}
+            </Button>
+            <Button onClick={() => setAsking(false)}>Cancel</Button>
+          </div>
+        </>
+      ) : (
+        <div className="rl-row">
+          <Button variant="primary" onClick={onApprove}>
+            {approve}
+          </Button>
+          <Button onClick={() => setAsking(true)}>Ask for changes</Button>
+          {more}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The review of a slice that waits for the owner: its outcome, how its checks stand, and the two things they can say. */
+function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: SliceActions; /** Shown where the evidence is not already on the page. */ onEvidence?(): void }) {
+  const { slice } = entry;
+  const checks = checksOf(slice);
+  const revision = (slice.revisions ?? []).at(-1)?.n ?? 1;
+  return (
+    <ReviewCard
+      title="Does it do what you asked?"
+      approve={`Approve R${revision}`}
+      onApprove={() => act.approve(slice.specPath)}
+      onChanges={(text) => act.requestChanges(slice.specPath, text)}
+      sendTo="its builder"
+      more={onEvidence ? <Button variant="link" onClick={onEvidence}>See the evidence</Button> : null}
+    >
+      {/* (on Plan & Evidence the outcome is just below, with the checks) */}
+      {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
+      <p className="rl-muted">
+        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Relay's reviewers approved the code and the tests pass. Approving merges it by itself; asking for changes sends it back to Build with your words. You are not asked to read code.
+      </p>
+    </ReviewCard>
+  );
 }
 
 const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
@@ -51,7 +114,7 @@ export function Num({ children, bad, big, round }: { children: ReactNode; bad?: 
   return <span className={`rl-ico${bad ? ' rl-bad' : ''}${big ? ' rl-big' : ''}${round ? ' rl-round' : ''}`}>{children}</span>;
 }
 
-const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' rl-b-bad' : phase === 'done' ? ' rl-b-done' : needs ? ' rl-b-needs' : '');
+export const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' rl-b-bad' : phase === 'done' ? ' rl-b-done' : needs ? ' rl-b-needs' : '');
 
 /** The receipt of a slice: one per slice, beside the project's other reports. */
 export function receiptOf(specPath: string): string {
@@ -211,6 +274,14 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
   const into = slice.record?.mergedInto ?? milestone.record?.branch ?? "its milestone's branch";
   const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
   const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
+  if (phase === 'yours') {
+    return (
+      <>
+        <h2 className="rl-s">Waiting on you</h2>
+        <SliceReview entry={entry} act={act} onEvidence={() => onTab('plan')} />
+      </>
+    );
+  }
   if (phase === 'failed') {
     return (
       <>
@@ -340,7 +411,7 @@ function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act:
   const tasks = tasksFor(slice, job);
   const checks = checksOf(slice);
   // Work complete: its plan's tasks (or, when its plan lists none, what its job handed out); with neither, the phases it has passed
-  const reached = phase === 'failed' ? 0 : PHASES.indexOf(phase);
+  const reached = phase === 'failed' ? 0 : Math.max(0, pathFor(phase === 'yours').indexOf(phase));
   const [did, of] = phase === 'done' ? [Math.max(tasks.length, 1), Math.max(tasks.length, 1)] : tasks.length ? [tasks.filter((task) => task.state === 'done').length, tasks.length] : [reached, PHASES.length - 1];
   const way = onTheWay(slice, history);
   const branch = milestone.record?.branch;
@@ -388,11 +459,14 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
   const { phase, slice } = entry;
   // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building or testing)
   const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'reviewing') ? 'review' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
-  const at = PHASES.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
+  // (the owner's own review is a step of its path when they review each slice, or when this slice went through it)
+  const reviewed = entry.reviewed || phase === 'yours' || history.some((event) => event.state === 'awaiting');
+  const path = pathFor(reviewed);
+  const at = path.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
   const reached = reachedAt(history);
   return (
     <div className="rl-stack">
-      {PHASES.map((name, index) => {
+      {path.map((name, index) => {
         const mark = phase === 'done' || index < at ? 'ok' : index === at ? (phase === 'failed' ? 'bd' : 'wk') : 'no';
         const when = name === 'plan' ? undefined : reached[name];
         return (
@@ -407,7 +481,7 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
           </div>
         );
       })}
-      <p className="rl-muted">Your own review of the outcome, between Code Review and Merging, is not part of Relay yet. Until it is, the reviewers' approval is what merges a slice.</p>
+      {reviewed ? null : <p className="rl-muted">You are not asked to review each slice: the reviewers' approval is what merges it. To review each one yourself before it is merged, see "When do you approve?" in Settings.</p>}
     </div>
   );
 }
@@ -422,6 +496,8 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
   }
   return (
     <>
+      {/* (waiting for the owner's review: what is asked of them, above the evidence they judge it from) */}
+      {phase === 'yours' ? <SliceReview entry={entry} act={act} /> : null}
       <div className="rl-mini">
         <div className="rl-h">
           <span>Outcome</span>
@@ -642,7 +718,7 @@ function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
             <dt>Code review</dt>
             <dd>Approved by the reviewers</dd>
             <dt>Your review</dt>
-            <dd>Not part of Relay yet: an approved revision is merged by itself</dd>
+            <dd>{revision.outcome === 'approved' ? `You approved it${revision.outcomeAt ? ` ${agoOf(revision.outcomeAt, now)}` : ''}` : revision.outcome === 'changes' ? `You asked for changes: "${revision.outcomeText ?? ''}"` : revision.current && entry.phase === 'yours' ? 'Waiting for you' : 'Not asked for: it was merged by itself'}</dd>
           </dl>
         </section>
       ))}

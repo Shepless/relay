@@ -18,7 +18,7 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
-import { Dot, Num, SliceItem } from './Slices';
+import { Dot, Num, SliceItem, ReviewCard } from './Slices';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
@@ -287,10 +287,12 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
 export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [openFull, setOpenFull] = useState<boolean | undefined>();
   const [review, setReview] = useState<'required' | 'off' | undefined>();
+  const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
   useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setOpenFull(answer.value.openFull), setReview(answer.value.planReview)));
+    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setOpenFull(answer.value.openFull), setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
   }, [bridge]);
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
+  const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const choose = (value: boolean) => (setOpenFull(value), void bridge.host('host.window.setOpenFull', { openFull: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   return (
@@ -327,6 +329,24 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             ] as const
           ).map(([value, title, detail]) => (
             <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
+              <span className="rl-radio" aria-hidden="true" />
+              <b>{title}</b>
+              <span className="rl-d">{detail}</span>
+            </button>
+          ))}
+        </div>
+        <div className="rl-h">
+          <span>When do you approve?</span>
+        </div>
+        <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="rl-stack">
+          {(
+            [
+              ['never', 'Never', "A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself."],
+              ['slice', 'Each slice', 'Each slice waits for you once the reviewers approve it. You approve its outcome from the evidence, or ask for changes. You are not asked to read code.'],
+              ['milestone', 'Once per milestone', 'Slices are merged into their milestone by themselves. The finished milestone waits for you before it is merged into your branch.'],
+            ] as const
+          ).map(([value, title, detail]) => (
+            <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>
               <span className="rl-radio" aria-hidden="true" />
               <b>{title}</b>
               <span className="rl-d">{detail}</span>
@@ -451,6 +471,15 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
             ) : null}
           </div>
         </section>
+      ) : record?.state === 'awaiting' ? (
+        <>
+          <h2 className="rl-s">Waiting on you</h2>
+          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead">
+            <p className="rl-muted">
+              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence; run the product from this milestone to try it.
+            </p>
+          </ReviewCard>
+        </>
       ) : record?.state === 'failed' ? (
         <>
           <h2 className="rl-s">Waiting on you</h2>

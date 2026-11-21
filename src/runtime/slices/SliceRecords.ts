@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { OutcomeReview, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -29,6 +29,8 @@ export interface SliceRecordsDeps {
   chatBusy(sessionId: string): boolean;
   /** Approved work is merged by itself (the default). Off: it waits, and says so. */
   autoMerge(): boolean;
+  /** When the owner reviews an outcome before it is merged (never, unless they asked to be asked). */
+  outcomeReview?(project: string): OutcomeReview;
   /** An earlier build of a slice that is now merged from a newer one: its unmerged copy is removed. */
   supersede(project: string, specPath: string, keepRunId: string): void;
   /** The commit a job's own copy of the project is at, when it still has one. */
@@ -170,8 +172,53 @@ export class SliceRecords {
   /** A slice's revisions, oldest first: the code put up at one commit each time its build was approved. */
   revisions(project: string, specPath: string): SliceRevision[] {
     const record = this.get(project, specPath);
-    const rows = record ? this.deps.core.all<{ n: number; commit: string | null; at: number; met: number; total: number }>('SELECT n, commit_id AS "commit", at, met, total FROM slice_revisions WHERE slice_id = ? ORDER BY n', record.id) : [];
+    const rows = record
+      ? this.deps.core.all<{ n: number; commit: string | null; at: number; met: number; total: number; outcome: 'approved' | 'changes' | null; outcomeAt: number | null; outcomeText: string | null }>(
+          'SELECT n, commit_id AS "commit", at, met, total, outcome, outcome_at AS outcomeAt, outcome_text AS outcomeText FROM slice_revisions WHERE slice_id = ? ORDER BY n',
+          record.id,
+        )
+      : [];
     return rows.map((row, index) => ({ ...row, current: index === rows.length - 1 }));
+  }
+
+  /** The revision the latest approved build-and-review of a slice put up, if it has put one up. */
+  private revisionOf(record: SliceRecord): { n: number; outcome: string | null } | undefined {
+    const loop = record.runId ? this.loopOf(record.runId) : undefined;
+    return loop ? this.deps.core.get<{ n: number; outcome: string | null }>('SELECT n, outcome FROM slice_revisions WHERE slice_id = ? AND (loop_id = ? OR (loop_id IS NULL AND run_id = ? AND at >= ?)) ORDER BY n DESC LIMIT 1', record.id, loop.id, record.runId, loop.endedAt ?? 0) : undefined;
+  }
+
+  /**
+   * The owner approves the outcome of the revision that waits for them: it is merged, by the engine, as any
+   * approved slice is. The approval is for that revision only: a later one asks again.
+   */
+  approve(project: string, specPath: string): number | undefined {
+    const record = this.get(project, specPath);
+    const revision = record?.state === 'awaiting' ? this.revisionOf(record) : undefined;
+    if (!record || !revision) {
+      return undefined;
+    }
+    const { core } = this.deps;
+    core.run("UPDATE slice_revisions SET outcome = 'approved', outcome_at = ?, outcome_text = NULL WHERE slice_id = ? AND n = ?", core.clock.now(), record.id, revision.n);
+    this.note(record, 'review', null, `you approved the outcome of R${revision.n}`);
+    this.sync();
+    return revision.n;
+  }
+
+  /**
+   * The owner asks for changes to the revision that waits for them, in their own words. Recorded against it;
+   * the caller has it built again, on the same job, with those words (the slice is then back in Build).
+   */
+  changesAsked(project: string, specPath: string, text: string): { runId: string; n: number } | undefined {
+    const record = this.get(project, specPath);
+    const revision = record?.state === 'awaiting' ? this.revisionOf(record) : undefined;
+    if (!record?.runId || !revision) {
+      return undefined;
+    }
+    const { core } = this.deps;
+    core.run("UPDATE slice_revisions SET outcome = 'changes', outcome_at = ?, outcome_text = ? WHERE slice_id = ? AND n = ?", core.clock.now(), text, record.id, revision.n);
+    this.note(record, 'review', null, `you asked for changes to R${revision.n}: ${text.split('\n')[0].slice(0, 160)}`);
+    core.emit({ table: 'slices', op: 'update', id: record.id, runId: record.runId });
+    return { runId: record.runId, n: revision.n };
   }
 
   /**
@@ -222,13 +269,15 @@ export class SliceRecords {
     const { core } = this.deps;
     const runId = record.runId as string;
     const next = (core.get<{ n: number }>('SELECT coalesce(max(n), 0) AS n FROM slice_revisions WHERE slice_id = ?', record.id)?.n ?? 0) + 1;
-    // (the same approval, seen again after a restart, is not a second revision)
-    if (core.get<{ n: number }>('SELECT n FROM slice_revisions WHERE slice_id = ? AND run_id = ?', record.id, runId)) {
+    // (the same approval, seen again after a restart, is not a second revision; changes the owner asked for,
+    // built on the same job and approved again, are one)
+    const loop = this.loopOf(runId);
+    if (this.revisionOf(record)) {
       return;
     }
     const checks = core.all<{ status: string }>('SELECT status FROM slice_checks WHERE slice_id = ?', record.id);
     const stamp = (this.get(record.project, record.specPath) as SliceRecord).stamp ?? null;
-    core.run('INSERT INTO slice_revisions (slice_id, n, commit_id, stamp, run_id, met, total, at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)', record.id, next, stamp, runId, checks.filter((check) => check.status === 'met').length, checks.length, core.clock.now());
+    core.run('INSERT INTO slice_revisions (slice_id, n, commit_id, stamp, run_id, loop_id, met, total, at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)', record.id, next, stamp, runId, loop?.id ?? null, checks.filter((check) => check.status === 'met').length, checks.length, core.clock.now());
     void this.deps
       .headOf?.(runId)
       .then((commit) => commit && core.run('UPDATE slice_revisions SET commit_id = ? WHERE slice_id = ? AND n = ? AND commit_id IS NULL', commit, record.id, next))
@@ -372,7 +421,9 @@ export class SliceRecords {
               : check?.state === 'passed'
                 ? 'tests passed, the reviewers are reading the code'
                 : 'the reviewers are reading the code'
-          : record.state === 'merging'
+          : record.state === 'awaiting'
+            ? `R${this.revisionOf(record)?.n ?? 1} waits for you`
+            : record.state === 'merging'
             ? record.runId && store.landingOf(record.runId)?.state === 'adding'
               ? (store.landingOf(record.runId)?.text ?? '')
               : this.deps.autoMerge()
@@ -440,6 +491,10 @@ export class SliceRecords {
       // (built in the project's own folder, with no worktree of its own: there is nothing to merge)
       return run.worktreeId ? failed('its worktree was removed before its work was merged') : { state: 'done', reason: null };
     }
+    // The owner asked to review each slice's outcome: it waits for them, until they approve this revision
+    if (!landing && this.deps.outcomeReview?.(record.project) === 'slice' && this.revisionOf(record)?.outcome !== 'approved') {
+      return { state: 'awaiting', reason: null };
+    }
     return { state: 'merging', reason: null };
   }
 
@@ -455,7 +510,8 @@ export class SliceRecords {
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
       this.note(record, 'state', state, reason ?? merged);
     }
-    if (state === 'merging' && record.state !== 'merging' && record.runId) {
+    // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
+    if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {
       this.revise(record);
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });

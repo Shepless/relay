@@ -6,7 +6,7 @@ import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
-export type SliceStep = 'planned' | 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed';
+export type SliceStep = 'planned' | 'building' | 'checking' | 'reviewing' | 'awaiting' | 'merging' | 'done' | 'failed';
 
 
 export function stepOf(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceStep {
@@ -16,7 +16,7 @@ export function stepOf(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceStep 
 /** The one mark of a slice, from where it is. */
 export function markOf(slice: Pick<PlanSlice, 'record' | 'checked' | 'status' | 'hasSpec'>): Status {
   const step = stepOf(slice);
-  return step === 'done' ? 'done' : step === 'failed' ? 'prob' : step === 'planned' ? (slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? 'needs' : 'idle') : 'work';
+  return step === 'done' ? 'done' : step === 'failed' ? 'prob' : step === 'awaiting' ? 'needs' : step === 'planned' ? (slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? 'needs' : 'idle') : 'work';
 }
 
 /** A slice's one status line, the same wherever it is shown. */
@@ -31,6 +31,9 @@ export interface RoadmapActions {
   commitFirst(): void;
   /** Deletes a milestone and its slices, after asking once. */
   deleteMilestone?(id: string): void;
+  /** The owner's own review of a finished milestone that waits for it: approve it (it is merged), or ask for changes in their words. */
+  approveMilestone?(id: string): void;
+  milestoneChanges?(id: string, title: string, text: string): void;
 }
 
 /** The one thing to do about a slice from its row, when there is one: retry a failed one, build a ready one, agree a spec. */
@@ -38,6 +41,10 @@ export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pic
   const step = stepOf(slice);
   if (step === 'failed') {
     return { label: 'Retry', run: () => act.retry(slice.specPath) };
+  }
+  // (approved by the reviewers and waiting for the owner: reviewed on its page, from its evidence)
+  if (step === 'awaiting') {
+    return { label: 'Review', run: open };
   }
   if (step !== 'planned') {
     return null;
@@ -186,6 +193,18 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
               Retry
             </Button>
           )}
+        </div>
+      ) : record?.state === 'awaiting' ? (
+        <div className="rm-foot rm-foot-needs">
+          <Mark of="needs" />
+          <span>
+            Every slice is done. It waits for your review before it is merged into <code>{into}</code>.
+          </span>
+          {onMilestone ? (
+            <Button variant="primary" onClick={() => onMilestone(milestone)}>
+              Review
+            </Button>
+          ) : null}
         </div>
       ) : record?.state === 'merging' ? (
         <div className="rm-foot">

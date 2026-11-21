@@ -6,23 +6,26 @@ import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { chatTitle } from '../../../src/shared/title';
 
 /**
- * The phases of a slice, and the only words for where it is (docs/design/relay-full-layout.md). Review, the
- * owner's own look at the outcome, is not among them yet: it comes with the outcome review. "Code Review" is
- * the agents' reading of the code.
+ * The phases of a slice, and the only words for where it is (docs/design/relay-full-layout.md). "Code Review"
+ * is the agents' reading of the code. "Your Review" is the owner's own look at the outcome, between Code Review
+ * and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
  */
-export type Phase = 'plan' | 'build' | 'test' | 'review' | 'merging' | 'done' | 'failed';
+export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed';
 export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
-export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', review: 'Code Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
+/** The phases a slice goes through: with the owner's own review in its place when they review each slice. */
+export const pathFor = (reviewed: boolean): Exclude<Phase, 'failed'>[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
+export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', review: 'Code Review', yours: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
 export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
   test: "Relay runs the project's tests on exactly what was built",
   review: 'The reviewers read the code and rule on each check; what they find goes back to Build',
+  yours: 'You judge whether it does what you asked, from the evidence, and approve it or ask for changes; you are not asked to read code',
   merging: "Merged into its milestone's branch by Relay; a clash is settled by its builder",
   done: 'Merged. Done means merged, nothing else',
 };
 
-const STATE_PHASE = { building: 'build', checking: 'test', reviewing: 'review', merging: 'merging', done: 'done', failed: 'failed' } as const;
+const STATE_PHASE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed' } as const;
 
 export function phaseOf(slice: Pick<PlanSlice, 'record' | 'checked'>): Phase {
   return slice.record ? STATE_PHASE[slice.record.state] : slice.checked ? 'done' : 'plan';
@@ -40,6 +43,8 @@ export interface SliceEntry {
   group: Group;
   /** When it last moved, when that is known. */
   at: number | null;
+  /** The owner reviews each slice's outcome before it is merged. */
+  reviewed?: boolean;
 }
 
 /** A slice's number: the digits its spec file starts with, or its place in its milestone. */
@@ -56,7 +61,8 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
   if (phase === 'done') {
     return 'done';
   }
-  if (phase === 'failed') {
+  // (failed, or approved by the reviewers and waiting for the owner's own review)
+  if (phase === 'failed' || phase === 'yours') {
     return 'needs';
   }
   if (phase !== 'plan') {
@@ -73,7 +79,7 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
 /** Every slice of the roadmap, in its order, with where it is listed. */
 export function entriesOf(plan: Plan | undefined): SliceEntry[] {
   return (plan?.milestones ?? []).flatMap((milestone) =>
-    milestone.slices.map((slice, index) => ({ slice, milestone, n: numberOf(slice, index), phase: phaseOf(slice), group: groupOf(slice, milestone, plan?.planReview ?? 'required'), at: slice.record?.updatedAt ?? null })),
+    milestone.slices.map((slice, index) => ({ slice, milestone, n: numberOf(slice, index), phase: phaseOf(slice), group: groupOf(slice, milestone, plan?.planReview ?? 'required'), reviewed: plan?.outcomeReview === 'slice', at: slice.record?.updatedAt ?? null })),
   );
 }
 
@@ -121,6 +127,11 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
       }
       if (event.kind === 'retry') {
         return { ...entry, title: 'Retried', detail: sentence(event.text), tone: 'plain' };
+      }
+      // (the owner's own verdict on a revision: "you approved the outcome of R1", "you asked for changes to R1: …")
+      if (event.kind === 'review') {
+        const approved = /^you approved/.test(event.text);
+        return { ...entry, title: approved ? 'You approved it' : 'You asked for changes', detail: sentence(event.text.replace(/^you (approved the outcome of|asked for changes to) /, '')), tone: approved ? 'ok' : 'plain' };
       }
       const phase = event.state ? STATE_PHASE[event.state] : 'build';
       if (phase === 'failed') {
@@ -316,6 +327,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>)
       return { word: 'Testing', tone: 'work' };
     case 'review':
       return { word: 'Code Review', tone: 'work' };
+    case 'yours':
+      return { word: 'Ready for your review', tone: 'needs' };
     case 'merging':
       return entry.group === 'needs' ? { word: 'Approved, not merged', tone: 'needs' } : { word: 'Merging', tone: 'work' };
     default:

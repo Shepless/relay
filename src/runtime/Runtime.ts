@@ -35,7 +35,7 @@ import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
-import type { SliceRecord } from '../shared/contracts/slices';
+import type { OutcomeReview, SliceRecord } from '../shared/contracts/slices';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { UsageService } from './usage/UsageService';
@@ -74,6 +74,8 @@ export interface RuntimeDeps {
   continueAfterRestart?: boolean;
   /** Approved work of a slice is merged by itself (the default when not given). */
   autoMerge?(): boolean;
+  /** When the owner reviews an outcome before it is merged: never (the default when not given), each slice, or each milestone. */
+  outcomeReview?(project: string): OutcomeReview;
   /** A project's roadmap as its files say it now: each milestone and the specs of its slices. Without it, slices merge into the user's checkout as jobs do. */
   roadmapFor?(project: string): RoadmapMilestone[] | undefined;
   /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. */
@@ -346,6 +348,7 @@ export class Runtime {
       roadmap: (project) => deps.roadmapFor?.(project),
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
       retiring: async (project, key) => {
         const running = this.product.view(project).run;
         if (running?.target === key && running.state !== 'stopped') {
@@ -482,6 +485,7 @@ export class Runtime {
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
       headOf: async (runId) => {
         const run = this.orchestration.getRun(runId);
         const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1043,6 +1047,9 @@ export class Runtime {
           path: (record.worktreeId && this.worktrees?.get(record.worktreeId)?.path) || null,
         })),
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
+      'milestone.approve': async (params) => ({ approved: await this.milestones.approve(params.project, params.key) }),
+      'slice.approve': (params) => ({ revision: this.sliceRecords.approve(params.project, params.specPath) ?? null }),
+      'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
       'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
       'product.get': (params) => this.product.view(params.project),
       'product.start': (params) => this.product.start(params.project, params.target),
@@ -1252,6 +1259,42 @@ export class Runtime {
       () => this.sliceRecords.sync(),
     );
     return next;
+  }
+
+  /**
+   * The owner reviewed a slice's outcome and asks for changes, in their own words. The slice is built again on
+   * the same job, by the same builder and reviewers, with those words; approved again, it is a new revision,
+   * which asks the owner again. Returns why it could not be, or null.
+   */
+  private requestChanges(project: string, specPath: string, text: string): string | null {
+    const record = this.sliceRecords.get(project, specPath);
+    const last = record?.runId ? this.orchestration.listLoops(record.runId).filter((loop) => loop.kind === 'review_loop').at(-1) : undefined;
+    const run = record?.runId ? this.orchestration.getRun(record.runId) : undefined;
+    if (!record || record.state !== 'awaiting' || !last || !run) {
+      return 'This slice is not waiting for your review.';
+    }
+    const config = last.config as { builder?: string; reviewers?: { agent: string; shard?: string }[]; lanes?: string[] };
+    if (!config.builder || !config.reviewers?.length) {
+      return 'Relay does not know who built this slice, so it cannot hand the changes to them.';
+    }
+    const asked = this.sliceRecords.changesAsked(project, specPath, text);
+    if (!asked) {
+      return 'This slice is not waiting for your review.';
+    }
+    const started = this.reviewLoop.start(run.coordinatorSessionId, {
+      runId: run.id,
+      title: `${last.title.replace(/ \(changes you asked for\)$/, '')} (changes you asked for)`,
+      spec: [`The owner reviewed the outcome of this slice (revision R${asked.n}) and asks for changes. The work as it was approved is in this folder: change it, do not start again.`, `What the owner asks for, in their words:\n${text}`, 'Everything the slice\'s plan asks for still holds: every one of its checks must still be met when you are done.'].join('\n\n'),
+      builder: config.builder,
+      reviewers: config.reviewers.filter((reviewer) => !reviewer.shard || reviewer.shard !== 'second opinion').map((reviewer) => ({ agent: reviewer.agent, ...(reviewer.shard ? { shard: reviewer.shard } : {}) })),
+      lanes: config.lanes,
+      specPath: record.specPath,
+    });
+    if (!started.ok) {
+      return `The changes could not be handed to its builder: ${started.detail ?? 'no reason given'}.`;
+    }
+    this.sliceRecords.sync();
+    return null;
   }
 
   /** Slices the owner said to merge as they are, over a check that asked for changes. */

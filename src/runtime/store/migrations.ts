@@ -501,4 +501,16 @@ CREATE TABLE slice_revisions (
 );
 `,
   },
+  {
+    // The owner's own review of an outcome (stage D). A revision knows the build-and-review that put it up, and
+    // what the owner said of it; a milestone knows when the owner approved it.
+    version: 20,
+    sql: `
+ALTER TABLE slice_revisions ADD COLUMN loop_id TEXT;
+ALTER TABLE slice_revisions ADD COLUMN outcome TEXT;
+ALTER TABLE slice_revisions ADD COLUMN outcome_at INTEGER;
+ALTER TABLE slice_revisions ADD COLUMN outcome_text TEXT;
+ALTER TABLE milestones ADD COLUMN approved_at INTEGER;
+`,
+  },
 ];

@@ -86,7 +86,7 @@ export const planMilestoneSchema = z.object({
   slices: z.array(planSliceSchema),
   /** The engine's record of the milestone, once its first slice has started: its branch, and how merging it into the project went. */
   record: z
-    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable() })
+    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable() })
     .nullable()
     .optional(),
 });
@@ -113,6 +113,8 @@ export const planSchema = z.object({
   recent: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable() })),
   /** Whether the owner agrees each slice's plan before it is built (the setting). */
   planReview: z.enum(['required', 'off']).optional(),
+  /** When the owner reviews an outcome before it is merged. */
+  outcomeReview: z.enum(['never', 'slice', 'milestone']).optional(),
   /** Things in the roadmap files that could not be read as written. */
   problems: z.array(z.string()),
 });

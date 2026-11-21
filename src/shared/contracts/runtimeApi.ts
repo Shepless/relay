@@ -235,8 +235,14 @@ export const runtimeRequests = {
   /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */
   'milestones.list': {
     params: z.object({ project: z.string().min(1) }),
-    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), path: z.string().nullable() })),
+    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), path: z.string().nullable() })),
   },
+  /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
+  'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
+  /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */
+  'slice.requestChanges': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** The owner approves a finished milestone that waits for them: it is merged. */
+  'milestone.approve': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ approved: z.boolean() }) },
   /** Tries again to merge a milestone that could not be merged. */
   'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
   /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */

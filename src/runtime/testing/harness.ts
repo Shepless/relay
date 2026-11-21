@@ -38,6 +38,8 @@ export class TestWorld {
   continueAfterRestart = false;
   /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */
   autoMerge = false;
+  /** When the owner reviews an outcome before it is merged. */
+  outcomeReview: 'never' | 'slice' | 'milestone' = 'never';
   /** The project's roadmap, when a test has one: its milestones and the specs of their slices. */
   milestones: { key: string; title: string; slices: string[] }[] | undefined;
   /** What Codex's own files say its limits are. */
@@ -109,6 +111,7 @@ export class TestWorld {
       nextRouteFor: (session) => this.nextRouteFor?.(session),
       permissions: this.permissions,
       autoMerge: () => this.autoMerge,
+      outcomeReview: () => this.outcomeReview,
       roadmapFor: () => this.milestones,
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),

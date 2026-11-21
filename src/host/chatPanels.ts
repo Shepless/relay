@@ -340,7 +340,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
-      return { openFull: settings.openFull(), show, planReview: settings.planReview() };
+      return { openFull: settings.openFull(), show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
     },
     'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
       await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
@@ -356,6 +356,18 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
+    'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
+    'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
+    'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
+    'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
+    'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {
+      await vscode.workspace.getConfiguration('relay').update('review.outcome', review, vscode.ConfigurationTarget.Global);
+      // (a slice or a milestone that waited, or would now wait, is looked at again at once)
+      runtime.sliceRecords.sync();
+      void runtime.milestones.sync();
+      tell('plan');
+      return {};
+    },
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),

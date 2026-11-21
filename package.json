@@ -215,6 +215,21 @@
           "default": true,
           "description": "Open Relay filling the window. Collapse, at the top of Relay, puts it beside your code; Open full view fills the window again. Turn this off to always open it beside your code."
         },
+        "relay.review.outcome": {
+          "type": "string",
+          "enum": [
+            "never",
+            "slice",
+            "milestone"
+          ],
+          "enumDescriptions": [
+            "A slice is merged by itself once Relay's reviewers approve it.",
+            "Each slice waits for you once the reviewers approve it: you approve its outcome, or ask for changes.",
+            "Slices are merged into their milestone by themselves; the finished milestone waits for you before it is merged into your branch."
+          ],
+          "default": "never",
+          "description": "When you review an outcome yourself before it is merged. You judge whether it does what you asked, from the evidence; you are never asked to read code."
+        },
         "relay.plan.review": {
           "type": "string",
           "enum": [

@@ -286,6 +286,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     retryMilestone: (id) => void bridge.host('host.plan.retryMilestone', { id }).then((answer) => feedback.tell(answer, 'Merging it again.')),
     commitFirst: () => void bridge.host('host.plan.commitFirst', {}).then((answer) => feedback.tell(answer)),
     deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
+    approveMilestone: (id) => void bridge.host('host.plan.approveMilestone', { id }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
+    milestoneChanges: (id, title, text) => void bridge.host('host.plan.milestoneChanges', { id, title, text }).then((answer) => feedback.tell(answer, 'Sent to Lead, who plans the changes as new slices.')),
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }), map: undefined };
@@ -297,6 +299,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     openFile: (path) => open({ kind: 'file', path }),
     openAgent: (name) => open({ kind: 'agent', name }),
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
+    approve: (specPath) => void bridge.host('host.plan.approveSlice', { specPath }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
+    requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
   const readUsage = (kind?: string) => {
@@ -306,7 +310,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
 
   // What needs the owner that is not a slice: a milestone that could not be merged, and what agents ask
   const sliceRuns = new Set(entries.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
-  const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? []).filter((milestone) => milestone.record?.state === 'failed').map((milestone) => milestoneRow(milestone, roadmap));
+  const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? [])
+    .filter((milestone) => milestone.record?.state === 'failed' || milestone.record?.state === 'awaiting')
+    .map((milestone) => milestoneRow(milestone, roadmap, () => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestone.id }))));
   const others: InboxRow[] = [...milestoneRows, ...chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act)];
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
@@ -387,7 +393,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
       <SliceList
         entries={entries}
         selected={picked?.kind === 'slice' ? picked.specPath : undefined}
-        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: 'overview' })}
+        // (one that waits for the owner's review opens on what they judge it from: its plan and its evidence)
+        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'plan' : 'overview' })}
         showDone={showDone}
         onShowDone={setShowDone}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
@@ -688,8 +695,18 @@ function NoRoadmap({ planning, onPlan, onChat }: { planning: string | null; onPl
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 
 /** A milestone whose slices are all done but which could not be merged: why, with the one step (commit first, or retry). */
-export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst'>): InboxRow {
+export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone'>, open?: () => void): InboxRow {
   const commit = /^commit first\b/i.test(milestone.record?.reason ?? '');
+  // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes
+  if (milestone.record?.state === 'awaiting') {
+    return {
+      key: `milestone:${milestone.id}`,
+      status: 'needs',
+      title: `${milestone.title} is ready for your review`,
+      meta: `Every slice is done. Approving merges it into ${milestone.record.baseBranch ?? 'your branch'}. To ask for changes, open the milestone.`,
+      actions: [{ label: 'Approve the milestone', run: () => act.approveMilestone?.(milestone.id) }, ...(open ? [{ label: 'Open the milestone', run: open }] : [])],
+    };
+  }
   return {
     key: `milestone:${milestone.id}`,
     status: commit ? 'needs' : 'prob',

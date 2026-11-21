@@ -799,6 +799,60 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(git('status', '--porcelain').trim(), '?? mine.txt');
   });
 
+  test('your review, each slice: an approved slice waits for the owner; changes they ask for go back to its builder and come back as R2; their approval merges it', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    world.outcomeReview = 'slice';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = start(lead, { specPath: spec });
+    const slice = () => runtime.sliceRecords.get(repo, spec);
+    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
+    // Approved by the reviewers and put up as R1, but not merged: it says it waits, in its one line
+    assert.equal(runtime.orchestration.landedAt(runId), null);
+    assert.equal(sliceLine(runtime.sliceRecords.view(slice() as SliceRecord)), 'Your Review · R1 waits for you');
+    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null]), [[1, null]]);
+
+    // The owner asks for changes, in their words: the same builder gets them, on the same job
+    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'The button is too small.' })) as Outcome<{ problem: string | null }>), { problem: null });
+    const again = runtime.orchestration.listLoops(runId).at(-1);
+    assert.match(again?.title ?? '', /\(changes you asked for\)$/);
+    await waitFor('its builder to be given the owner\'s words', () => runtime.orchestration.listTasks(runId).some((task) => task.role === 'build' && task.spec.includes('The button is too small.')), 20000);
+    await waitFor('the slice to wait for the owner again', () => slice()?.state === 'awaiting' && runtime.sliceRecords.revisions(repo, spec).length === 2, 20000);
+    assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null, revision.outcomeText ?? null]), [[1, 'changes', 'The button is too small.'], [2, null, null]]);
+    assert.equal(runtime.orchestration.landedAt(runId), null);
+
+    // The owner approves R2: it is merged by the engine, as any approved slice is
+    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: 2 });
+    await waitFor('the slice to be merged', () => slice()?.state === 'done', 20000);
+    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+    const said = runtime.sliceRecords.history(repo, spec).filter((entry) => entry.kind === 'review').map((entry) => entry.text);
+    assert.deepEqual(said, ['you asked for changes to R1: The button is too small.', 'you approved the outcome of R2']);
+    // Nothing waits any more: a second approval finds nothing
+    assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: null });
+  });
+
+  test('your review, each milestone: slices merge into it by themselves; the finished milestone waits for the owner, and their approval merges it', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    world.outcomeReview = 'milestone';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    await waitFor('the milestone to wait for the owner', () => runtime.milestones.get(repo, 'v1')?.state === 'awaiting', 20000);
+    assert.equal(read('a.txt'), 'original\n', 'nothing has reached the owner\'s branch');
+    assert.deepEqual(value((await runtime.request('milestone.approve', { project: repo, key: 'v1' })) as Outcome<{ approved: boolean }>), { approved: true });
+    await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 20000);
+    assert.match(read('a.txt'), /^built by /);
+  });
+
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });

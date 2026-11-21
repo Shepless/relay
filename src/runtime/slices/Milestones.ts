@@ -1,3 +1,4 @@
+import type { OutcomeReview } from '../../shared/contracts/slices';
 import type { Worktree } from '../../shared/contracts/worktrees';
 import type { CheckOutcome } from '../checks/Checks';
 import type { GitActivity } from '../git/GitActivity';
@@ -15,7 +16,8 @@ export interface RoadmapMilestone {
   titles?: Record<string, string>;
 }
 
-export type MilestoneState = 'open' | 'merging' | 'done' | 'failed';
+/** `awaiting`: every slice is done, and it waits for the owner's own review before it is merged (only when the owner asked to be asked). */
+export type MilestoneState = 'open' | 'awaiting' | 'merging' | 'done' | 'failed';
 
 /** The engine's one record of a milestone: its branch, where it is merged when its slices are done, and how that went. */
 export interface MilestoneRecord {
@@ -53,6 +55,8 @@ export interface MilestonesDeps {
   check(input: { runId: string; cwd: string; project: string }): Promise<CheckOutcome>;
   /** A finished milestone is merged by itself (the default). */
   autoMerge(): boolean;
+  /** When the owner reviews an outcome before it is merged (never, unless they asked to be asked). */
+  outcomeReview?(project: string): OutcomeReview;
   /** The milestone is merged and its worktree is about to go: anything still using that folder (the product running from it) is stopped first. */
   retiring?(project: string, key: string): Promise<void>;
   /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
@@ -152,7 +156,7 @@ export class Milestones {
     }
     const now = core.clock.now();
     if (existing) {
-      core.run('UPDATE milestones SET title = ?, branch = ?, base_branch = ?, worktree_id = ?, state = ?, reason = NULL, merge_commit = NULL, merged_at = NULL, updated_at = ? WHERE id = ?', milestone.title, made.value.branch, baseBranch, made.value.id, 'open', now, existing.id);
+      core.run('UPDATE milestones SET title = ?, branch = ?, base_branch = ?, worktree_id = ?, state = ?, reason = NULL, merge_commit = NULL, merged_at = NULL, approved_at = NULL, updated_at = ? WHERE id = ?', milestone.title, made.value.branch, baseBranch, made.value.id, 'open', now, existing.id);
     } else {
       core.run('INSERT INTO milestones (id, project, key, title, branch, base_branch, worktree_id, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, milestone.key, milestone.title, made.value.branch, baseBranch, made.value.id, 'open', now, now);
     }
@@ -168,9 +172,27 @@ export class Milestones {
     if (this.stopped) {
       return;
     }
-    for (const record of this.deps.core.all<MilestoneRecord>(`SELECT ${COLUMNS} FROM milestones WHERE state IN ('open', 'merging') AND worktree_id IS NOT NULL`)) {
-      if (this.merging.has(record.id) || this.tried.has(record.id) || !this.deps.autoMerge() || !this.finished(record)) {
+    for (const record of this.deps.core.all<MilestoneRecord>(`SELECT ${COLUMNS} FROM milestones WHERE state IN ('open', 'awaiting', 'merging') AND worktree_id IS NOT NULL`)) {
+      if (this.merging.has(record.id) || this.tried.has(record.id) || !this.deps.autoMerge()) {
         continue;
+      }
+      if (!this.finished(record)) {
+        // (a slice was added to it while it waited for the owner: it is open again until that one is done)
+        if (record.state === 'awaiting') {
+          this.set(record, 'open', null);
+        }
+        continue;
+      }
+      // The owner asked to review each milestone before it is merged: it waits for them, once
+      const asked = this.deps.outcomeReview?.(record.project) === 'milestone' && !this.approvedAt(record);
+      if (asked) {
+        if (record.state !== 'awaiting') {
+          this.set(record, 'awaiting', null);
+        }
+        continue;
+      }
+      if (record.state === 'awaiting') {
+        this.set(record, 'open', null);
       }
       this.merging.add(record.id);
       this.tried.add(record.id);
@@ -189,6 +211,22 @@ export class Milestones {
     const slices = this.deps.roadmap(record.project)?.find((milestone) => milestone.key === record.key)?.slices ?? [];
     const records = this.deps.slices();
     return slices.length > 0 && slices.every((specPath) => records.get(record.project, specPath)?.state === 'done');
+  }
+
+  private approvedAt(record: MilestoneRecord): number | null {
+    return this.deps.core.get<{ at: number | null }>('SELECT approved_at AS at FROM milestones WHERE id = ?', record.id)?.at ?? null;
+  }
+
+  /** The owner approves a finished milestone that waits for them: it is merged, by the engine, as any finished milestone is. */
+  async approve(project: string, key: string): Promise<boolean> {
+    const record = this.get(project, key);
+    if (!record || record.state !== 'awaiting') {
+      return false;
+    }
+    this.deps.core.run('UPDATE milestones SET approved_at = ? WHERE id = ?', this.deps.core.clock.now(), record.id);
+    this.set(record, 'open', null);
+    await this.sync();
+    return true;
   }
 
   /** Retry of a milestone that could not be merged (after "commit first", say). */
