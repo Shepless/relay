@@ -203,6 +203,11 @@ export class Orchestrator {
         if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
           continue;
         }
+        // Not cut off at all: its agent had asked something and ended its turn to wait for the answer. Nothing of
+        // it was running when the window closed, so it goes on waiting; the answer starts its chat again
+        if (dispatch.state === 'ready' && dispatch.sessionId && !cutLoopRuns.has(run.id) && this.deps.journal.listTurns(dispatch.sessionId).at(-1)?.state === 'ended' && this.isWaiting(dispatch.sessionId, dispatch)) {
+          continue;
+        }
         const task = store.getTask(dispatch.taskId) as Task;
         store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
         // (a procedure that was picked up again and is waiting on this task hears that it will not finish)
@@ -803,8 +808,10 @@ export class Orchestrator {
       return;
     }
     if (!sessions.isLive(recipient.id)) {
-      // Closed only for sitting idle: mail starts it again. Closed otherwise: the mail waits for a resume.
-      if (!sessions.wasRetired(recipient.id) || !(await sessions.resume(recipient.id)).ok) {
+      // Closed only for sitting idle: mail starts it again. So does mail for a worker that was waiting on an
+      // answer when the window closed (it still has its task). Closed otherwise: the mail waits for a resume.
+      const waitingWorker = message.type === 'answer' && store.listRuns().some((run) => run.state === 'active' && this.activeDispatches(run.id).some((dispatch) => dispatch.state === 'ready' && dispatch.sessionId === recipient.id));
+      if (!(sessions.wasRetired(recipient.id) || waitingWorker) || !(await sessions.resume(recipient.id)).ok) {
         return;
       }
     }

@@ -1043,6 +1043,32 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(JSON.parse((await callTool(runtime.tools, lead.id, 'roadmap_status', {})).text), { roadmap: 'Milestone v1: 2 slices' });
   });
 
+  test('after a restart, a worker that had asked something and was waiting for the answer is not cut off: it keeps its task', async () => {
+    runtime = world.open();
+    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
+    runtime.journal.setSessionState(lead.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'idle');
+    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
+    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(task.id, 'ready');
+    runtime.orchestration.setTaskState(task.id, 'dispatched');
+    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
+    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
+    // It worked, asked Lead which way to go, and ended its turn: nothing of it was running when the window closed
+    const turn = value(runtime.journal.createTurn({ sessionId: builder.id, source: 'dispatch' }));
+    runtime.journal.setTurnState(turn.id, 'running');
+    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
+    runtime.orchestration.sendMessage({ runId: run.id, from: builder.id, to: lead.id, type: 'question', subject: 'Question about: build', body: 'Which way?', payload: { taskId: task.id, dispatchId: dispatch.id } });
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getTask(task.id)?.state], ['ready', 'dispatched']);
+    assert.deepEqual(next.orchestration.inbox(lead.id).map((mail) => mail.type), ['question'], 'nobody is told it was interrupted');
+    next.close();
+  });
+
   test('after a restart, work that was under way is abandoned and said so; nothing is left looking as if it runs', async () => {
     runtime = world.open();
     // The rows a host leaves when it dies mid-loop: a builder on a task, a loop running (no runner is started here)
