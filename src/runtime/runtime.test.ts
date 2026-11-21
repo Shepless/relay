@@ -4,6 +4,7 @@ import type { ChangeEvent } from '../shared/contracts/runtimeApi';
 import { runtimeRequests } from '../shared/contracts/runtimeApi';
 import { TestWorld } from './testing/harness';
 import { StoreCore, StoreTooNewError, type Outcome } from './store/StoreCore';
+import { MIGRATIONS } from './store/migrations';
 
 suite('Runtime', () => {
   let world: TestWorld;
@@ -85,15 +86,30 @@ suite('Runtime', () => {
     assert.deepEqual(world.open().recovery, { turnsInterrupted: 0, sessionsInterrupted: 0, sessionsClosed: 0, dispatchesUnknown: 0, checksInterrupted: 0 });
   });
 
+  test('a store from before slices had records: slices whose work was merged are recorded as done; unmerged ones are left to be built again', () => {
+    // A store as 0.7 left it: two jobs for specs, one merged, one approved and never merged
+    const before = new StoreCore({ path: world.storePath, migrations: MIGRATIONS.filter((migration) => migration.version <= 13) });
+    before.run(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, cwd) VALUES ('s1', 'Lead', 'fake', 'idle', 1, 1, '/projects/wan')`);
+    const job = (id: string, spec: string, landed: number | null) =>
+      before.run(`INSERT INTO runs (id, objective, coordinator_session_id, spec_path, state, created_at, updated_at, landed_at) VALUES (?, 'Build', 's1', ?, 'completed', 5, 6, ?)`, id, spec, landed);
+    job('r-old', '.relay/milestones/v1/a.md', 100);
+    job('r-new', '.relay\\milestones\\v1\\a.md', 200);
+    job('r-stranded', '.relay/milestones/v1/b.md', null);
+    before.close();
+    const runtime = world.open();
+    const records = runtime.sliceRecords.list('/projects/wan');
+    assert.deepEqual(records.map((record) => [record.specPath, record.state, record.runId, record.mergedAt]), [['.relay/milestones/v1/a.md', 'done', 'r-new', 200]]);
+  });
+
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
     const first = world.open();
-    assert.equal(first.schemaVersion, 13);
+    assert.equal(first.schemaVersion, 20);
     first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
     first.close();
     const second = world.open();
-    assert.equal(second.schemaVersion, 13);
+    assert.equal(second.schemaVersion, 20);
     assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
-    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 13);
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 20);
     assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
   });
 

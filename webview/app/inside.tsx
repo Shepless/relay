@@ -1,0 +1,18 @@
+import { createContext, useContext, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+
+/**
+ * Set around a screen that is shown inside Relay's own window (an agent's editor, a knowledge topic's)
+ * and not in a tab of its own: where its buttons go (the row at the top of the middle pane, beside Back),
+ * and how it opens another thing in place.
+ */
+export const InsideRelay = createContext<{ actions: HTMLElement | null; openAgent?(name: string): void } | undefined>(undefined);
+
+/** A screen's own buttons (Save, Delete…): at its foot in a tab of its own; inside Relay, in the row at the top of the middle pane. */
+export function ActionBar({ children }: { children: ReactNode }) {
+  const inside = useContext(InsideRelay);
+  if (!inside) {
+    return <footer className="editor-actions">{children}</footer>;
+  }
+  return inside.actions ? createPortal(<div className="editor-actions editor-actions-top">{children}</div>, inside.actions) : null;
+}

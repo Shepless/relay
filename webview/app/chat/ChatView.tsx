@@ -24,8 +24,19 @@ interface Data {
   draft: string;
 }
 
+/** What a chat shown inside Relay's own window hands back to Relay: nothing it links to opens a tab of its own. */
+export interface ChatInside {
+  /** A new chat became this one. */
+  started(sessionId: string): void;
+  openChat(sessionId: string): void;
+  openJob(runId: string): void;
+  /** Relay shows this chat's agents, tasks and timeline beside it: the chat does not show its job a second time. */
+  context?: boolean;
+  openFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void;
+}
+
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
-export function ChatView({ bridge, sessionId: initial, embedded = false }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean }) {
+export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
@@ -109,7 +120,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       return;
     }
     // (a chat shown beside another is a guest in that tab: the tab stays the main chat's)
-    if (!embedded) {
+    if (!embedded && !inside) {
       bridge.showing(sessionId);
     }
     // Many events arrive while an answer streams; one query per frame answers them all
@@ -182,7 +193,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
   if (!sessionId) {
-    return <Start bridge={bridge} onStarted={setSessionId} />;
+    return <Start bridge={bridge} onStarted={(id) => (setSessionId(id), inside?.started(id))} onOpen={inside?.openChat} />;
   }
   if (missing) {
     return <p className="empty">This chat is no longer in this workspace's history.</p>;
@@ -194,6 +205,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
   const { session } = data;
   // Who this chat is waiting on, when it is not working itself
   const waitingOn = [...new Set([...helping.nodes.values()].filter((node) => node.state === 'working' || node.state === 'starting').map((node) => node.agent))];
+  // (inside Relay a file is shown in Relay; in a chat's own tab, beside it)
+  const openFile = (path: string, line?: number) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, line, sessionId }) : void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }));
+  const openJobFull = (runId: string) => (inside ? inside.openJob(runId) : void bridge.host('host.openRun', { runId }));
   const actions: ItemActions = {
     cwd: session.cwd,
     openLink: (href) => {
@@ -203,10 +217,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       }
       const file = fileLink(href);
       if (file) {
-        void bridge.host('host.openFile', { path: file.path, cwd: session.cwd ?? undefined, line: file.line, sessionId });
+        openFile(file.path, file.line);
       }
     },
-    openFile: (path, line) => void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }),
+    openFile,
     openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
     answer: (questionId, answer) => {
       // (the same question has buttons in two places, and a double click is easy: one answer is sent)
@@ -224,12 +238,13 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
-    openChat: (id) => (embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
+    // (inside Relay another chat opens in its place, with Back; in a tab of its own, beside this one)
+    openChat: (id) => (inside ? inside.openChat(id) : embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
     agent: session.agentName,
     iconOf: (name) => icons.get(name),
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
-    openJob: (runId) => (embedded || !job ? void bridge.host('host.openRun', { runId }) : setPane('job')),
+    openJob: (runId) => (inside || embedded || !job ? openJobFull(runId) : setPane('job')),
     preview: (path) => void bridge.host('host.preview', { sessionId, path }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
@@ -280,20 +295,27 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
         {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
-      {job && !embedded && !session.parentSessionId ? (
+      {job && !embedded && !session.parentSessionId && !inside?.context ? (
         <JobStrip
           view={job}
           tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
           chosen={(node) => (node.kind === 'lead' ? !open : node.kind === 'agent' && !!node.sessionId && node.sessionId === open) || (open === 'job' && node.kind === 'tests' && node.id === picked)}
           onPick={(node) => {
             setPicked(node.id);
+            if (inside) {
+              // (inside Relay what is picked opens in the chat's place, with Back)
+              if (node.kind !== 'lead' && node.sessionId && node.kind === 'agent') {
+                inside.openChat(node.sessionId);
+              } else if (node.kind !== 'lead') {
+                inside.openJob(job.runId);
+              }
+              return;
+            }
             // (the agent in charge is this chat itself: picking it shows this chat again)
             setPane(node.kind === 'lead' ? undefined : node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job');
           }}
           extra={
-            tabbed && open ? (
-              <IconButton icon={open === 'job' ? 'screen-full' : 'link-external'} label={open === 'job' ? 'Open the job full size' : 'Open this chat in its own tab'} onClick={() => void (open === 'job' && job ? bridge.host('host.openRun', { runId: job.runId }) : bridge.host('host.openChat', { sessionId: open }))} />
-            ) : null
+            tabbed && open === 'job' && job ? <IconButton icon="screen-full" label="Open the job full size" onClick={() => openJobFull(job.runId)} /> : null
           }
         />
       ) : null}
@@ -407,7 +429,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
       {chat}
       {open ? (
         <aside className="chat-pane" aria-label={tabbed ? 'Chosen in the job strip' : 'Beside this chat'}>
-          {tabbed ? null : <div className="pane-head">
+          {/* (inside Relay the strip under the chat's title picks what is beside it: no second row of tabs) */}
+          {tabbed || inside ? null : <div className="pane-head">
             {narrow ? (
               <Button variant="link" onClick={() => setPane(undefined)}>
                 ‹ {session.agentName}'s chat
@@ -426,11 +449,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
               ))}
             </div>
             <span className="spacer" />
-            {open === 'job' && job ? (
-              <IconButton icon="screen-full" label="Open the job full size" onClick={() => void bridge.host('host.openRun', { runId: job.runId })} />
-            ) : open !== 'job' ? (
-              <IconButton icon="link-external" label="Open this chat in its own tab" onClick={() => void bridge.host('host.openChat', { sessionId: open })} />
-            ) : null}
+            {open === 'job' && job ? <IconButton icon="screen-full" label="Open the job full size" onClick={() => openJobFull(job.runId)} /> : null}
             {!narrow ? (
               <IconButton icon="close" label="Close" onClick={() => setPane(undefined)} />
             ) : null}
@@ -440,7 +459,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false }: { bri
               <JobGraph view={job} wide={false} onOpenChat={(id) => setPane(id === sessionId ? undefined : helpers.some((node) => node.sessionId === id) ? id : 'job')} />
             </div>
           ) : (
-            <ChatView key={open} bridge={bridge} sessionId={open} embedded />
+            <ChatView key={open} bridge={bridge} sessionId={open} embedded inside={inside} />
           )}
         </aside>
       ) : null}
@@ -547,17 +566,18 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
   const now = fixed ?? live;
   if (question) {
     return (
-      <div className="now-strip ask" role="status">
+      <div className="now-strip ask now-question" role="status">
         <span className="now-text">
           <b>{agent}</b> asked: {question.title.split('\n')[0] || 'a question'}
         </span>
-        <span className="spacer" />
         {question.options.length ? (
-          question.options.map((option) => (
-            <Button key={option.id} onClick={() => onAnswer(question.id, option.id)}>
-              {option.label}
-            </Button>
-          ))
+          <span className="now-answers">
+            {question.options.map((option, index) => (
+              <Button key={option.id} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => onAnswer(question.id, option.id)}>
+                {option.label}
+              </Button>
+            ))}
+          </span>
         ) : (
           <span className="hint">Answer it above.</span>
         )}
@@ -778,7 +798,7 @@ export function StartForm(props: {
 }
 
 /** A new chat: say what you want and who starts; the chat opens with that as its first message. */
-function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: string): void }) {
+function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessionId: string): void; onOpen?(sessionId: string): void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
   const [recent, setRecent] = useState<Session[]>([]);
@@ -891,7 +911,7 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
       }}
       onText={setText}
       onStart={() => void start()}
-      onOpen={(id) => void bridge.host('host.openChat', { sessionId: id })}
+      onOpen={(id) => (onOpen ? onOpen(id) : void bridge.host('host.openChat', { sessionId: id }))}
     />
   );
 }

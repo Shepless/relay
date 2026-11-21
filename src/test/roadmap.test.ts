@@ -5,8 +5,8 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
-  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, rollUpMilestone, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
 import { hadLastWord } from '../roadmap/Finished';
@@ -212,11 +212,89 @@ suite('Roadmap', () => {
     const s = parseSliceSpec(specText(), '/x/01-journal.md');
     assert.deepStrictEqual([s.title, s.milestone, s.slice, s.issue], ['Journal', 'v2-live', '01', '12']);
     assert.deepStrictEqual(s.lanes, ['src/trace/**', 'src/chat/**']);
-    assert.deepStrictEqual(s.acceptance, [{ checked: false, text: 'Events are written.' }, { checked: true, text: 'Nothing has text.' }]);
+    assert.deepStrictEqual(s.acceptance, [{ checked: false, text: 'Events are written.', kind: null, id: 'c1' }, { checked: true, text: 'Nothing has text.', kind: null, id: 'c2' }]);
+    assert.deepStrictEqual([s.outcome, s.tasks], ['Body text.', []], 'with no Outcome section, what it opens with');
     assert.strictEqual(s.agreedHash, undefined);
     const ticked = parseSliceSpec(specText().replace('- [ ] Events', '- [x] Events'), '/x');
     assert.strictEqual(ticked.bodyHash, s.bodyHash);
     assert.notStrictEqual(parseSliceSpec(specText('', 'Other body.'), '/x').bodyHash, s.bodyHash);
+  });
+
+  test('level 3: the outcome, each check with its kind of proof and its id, and the tasks', () => {
+    const text = [
+      '# Queue', '', '## Outcome', '', 'Long-running jobs show in a drawer.', 'A second line is not the outcome.', '',
+      '## Acceptance', '',
+      '- [ ] The drawer opens from any screen (proof: in the product | id: Drawer opens!)',
+      '- [x] A failed job says why (proof: tests)',
+      '- [ ] It looks right on a phone (proof: by hand | id: phone)',
+      '- [ ] Nothing else broke (see the notes)',
+      '- [ ] A second with the same id (id: phone)',
+      '- [ ] Proof nobody knows (proof: vibes)',
+      '', '## Tasks', '', '- [x] Add the queue service', '- [ ] Show the drawer', '', '## Notes', '', '- [ ] not a task',
+    ].join('\n');
+    const s = parseSliceSpec(text, '/x/04-queue.md');
+    assert.strictEqual(s.outcome, 'Long-running jobs show in a drawer.');
+    assert.deepStrictEqual(s.acceptance.map((item) => [item.id, item.kind, item.text, item.checked]), [
+      ['drawer-opens', 'product', 'The drawer opens from any screen', false],
+      ['c2', 'tests', 'A failed job says why', true],
+      ['phone', 'hand', 'It looks right on a phone', false],
+      ['c4', null, 'Nothing else broke (see the notes)', false],
+      ['c5', null, 'A second with the same id', false],
+      ['c6', null, 'Proof nobody knows', false],
+    ]);
+    assert.deepStrictEqual(s.errors, ['acceptance item 5: the id "phone" is used twice']);
+    assert.deepStrictEqual(s.tasks, [{ checked: true, text: 'Add the queue service' }, { checked: false, text: 'Show the drawer' }]);
+    // Ticking a task or a check is progress, not a change to what was agreed
+    assert.strictEqual(parseSliceSpec(text.replace('- [ ] Show the drawer', '- [x] Show the drawer'), '/x').bodyHash, s.bodyHash);
+  });
+
+  test('level 3: a plan written without Relay\'s headings still says what it is for: its Goal, or what it opens with', () => {
+    const goal = parseSliceSpec('# 01 · Tape model\n\n## Goal\n\nAdd the tape\'s rules as a pure module. Nothing on screen changes.\n\n## Outcome\n\nLater and ignored.\n\n## What to build\n\n- `tape.js`\n', '/x');
+    assert.strictEqual(goal.outcome, 'Add the tape\'s rules as a pure module. Nothing on screen changes.');
+    assert.strictEqual(parseSliceSpec('# Tape\n\n> a note\n\nKeeps a tape of results.\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, 'Keeps a tape of results.');
+    assert.strictEqual(parseSliceSpec('# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, undefined);
+  });
+
+  test('a slice line with lanes and depends written as separate groups is read whole; a slice merged into its milestone frees what waited for it', () => {
+    const lines = [
+      '- [ ] `01-tape.md` Tape model (lanes: calculator/tape.js, calculator/tape.test.js)',
+      '- [ ] `04-panel.md` Tape panel (lanes: calculator/index.html, calculator/app.js) depends: `01-tape.md`, `03-ans.md`',
+      '- [ ] `05-tools.md` Result tools (depends: `04-panel.md`) (lanes: calculator/app.js)',
+      '- [ ] `06-notes.md` Notes (see the brief) (depends: none | lanes: docs/**)',
+    ];
+    const parsed = parseMilestoneRoadmap(lines.join('\n'), '/x/roadmap.md');
+    assert.deepStrictEqual(parsed.slices.map((s) => [s.title, s.depends, s.lanes]), [
+      ['Tape model', [], ['calculator/tape.js', 'calculator/tape.test.js']],
+      ['Tape panel', ['01-tape.md', '03-ans.md'], ['calculator/index.html', 'calculator/app.js']],
+      ['Result tools', ['04-panel.md'], ['calculator/app.js']],
+      ['Notes (see the brief)', [], ['docs/**']],
+    ]);
+    assert.deepStrictEqual(parsed.errors, []);
+    // Done means merged: a slice Relay's record says is merged counts as done, so its dependants may start
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-roadmap-merged-'));
+    const dir = nodePath.join(root, '.relay', 'milestones', 'm4');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(nodePath.join(dir, 'roadmap.md'), '- [ ] `01-tape.md` Tape\n- [ ] `02-panel.md` Panel (depends: `01-tape.md`)\n');
+    for (const name of ['01-tape.md', '02-panel.md']) { fs.writeFileSync(nodePath.join(dir, name), `# ${name}\n\n## Acceptance\n\n- [ ] It works\n`); }
+    const roadmap = parseMilestoneRoadmap(fs.readFileSync(nodePath.join(dir, 'roadmap.md'), 'utf8'), nodePath.join(dir, 'roadmap.md'));
+    const before = rollUpMilestone(root, roadmap);
+    assert.deepStrictEqual(before.slices.map((s) => [s.status, s.unblocked]), [['draft', true], ['draft', false]]);
+    const after = rollUpMilestone(root, parseMilestoneRoadmap(fs.readFileSync(nodePath.join(dir, 'roadmap.md'), 'utf8'), nodePath.join(dir, 'roadmap.md')), { merged: new Set(['.relay/milestones/m4/01-tape.md']) });
+    assert.deepStrictEqual(after.slices.map((s) => [s.status, s.unblocked]), [['shipped', true], ['draft', true]]);
+    assert.deepStrictEqual([after.shippedOrVerifiedCount, after.unblockedSlices], [1, ['02-panel.md']]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('deleting: a slice leaves its milestone\'s list, a milestone leaves the roadmap with everything under it', () => {
+    const list = '# M1\n\n- [x] `01-a.md` A\n- [ ] `02-b.md` B (depends: `01-a.md`)\n- [ ] 03-c.md C\n';
+    assert.strictEqual(withoutSliceLine(list, '02-b.md'), '# M1\n\n- [x] `01-a.md` A\n- [ ] 03-c.md C\n');
+    assert.strictEqual(withoutSliceLine(list, '03-c.md'), '# M1\n\n- [x] `01-a.md` A\n- [ ] `02-b.md` B (depends: `01-a.md`)\n');
+    assert.strictEqual(withoutSliceLine(list, '09-none.md'), undefined);
+    const roadmap = '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## M2: Graphs\n\n- status: scoped\n- Plot a function.\n\n## History tape\n\n- status: horizon\n';
+    assert.strictEqual(withoutMilestone(roadmap, 'M2'), '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## History tape\n\n- status: horizon\n');
+    assert.strictEqual(withoutMilestone(roadmap, 'history-tape'), '# Calculator\n\n## M1: Basics\n\n- status: shipped\n- Add and subtract.\n\n## M2: Graphs\n\n- status: scoped\n- Plot a function.\n');
+    assert.deepStrictEqual(parseProjectRoadmap(withoutMilestone(roadmap, 'M1') as string, '/r').milestones.map((m) => m.id), ['M2', 'history-tape']);
+    assert.strictEqual(withoutMilestone(roadmap, 'M9'), undefined);
   });
 
   test('agreed-hash: agreed when it matches the body, drifted after an edit', () => {

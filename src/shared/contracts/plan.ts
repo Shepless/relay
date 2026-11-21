@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
 /**
  * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
@@ -35,6 +36,27 @@ export const planSliceSchema = z.object({
   /** The job and the chat building it now. */
   runId: z.string().nullable(),
   sessionId: z.string().nullable(),
+  /** The engine's record of the slice: the only truth about where it is. Null: planned (never started). */
+  record: sliceViewSchema.nullable().optional(),
+  /** Its one status line, the same wherever it is shown ("Done · merged into main as 3f2a91c"). */
+  line: z.string().optional(),
+  /** What it is for, in a sentence, when its plan says. */
+  outcome: z.string().nullable().optional(),
+  /**
+   * Its checks, written before any code: each a sentence, the kind of proof it asks for (null: none named,
+   * the reviewers judge it from the code) and an id that stays the same. `status` is where it stands as last
+   * ruled on the plan as it is now; null before its first review.
+   */
+  checks: z
+    .array(z.object({ id: z.string(), text: z.string(), kind: z.enum(['product', 'tests', 'hand']).nullable(), status: z.enum(['met', 'not-met', 'unknown']).nullable(), why: z.string().nullable(), evidence: z.array(z.string()) }))
+    .optional(),
+  /** The evidence recorded for it, oldest first, each saying whether it is on the code as it is now; and its revisions. */
+  evidence: z.array(sliceEvidenceSchema).optional(),
+  revisions: z.array(sliceRevisionSchema).optional(),
+  /** The tasks of its plan, each ticked by its builder as it is done. */
+  tasks: z.array(z.object({ text: z.string(), done: z.boolean() })).optional(),
+  /** The chat its job is, or was, run from, while that chat is still kept. */
+  chatId: z.string().nullable().optional(),
   /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });
@@ -62,6 +84,11 @@ export const planMilestoneSchema = z.object({
   /** The chat in which it is being planned right now. */
   planning: z.string().nullable(),
   slices: z.array(planSliceSchema),
+  /** The engine's record of the milestone, once its first slice has started: its branch, and how merging it into the project went. */
+  record: z
+    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable() })
+    .nullable()
+    .optional(),
 });
 export type PlanMilestone = z.infer<typeof planMilestoneSchema>;
 
@@ -84,6 +111,10 @@ export const planSchema = z.object({
   news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
   /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */
   recent: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable() })),
+  /** Whether the owner agrees each slice's plan before it is built (the setting). */
+  planReview: z.enum(['required', 'off']).optional(),
+  /** When the owner reviews an outcome before it is merged. */
+  outcomeReview: z.enum(['never', 'slice', 'milestone']).optional(),
   /** Things in the roadmap files that could not be read as written. */
   problems: z.array(z.string()),
 });

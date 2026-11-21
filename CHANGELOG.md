@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.8.0 (2026-11-21)
+
+**Relay fills the window, and work is roadmap → slices → merged.**
+
+- **A new layout.** Relay opens filling the window: a rail of sections (Home, Roadmap, Chats, Agents, Usage,
+  Knowledge, Git, Settings), a list, the selected thing in the middle with Back, and its context on the right.
+  Nothing opens in a VS Code tab of its own. "Collapse" puts Relay beside your code. Home is what needs you,
+  what is being worked on, what is up next and, when asked for, what is done.
+- **Slices and milestones.** The engine keeps one record per slice and moves it along one path: Plan, Build,
+  Test, Code Review, Merging, Done. Each slice is built on its own branch in its own worktree, cut from its
+  milestone's branch; slices can be built in parallel; an approved slice is merged by Relay, and a clash is
+  settled by its builder. A finished milestone is merged into your branch. A slice's page shows where it is as
+  a row of steps under its title.
+- **Checks and evidence.** A plan lists its outcome and its checks before any code. Each check is tracked on
+  its own: what the builder showed, what each reviewer ruled, and the tests Relay ran, all tied to the exact
+  code. Every reviewer's rulings count. A slice's revisions (R1, R2…) are kept.
+- **Your own review, when you want it.** Settings › Approvals › "When do you approve?": Auto (the default),
+  each slice and each milestone, or each milestone. A slice or milestone that waits for you asks one thing,
+  "Does it do what you asked?", with Approve or Ask for changes in your own words. You are not asked to read
+  code.
+- **"Needs you" is short.** It holds slices (a plan to agree, a review, a failure) and questions. What agents
+  write under `.relay/` is added by itself. A question asked by a slice's own job is shown on that slice,
+  which says it waits for your answer.
+- **Agreeing a plan does not build it.** You start each build yourself, from the Roadmap. The Roadmap is what
+  is left to do, with complete milestones folded away.
+- **Run the product** from Home: main, or a milestone's work so far.
+- **Git as a picture.** The Git page draws the project's branches as lines and nodes; a commit can be picked
+  to see what it changed and which slice or milestone it belongs to. Anything left behind says what it is.
+- **The chat, in Relay's look**, with job cards, one status language, and no cards for permissions Relay
+  allowed by itself.
+- **Settings in tabs**: General, Approvals, Usage (a bar per limit, and when it starts again), Agents,
+  Knowledge, Worktrees.
+
+Fixed along the way:
+
+- A builder or reviewer that ends its turn without reporting is told once and carries on, and only the
+  reviewer whose verdict is missing is asked again.
+- A builder waiting on your answer is no longer cut off by a restart, or counted as having stopped.
+- A builder that reports it could not do the work is quoted to the agent in charge, and on the slice.
+- A check asked for after the reviewers approved, that says changes are needed, holds the merge.
+- A milestone whose early slices were finished before this version is merged once the rest are done.
+- Relay commits the files it writes under `.relay/` (roadmap ticks, a topic's contents, reports) by itself, so
+  they no longer stand in the way of a merge.
+- A project whose start command puts a server in the background is no longer reported as a lost process.
+
 ## 0.7.2 (2026-11-20)
 
 - **The "Requested → Done" checklist no longer marks good news as a failure.** "14 passed, 0 failed", "no

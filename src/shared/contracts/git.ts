@@ -33,6 +33,8 @@ export const gitLeftoverSchema = z.object({
   files: z.array(z.string()),
   /** For a stash: its files that differ from the user's files now. */
   differs: z.array(z.string()),
+  /** For a copy: the job it was made for, so its work can be added from here. */
+  runId: z.string().nullable().optional(),
 });
 export type GitLeftover = z.infer<typeof gitLeftoverSchema>;
 
@@ -47,6 +49,32 @@ export const gitActivitySchema = z.object({
   actions: z.array(gitActionSchema),
 });
 export type GitActivityView = z.infer<typeof gitActivitySchema>;
+
+/** One commit of the project's history, for the picture of its branches: main, each milestone's branch, each slice's. */
+export const gitCommitSchema = z.object({
+  hash: z.string(),
+  /** Its parents: the first is the branch it is on; a second is the branch that was merged in. */
+  parents: z.array(z.string()),
+  at: z.number(),
+  subject: z.string(),
+  /** The branches that end here, by name (the one checked out first). */
+  refs: z.array(z.string()),
+  /** The commit that is checked out in the project's own folder. */
+  head: z.boolean().optional(),
+});
+export type GitCommit = z.infer<typeof gitCommitSchema>;
+
+/** What one commit changed: for a merge, what it brought into the branch it is on. */
+export const gitCommitDetailSchema = z.object({
+  hash: z.string(),
+  subject: z.string(),
+  /** The rest of its message, when it has more than one line. */
+  body: z.string(),
+  at: z.number(),
+  merge: z.boolean(),
+  files: z.array(z.object({ path: z.string(), added: z.number().nullable(), removed: z.number().nullable() })),
+});
+export type GitCommitDetail = z.infer<typeof gitCommitDetailSchema>;
 
 /** What adding a job's work would do to the user's uncommitted edits (a dry run): each file both changed. */
 export const gitPreviewSchema = z.object({

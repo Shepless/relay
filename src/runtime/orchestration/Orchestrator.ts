@@ -57,6 +57,8 @@ export class Orchestrator {
    * Tasks a runtime procedure (the review loop) is waiting on. What happens to such a task is handed
    * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
    */
+  /** Workers told once that they ended a turn without reporting (see turnEnded): the second time, their step has failed. */
+  private readonly nudged = new Set<string>();
   private readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
   /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
@@ -102,7 +104,7 @@ export class Orchestrator {
   }
 
   /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
+  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
     const caller = run.coordinatorSessionId;
     const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
     if (!created.ok) {
@@ -118,7 +120,7 @@ export class Orchestrator {
       // (kept with the task too: one restarted after the window closed is started the same way)
       this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
     }
-    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true });
+    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true, whileMerging: input.whileMerging });
     if (!started.ok) {
       this.observers.delete(taskId);
       this.rivals.delete(taskId);
@@ -142,7 +144,7 @@ export class Orchestrator {
   inItsCopy(run: Run): string {
     const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
     return copy?.state === 'ready'
-      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added: Relay adds a checked build by itself, and the user adds other work from Home. Do not copy files from the copy into the project yourself.`
+      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added, and Relay does that: a checked build of a slice is merged by itself, and anything written under .relay/ (a plan, knowledge) is added by itself once this job has come to rest. Do not tell the user to add either. Only other code, built outside the roadmap, waits for the user, on Relay's Home. Do not copy files from the copy into the project yourself.`
       : '';
   }
 
@@ -201,6 +203,11 @@ export class Orchestrator {
     for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
       for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
         if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
+          continue;
+        }
+        // Not cut off at all: its agent had asked something and ended its turn to wait for the answer. Nothing of
+        // it was running when the window closed, so it goes on waiting; the answer starts its chat again
+        if (dispatch.state === 'ready' && dispatch.sessionId && !cutLoopRuns.has(run.id) && this.deps.journal.listTurns(dispatch.sessionId).at(-1)?.state === 'ended' && this.isWaiting(dispatch.sessionId, dispatch)) {
           continue;
         }
         const task = store.getTask(dispatch.taskId) as Task;
@@ -301,7 +308,7 @@ export class Orchestrator {
     return this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName)?.maxRounds ?? 3;
   }
 
-  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean }): Reply {
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean; whileMerging?: boolean }): Reply {
     const { store, journal } = this.deps;
     const task = store.getTask(input.taskId);
     const run = task && this.activeRunOf(caller, task.runId);
@@ -314,7 +321,7 @@ export class Orchestrator {
     if (task.state !== 'ready') {
       return refuse('conflict', `task ${task.id} is ${task.state}; only a ready task can be started`);
     }
-    if (this.landing.has(task.runId)) {
+    if (this.landing.has(task.runId) && !input.whileMerging) {
       return refuse('conflict', 'this job\'s work is being added to the project right now; give the task again in a minute, when that is done');
     }
     if (!this.deps.agents().some((agent) => agent.name === input.agent)) {
@@ -513,6 +520,11 @@ export class Orchestrator {
   }
 
   /** A short progress note to the coordinator. It does not start a turn there. */
+  /** The job a worker's current task belongs to, when it is working on one. */
+  runOfWorker(caller: string): string | undefined {
+    return this.dispatchOf(caller)?.run.id;
+  }
+
   status(caller: string, input: { text: string }): Reply {
     const found = this.dispatchOf(caller);
     if (!found) {
@@ -747,6 +759,21 @@ export class Orchestrator {
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
       } else if (!this.isWaiting(session.id, dispatch) && observed) {
+        // The first time, it is told so and asked to carry on: an agent that left a command running in the background
+        // and ended its turn to wait for it is never woken by that command here, and one that simply stopped short
+        // is given the one chance to finish. Its task stays its own meanwhile
+        if (!this.nudged.has(dispatch.id) && !this.deps.sessions.closing) {
+          this.nudged.add(dispatch.id);
+          const sent = this.deps.sessions.send(session.id, {
+            source: 'system',
+            from: 'Relay',
+            text: `[not_finished] You ended your turn without reporting\nrun: ${run.id}\ntask: ${task.id}\ndispatch: ${dispatch.id}\n\nYour task "${task.title}" is still yours, and nothing here wakes you later: a command you left running in the background will not start your next turn. Carry on now from where you were. If you were waiting on a command, look at what it gave (or run it again and wait for it in this turn). When you are done, or if you cannot finish, call report_done once with the task and dispatch above${task.role === 'review' ? ', and your verdict' : ''}.`,
+          });
+          if (sent.ok) {
+            this.deps.log.info('dispatch.nudged', { dispatchId: dispatch.id, taskId: task.id });
+            return this.deliverPending(session.id);
+          }
+        }
         // A procedure's worker that ends without reporting has failed its step: the procedure is told, the dispatch closed
         store.setDispatchState(dispatch.id, 'failed', { lastError: 'no_report' });
         store.setTaskState(task.id, 'failed', { result: { reason: 'no_report', dispatchId: dispatch.id } });
@@ -775,7 +802,14 @@ export class Orchestrator {
     const run = store.getRun(task.runId) as Run;
     const asked = store.inbox(run.coordinatorSessionId).filter((message) => message.type === 'question' && message.from === sessionId);
     const answered = store.inbox(sessionId).filter((message) => message.type === 'answer');
-    return asked.some((question) => !answered.some((answer) => answer.sequence > question.sequence));
+    if (asked.some((question) => !answered.some((answer) => answer.sequence > question.sequence))) {
+      return true;
+    }
+    // Its question went up to the owner: the agent in charge answered "hold, I have asked them", and that card is
+    // still open in its chat. The worker ending its turn to wait is right; it has not walked away from its task
+    // (a question of this go at the task, and a card put to the owner after it: not any old question, nor any old card)
+    const mine = asked.filter((question) => question.createdAt >= dispatch.createdAt).at(-1);
+    return !!mine && journal.listItems(run.coordinatorSessionId).some((item) => item.kind === 'question' && item.payload.state === 'open' && item.createdAt >= mine.createdAt);
   }
 
   // Delivery
@@ -798,8 +832,10 @@ export class Orchestrator {
       return;
     }
     if (!sessions.isLive(recipient.id)) {
-      // Closed only for sitting idle: mail starts it again. Closed otherwise: the mail waits for a resume.
-      if (!sessions.wasRetired(recipient.id) || !(await sessions.resume(recipient.id)).ok) {
+      // Closed only for sitting idle: mail starts it again. So does mail for a worker that was waiting on an
+      // answer when the window closed (it still has its task). Closed otherwise: the mail waits for a resume.
+      const waitingWorker = message.type === 'answer' && store.listRuns().some((run) => run.state === 'active' && this.activeDispatches(run.id).some((dispatch) => dispatch.state === 'ready' && dispatch.sessionId === recipient.id));
+      if (!(sessions.wasRetired(recipient.id) || waitingWorker) || !(await sessions.resume(recipient.id)).ok) {
         return;
       }
     }

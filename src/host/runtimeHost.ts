@@ -7,7 +7,7 @@ import { getAgentConfigs, variantName } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { Runtime } from '../runtime/Runtime';
 import type { LogFacts } from '../runtime/store/StoreCore';
-import { formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
+import { CHECK_KIND_WORD, SLICE_PLAN_FORMAT, formatRoadmapStatus, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { loadWorkflows, workflowDirs } from '../workflows/WorkflowDefinitions';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
@@ -130,7 +130,11 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       acceptance: {
         items: ({ root, specPath }) => {
           const spec = readSliceSpec(root, specPath);
-          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text })) };
+          return typeof spec === 'string' || !spec.acceptance.length ? undefined : { spec: spec.bodyHash, items: spec.acceptance.map((item, index) => ({ n: index + 1, text: item.text, id: item.id, ...(item.kind ? { proof: CHECK_KIND_WORD[item.kind].toLowerCase() } : {}) })) };
+        },
+        tasks: ({ root, specPath }) => {
+          const spec = readSliceSpec(root, specPath);
+          return typeof spec === 'string' ? [] : spec.tasks.map((task) => task.text);
         },
         rule: ({ root, folder, specPath, reply, checkPassed }) => {
           const spec = readSliceSpec(root, specPath);
@@ -185,7 +189,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       roadmapStatus: (folder) => {
         try {
           const receipts = listRunReceipts(folder);
-          return formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts);
+          return `${formatRoadmapStatus(loadWorkspaceRoadmap(folder, { receipts }), receipts)}\n\n${SLICE_PLAN_FORMAT}`;
         } catch {
           return 'This project has no roadmap.';
         }
@@ -208,6 +212,18 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       continueAfterRestart: settings.continueAfterRestart(),
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: settings.permissions(),
+      // Approved work of a slice is merged by the engine itself (the setting can turn this off)
+      autoMerge: () => settings.addWhenChecked(),
+      outcomeReview: () => settings.outcomeReview(),
+      // The project's roadmap as its files say it now: which milestone a slice belongs to, and when a milestone's slices are all done
+      roadmapFor: (project) => {
+        try {
+          const { milestones } = loadWorkspaceRoadmap(project);
+          return milestones.map((milestone) => ({ key: milestone.id, title: milestone.title, slices: milestone.slices.map((slice) => slice.specPath), ticked: milestone.slices.filter((slice) => slice.checked).map((slice) => slice.specPath), titles: Object.fromEntries(milestone.slices.map((slice) => [slice.specPath, slice.title])) }));
+        } catch {
+          return undefined;
+        }
+      },
       // Antigravity prints its usage for `<its command> -p /usage`
       runnerCommandFor: (kind) => Object.values(getAgentConfigs()).find((config) => runnerKindOfCommand(config.command, config.args ?? []) === kind)?.command,
       // The agent file decides what a chat runs on, and whether its agent may only look

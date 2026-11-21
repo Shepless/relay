@@ -341,4 +341,176 @@ CREATE TABLE git_actions (
 CREATE INDEX git_actions_repo ON git_actions(repo_root, at);
 `,
   },
+  {
+    // One record per roadmap slice, the only truth about where it is: building, checking, merging, done
+    // (merged, and nothing else), or failed with one reason. Slices whose work was already merged are
+    // recorded as done; anything unmerged from before is rebuilt, not converted.
+    version: 14,
+    sql: `
+CREATE TABLE slices (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  spec_path TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT,
+  run_id TEXT,
+  merge_commit TEXT,
+  merged_into TEXT,
+  merged_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (project, spec_path)
+);
+INSERT OR IGNORE INTO slices (id, project, spec_path, state, run_id, merged_at, created_at, updated_at)
+  SELECT lower(hex(randomblob(16))), s.cwd, replace(r.spec_path, '\\', '/'), 'done', r.id, r.landed_at, r.created_at, r.landed_at
+  FROM runs r JOIN sessions s ON s.id = r.coordinator_session_id
+  WHERE r.spec_path IS NOT NULL AND r.landed_at IS NOT NULL
+  ORDER BY r.landed_at DESC;
+`,
+  },
+  {
+    // The branch model of the slice workflow: main → milestone/<name> → slice/<name>. A worktree knows
+    // what it is (a job's, or a milestone's own) and which worktree its work is merged into (none: the
+    // user's own checkout). A milestone has one record: its branch, the branch it is merged into when all
+    // its slices are done, and how that went.
+    version: 15,
+    sql: `
+ALTER TABLE worktrees ADD COLUMN kind TEXT NOT NULL DEFAULT 'job';
+ALTER TABLE worktrees ADD COLUMN target_id TEXT;
+CREATE TABLE milestones (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base_branch TEXT,
+  worktree_id TEXT,
+  state TEXT NOT NULL,
+  reason TEXT,
+  merge_commit TEXT,
+  merged_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (project, key)
+);
+`,
+  },
+  {
+    // Running the product for the owner to test: what is running for a project now (main, or a milestone's
+    // work so far), where, and how starting it went. One per project: one thing runs at a time.
+    version: 16,
+    sql: `
+CREATE TABLE product_runs (
+  project TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  state TEXT NOT NULL,
+  url TEXT,
+  reason TEXT,
+  log TEXT,
+  copied INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL
+);
+`,
+  },
+  {
+    // What happened to a slice, and when: each change of where it is, a clash settled, a retry. A slice's
+    // record says where it is now; this is how it got there, for its timeline. A slice that was already
+    // under way starts its history with where it is now.
+    version: 17,
+    sql: `
+CREATE TABLE slice_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  slice_id TEXT NOT NULL,
+  run_id TEXT,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT,
+  text TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX slice_events_slice ON slice_events (slice_id, seq);
+INSERT INTO slice_events (slice_id, run_id, at, kind, state, text)
+  SELECT id, run_id, updated_at, 'state', state, coalesce(reason, '') FROM slices;
+`,
+  },
+  {
+    // Where each check of a slice stands, each on its own: met, not met, or not known, as last ruled from
+    // what its reviewers said and showed. Kept by the check's id, never its words (they are in its plan).
+    // And the tasks of its plan its builder has ticked as done, by their place in the plan's list. A slice built
+    // again starts with neither.
+    version: 18,
+    sql: `
+CREATE TABLE slice_checks (
+  slice_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  evidence TEXT NOT NULL DEFAULT '[]',
+  spec TEXT NOT NULL,
+  run_id TEXT,
+  ruled_by TEXT NOT NULL DEFAULT '',
+  ruled_at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, check_id)
+);
+CREATE TABLE slice_tasks (
+  slice_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  done_by TEXT NOT NULL DEFAULT '',
+  done_at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, n)
+);
+`,
+  },
+  {
+    // Evidence: what was recorded for a slice, and for which of its checks: a run of the tests by Relay, what a
+    // reviewer ruled, what an agent showed. Each names the code it was recorded on (a fingerprint of the
+    // slice's files as they were), so evidence from older code is kept and never counted. And revisions: the
+    // code put up at one commit each time a slice's build is approved (R1, R2…). A slice knows the code it is
+    // at now, and each check's standing knows the code it was ruled on.
+    version: 19,
+    sql: `
+ALTER TABLE slices ADD COLUMN stamp TEXT;
+ALTER TABLE slice_checks ADD COLUMN stamp TEXT;
+CREATE TABLE slice_evidence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slice_id TEXT NOT NULL,
+  check_id TEXT,
+  kind TEXT NOT NULL,
+  result TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  files TEXT NOT NULL DEFAULT '[]',
+  stamp TEXT,
+  phase TEXT NOT NULL DEFAULT '',
+  recorded_by TEXT NOT NULL DEFAULT '',
+  run_id TEXT,
+  source TEXT UNIQUE,
+  at INTEGER NOT NULL
+);
+CREATE INDEX slice_evidence_slice ON slice_evidence (slice_id, id);
+CREATE TABLE slice_revisions (
+  slice_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  commit_id TEXT,
+  stamp TEXT,
+  run_id TEXT,
+  met INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, n)
+);
+`,
+  },
+  {
+    // The owner's own review of an outcome (stage D). A revision knows the build-and-review that put it up, and
+    // what the owner said of it; a milestone knows when the owner approved it.
+    version: 20,
+    sql: `
+ALTER TABLE slice_revisions ADD COLUMN loop_id TEXT;
+ALTER TABLE slice_revisions ADD COLUMN outcome TEXT;
+ALTER TABLE slice_revisions ADD COLUMN outcome_at INTEGER;
+ALTER TABLE slice_revisions ADD COLUMN outcome_text TEXT;
+ALTER TABLE milestones ADD COLUMN approved_at INTEGER;
+`,
+  },
 ];

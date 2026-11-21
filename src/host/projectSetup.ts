@@ -161,11 +161,11 @@ export function planDocument(root: string): string | undefined {
 
 function roadmapItem(root: string): SetupItem {
   if (fs.existsSync(path.join(root, '.relay', 'roadmap.md'))) {
-    return { id: 'roadmap', state: 'ok', title: 'Roadmap', detail: 'The Plan tab shows this project\'s roadmap.', actions: [] };
+    return { id: 'roadmap', state: 'ok', title: 'Roadmap', detail: 'Relay\'s Roadmap shows this project\'s roadmap.', actions: [] };
   }
   const plan = planDocument(root);
   return plan
-    ? { id: 'roadmap', state: 'todo', title: 'Roadmap', detail: `There is no Relay roadmap yet, but the project keeps a plan in ${plan}. Lead can turn it into milestones for the Plan tab, to plan into slices from there; nothing is built until you say so.`, actions: [{ id: 'roadmapFrom', label: `Make a roadmap from ${path.basename(plan)}` }] }
+    ? { id: 'roadmap', state: 'todo', title: 'Roadmap', detail: `There is no Relay roadmap yet, but the project keeps a plan in ${plan}. Lead can turn it into milestones for Relay's Roadmap, to plan into slices from there; nothing is built until you say so.`, actions: [{ id: 'roadmapFrom', label: `Make a roadmap from ${path.basename(plan)}` }] }
     : { id: 'roadmap', state: 'note', title: 'No roadmap', detail: 'Chats work without one. For planned work built slice by slice, plan a roadmap with Lead.', actions: [{ id: 'planRoadmap', label: 'Plan a roadmap with Lead' }] };
 }
 

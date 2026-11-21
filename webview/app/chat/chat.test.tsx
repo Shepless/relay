@@ -10,7 +10,7 @@ import { Composer } from './Composer';
 import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import { Previews, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
+import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
 import { buildTranscript, chatStatus } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
@@ -139,7 +139,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(back, /<div class="opening opening-mail"><div class="in-head"><span class="in-name">Coder<\/span><span class="in-what">reported back<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Coder finished: Add the parser<\/div><details class="in-more"><summary>the full message<\/summary><div class="in-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
     assert.equal(back.includes('[worker_done]'), false);
     // Then the agent that received it speaks: a speech bubble, its name, and what it said, on the line
-    assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
+    assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true" data-i="[A-Z]"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
     assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="in-what">has a question<\/span>/);
     assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<div class="opening opening-mail alert">.*<span class="in-name">Relay<\/span><span class="in-what">needs your attention<\/span>/);
     // In the helper's own chat, the task it was given reads the same way, from whoever gave it
@@ -201,7 +201,7 @@ suite('Chat rendering from journal fixtures', () => {
     const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: 'Review it', state: 'working', activity: 'Read a.ts', since: 0, reasons: [], result: null, dispatchId: 'd', startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
     const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} question={undefined} tries="" onAnswer={() => undefined} onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
     // A question comes first, with its answers as buttons
-    assert.match(strip({ busy: true, working: [helper('Coder')], question: { id: 'q', title: 'Run npm install?\nIt adds a package.', options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }] } }), /<div class="now-strip ask" role="status"><span class="now-text"><b>Lead<\/b> asked: Run npm install\?<\/span><span class="spacer"><\/span><button type="button" class="rb rb-secondary rb-sm">Allow once<\/button><button type="button" class="rb rb-secondary rb-sm">Refuse<\/button><\/div>/);
+    assert.match(strip({ busy: true, working: [helper('Coder')], question: { id: 'q', title: 'Run npm install?\nIt adds a package.', options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }] } }), /<div class="now-strip ask now-question" role="status"><span class="now-text"><b>Lead<\/b> asked: Run npm install\?<\/span><span class="now-answers"><button type="button" class="rb rb-primary rb-md">Allow once<\/button><button type="button" class="rb rb-secondary rb-md">Refuse<\/button><\/span><\/div>/);
     assert.match(strip({ question: { id: 'q', title: 'Which name?', options: [] } }), /Answer it above\./);
     // A helper that is waiting for the user, then this agent working, then its helpers working
     assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
@@ -424,5 +424,13 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(factsOf(new TypeError('cannot read the file /Users/someone/secret-plans.md')).fingerprint, facts.fingerprint);
     assert.notEqual(fingerprintOf('a'), fingerprintOf('b'));
     assert.deepEqual([factsOf('a string').kind, factsOf(undefined).where], ['Error', 'unknown']);
+  });
+
+  test('a permission Relay allowed by itself is not a card; one it refused, and one waiting on the user, are', () => {
+    const permission = (more: Record<string, unknown>) => item('question', 't1', { questionId: 'perm:1', questionKind: 'permission', title: 'git status', options: [{ id: 'allow-once', label: 'Yes', kind: 'allow_once' }, { id: 'reject', label: 'No', kind: 'reject_once' }], ...more });
+    assert.equal(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'allow-once', automatic: true })} actions={actions} />), '');
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'reject', refused: 'read_only' })} actions={actions} />), /Refused by Relay: this agent is read only/);
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'open' })} actions={actions} />), /Permission needed.*git status.*>Yes<\/button>/);
+    assert.match(renderToStaticMarkup(<QuestionCard item={permission({ state: 'answered', answer: 'allow-once' })} actions={actions} />), /Permission needed/, 'answered by the user: kept');
   });
 });

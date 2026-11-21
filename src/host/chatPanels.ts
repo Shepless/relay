@@ -11,6 +11,7 @@ import type { AppBoot } from '../shared/contracts/appBoot';
 import type { TopicEdit } from '../shared/contracts/knowledge';
 import type { AgentSave, EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
+import { relayDir } from '../utils/RelayHome';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
 import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWebview, type UpdateTopic } from '../shared/contracts/webviewProtocol';
 import { chatTitle } from '../shared/title';
@@ -86,7 +87,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const subs = subscriptionsHost(runtime, () => tell('subs'));
   const team = teamHost(context, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(context, runtime, () => tell('knowledge'));
-  const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => open(sessionId));
+  const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(context, runtime, () => tell('health'));
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
@@ -304,6 +305,70 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
     'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
     'host.plan.fixLanding': async ({ specPath }: { specPath: string }) => ({ problem: await plan.fixLanding(specPath) }),
+    'host.run.get': async () => plan.runGet(),
+    'host.run.start': async ({ target }: { target: string }) => ({ problem: await plan.runStart(target) }),
+    'host.run.stop': async () => ({ problem: await plan.runStop() }),
+    'host.run.open': async () => (await plan.runOpen(), {}),
+    'host.run.log': async () => (await plan.runLog(), {}),
+    'host.run.logText': async () => ({ log: await plan.runLogText() }),
+    'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
+      const cleaned = clean(target);
+      const { file, looked } = await resolveFile(cleaned, { cwd, sessionId });
+      const shown = file ?? cleaned;
+      if (file) {
+        viewerLooked.delete(file);
+      } else {
+        viewerLooked.set(cleaned, looked);
+      }
+      // A web page is shown live, its own scripts running: that stays a tab of its own
+      if (file && kindOf(file) === 'html') {
+        showPreview(file, sessionId);
+        return { file: shown, src: '', pdfWorker: '', external: true };
+      }
+      if (!cockpit) {
+        return undefined;
+      }
+      // (the panel loads the file itself from where it is: a picture, a PDF. A folder it was not already let into is let in for that)
+      if (file && !cockpitRoots.some((root) => relativeInside(root.fsPath, file) !== undefined)) {
+        cockpitRoots.push(vscode.Uri.file(path.dirname(file)));
+        cockpit.webview.options = { enableScripts: true, localResourceRoots: [media, icons, ...cockpitRoots] };
+      }
+      return { file: shown, src: cockpit.webview.asWebviewUri(vscode.Uri.file(shown)).toString(), pdfWorker: cockpit.webview.asWebviewUri(vscode.Uri.joinPath(media, 'pdf.worker.min.mjs')).toString(), external: false };
+    },
+    'host.run.setup': async () => ({ problem: await plan.runSetup() }),
+    'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
+    'host.window.get': async () => {
+      const show = showNext ?? null;
+      showNext = undefined;
+      return { openFull: settings.openFull(), show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
+    },
+    'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
+      await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
+      tell('plan');
+      return {};
+    },
+    'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
+    'host.window.setOpenFull': async ({ openFull }: { openFull: boolean }) => {
+      await vscode.workspace.getConfiguration('relay').update('openFull', openFull, vscode.ConfigurationTarget.Global);
+      return {};
+    },
+    'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
+    'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
+    'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
+    'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
+    'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
+    'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
+    'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
+    'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
+    'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {
+      await vscode.workspace.getConfiguration('relay').update('review.outcome', review, vscode.ConfigurationTarget.Global);
+      // (a slice or a milestone that waited, or would now wait, is looked at again at once)
+      runtime.sliceRecords.sync();
+      void runtime.milestones.sync();
+      tell('plan');
+      return {};
+    },
+    'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
     'host.plan.agree': async ({ specPath }: { specPath: string }) => ({ problem: plan.agree(specPath) }),
@@ -327,7 +392,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.knowledge.check': async () => (void knowledge.check(), {}),
     'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
     'host.knowledge.settings': async () => (await knowledge.settings(), {}),
-    'host.knowledge.create': async () => (await knowledge.create(), {}),
+    'host.knowledge.create': async () => ({ name: await knowledge.create() }),
     'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
     'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
     'host.subs.get': async () => subs.get(),
@@ -369,6 +434,16 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const view = root ? await runtime.request('git.view', { cwd: root }) : undefined;
       return view?.ok ? view.value : { repoRoot: null, branch: null, leftovers: [], actions: [] };
+    },
+    'host.git.commit': async ({ hash }: { hash: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const detail = root ? await runtime.request('git.commit', { cwd: root, hash }) : undefined;
+      return detail?.ok ? detail.value : undefined;
+    },
+    'host.git.graph': async () => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const graph = root ? await runtime.request('git.graph', { cwd: root }) : undefined;
+      return graph?.ok ? graph.value : [];
     },
     'host.git.preview': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -428,7 +503,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     } finally {
       const took = Date.now() - began;
       // (a request that waits on the user, such as a file dialog or a question, or on an agent being started, is not slow)
-      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|plan\.(setCheck|build|buildReady|land|fixLanding|review)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
+      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
         health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
       }
     }
@@ -747,6 +822,44 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       cockpit.badge = needs ? { value: needs, tooltip: `${needs} thing${needs === 1 ? '' : 's'} need${needs === 1 ? 's' : ''} you` } : undefined;
     }
   };
+  // Relay's place in the window. It opens filling it (VS Code's own "maximise the secondary side bar"),
+  // unless the setting says otherwise or the user collapsed it in this workspace: then it stays beside the
+  // code until they ask for the full view again.
+  const COLLAPSED = 'relay.window.collapsed';
+  /** Where Relay's panel may load a file from, to show it inside Relay: the project's folders, jobs' own copies, and what Relay keeps. */
+  const cockpitRoots: vscode.Uri[] = [...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri), vscode.Uri.file(relayDir()), context.globalStorageUri];
+  /** A chat the panel is to show, asked for before the panel was there to be told. */
+  let showNext: string | undefined;
+  async function setFull(full: boolean, byUser: boolean): Promise<string | null> {
+    try {
+      if (full) {
+        await vscode.commands.executeCommand('relay.cockpit.focus');
+      }
+      await vscode.commands.executeCommand(full ? 'workbench.action.maximizeAuxiliaryBar' : 'workbench.action.restoreAuxiliaryBar');
+    } catch {
+      log(`[host] window_full_failed ${JSON.stringify({ full })}`);
+      return 'This version of VS Code cannot do that for Relay. Its own "Maximize Secondary Side Bar" button, at the top right of this panel, does the same.';
+    }
+    if (byUser) {
+      await context.workspaceState.update(COLLAPSED, !full);
+    }
+    return null;
+  }
+  /** Relay is opened: filling the window, when that is how it opens. */
+  const openRelay = async () => {
+    await vscode.commands.executeCommand('relay.cockpit.focus');
+    if (settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+      await setFull(true, false);
+    }
+  };
+  /** A chat started for something done in Relay is shown in Relay, not in a tab of its own. */
+  async function showChat(sessionId: string): Promise<void> {
+    showNext = sessionId;
+    await vscode.commands.executeCommand('relay.cockpit.focus');
+    if (cockpit && (await cockpit.webview.postMessage({ type: 'show', sessionId } satisfies HostToWebview))) {
+      showNext = undefined;
+    }
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(
       'relay.cockpit',
@@ -754,7 +867,11 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
         resolveWebviewView(view) {
           cockpit = view;
           badge();
-          const wired = wire(view.webview, { route: 'cockpit' });
+          const wired = wire(view.webview, { route: 'cockpit' }, undefined, cockpitRoots);
+          // (put back by VS Code at start-up, showing: it fills the window as it does when opened)
+          if (view.visible && settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+            void setFull(true, false);
+          }
           view.onDidDispose(() => {
             cockpit = undefined;
             wired.dispose();
@@ -763,7 +880,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       },
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
-    vscode.commands.registerCommand('relay.cockpit.open', () => vscode.commands.executeCommand('relay.cockpit.focus')),
+    vscode.commands.registerCommand('relay.cockpit.open', () => openRelay()),
     vscode.commands.registerCommand('relay.setup.open', async () => {
       setupOpen = true;
       setupOpenedAt = Date.now();
@@ -778,14 +895,14 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
         const answer = await vscode.window.showInformationMessage(
           built.needsAgreement === 'drifted' ? 'This spec was changed after it was agreed. Agents build exactly what it says: agree it as it stands now, then it is built.' : 'This spec has not been agreed yet. Agents build exactly what it says: agree it, then it is built.',
           'Agree and build',
-          'Open the Plan tab',
+          'Open Relay',
         );
         if (answer === 'Agree and build') {
           const again = await plan.build(specPath, true);
           if (again.problem) {
             void vscode.window.showWarningMessage(again.problem);
           }
-        } else if (answer === 'Open the Plan tab') {
+        } else if (answer === 'Open Relay') {
           await vscode.commands.executeCommand('relay.cockpit.focus');
         }
       } else if (built.problem) {
@@ -804,7 +921,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     if (cockpit?.visible && Date.now() - startedAt > 5000) {
       await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
     } else {
-      await vscode.commands.executeCommand('relay.cockpit.focus');
+      await openRelay();
     }
     await vscode.commands.executeCommand('workbench.action.closeSidebar');
   };

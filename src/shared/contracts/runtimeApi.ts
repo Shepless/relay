@@ -6,7 +6,9 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
-import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
+import { sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -35,6 +37,9 @@ export const STORE_TABLES = [
   'loops',
   'usage_limits',
   'git_actions',
+  'slices',
+  'milestones',
+  'product_runs',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
@@ -215,6 +220,40 @@ export const runtimeRequests = {
   'gate.resolve': { params: z.object({ gateId: z.string().min(1), resolution: z.string().min(1) }), result: z.object({ gateId: z.string(), state: z.string() }) },
   /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */
   'slice.start': { params: z.object({ specPath: z.string().min(1), cwd: z.string().min(1), agentName: z.string().min(1) }), result: z.object({ sessionId: z.string(), runId: z.string() }) },
+  /** The engine's record of each slice of a project that has been started: the only truth about where a slice is. One with no record is planned. */
+  'slices.list': { params: z.object({ project: z.string().min(1) }), result: z.array(sliceViewSchema) },
+  /** What happened to a slice and when, oldest first: each move, each clash, each retry. */
+  'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /** Where each check of a slice stands, as last ruled. Empty before its first review. */
+  'slice.checks': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceCheckSchema) },
+  /** The evidence recorded for a slice, oldest first, and its revisions. */
+  'slice.evidence': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ evidence: z.array(sliceEvidenceSchema), revisions: z.array(sliceRevisionSchema) }) },
+  /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
+  'slice.tasksDone': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(z.number()) },
+  /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */
+  'slice.retry': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ did: z.enum(['merge', 'build']).nullable() }) },
+  /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */
+  'milestones.list': {
+    params: z.object({ project: z.string().min(1) }),
+    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), path: z.string().nullable() })),
+  },
+  /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
+  'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
+  /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */
+  'slice.requestChanges': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** The owner approves a finished milestone that waits for them: it is merged. */
+  'milestone.approve': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ approved: z.boolean() }) },
+  /** Tries again to merge a milestone that could not be merged. */
+  'milestone.retry': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ retried: z.boolean() }) },
+  /** "Commit first": commits everything uncommitted in the project's checkout with the user's message, then merges what was waiting on it. */
+  'project.commitFirst': { params: z.object({ project: z.string().min(1), message: z.string() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Home's "Run the product": the project's run recipe, what can be run (main, or a milestone's work so far) and what is running. */
+  'product.get': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
+  /** Starts the product from a target, stopping whatever was running for the project first. A milestone runs on a copy of the owner's content. */
+  'product.start': { params: z.object({ project: z.string().min(1), target: z.string().min(1) }), result: productViewSchema },
+  'product.stop': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
+  /** What the last start or stop printed. */
+  'product.log': { params: z.object({ project: z.string().min(1) }), result: z.object({ log: z.string() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },
@@ -224,6 +263,10 @@ export const runtimeRequests = {
   'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
   /** Library › Git for the project a folder is in: what Relay did with git and what it left behind (tidied first). */
   'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
+  /** What one commit changed, by its id. */
+  'git.commit': { params: z.object({ cwd: z.string().min(1), hash: z.string().regex(/^[0-9a-f]{7,40}$/) }), result: gitCommitDetailSchema },
+  /** The latest commits of the branch checked out and of every milestone's and slice's branch, newest first, each with its parents: the shape of the project's branches. */
+  'git.graph': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitCommitSchema) },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run; nothing is touched). */
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
   /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */
@@ -272,6 +315,8 @@ export const runtimeRequests = {
       state: z.enum(['added', 'nothing', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']),
       files: z.array(z.string()),
       text: z.string(),
+      commit: z.string().optional(),
+      into: z.string().optional(),
       carried: z.array(z.string()).optional(),
       setAside: z.object({ stash: z.string(), label: z.string(), files: z.array(z.string()) }).optional(),
     }),

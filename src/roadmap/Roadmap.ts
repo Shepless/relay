@@ -85,7 +85,19 @@ export interface MilestoneRoadmap {
   errors: string[];
 }
 
-export interface AcceptanceItem { checked: boolean; text: string }
+/** How a check is shown to be met: in the running product, by the tests, or by hand. Null: none is given, and the reviewers judge it from the code. */
+export type CheckKind = 'product' | 'tests' | 'hand';
+export const CHECK_KIND_WORD: Record<CheckKind, string> = { product: 'In the product', tests: 'Tests', hand: 'By hand' };
+
+/**
+ * One check of a slice: a sentence under `## Acceptance`, with the kind of proof it needs and an id that
+ * stays the same while its words are edited. Both are written at the end of its line,
+ * `(proof: tests | id: jobs-survive)`; without an id it is `c<n>`, its place in the list.
+ */
+export interface AcceptanceItem { checked: boolean; text: string; kind: CheckKind | null; id: string }
+
+/** One task of a slice's plan (`## Tasks`), ticked by its builder as the work is done. */
+export interface PlanTask { checked: boolean; text: string }
 
 export interface SliceSpec {
   file: string;
@@ -96,6 +108,10 @@ export interface SliceSpec {
   agreedHash?: string;
   lanes: string[];
   acceptance: AcceptanceItem[];
+  /** What the slice is for, in a sentence: the first line under `## Outcome`. */
+  outcome?: string;
+  /** Its `## Tasks` list. */
+  tasks: PlanTask[];
   /** Fingerprint of the body (front matter left out, acceptance ticks ignored). */
   bodyHash: string;
   errors: string[];
@@ -176,9 +192,11 @@ export function parseMilestoneRoadmap(text: string, filePath: string): Milestone
     rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
     const depends: string[] = [];
     const lanes: string[] = [];
-    // "(depends: a | lanes: b)" as documented; an agent may leave the brackets off
-    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:.*)$/.exec(rest);
-    if (tail && /\b(?:depends|lanes)\s*:/.test(tail[1])) {
+    // "(depends: a | lanes: b)" as documented. An agent may leave the brackets off, or write each in its own
+    // group ("(lanes: b) depends: a"): every such group at the end of the line is read, the last one first
+    for (;;) {
+      const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:[^()]*)$/.exec(rest);
+      if (!tail || !/\b(?:depends|lanes)\s*:/.test(tail[1])) { break; }
       rest = rest.slice(0, tail.index).trim();
       for (const part of tail[1].split('|')) {
         const kv = /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/.exec(part);
@@ -206,25 +224,61 @@ export function parseMilestoneRoadmap(text: string, filePath: string): Milestone
 export function parseSliceSpec(text: string, filePath: string): SliceSpec {
   const { meta, body, errors } = parseFrontMatter(text);
   const acceptance: AcceptanceItem[] = [];
-  let inAcceptance = false;
+  const tasks: PlanTask[] = [];
+  let outcome: string | undefined;
+  let section: 'acceptance' | 'tasks' | 'outcome' | undefined;
   let title = meta.title ?? '';
+  // What it says before its first section, when it has no "Outcome": a plan that opens with what it is for
+  let opening: string | undefined;
+  let sectioned = false;
   for (const raw of body.split(/\r?\n/)) {
     const h1 = /^#\s+(.+?)\s*$/.exec(raw);
     if (h1) { title ||= h1[1]; continue; }
     const h = /^(#{2,})\s+(.+?)\s*$/.exec(raw);
-    if (h) { if (h[1].length === 2) { inAcceptance = /^acceptance\b/i.test(h[2]); } continue; }
-    if (!inAcceptance) { continue; }
+    // (a plan written without Relay's own headings says what it is for under "Goal", "Purpose", "Summary" or "Why")
+    if (h) { sectioned = true; if (h[1].length === 2) { section = /^acceptance\b/i.test(h[2]) ? 'acceptance' : /^tasks?\b/i.test(h[2]) ? 'tasks' : /^(outcome|goal|purpose|summary|why|overview)\b/i.test(h[2]) && !outcome ? 'outcome' : undefined; } continue; }
+    if (!sectioned && !opening && raw.trim() && !/^[-*>|`]/.test(raw.trim())) { opening = raw.trim(); }
+    if (section === 'outcome') {
+      if (!outcome && raw.trim()) { outcome = raw.trim().replace(/^[-*]\s+/, ''); }
+      continue;
+    }
+    if (!section) { continue; }
     const item = /^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(raw);
-    if (item) { acceptance.push({ checked: item[1] !== ' ', text: item[2] }); }
+    if (!item) { continue; }
+    if (section === 'tasks') { tasks.push({ checked: item[1] !== ' ', text: item[2] }); continue; }
+    const check = parseCheck(item[2], acceptance.length + 1);
+    if (acceptance.some((other) => other.id === check.id)) { errors.push(`acceptance item ${acceptance.length + 1}: the id "${check.id}" is used twice`); check.id = `c${acceptance.length + 1}`; }
+    acceptance.push({ checked: item[1] !== ' ', ...check });
   }
   return {
     file: filePath, title, milestone: meta.milestone, slice: meta.slice, issue: meta.issue,
     agreedHash: meta['agreed-hash'] || undefined,
     lanes: parseList(meta.lanes),
     acceptance,
+    ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
+    tasks,
     bodyHash: specBodyHash(body),
     errors,
   };
+}
+
+const KIND_WORDS: [RegExp, CheckKind][] = [[/^(in the )?product$|^e2e$|^end[- ]to[- ]end$/i, 'product'], [/^(the )?tests?$|^unit$|^integration$/i, 'tests'], [/^(by )?hand$|^manual(ly)?$/i, 'hand']];
+
+/** A check's line as its sentence, its kind of proof and its id: `The drawer opens (proof: in the product | id: drawer)`. */
+function parseCheck(line: string, n: number): { text: string; kind: CheckKind | null; id: string } {
+  let text = line;
+  let kind: CheckKind | null = null;
+  let id = '';
+  const tail = /\s*\(([^()]*)\)\s*$/.exec(line);
+  if (tail && /\b(?:proof|id)\s*:/i.test(tail[1])) {
+    text = line.slice(0, tail.index).trim();
+    for (const part of tail[1].split('|')) {
+      const kv = /^\s*(proof|id)\s*:\s*(.*?)\s*$/i.exec(part);
+      if (!kv) { continue; }
+      if (kv[1].toLowerCase() === 'id') { id = kv[2].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40); } else { kind = KIND_WORDS.find(([words]) => words.test(kv[2]))?.[1] ?? null; }
+    }
+  }
+  return { text, kind, id: id || `c${n}` };
 }
 
 /**
@@ -278,6 +332,12 @@ export interface RoadmapOptions {
   receipts?: readonly RunReceipt[];
   /** Whether a commit is on main (`gitIsAncestorOfMain`). */
   isAncestorOfMain?: (sha: string) => boolean;
+  /**
+   * The slices Relay's own record says are done, by spec path: merged, into their milestone's branch. Done
+   * means merged, so such a slice is done here too, and the slices that waited for it are free to start,
+   * though its work is not in the project's own branch until its milestone is merged.
+   */
+  merged?: ReadonlySet<string>;
 }
 
 const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
@@ -388,6 +448,7 @@ export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: Sli
   const active = opts.activeSpecs;
   const slug = nodePath.posix.basename(specPath, '.md');
   if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
+  if (opts.merged?.has(specPath)) { return { status: 'shipped', receipt }; }
   const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
   const verified = receiptVerified(receipt, spec);
   if (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
@@ -545,6 +606,50 @@ export function tickSliceChecklistItem(roadmapFilePath: string, specFile: string
     try { fs.writeFileSync(roadmapFilePath, lines.join('')); } catch (e) { return { ok: false, changed: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   return { ok: true, changed };
+}
+
+/** How a slice's plan is written, said to every agent that reads the roadmap, so a plan reads the same whoever wrote it and however it was asked for. */
+export const SLICE_PLAN_FORMAT = [
+  '## How to write a slice\'s plan',
+  '',
+  'A slice\'s plan (its spec file) says what to build and where, and has these three sections, which the user reads before agreeing it:',
+  '',
+  '- `## Outcome`: one sentence, in the user\'s words, on what they will be able to do or see when it is done. Not how it is built.',
+  '- `## Acceptance`: the checks that say what done means, written before any code, one per line: `- [ ] A sentence that can be checked (proof: tests | id: short-name)`. "proof" is `tests` (a test covers it), `in the product` (it is seen in the running product) or `by hand`; "id" is a short name that stays the same when the sentence is reworded.',
+  '- `## Tasks`: the work in order, three to seven `- [ ] ...` lines; its builder ticks them as it goes.',
+  '',
+  'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: they agree each slice there. A choice they must make about a slice belongs in that slice\'s plan.',
+].join('\n');
+
+/** A milestone's roadmap without the line that lists one slice; undefined when it lists no such slice. */
+export function withoutSliceLine(text: string, specFile: string): string | undefined {
+  const want = posix(specFile);
+  const lines = text.split(/(\r?\n)/);
+  let found = false;
+  for (let i = lines.length - (lines.length % 2 ? 1 : 2); i >= 0; i -= 2) {
+    const m = /^\s*[-*]\s+\[[ xX]\]\s+`?([^\s`]+?\.md)(?=[`\s]|$)/.exec(lines[i]);
+    if (m && posix(m[1]) === want) {
+      lines.splice(i, 2);
+      found = true;
+    }
+  }
+  return found ? lines.join('') : undefined;
+}
+
+/** The project's roadmap without one milestone: its heading and everything under it, up to the next milestone. Undefined when it has no such milestone. */
+export function withoutMilestone(text: string, id: string): string | undefined {
+  const lines = text.split(/\r?\n/);
+  const idOf = (line: string) => {
+    const h2 = /^##\s+(.+?)\s*$/.exec(line);
+    return h2 ? (/^(\S+?):\s+(.+)$/.exec(h2[1])?.[1] ?? slugOf(h2[1])) : undefined;
+  };
+  const start = lines.findIndex((line) => idOf(line) === id);
+  if (start < 0) {
+    return undefined;
+  }
+  const next = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
+  const kept = [...lines.slice(0, start), ...(next < 0 ? [] : lines.slice(next))];
+  return `${kept.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '')}\n`;
 }
 
 /** What git has said about whether a commit is in the branch checked out (or main, or master), by repository and commit. */

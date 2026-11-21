@@ -314,23 +314,24 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     },
     settings: () => vscode.commands.executeCommand('workbench.action.openSettings', 'relay.knowledge'),
     /** A new topic in this project: asks for its name and what it is about, makes its folder, and opens it. */
-    async create(): Promise<void> {
+    async create(): Promise<string | null> {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (!root) {
         void vscode.window.showInformationMessage('Open a project folder first: a knowledge topic is kept in the project.');
-        return;
+        return null;
       }
       const title = await vscode.window.showInputBox({ title: 'New knowledge topic', prompt: 'What is it called?', placeHolder: 'For example: Payments, or How we deploy', validateInput: (value) => (value.trim() ? undefined : 'Give it a name.') });
       if (!title?.trim()) {
-        return;
+        return null;
       }
       const description = await vscode.window.showInputBox({ title: 'New knowledge topic', prompt: 'One line on what it covers, so agents know when it applies', placeHolder: 'For example: how card payments are taken and refunded' });
       if (description === undefined) {
-        return;
+        return null;
       }
       const area = createArea(path.join(root, '.relay', 'knowledge'), title.trim(), description.trim(), 'project', root);
       changed();
-      await openToEdit(path.join(area.dir, 'README.md'));
+      // (it is opened where it was asked for, inside Relay: see the Knowledge screen)
+      return area.name;
     },
     everyone(name: string, on: boolean): void {
       const area = projectAreas().find((candidate) => candidate.name === name);

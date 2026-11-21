@@ -4100,6 +4100,10 @@ button.composer-file {
   background: var(--failed);
   color: var(--vscode-editor-background, #1e1e1e);
 }
+.mk-skip {
+  background: color-mix(in srgb, var(--muted) 24%, transparent);
+  color: var(--muted);
+}
 .mk-idle {
   box-shadow: inset 0 0 0 1.5px var(--muted);
   opacity: 0.8;
@@ -5454,4 +5458,2335 @@ button.composer-file {
   color: var(--muted);
   border-top: 1px solid var(--line);
   padding-top: 8px;
+}
+
+/* ---- The roadmap: one row per slice, one status line ---- */
+.roadmap-list {
+  display: grid;
+  gap: 12px;
+}
+.rm-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rm-milestone {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+.rm-ms-head {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.rm-ms-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.rm-ms-title code,
+.rm-foot code {
+  font-family: var(--code-font);
+  font-size: 11px;
+  color: var(--muted);
+}
+.rm-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* What is going on in a milestone, on its card: a slice being built, something waiting for the owner */
+.rm-nowrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.rm-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--t-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rm-now .mk {
+  width: 16px;
+  height: 16px;
+}
+.rm-now-work {
+  color: var(--working);
+}
+.rm-now-needs {
+  color: var(--waiting);
+}
+.rm-bar {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.rm-bar i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+.rm-count {
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.rm-slice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.rm-slice:last-child {
+  border-bottom: 0;
+}
+.rm-slice-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rm-slice-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.rm-slice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+  font-size: var(--t-small);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rm-failed .rm-slice-line {
+  color: var(--failed);
+}
+.rm-building .rm-slice-line,
+.rm-checking .rm-slice-line,
+.rm-merging .rm-slice-line {
+  color: var(--vscode-foreground);
+}
+.rm-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--t-small);
+}
+.rm-foot > span {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+/* (its mark keeps its own size: it is not the sentence) */
+.rm-foot > .mk {
+  flex: none;
+  align-self: flex-start;
+}
+.rm-foot-quiet {
+  color: var(--muted);
+}
+
+/* The slice page: its path, and what is happening now */
+.slice-path {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+.slice-path li {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+.slice-path li.here {
+  color: var(--vscode-foreground);
+  font-weight: 600;
+}
+.slice-now {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 9px 11px;
+  display: grid;
+  gap: 4px;
+}
+.slice-now h5 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.slice-now p {
+  margin: 0;
+}
+.slice-now-building,
+.slice-now-checking,
+.slice-now-merging {
+  border-color: var(--working);
+}
+.slice-now-failed {
+  border-color: var(--failed);
+}
+.sp-fold {
+  margin-top: 6px;
+}
+.sp-fold > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--t-small);
+  padding: 4px 0;
+}
+
+/* A slice's end in its chat: one line */
+.slice-result {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 9px 12px;
+  background: var(--card);
+}
+.slice-result.sr-failed {
+  border-color: var(--failed);
+}
+.sr-text {
+  overflow-wrap: anywhere;
+}
+
+/* Home: "Run the product" */
+.run-control {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.run-control h3 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.rc-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.rc-pick {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rc-pick > span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.rc-pick select {
+  width: 100%;
+  min-height: 28px;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground, var(--vscode-foreground));
+  font: inherit;
+  padding: 3px 6px;
+}
+.rc-line {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.rc-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  transform: translateY(-1px);
+}
+.rc-running .rc-dot {
+  background: var(--done);
+}
+.rc-starting .rc-dot {
+  background: var(--working);
+}
+.rc-failed .rc-dot {
+  background: var(--failed);
+}
+.rc-failed {
+  color: var(--failed);
+}
+.rc-links {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rc-links:empty {
+  display: none;
+}
+
+/*
+ * ── Relay's full layout (docs/design/relay-full-layout.md) ────────────────────────────────────────
+ * The rail · the list of a section · the selected thing · its context. It fills the window, or sits
+ * beside the code as one column (.rl-narrow). Colour is the editor theme's, tinted; Relay's own accent
+ * marks what is selected.
+ */
+.rl {
+  --rl-side: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
+  --rl-panel: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+  --rl-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --rl-sel: color-mix(in srgb, var(--accent) 18%, transparent);
+  --rl-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
+  --rl-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
+  --rl-soft: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+  --rl-prob-bg: color-mix(in srgb, var(--failed) 16%, transparent);
+  display: grid;
+  grid-template-columns: 72px 330px minmax(0, 1fr) 320px;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.rl.rl-wide {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+.rl.rl-noright {
+  grid-template-columns: 72px 330px minmax(0, 1fr);
+}
+.rl.rl-narrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.rl code {
+  font-family: var(--code-font);
+  font-size: 11.5px;
+}
+.rl-grow {
+  flex: 1;
+  min-width: 0;
+}
+.rl-muted {
+  color: var(--muted);
+  margin: 0;
+}
+.rl-soft {
+  color: var(--rl-soft);
+}
+.rl-mid {
+  margin: auto;
+  max-width: 46ch;
+  text-align: center;
+}
+.rl-none {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 2px;
+}
+.rl-needs-text {
+  color: var(--waiting);
+}
+.rl-bad-text {
+  color: var(--failed);
+}
+
+/* The rail */
+.rl-rail {
+  background: var(--rl-side);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-rail.rl-rail-row {
+  flex-direction: row;
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+  gap: 2px;
+  overflow: visible;
+}
+.rl-rb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 60px;
+  padding: 7px 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  position: relative;
+  flex: none;
+}
+.rl-rail-row .rl-rb {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.rl-rb svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rl-rb-l {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-rb[aria-current='page'] {
+  background: var(--rl-sel);
+  color: var(--vscode-foreground);
+}
+.rl-rb:hover {
+  color: var(--vscode-foreground);
+}
+.rl-rb .rl-n {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.rl-rb.rl-new {
+  background: var(--accent);
+  color: var(--accent-fg);
+  margin-bottom: 6px;
+}
+.rl-rb.rl-new:hover {
+  background: var(--accent-hover);
+  color: var(--accent-fg);
+}
+@media (max-width: 520px) {
+  /* (beside the code and thin: the sections are their icons, each named by its tooltip) */
+  .rl-rail-row .rl-rb-l {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .rl-rail-row .rl-rb {
+    padding: 9px 0;
+  }
+}
+.rl-nhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px 6px;
+  flex-wrap: wrap;
+}
+
+/* The list */
+.rl-list {
+  border-right: 1px solid var(--line);
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-narrow .rl-list {
+  border-right: 0;
+  padding: 12px;
+}
+.rl-lh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.rl-lh h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  flex: 1;
+}
+.rl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.rl-sec {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--rl-panel);
+  font-weight: 600;
+  margin-top: 4px;
+}
+.rl-sec .rl-c {
+  color: var(--muted);
+  font-weight: 500;
+}
+.rl-ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex: none;
+}
+.rl-ring-needs {
+  background: var(--waiting);
+}
+.rl-ring-work {
+  box-shadow: inset 0 0 0 2px var(--working);
+}
+.rl-ring-next {
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.rl-ring-done {
+  background: var(--done);
+}
+.rl-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--rl-card);
+  text-align: left;
+  width: 100%;
+  flex: none;
+}
+.rl-item:hover {
+  border-color: var(--rl-line-strong);
+}
+.rl-item[aria-current='true'] {
+  border-color: var(--rl-accent-line);
+  background: var(--rl-sel);
+}
+.rl-item b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-item .rl-sub {
+  grid-column: 2 / 4;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rl-item .rl-sub.rl-needs-text {
+  color: var(--waiting);
+}
+.rl-item .rl-sub.rl-bad-text {
+  color: var(--failed);
+}
+.rl-ago {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.rl-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--rl-sel);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 11px;
+  flex: none;
+}
+body.vscode-dark .rl-ico,
+body.vscode-high-contrast .rl-ico {
+  color: #c9c9ff;
+}
+.rl-ico.rl-round {
+  border-radius: 50%;
+}
+.rl-ico.rl-bad {
+  background: var(--rl-prob-bg);
+  color: var(--failed);
+}
+.rl-ico.rl-big {
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  font-size: 15px;
+}
+.rl-ico.rl-big.rl-round {
+  border-radius: 50%;
+}
+.rl-btn {
+  border: 1px solid var(--rl-line-strong);
+  background: var(--rl-card);
+  color: var(--vscode-foreground);
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-weight: 500;
+  font-size: 12.5px;
+  min-height: 32px;
+  flex: none;
+}
+.rl-btn:hover {
+  border-color: var(--rl-accent-line);
+}
+.rl-list .in-row,
+.rl-list .run-control {
+  flex: none;
+}
+
+/* The selected thing */
+.rl-centre {
+  padding: 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
+}
+.rl-narrow .rl-centre {
+  padding: 12px 14px;
+}
+.rl-centre.rl-centre-chat {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.rl-centre-chat > .rl-link {
+  margin: 10px 14px 0;
+}
+.rl-centre-chat > .rl-box {
+  margin: 10px 14px 0;
+}
+.rl-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.rl-chat > .rl-top {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  min-height: 38px;
+}
+.rl-chat-body {
+  flex: 1;
+  min-height: 0;
+}
+.rl-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rl-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.rl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-weight: 600;
+  font-size: 12px;
+  background: var(--rl-sel);
+  color: var(--vscode-foreground);
+}
+.rl-badge.rl-b-needs {
+  background: color-mix(in srgb, var(--waiting) 24%, transparent);
+  color: var(--waiting);
+}
+.rl-badge.rl-b-bad {
+  background: var(--rl-prob-bg);
+  color: var(--failed);
+}
+.rl-badge.rl-b-done {
+  background: color-mix(in srgb, var(--done) 22%, transparent);
+  color: var(--done);
+}
+.rl-badge.rl-sm {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  border-radius: 5px;
+}
+.rl-link {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  padding: 0;
+  font-weight: 500;
+  align-self: flex-start;
+  text-align: left;
+}
+body.vscode-dark .rl-link,
+body.vscode-high-contrast .rl-link {
+  color: #a9a9ff;
+}
+.rl-link:hover {
+  text-decoration: underline;
+}
+.rl-head {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.rl-head h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.rl-narrow .rl-head h1 {
+  font-size: 20px;
+}
+.rl-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.rl-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rl-tab {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  color: var(--rl-soft);
+  font-weight: 500;
+  font-size: 12.5px;
+}
+.rl-tab[aria-selected='true'] {
+  background: var(--rl-sel);
+  border-color: var(--rl-accent-line);
+  color: var(--vscode-foreground);
+}
+.rl-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.rl-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--rl-soft);
+}
+.rl-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.rl-track i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+h2.rl-s {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.rl-box {
+  background: var(--rl-panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: none;
+}
+.rl-list .rl-box {
+  padding: 12px;
+  gap: 8px;
+  border-radius: 9px;
+}
+.rl-box h3 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.rl-box.rl-box-bad {
+  border-color: var(--failed);
+}
+.rl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rl-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.rl-mini {
+  background: var(--rl-panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+}
+.rl-spec {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.rl-h {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  display: flex;
+  gap: 8px;
+}
+.rl-h span {
+  flex: 1;
+}
+.rl-stack {
+  display: grid;
+  gap: 8px;
+}
+.rl-narrowcol {
+  max-width: 620px;
+}
+.rl-check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  font-size: 12.5px;
+}
+.rl-check .rl-k {
+  grid-column: 2;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-when {
+  color: var(--muted);
+}
+.rl-kv {
+  display: grid;
+  grid-template-columns: minmax(90px, 150px) minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12.5px;
+  margin: 0;
+}
+.rl-kv dt {
+  color: var(--muted);
+}
+.rl-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rl-st {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 9px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.rl-st-ok {
+  background: var(--done);
+  color: var(--vscode-editor-background, #13301f);
+}
+.rl-st-no {
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+.rl-st-num {
+  background: var(--rl-sel);
+  color: var(--vscode-foreground);
+}
+/* (under way and failed are drawn as the Roadmap's marks are: a turning ring, a cross on red) */
+.rl-st-wk {
+  background: color-mix(in srgb, var(--working) 18%, transparent);
+  color: var(--working);
+}
+.rl-st-bd {
+  background: var(--failed);
+  color: var(--vscode-editor-background, #1e1e1e);
+}
+.rl-st .codicon {
+  font-size: 11px;
+  font-weight: 700;
+}
+.rl-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--working);
+  border-right-color: transparent;
+  display: inline-block;
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rl-spin {
+    animation: rl-spin 1.1s linear infinite;
+  }
+  @keyframes rl-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+.rl-opt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--rl-panel);
+  text-align: left;
+  width: 100%;
+}
+.rl-opt b {
+  font-weight: 600;
+}
+.rl-opt[aria-checked='true'] {
+  border-color: var(--rl-accent-line);
+  background: var(--rl-sel);
+}
+.rl-opt .rl-d {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rl-radio {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+  margin-top: 3px;
+}
+.rl-opt[aria-checked='true'] .rl-radio {
+  box-shadow: inset 0 0 0 4px var(--accent);
+}
+.rl-toast {
+  /* One place on every screen: the bottom right corner of Relay, over the side pane, whatever is open */
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(420px, calc(100vw - 32px));
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--rl-accent-line);
+  border-left-width: 4px;
+  border-radius: 9px;
+  padding: 10px 8px 10px 12px;
+  font-size: 13px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
+  z-index: 30;
+  align-items: center;
+  gap: 10px;
+}
+.rl-toast-ok {
+  border-color: var(--done);
+  background: color-mix(in srgb, var(--done) 14%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+}
+.rl-toast-bad {
+  border-color: var(--failed);
+  background: color-mix(in srgb, var(--failed) 16%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+}
+.rl-toast-icon {
+  font-size: 18px;
+  flex: none;
+}
+.rl-toast-ok .rl-toast-icon {
+  color: var(--done);
+}
+.rl-toast-bad .rl-toast-icon {
+  color: var(--failed);
+}
+.rl-toast-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rl-toast {
+    animation: rl-toast-in 0.18s ease-out;
+  }
+  @keyframes rl-toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}
+/* (beside the code, Relay is one narrow column: at its top, clear of a chat's message box) */
+.rl-narrow .rl-toast {
+  top: 12px;
+  bottom: auto;
+  left: 16px;
+}
+.rl-toast > .problem,
+.rl-toast > .said {
+  margin: 0;
+  flex: 1;
+}
+.rl-subject,
+.rl-settings {
+  max-width: 860px;
+  min-width: 0;
+}
+.rl-settings {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.rl-centre .roadmap-list {
+  max-width: 900px;
+}
+
+/* Its context */
+.rl-right {
+  border-left: 1px solid var(--line);
+  background: var(--rl-side);
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-right.rl-right-under {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: visible;
+  flex: none;
+}
+.rl-right section {
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.rl-right section:last-child {
+  border-bottom: 0;
+}
+.rl-ag {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 0;
+  width: 100%;
+}
+.rl-ag b {
+  font-weight: 600;
+}
+.rl-ag .rl-sub {
+  grid-column: 2 / 4;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rl-ag:hover b {
+  text-decoration: underline;
+}
+.rl-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.rl-tl {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  font-size: 12px;
+  align-items: start;
+}
+.rl-tl b {
+  font-weight: 600;
+}
+.rl-tl .rl-d {
+  grid-column: 2 / 4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rl-tl .rl-w {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Stage B: a slice's checks and tasks */
+.rl-checksline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  text-align: left;
+  color: var(--rl-soft);
+  flex: none;
+}
+.rl-checksline:hover {
+  border-color: var(--rl-line-strong);
+}
+.rl-linkish {
+  color: var(--accent);
+  font-weight: 500;
+}
+body.vscode-dark .rl-linkish,
+body.vscode-high-contrast .rl-linkish {
+  color: #a9a9ff;
+}
+.rl-ok-text {
+  color: var(--done);
+}
+.rl-h.rl-h-row {
+  margin-top: 6px;
+}
+.rl-outcome {
+  font-size: 15px;
+}
+.rl-task.rl-task-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+}
+.rl-fold > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+.rl-fold[open] > summary {
+  margin-bottom: 6px;
+}
+
+/* What an agent asks, above the message box: the question, then its answers in a row of their own */
+.now-strip.now-question {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-2);
+  padding: 10px var(--s-4) 12px;
+}
+.now-answers,
+.rl-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.now-answers > .rb,
+.rl-answers > .rb {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+  min-height: 30px;
+}
+/* A thing that needs the owner, as a plain item of the list: its words are cut to two lines; all of it opens in the middle */
+.rl-item-need .rl-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rl-need-text {
+  margin: 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A thing that needs the owner: the files it is about, and the chat it was asked in, to read before answering */
+.rl-file {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  overflow-wrap: anywhere;
+}
+.rl-file:hover {
+  border-color: var(--rl-accent-line);
+}
+.rl-need-chat {
+  flex: 1 0 460px;
+  min-height: 460px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.rl-need-chat > .chat {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  max-width: none;
+  margin: 0;
+  width: 100%;
+}
+.rl-h .rl-link {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+}
+/* (the question and its answers are at the top of the page: not drawn again in the chat under it) */
+.rl-need-chat .now-strip.now-question,
+.rl-need-chat .question.question-open {
+  display: none;
+}
+
+.rm-delete {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rm-delete:hover {
+  color: var(--failed);
+  text-decoration: underline;
+}
+
+.git-left-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+}
+.git-left-files code {
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The three panes, one job each: the rail and a section's list on the left, the one thing being looked at
+ * in the middle (with one way back), its context on the right.
+ */
+.rl.rl-nolist {
+  grid-template-columns: 72px minmax(0, 1fr) 320px;
+}
+.rl-back {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-weight: 500;
+  flex: none;
+}
+body.vscode-dark .rl-back,
+body.vscode-high-contrast .rl-back {
+  color: #a9a9ff;
+}
+.rl-back:hover {
+  text-decoration: underline;
+}
+/* (a chat, a file, a map: it fills the middle itself, under the way back) */
+.rl-centre.rl-centre-fill {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.rl-centre-fill > .rl-back {
+  margin: 10px 16px;
+}
+.rl-centre-fill > .rl-box {
+  margin: 0 16px 10px;
+}
+.rl-centre-fill > .rl-chat,
+.rl-centre-fill > .rl-embed-fill {
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+.rl-chat > .chat-split,
+.rl-chat > .chat,
+.rl-chat > .start {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.rl-embed {
+  min-width: 0;
+}
+.rl-embed-fill {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.rl-embed .viewer {
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  background: none;
+}
+.rl-log {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  font-family: var(--code-font);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The roadmap as the left list: what is open beside it is marked */
+.rl-list .roadmap-list {
+  flex: none;
+}
+.rl-list .rm-head {
+  display: none;
+}
+.rm-ms-open {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-weight: 600;
+  text-align: left;
+  color: inherit;
+}
+.rm-ms-open:hover {
+  text-decoration: underline;
+}
+.rm-milestone.rm-current {
+  border-color: var(--rl-accent-line, var(--accent));
+}
+.rm-slice.rm-current {
+  background: var(--rl-sel, var(--accent-soft));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The row at the top of the middle: Back on the left, the buttons of what is shown on the right */
+.rl-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  position: sticky;
+  top: -18px;
+  z-index: 2;
+  margin: -18px -24px 0;
+  padding: 10px 24px;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-bottom: 1px solid var(--line);
+}
+.rl-bar-row:not(:has(button)) {
+  display: none;
+}
+.rl-narrow .rl-bar-row {
+  top: -12px;
+  margin: -12px -14px 0;
+  padding: 8px 14px;
+}
+.rl-centre-fill > .rl-bar-row {
+  position: static;
+  margin: 0;
+  padding: 8px 16px;
+}
+.rl-centre-fill > .rl-bar-row .rl-back,
+.rl-bar-row .rl-back {
+  margin: 0;
+}
+.rl-bar-actions {
+  display: flex;
+  min-width: 0;
+}
+.editor-actions.editor-actions-top {
+  position: static;
+  padding: 0;
+  border: 0;
+  background: none;
+  justify-content: flex-end;
+}
+/* A screen made for a tab of its own, shown in the middle: it takes the pane's width and the pane's padding */
+.rl-embed .agent-editor,
+.rl-embed .run {
+  max-width: 900px;
+  margin: 0;
+  padding: 0;
+}
+.rl-embed .agent-editor > :first-child,
+.rl-embed .run > :first-child {
+  margin-top: 0;
+}
+/* The Roadmap's list: a milestone is closed until asked for */
+.rm-toggle {
+  border: 0;
+  background: none;
+  padding: 0 2px 0 0;
+  color: var(--muted);
+  align-self: center;
+}
+.rm-toggle:hover {
+  color: var(--vscode-foreground);
+}
+.rm-milestone:not(:has(.rm-slice, .rm-foot)) .rm-ms-head {
+  border-bottom: 0;
+}
+.rl-embed .run-head h1 {
+  margin: 0;
+}
+
+/* A slice as an item: how it stands is one coloured word, the same on every list */
+.rl-item-slice .rl-sub {
+  grid-column: 2;
+}
+.rl-item-slice .rl-ago {
+  grid-column: 3;
+  text-align: right;
+}
+.rl-item-slice .rl-sub:empty {
+  display: none;
+}
+.rl-item-n {
+  color: var(--muted);
+  font-weight: 500;
+}
+.rl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.rl-chip .rl-spin {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+.rl-chip-done {
+  background: color-mix(in srgb, var(--done) 20%, transparent);
+  color: var(--done);
+}
+.rl-chip-bad {
+  background: var(--rl-prob-bg);
+  color: var(--failed);
+}
+.rl-chip-needs {
+  background: color-mix(in srgb, var(--waiting) 20%, transparent);
+  color: var(--waiting);
+}
+.rl-chip-agreed {
+  border-color: var(--rl-accent-line);
+  color: var(--vscode-foreground);
+}
+.rl-chip-work {
+  background: color-mix(in srgb, var(--working) 18%, transparent);
+  color: var(--working);
+}
+.rl-chip-quiet {
+  border-color: var(--line);
+  color: var(--muted);
+}
+.rl-is-done .rl-ico {
+  background: color-mix(in srgb, var(--done) 22%, transparent);
+  color: var(--done);
+}
+.rl-is-needs .rl-ico {
+  background: color-mix(in srgb, var(--waiting) 20%, transparent);
+  color: var(--waiting);
+}
+.rl-is-quiet .rl-ico {
+  background: var(--rl-card);
+  color: var(--muted);
+}
+.rl-is-done:not([aria-current='true']) b {
+  color: var(--rl-soft);
+}
+
+/*
+ * ── The chat inside Relay, in Relay's look ────────────────────────────────────────────────────────
+ * One language with the rest: cards, round tiles with an initial, coloured labels. What the owner said
+ * is a tinted card on the right; what an agent answered is under its tile; what agents said to each
+ * other, and the work they did, are single quiet lines that open when asked.
+ */
+.slice-result {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.sr-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sr-chip-done {
+  background: color-mix(in srgb, var(--done) 20%, transparent);
+  color: var(--done);
+}
+.sr-chip-failed {
+  background: color-mix(in srgb, var(--failed) 16%, transparent);
+  color: var(--failed);
+}
+.rl .chat {
+  max-width: 940px;
+  font-size: 13px;
+}
+.rl .chat-head {
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  min-height: 44px;
+}
+.rl .chat-head .chat-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.rl .chat-head .agent-face {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+}
+.rl .transcript {
+  padding: 18px 20px 12px;
+}
+.rl .turn {
+  gap: 12px;
+  padding-bottom: 18px;
+}
+/* What the owner said */
+.rl .opening-user {
+  max-width: min(76%, 64ch);
+  padding: 9px 13px;
+  border-radius: 12px 12px 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: var(--rl-sel);
+}
+.rl .opening-user .in-name {
+  color: var(--vscode-foreground);
+}
+.rl .opening-user .opening-text {
+  font-size: 13.5px;
+}
+/* What an agent, or Relay, sent in: one quiet line on the left, the whole of it one click away */
+.rl .opening-mail,
+.rl .opening-dispatch,
+.rl .opening-system {
+  align-self: stretch;
+  max-width: none;
+  position: relative;
+  padding: 0 0 0 32px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--rl-soft);
+}
+.rl .opening-mail::before,
+.rl .opening-dispatch::before,
+.rl .opening-system::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+.rl .opening-mail.alert::before {
+  box-shadow: none;
+  background: var(--failed);
+}
+.rl .opening-mail .in-name,
+.rl .opening-dispatch .in-name,
+.rl .opening-system .in-name {
+  color: var(--vscode-foreground);
+}
+.rl .opening-mail .opening-text,
+.rl .opening-dispatch .opening-text,
+.rl .opening-system .opening-text {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl .in-body {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  padding: 10px 12px;
+  margin-top: 6px;
+}
+/* What came back: the agent's tile, its name, then its answer */
+.rl .tl {
+  padding-left: 32px;
+  gap: 10px;
+}
+.rl .tl::before {
+  left: 10px;
+  top: 26px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--line);
+}
+.rl .tl-mark.say {
+  left: -32px;
+  top: -2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+  color: var(--accent);
+  box-shadow: none;
+  font-size: 10px;
+  font-weight: 700;
+}
+body.vscode-dark .rl .tl-mark.say,
+body.vscode-high-contrast .rl .tl-mark.say {
+  color: #c9c9ff;
+}
+.rl .tl-mark.say::before {
+  content: attr(data-i);
+}
+.rl .tl-mark.say::after {
+  display: none;
+}
+.rl .tl-say {
+  align-items: center;
+  min-height: 20px;
+}
+.rl .tl-name {
+  font-size: 13px;
+}
+.rl .tl-mark:not(.say) {
+  box-shadow: 0 0 0 3px var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+/* The work it did: one line that opens */
+.rl .steps > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  font-size: 12px;
+  color: var(--rl-soft);
+}
+.rl .steps > summary:hover {
+  border-color: var(--rl-line-strong);
+}
+/* Its summary, the files it changed, how it ended: cards */
+.rl .tl .summary {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  padding: 10px 12px;
+}
+.rl .tl .edits {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl .slice-result {
+  border-radius: 10px;
+  background: var(--rl-panel);
+  align-items: center;
+}
+.rl .notice {
+  border-left: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.rl .question {
+  border-radius: 12px;
+  background: var(--rl-panel);
+  padding: 12px 14px;
+}
+.rl .question .question-title {
+  font-size: 14px;
+}
+.rl .question-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rl .turn-end {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* The strips over the message box, and the message box: cards with room around them */
+.rl .pending-note {
+  margin: 0 20px 6px;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rl .now-strip {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.rl .now-strip.ask {
+  border-color: color-mix(in srgb, var(--waiting) 45%, transparent);
+}
+.rl details.pending {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.rl .composer {
+  margin: 0 16px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--rl-line-strong);
+  border-radius: 12px;
+  background: var(--rl-card);
+  gap: 6px;
+}
+.rl .composer:focus-within {
+  border-color: var(--rl-accent-line);
+}
+.rl .composer textarea {
+  border: 0;
+  background: none;
+  padding: 4px 2px;
+  outline: none;
+}
+.rl .composer textarea:focus-visible {
+  outline: none;
+}
+.rl .job-strip {
+  padding: 6px 20px;
+}
+/* In the narrow list, a slice's title keeps the whole row; its label and "how long ago" sit under it */
+.rl-list .rl-item-slice b {
+  grid-column: 2 / 4;
+}
+.rl-list .rl-item-slice .rl-chip {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+}
+.rl-list .rl-item-slice .rl-ago {
+  grid-column: 3;
+  grid-row: 2;
+  align-self: center;
+}
+.rl-list .rl-item-slice .rl-sub {
+  grid-column: 2 / 4;
+  grid-row: 3;
+}
+/* (a summary drawn as a "Requested → Done" list is that list's own card: not a card inside a card) */
+.rl .tl .summary:has(.checklist) {
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.rl .checklist {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+
+/* Git: the project's branches as lines and nodes */
+.gg {
+  display: grid;
+  gap: 8px;
+  max-width: 980px;
+}
+.gg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.gg-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.gg-dot.gg-merge {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.gg-l0 {
+  color: color-mix(in srgb, var(--vscode-foreground) 62%, transparent);
+}
+.gg-l1 {
+  color: var(--accent);
+}
+body.vscode-dark .gg-l1,
+body.vscode-high-contrast .gg-l1 {
+  color: #a9a9ff;
+}
+.gg-l2 {
+  color: var(--working);
+}
+.gg-body {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel, transparent);
+  overflow: hidden;
+}
+.gg-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.gg-edge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.gg-node {
+  fill: currentColor;
+  stroke: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  stroke-width: 2;
+}
+.gg-node.gg-merge {
+  fill: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  stroke: currentColor;
+  stroke-width: 2.2;
+}
+.gg-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 0 0;
+}
+.gg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  box-sizing: border-box;
+}
+.gg-row:last-child {
+  border-bottom: 0;
+}
+.gg-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gg-is-merge .gg-subject {
+  font-weight: 600;
+}
+.gg-own .gg-subject {
+  color: var(--muted);
+}
+.gg-ref {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-family: var(--code-font);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.gg-hash {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.gg-when {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* A commit in the picture can be picked: what it changed is shown beside the picture */
+.gg-row.gg-pick {
+  cursor: pointer;
+}
+.gg-row.gg-pick:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+.gg-row.gg-current {
+  background: var(--rl-sel, var(--accent-soft));
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+.gg-row.gg-pick:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.gg-rows {
+  position: relative;
+}
+.rl-commit-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.rl-commit-body {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rl-commit-file code {
+  overflow-wrap: anywhere;
+}
+.rl-commit-file .rl-muted {
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+/* Evidence: one row per thing recorded, with the code it was recorded on */
+.rl-ev {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 9px;
+  align-items: start;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  font-size: 12.5px;
+}
+.rl-ev.rl-ev-old {
+  opacity: 0.62;
+}
+.rl-ev-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rl-ev-main .rl-k {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-ev-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.rl-ev-file {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  padding: 1px 6px;
+  color: inherit;
+}
+.rl-ev-file:hover {
+  border-color: var(--rl-accent-line);
+}
+.rl-h.rl-ev-check {
+  align-items: center;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12.5px;
+  color: var(--vscode-foreground);
+  margin-top: 10px;
+}
+.rl-h.rl-ev-check > .rl-st {
+  flex: none;
+}
+
+/* Evidence, one card per check: how it stands, then what shows it */
+.rl-ev-sum {
+  margin: 0;
+  font-size: 13px;
+}
+.rl-ev-tests {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl-ev-tests.rl-ev-pass {
+  border-color: color-mix(in srgb, var(--done) 45%, transparent);
+}
+.rl-ev-tests.rl-ev-fail {
+  border-color: var(--failed);
+}
+.rl-evc {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl-evc.rl-evc-bad {
+  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+}
+.rl-evc-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+.rl-evc-text {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.rl-evc-text code,
+.rl-evl code,
+.rl-check code {
+  font-weight: 400;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+}
+.rl-evl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-left: 26px;
+  padding: 8px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: 12.5px;
+}
+.rl-evl-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rl-evl-who {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-ev-older {
+  margin-left: 26px;
+}
+.rl-ev-older .rl-evl {
+  margin-left: 0;
+  opacity: 0.7;
+}
+.rl-ev-tests .rl-ev-older {
+  margin-left: 0;
+}
+
+/* A check with nothing recorded for it yet: how it is to be proved, under its sentence */
+.rl-evc > .rl-k {
+  margin: -4px 0 0 26px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* The owner's own review of an outcome: what is asked of them, and their words when they ask for changes */
+.rl-review {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+.rl-review .rl-outcome {
+  margin: 0;
+  font-size: 14px;
+}
+.rl-review-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-input-border, var(--line));
+  background: var(--vscode-input-background, transparent);
+  color: var(--vscode-input-foreground, inherit);
+  font: inherit;
+}
+.rl-review-text:focus {
+  outline: 1px solid var(--vscode-focusBorder, var(--accent));
+  outline-offset: -1px;
+}
+
+/* Settings: its tabs, and its lists (one bordered block, a row per thing, never a bare table) */
+.rl-tab-n {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--waiting) 24%, transparent);
+  color: var(--waiting);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.rl-rows {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  overflow: hidden;
+}
+.rl-rowline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+}
+.rl-rowline + .rl-rowline {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.rl-rowline-top {
+  align-items: flex-start;
+}
+.rl-rowtext {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.rl-rowtext > .rl-muted {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rl-path {
+  font-family: var(--code-font);
+  font-size: 11px;
+}
+.rl-usage {
+  display: grid;
+  gap: 12px;
+}
+.rl-usage-tool {
+  text-transform: capitalize;
+  font-size: 13px;
+}
+.rl-meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: baseline;
+  font-size: 12.5px;
+}
+.rl-meter-n {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rl-meter > .rl-track {
+  grid-column: 1 / -1;
+}
+.rl-meter-when {
+  grid-column: 1 / -1;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-meter-warn .rl-track > i {
+  background: var(--waiting);
+}
+.rl-meter-warn .rl-meter-n {
+  color: var(--waiting);
+}
+.rl-meter-bad .rl-track > i {
+  background: var(--failed);
+}
+.rl-meter-bad .rl-meter-n {
+  color: var(--failed);
+}
+.rl-meter:not(.rl-meter-warn):not(.rl-meter-bad) .rl-track > i {
+  background: var(--working);
+}
+
+/* (a row that opens something: the whole row is the button) */
+.rl-rowline-pick {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rl-rowline-pick:hover,
+.rl-rowline-pick:focus-visible {
+  background: var(--rl-sel);
+  outline: none;
+}
+.rl-rowline + .rl-rowline-pick {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+/* Where a slice is: a row of steps under its title */
+.rl-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.rl-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.rl-step .codicon {
+  font-size: 11px;
+}
+.rl-step .rl-spin {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+.rl-step-past {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+}
+.rl-step-now {
+  color: var(--vscode-foreground);
+  background: var(--rl-sel);
+  border-color: var(--rl-accent-line);
+}
+.rl-step-you {
+  color: var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
+}
+.rl-step-bad {
+  color: var(--failed);
+  background: var(--rl-prob-bg);
+  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+}
+
+/* A check is one line until it is opened */
+.rl-evc-toggle {
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rl-evc-chev {
+  color: var(--muted);
+  font-size: 12px;
+  padding-top: 2px;
+}
+
+/* Run the product, while nothing runs: one line (what to run, and Start) */
+.run-control.rc-one {
+  padding-block: 8px;
+}
+.run-control.rc-one .rc-row {
+  align-items: center;
+}
+.run-control.rc-one .rc-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.run-control.rc-one .rc-pick > span {
+  white-space: nowrap;
+  font-size: var(--t-small);
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.run-control.rc-one .rc-pick > select {
+  min-width: 0;
 }

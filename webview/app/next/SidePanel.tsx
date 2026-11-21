@@ -1,9 +1,8 @@
-import { Button, IconButton } from '../Button';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Feedback, type Said } from '../feedback';
+import type { ReactNode } from 'react';
+import type { Said } from '../feedback';
 import { Mark, type Status } from './status';
 
-/** One thing to show in the side panel: a job, a slice, an agent, a file, a knowledge topic. */
+/** One thing shown as a page of its own: its kind, title, status, actions and sections (Git, Usage). */
 export interface PanelSubject {
   /** What kind of thing it is, in words ("Slice · M1", "Agent", "Job"). */
   kind: string;
@@ -15,51 +14,6 @@ export interface PanelSubject {
   body: ReactNode;
   /** How the last action went. */
   said?: Said;
-}
-
-/** The side panel's state: what is open, and how to open and close it. */
-export function usePanel(): { subject: PanelSubject | undefined; open(subject: PanelSubject): void; close(): void } {
-  const [subject, setSubject] = useState<PanelSubject | undefined>();
-  return { subject, open: setSubject, close: () => setSubject(undefined) };
-}
-
-/**
- * The one side panel, for every thing Relay shows: its kind and title with its status, its actions (the
- * main one first), then what it is and what happened. Slides over the screen it was opened from.
- */
-export function SidePanel({ subject, onClose }: { subject: PanelSubject | undefined; onClose(): void }) {
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [onClose]);
-  return (
-    <section className={`side-panel${subject ? ' open' : ''}`} aria-label="Details" aria-hidden={!subject}>
-      {subject ? (
-        <>
-          <header className="sp-head">
-            <Mark of={subject.status} />
-            <div className="sp-titles">
-              <div className="sp-kind">{subject.kind}</div>
-              <h3>{subject.title}</h3>
-            </div>
-            <IconButton icon="close" label="Close this panel" tone="danger" title="Close this panel (Esc)" onClick={onClose} />
-          </header>
-          {subject.actions.length ? (
-            <div className="sp-actions">
-              {subject.actions.map((action, index) => (
-                <Button key={action.label} variant={action.danger ? 'danger' : index === 0 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
-                  {action.label}
-                </Button>
-              ))}
-            </div>
-          ) : null}
-          <Feedback said={subject.said} />
-          <div className="sp-body">{subject.body}</div>
-        </>
-      ) : null}
-    </section>
-  );
 }
 
 /** A section of the side panel's body. */

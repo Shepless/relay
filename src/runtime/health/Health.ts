@@ -26,6 +26,8 @@ export interface HealthDeps {
   isLive(sessionId: string): boolean;
   /** Whether a process is still there (a pid can be checked without touching the process). */
   pidAlive?(pid: number): boolean;
+  /** Whether anything a process started (its group) is still alive, when that can be told. */
+  groupAlive?(pid: number): boolean;
   /** When this Relay started. */
   startedAt: number;
 }
@@ -38,6 +40,8 @@ export interface HealthDeps {
  */
 export class Health {
   /** Warnings and errors logged since the last look, by event name. */
+  /** Lost processes already reported: each is said once. */
+  private readonly lost = new Set<string>();
   private readonly warned = new Map<string, number>();
   /** What the host noticed itself (a screen that broke, a slow screen), since the last look. */
   private readonly noticed: HealthFinding[] = [];
@@ -156,8 +160,18 @@ export class Health {
 
     // Processes Relay thinks are running that are not there
     if (this.deps.pidAlive) {
-      const gone = store.listProcesses({ state: 'running' }).filter((record) => !this.deps.pidAlive?.(record.pid)).map((record) => record.id);
+      // (a command that put its work in the background and ended, as a project's "start" often does, is not lost while
+      // what it started is still there: the record stands for all of it)
+      // Said once for each: the same lost process is not reported again at every check. (Its record is left as it
+      // is: closing records is the registry's work, which knows which processes are provably its own)
+      const gone = store
+        .listProcesses({ state: 'running' })
+        .filter((record) => !this.lost.has(record.id) && !this.deps.pidAlive?.(record.pid) && !this.deps.groupAlive?.(record.pid))
+        .map((record) => record.id);
       add('lost_process', 'warning', 'Relay has a record of an agent process as running, but it is no longer there.', gone);
+      for (const id of gone) {
+        this.lost.add(id);
+      }
     }
 
     // Warnings that keep coming back

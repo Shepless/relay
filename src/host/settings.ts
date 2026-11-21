@@ -10,9 +10,12 @@ export const DEFAULTS = {
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 3,
+  'plan.review': 'required',
+  'review.outcome': 'never',
   'plan.addWhenChecked': true,
   'plan.tickWhenDone': true,
   'health.watch': true,
+  'openFull': true,
   'knowledge.checkSources': true,
   'knowledge.upkeep': 'automatic',
   'knowledge.deepWhenShareFlagged': 0.34,
@@ -42,8 +45,14 @@ export const settings = {
   /** How many slices may be built at once: 1 to 8. */
   buildAtOnce: () => Math.round(clamp(Number(setting('plan.buildAtOnce')), 1, 8, DEFAULTS['plan.buildAtOnce'])),
   addWhenChecked: () => setting('plan.addWhenChecked'),
+  /** A slice's plan must be agreed by the owner before it is built ('required'), or is taken as written ('off'). */
+  planReview: (): 'required' | 'off' => (setting('plan.review') === 'off' ? 'off' : 'required'),
+  /** When the owner reviews an outcome before it is merged: never, each slice, or each milestone. */
+  outcomeReview: (): 'never' | 'slice' | 'milestone' => ((value) => (value === 'slice' || value === 'milestone' ? value : 'never'))(setting('review.outcome')),
   tickWhenDone: () => setting('plan.tickWhenDone'),
   healthWatch: () => setting('health.watch'),
+  /** Relay opens filling the window. */
+  openFull: () => setting('openFull') !== false,
   checkKnowledgeSources: () => setting('knowledge.checkSources'),
   upkeep: () => {
     const mode = setting('knowledge.upkeep');

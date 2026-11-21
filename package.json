@@ -210,6 +210,39 @@
           "default": true,
           "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
         },
+        "relay.openFull": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open Relay filling the window. Collapse, at the top of Relay, puts it beside your code; Open full view fills the window again. Turn this off to always open it beside your code."
+        },
+        "relay.review.outcome": {
+          "type": "string",
+          "enum": [
+            "never",
+            "slice",
+            "milestone"
+          ],
+          "enumDescriptions": [
+            "Auto: a slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself.",
+            "Each slice and each milestone: each slice waits for you once the reviewers approve it, and the finished milestone waits for you again before it is merged into your branch.",
+            "Each milestone: slices are merged into their milestone by themselves; the finished milestone waits for you before it is merged into your branch."
+          ],
+          "default": "never",
+          "description": "When you review an outcome yourself before it is merged. You judge whether it does what you asked, from the evidence; you are never asked to read code."
+        },
+        "relay.plan.review": {
+          "type": "string",
+          "enum": [
+            "required",
+            "off"
+          ],
+          "enumDescriptions": [
+            "You agree each slice's plan (its outcome and its checks) before it is built.",
+            "A slice is built from its plan as written, without waiting for you."
+          ],
+          "default": "required",
+          "description": "Whether you agree a slice's plan before it is built."
+        },
         "relay.plan.buildAtOnce": {
           "type": "number",
           "default": 3,

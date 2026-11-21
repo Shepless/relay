@@ -197,6 +197,15 @@ class FakeAgent implements Agent {
     } else {
       steps = [{ say: `echo: ${text}` }];
     }
+    // A step may be for the first time only (`first: <a file's path>`) or for every time after it (`later: <the same
+    // path>`): the file is made once a prompt with such steps has run, so an agent can do one thing when first
+    // asked and another when asked again, in whatever chat or process the second ask lands
+    const markers = [...new Set(steps.flatMap((step) => [step.first, step.later]).filter((marker): marker is string => typeof marker === 'string'))];
+    const seen = new Set(markers.filter((marker) => fs.existsSync(marker)));
+    steps = steps.filter((step) => (typeof step.first === 'string' ? !seen.has(step.first) : typeof step.later === 'string' ? seen.has(step.later) : true));
+    for (const marker of markers) {
+      fs.writeFileSync(marker, '');
+    }
     // Ids named in the prompt, and results saved by earlier steps
     const vars: Record<string, string> = { prompt: text };
     for (const name of ['run', 'task', 'dispatch', 'gate', 'message']) {

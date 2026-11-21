@@ -168,7 +168,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
         <div className="tl">
           {spoke && actions.agent ? (
             <div className="tl-row tl-say">
-              <span className="tl-mark say" aria-hidden="true" />
+              <span className="tl-mark say" aria-hidden="true" data-i={actions.agent.charAt(0).toUpperCase()} />
               <span className="tl-name">{actions.agent}</span>
               <Took block={block} />
             </div>
@@ -300,6 +300,19 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
           </div>
         );
       }
+      if (item.payload.noticeKind === 'slice_result') {
+        // A slice's end, in one line: done and where it was merged, or failed and why
+        const failed = item.payload.state === 'failed';
+        return (
+          <div className={`slice-result${failed ? ' sr-failed' : ''}`}>
+            <NextMark of={failed ? 'prob' : 'done'} />
+            <span className="sr-text">
+              <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
+            </span>
+            <span className={`sr-chip ${failed ? 'sr-chip-failed' : 'sr-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
+          </div>
+        );
+      }
       if (item.payload.noticeKind === 'loop') {
         const story = actions.loops?.get(String(item.payload.loopId));
         return story ? <JobCard story={story} actions={actions} /> : null;
@@ -401,6 +414,11 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   const own = item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string';
   const [typed, setTyped] = useState('');
   const send = () => typed.trim() && actions.answer(questionId, { text: typed.trim() });
+  // What Relay allowed by itself was never asked of the user: no card. The step it allowed is in the chat already.
+  // (What Relay refused stays, so it is seen that a read-only agent tried to change a file.)
+  if (item.payload.questionKind === 'permission' && state === 'answered' && item.payload.automatic === true) {
+    return null;
+  }
   return (
     <div className={`question question-${state}`} role={state === 'open' ? 'alert' : undefined}>
       <div className="question-head">
@@ -412,8 +430,9 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
       <div className="question-title">{String(item.payload.title ?? '')}</div>
       {state === 'open' ? (
         <div className="question-actions">
-          {options.map((option) => (
-            <Button key={option.id} variant={option.kind?.startsWith('reject') ? 'secondary' : 'primary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+          {/* (one main answer, the first; a row of equally loud buttons reads as no recommendation at all) */}
+          {options.map((option, index) => (
+            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
             </Button>
           ))}
@@ -620,7 +639,7 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
 }
 
 /** The items of a "Requested → Done" summary: its top-level points, each with how it came out. */
-export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs'; text: string }[] {
+export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs' | 'skip'; text: string }[] {
   if (!/requested\s*(→|->)\s*done/i.test(summary)) {
     return [];
   }
@@ -654,21 +673,25 @@ export function checklistOf(summary: string): { status: 'done' | 'prob' | 'needs
  * with nothing under it, or "none"). A problem word counts only when it is not denied or zero:
  * "0 failed", "no errors", "did not fail" and "without failures" are good news.
  */
-function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' {
+function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' | 'skip' {
   const open = /^\**(left open|still open|open|next|to do)\b\**:?\**\s*(.*)$/i.exec(head);
   if (open) {
     const rest = `${open[2]} ${below}`.replace(/\*/g, '').trim();
     return !rest || /^(none|nothing|n\/a|no|-)\.?$/i.test(rest) ? 'done' : 'needs';
   }
   const text = `${head}\n${below}`;
-  const problem = /\b(fail(ed|s|ures?|ing)?|blocked|could not|couldn't|not done|skipped|errors?|broke(n)?)\b/gi;
-  for (const match of text.matchAll(problem)) {
-    const before = text.slice(Math.max(0, (match.index ?? 0) - 24), match.index).toLowerCase();
-    if (!/(\b0|\bno|\bzero|\bnone|\bwithout|\bnot|\bnever|n't|\bnothing)\s+(\w+\s+)?$/.test(before)) {
-      return 'prob';
-    }
+  const denied = (match: RegExpMatchArray) => /(\b0|\bno|\bzero|\bnone|\bwithout|\bnot|\bnever|n't|\bnothing)\s+(\w+\s+)?$/.test(text.slice(Math.max(0, (match.index ?? 0) - 24), match.index).toLowerCase());
+  const problem = /\b(fail(ed|s|ures?|ing)?|blocked|could not|couldn't|not done|errors?|broke(n)?)\b/gi;
+  if ([...text.matchAll(problem)].some((match) => !denied(match))) {
+    return 'prob';
   }
-  return 'done';
+  // Left to the user, however the line starts ("nobody verified it; that is yours to do"): it needs them
+  if (/\b(yours to (do|check|verify|decide)|(is|are|left) (for|up to) you\b|nobody (has )?(verified|checked|tested)|not (yet )?(verified|checked) (by|in)|needs? (you|your)\b|you (still )?(need|have) to|waiting (on|for) you)\b/i.test(text)) {
+    return 'needs';
+  }
+  // Left out on purpose is neither done nor a problem: it has a mark of its own
+  const skipped = /\b(skipped|not (run|needed|applicable)|n\/a)\b/gi;
+  return [...text.matchAll(skipped)].some((match) => !denied(match)) ? 'skip' : 'done';
 }
 
 const LOOP_END: Record<string, string> = { approved: 'Approved', changes_needed: 'Still needs changes', failed: 'Failed', stopped: 'Stopped', interrupted: 'Cut off when the window closed' };

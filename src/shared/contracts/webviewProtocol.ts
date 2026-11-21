@@ -5,7 +5,9 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
-import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
+import { sliceEventSchema } from './slices';
+import { productViewSchema } from './product';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -82,6 +84,10 @@ export const hostRequests = {
   'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Library › Git: what Relay did with git in this project, and what it left behind. */
   'host.git.get': { params: z.object({}), result: gitActivitySchema },
+  /** What one commit of the project changed. */
+  'host.git.commit': { params: z.object({ hash: z.string().regex(/^[0-9a-f]{7,40}$/) }), result: gitCommitDetailSchema },
+  /** The shape of the project's branches: its latest commits with their parents. */
+  'host.git.graph': { params: z.object({}), result: z.array(gitCommitSchema) },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run). */
   'host.git.preview': { params: z.object({}), result: z.array(gitPreviewSchema) },
   /** One job's git, for its side panel. */
@@ -94,6 +100,55 @@ export const hostRequests = {
   'host.git.compare': { params: z.object({ stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Removes a finished job's copy of the project; one still holding work is only thrown away once the user says so. */
   'host.git.removeCopy': { params: z.object({ worktreeId: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Home's "Run the product": the recipe, what can be run (main, or a milestone's work so far), and what is running. */
+  'host.run.get': { params: z.object({}), result: productViewSchema },
+  /** Starts the product from main or a milestone (the recipe's commands are allowed by the user once). */
+  'host.run.start': { params: z.object({ target: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.run.stop': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Opens the running product in the browser. */
+  'host.run.open': { params: z.object({}), result: z.object({}) },
+  /** Shows what the last start or stop printed. */
+  'host.run.log': { params: z.object({}), result: z.object({}) },
+  /** What starting the product printed, as text, to show inside Relay. */
+  'host.run.logText': { params: z.object({}), result: z.object({ log: z.string() }) },
+  /**
+   * A file to show inside Relay's own panel, not in a tab: where it is now, and the address the panel loads it
+   * from. `external`: it was opened outside (a web page is shown live, in its own tab).
+   */
+  'host.viewer.inRelay': {
+    params: z.object({ path: z.string().min(1), cwd: z.string().optional(), sessionId: z.string().optional() }),
+    result: z.object({ file: z.string(), src: z.string(), pdfWorker: z.string(), external: z.boolean() }),
+  },
+  /** Has Lead work out how the project is run, once, and write the recipe. */
+  'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Retry of a failed slice: its approved work is merged again, or it is built again. */
+  /** What happened to a slice and when, oldest first (its timeline). */
+  'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /**
+   * Relay's place in the window. `openFull`: it opens filling the window (the setting). `show`: a chat the
+   * host was asked to show while the panel was not there to be told, given once.
+   */
+  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
+  /** Whether the owner agrees each slice's plan before it is built. */
+  'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
+  /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
+  'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** Whether Relay opens filling the window. */
+  'host.window.setOpenFull': { params: z.object({ openFull: z.boolean() }), result: z.object({}) },
+  /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
+  'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.retry': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Tries again to merge a milestone that could not be merged. */
+  /** The owner's own review of an outcome: approve it (it is merged), or ask for changes in their words. */
+  'host.plan.approveSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.requestChanges': { params: z.object({ specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.approveMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.milestoneChanges': { params: z.object({ id: z.string().min(1), title: z.string(), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'host.plan.setOutcomeReview': { params: z.object({ review: z.enum(['never', 'slice', 'milestone']) }), result: z.object({}) },
+  'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
+  'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Puts away the Dashboard's line about a slice that was built and checked. */
@@ -132,7 +187,8 @@ export const hostRequests = {
   /** Deletes a topic, after asking. Its folder goes to the system's bin, so it can be got back. */
   'host.knowledge.remove': { params: z.object({ name: z.string().min(1) }), result: z.object({ removed: z.boolean() }) },
   /** Makes a new topic in this project, after asking its name. */
-  'host.knowledge.create': { params: z.object({}), result: z.object({}) },
+  /** Asks for a new topic's name and what it covers, and makes it. `name`: the topic made, or null when it was not. */
+  'host.knowledge.create': { params: z.object({}), result: z.object({ name: z.string().nullable() }) },
   /** Gives a topic's essentials to every agent, or stops doing so. */
   'host.knowledge.everyone': { params: z.object({ name: z.string().min(1), on: z.boolean() }), result: z.object({}) },
   /** Opens a topic's front page in the editor. */
@@ -196,5 +252,7 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('topic'), topic: z.enum(UPDATE_TOPICS) }),
   /** The file a Viewer shows changed on disk: it reads it again. */
   z.object({ type: z.literal('refresh') }),
+  /** Relay's panel is asked to show a chat (one the host started for something done in the panel). */
+  z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

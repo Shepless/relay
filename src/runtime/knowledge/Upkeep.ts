@@ -210,6 +210,11 @@ export class Upkeep {
         await sessions.settled(session.id);
         const turn = journal.getTurn(sent.value.id);
         await this.guard(cwd, task, before, session.id, false);
+        // What it wrote in the topic is Relay's own: committed by Relay, not left as a change of the user's
+        const after = before ? await this.deps.changes.snapshot(cwd, { sessionId: session.id }) : undefined;
+        const inside = `${task.dir.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
+        const written = before && after ? (await this.deps.changes.diff(cwd, before, after)).map((file) => file.path).filter((file) => file.startsWith(inside)) : [];
+        await this.deps.worktrees?.commitOwn(cwd, written, `Relay: knowledge update: ${task.title}`);
         await this.finish(cwd, task, turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed');
       })().catch(() => this.deps.log.warn('upkeep.failed', { topic: task.topic })),
     );

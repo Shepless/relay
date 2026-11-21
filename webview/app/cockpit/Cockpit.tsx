@@ -410,7 +410,7 @@ export function usePending(bridge: Bridge, dashboard: Dashboard | undefined): Pe
       // A job's copy waits here only when nothing else deals with it: not a slice's (the Plan adds those and says
       // when it cannot), and not one whose job is still at work
       const slices = new Set(runs.ok ? runs.value.filter((run) => run.specPath).map((run) => run.id) : []);
-      const ready = answer.ok ? answer.value.filter((worktree) => worktree.state === 'ready' && !(worktree.runId && (slices.has(worktree.runId) || busy.has(worktree.runId)))) : [];
+      const ready = answer.ok ? answer.value.filter((worktree) => worktree.state === 'ready' && worktree.kind !== 'milestone' && !(worktree.runId && (slices.has(worktree.runId) || busy.has(worktree.runId)))) : [];
       const copies = await Promise.all(
         ready.map(async (worktree) => {
           const changed = await bridge.request('worktree.changes', { worktreeId: worktree.id });

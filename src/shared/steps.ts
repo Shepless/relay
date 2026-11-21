@@ -20,6 +20,8 @@ const RELAY_STEPS: Record<string, string> = {
   roadmap_status: 'Read the plan',
   write_report: 'Saved a report',
   report_done: 'Reported back',
+  task_done: 'Ticked a task of the plan',
+  evidence_record: 'Recorded evidence for a check',
   ask: 'Asked its coordinator a question',
   status: 'Gave a progress update',
   ask_user: 'Asked you a question',

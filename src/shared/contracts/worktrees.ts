@@ -21,6 +21,10 @@ export const worktreeSchema = z.object({
   step: z.string(),
   createdAt: z.number(),
   removedAt: z.number().nullable(),
+  /** A job's own worktree, or the one Relay keeps for a milestone's branch (its slices are merged there). */
+  kind: z.enum(['job', 'milestone']).optional(),
+  /** The worktree its work is merged into (a slice's milestone). None: the user's own checkout. */
+  targetId: z.string().nullable().optional(),
 });
 export type Worktree = z.infer<typeof worktreeSchema>;
 

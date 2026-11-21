@@ -36,6 +36,12 @@ export class TestWorld {
   resumeBusyWaitMs: number | undefined;
   /** Tests see what a restart leaves behind unless they set this (the product's default is to carry on). */
   continueAfterRestart = false;
+  /** Whether an approved slice is merged by the engine itself. The product's default is yes; here a test says so, since most tests of merging drive it step by step. */
+  autoMerge = false;
+  /** When the owner reviews an outcome before it is merged. */
+  outcomeReview: 'never' | 'slice' | 'milestone' = 'never';
+  /** The project's roadmap, when a test has one: its milestones and the specs of their slices. */
+  milestones: { key: string; title: string; slices: string[]; ticked?: string[] }[] | undefined;
   /** What Codex's own files say its limits are. */
   codexUsage: { label: string; usedPercent: number; resetsAt?: number }[] | undefined;
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
@@ -104,6 +110,9 @@ export class TestWorld {
       routeFor: (agentName, need) => this.routeFor?.(agentName, need),
       nextRouteFor: (session) => this.nextRouteFor?.(session),
       permissions: this.permissions,
+      autoMerge: () => this.autoMerge,
+      outcomeReview: () => this.outcomeReview,
+      roadmapFor: () => this.milestones,
       continueAfterRestart: this.continueAfterRestart,
       runnerCommandFor: (kind) => (kind === 'antigravity' ? 'agy' : undefined),
       readCodexUsage: async () => this.codexUsage,
