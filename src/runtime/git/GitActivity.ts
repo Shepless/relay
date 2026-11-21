@@ -1,4 +1,4 @@
-import type { GitCommit, GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
+import type { GitCommit, GitCommitDetail, GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { GitRunner } from './Git';
@@ -91,6 +91,30 @@ export class GitActivity {
           refs: (refs ?? '').split(', ').map((ref) => ref.replace(/^HEAD -> /, '')).filter((ref) => ref && ref !== 'HEAD' && !ref.startsWith('tag: ') && !ref.includes('/HEAD') && !ref.startsWith('origin/')),
         };
       });
+  }
+
+  /** What one commit changed: its files with the lines added and removed. A merge is measured against the branch it is on: what it brought in. */
+  async commit(cwd: string, hash: string): Promise<GitCommitDetail | undefined> {
+    const repoRoot = await this.repoOf(cwd);
+    if (!repoRoot || !/^[0-9a-f]{7,40}$/.test(hash)) {
+      return undefined;
+    }
+    const said = await this.deps.git.run(repoRoot, ['show', '-s', '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%b', hash]);
+    if (said.code !== 0) {
+      return undefined;
+    }
+    const [full, parents, at, subject, body] = said.stdout.split('\x1f');
+    const first = parents ? parents.split(' ')[0] : undefined;
+    const changed = first ? await this.deps.git.run(repoRoot, ['diff', '--numstat', first, full]) : await this.deps.git.run(repoRoot, ['show', '--numstat', '--format=', full]);
+    const files = (changed.code === 0 ? changed.stdout : '')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [added, removed, ...rest] = line.split('\t');
+        // (a file that is not text has "-" for both)
+        return { path: rest.join('\t'), added: /^\d+$/.test(added) ? Number(added) : null, removed: /^\d+$/.test(removed) ? Number(removed) : null };
+      });
+    return { hash: full, subject: subject ?? '', body: (body ?? '').trim(), at: Number(at) * 1000, merge: !!parents && parents.includes(' '), files };
   }
 
   /** Library › Git for the project a folder is in: tidied first, so what is shown as left behind is what needs the user. */

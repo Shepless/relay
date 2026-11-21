@@ -11,6 +11,8 @@ export interface PlacedCommit extends GitCommit {
   level: Level;
   /** A commit that merged another branch in. */
   merge: boolean;
+  /** Which line it is on: commits of one branch share it. */
+  chain: number;
 }
 
 export interface GraphEdge {
@@ -84,7 +86,7 @@ export function layoutGraph(commits: GitCommit[]): GraphLayout {
   });
   const placed = commits.map((commit, index): PlacedCommit => {
     const chain = chains[chainOf.get(commit.hash) as number];
-    return { ...commit, row: index, col: chain.col, level: chain.level, merge: commit.parents.length > 1 };
+    return { ...commit, row: index, col: chain.col, level: chain.level, merge: commit.parents.length > 1, chain: chainOf.get(commit.hash) as number };
   });
   const edges: GraphEdge[] = [];
   for (const commit of placed) {
@@ -117,7 +119,7 @@ export function plainSubject(subject: string): string {
 }
 
 /** The project's branches as lines and nodes: each commit a node on its branch's line, merges joining the lines. */
-export function GitGraphView({ commits, now }: { commits: GitCommit[]; now: number }) {
+export function GitGraphView({ commits, now, selected, onPick }: { commits: GitCommit[]; now: number; /** The commit whose detail is shown beside the picture. */ selected?: string; onPick?(hash: string): void }) {
   const layout = layoutGraph(commits);
   const x = (col: number) => LEFT + col * COL;
   const y = (row: number) => row * ROW + ROW / 2;
@@ -156,7 +158,13 @@ export function GitGraphView({ commits, now }: { commits: GitCommit[]; now: numb
         </svg>
         <ol className="gg-rows" style={{ paddingLeft: width + 6 }}>
           {layout.commits.map((commit) => (
-            <li key={commit.hash} className={`gg-row${/^Relay\b/.test(commit.subject) ? ' gg-own' : ''}${commit.merge ? ' gg-is-merge' : ''}`} style={{ height: ROW }} title={`${commit.subject}\n${commit.hash}`}>
+            <li
+              key={commit.hash}
+              className={`gg-row${/^Relay\b/.test(commit.subject) ? ' gg-own' : ''}${commit.merge ? ' gg-is-merge' : ''}${selected === commit.hash ? ' gg-current' : ''}${onPick ? ' gg-pick' : ''}`}
+              style={{ height: ROW }}
+              title={`${commit.subject}\n${commit.hash}`}
+              {...(onPick ? { role: 'button', tabIndex: 0, 'aria-current': selected === commit.hash ? ('true' as const) : undefined, onClick: () => onPick(commit.hash), onKeyDown: (event) => (event.key === 'Enter' || event.key === ' ') && (event.preventDefault(), onPick(commit.hash)) } : {})}
+            >
               {commit.refs.map((ref) => (
                 <span key={ref} className={`gg-ref gg-l${ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') ? 1 : 0}`}>
                   {ref}
@@ -174,10 +182,44 @@ export function GitGraphView({ commits, now }: { commits: GitCommit[]; now: numb
 }
 
 /** The picture, kept fresh: read again when Relay records something with git, and every few seconds. */
-export function GitGraph({ bridge, now }: { bridge: Bridge; now: number }) {
+/**
+ * Which slice or milestone each commit belongs to, where that can be told: the commit that merged a slice
+ * (or a milestone) and the commits of the branch it merged; and the commits of a branch still open, by
+ * its name. `merges`: each slice's and milestone's merge commit, as recorded (a short id).
+ */
+export function ownersOf(commits: GitCommit[], merges: { commit: string; owner: string }[], branches: { ref: string; owner: string }[]): Map<string, string> {
+  const layout = layoutGraph(commits);
+  const byHash = new Map(layout.commits.map((commit) => [commit.hash, commit]));
+  const owners = new Map<string, string>();
+  const along = (chain: number, owner: string) => layout.commits.filter((commit) => commit.chain === chain && !owners.has(commit.hash)).forEach((commit) => owners.set(commit.hash, owner));
+  for (const { commit: short, owner } of merges) {
+    const merge = layout.commits.find((commit) => short.length >= 7 && commit.hash.startsWith(short));
+    if (!merge) {
+      continue;
+    }
+    owners.set(merge.hash, owner);
+    // (the branch it merged in: its second parent's line)
+    const merged = merge.parents[1] ? byHash.get(merge.parents[1]) : undefined;
+    if (merged && merged.chain !== merge.chain) {
+      along(merged.chain, owner);
+    }
+  }
+  for (const { ref, owner } of branches) {
+    const tip = layout.commits.find((commit) => commit.refs.includes(ref));
+    if (tip) {
+      along(tip.chain, owner);
+    }
+  }
+  return owners;
+}
+
+export function GitGraph({ bridge, now, selected, onPick, onCommits }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void }) {
   const commits = useQuery(bridge, async () => {
     const answer = await bridge.host('host.git.graph', {});
+    if (answer.ok) {
+      onCommits?.(answer.value);
+    }
     return answer.ok ? answer.value : undefined;
   }, { tables: ['git_actions', 'worktrees'], everyMs: 5000 }).value;
-  return commits ? <GitGraphView commits={commits} now={now} /> : <p className="sp-note">Reading the branches…</p>;
+  return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} /> : <p className="sp-note">Reading the branches…</p>;
 }

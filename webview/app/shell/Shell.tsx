@@ -14,7 +14,9 @@ import { subActions } from '../cockpit/Subscriptions';
 import { Feedback, useFeedback } from '../feedback';
 import { InsideRelay } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
+import { ownersOf } from '../next/GitGraph';
 import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
+import type { GitCommit } from '../../../src/shared/contracts/git';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
 import { RunControl, runActions, useProduct } from '../next/RunControl';
@@ -24,7 +26,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentPage, AgentSide, ChatList, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry } from './model';
 
@@ -189,6 +191,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const [reading, setReading] = useState(false);
   // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  // Git: the commit picked in the picture of the branches, and the commits it shows
+  const [commit, setCommit] = useState<string | undefined>();
+  const [graph, setGraph] = useState<GitCommit[]>([]);
   // The milestones opened in the Roadmap's list: each is closed until asked for
   const [openMilestones, setOpenMilestones] = useState<ReadonlySet<string>>(() => new Set());
   const width = useWidth();
@@ -434,7 +439,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         return <SubjectPage subject={{ ...subsSubject({ subs, now, reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), kind: 'The AI tools Relay runs agents on, and how much of each allowance is used', title: 'Usage' }} />;
       }
       if (place.section === 'git') {
-        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} />;
+        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} />;
@@ -515,6 +520,25 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     }
   })();
 
+  // Which slice or milestone a commit in the picture belongs to, to open it from there
+  const commitOwner = (hash: string): { label: string; open(): void } | undefined => {
+    const milestones = plan.plan?.milestones ?? [];
+    const owners = ownersOf(
+      graph,
+      [...entries.flatMap((entry) => (entry.slice.record?.mergeCommit ? [{ commit: entry.slice.record.mergeCommit, owner: `slice:${entry.slice.specPath}` }] : [])), ...milestones.flatMap((milestone) => (milestone.record?.mergeCommit ? [{ commit: milestone.record.mergeCommit, owner: `milestone:${milestone.id}` }] : []))],
+      milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])),
+    );
+    const owner = owners.get(hash);
+    if (owner?.startsWith('slice:')) {
+      const entry = entryOf(owner.slice('slice:'.length));
+      return entry ? { label: `Open its slice: ${entry.n} ${entry.slice.title}`, open: () => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' }) } : undefined;
+    }
+    if (owner?.startsWith('milestone:')) {
+      const milestone = milestones.find((candidate) => candidate.id === owner.slice('milestone:'.length));
+      return milestone ? { label: `Open its milestone: ${milestone.title}`, open: () => open({ kind: 'milestone', id: milestone.id }) } : undefined;
+    }
+    return undefined;
+  };
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
@@ -524,6 +548,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     <AgentSide agent={agentShown} working={worksOn(dashboard, agentShown.name)} />
   ) : topicShown ? (
     <TopicSide topic={topicShown} />
+  ) : place.section === 'git' && !view && commit ? (
+    <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} now={now} />
   ) : null;
   const beside = !!sideColumn && width >= SIDE_PX;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)

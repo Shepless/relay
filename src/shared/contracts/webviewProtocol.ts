@@ -7,7 +7,7 @@ import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
 import { sliceEventSchema } from './slices';
 import { productViewSchema } from './product';
-import { gitActivitySchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
 
@@ -84,6 +84,8 @@ export const hostRequests = {
   'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Library › Git: what Relay did with git in this project, and what it left behind. */
   'host.git.get': { params: z.object({}), result: gitActivitySchema },
+  /** What one commit of the project changed. */
+  'host.git.commit': { params: z.object({ hash: z.string().regex(/^[0-9a-f]{7,40}$/) }), result: gitCommitDetailSchema },
   /** The shape of the project's branches: its latest commits with their parents. */
   'host.git.graph': { params: z.object({}), result: z.array(gitCommitSchema) },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run). */

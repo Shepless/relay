@@ -1023,6 +1023,7 @@ export class Runtime {
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'git.view': (params) => this.git.view(params.cwd),
       'git.graph': (params) => this.git.graph(params.cwd),
+      'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
       'git.preview': async (params) => {
         const root = await this.git.repoOf(params.cwd);
         return root ? this.git.previews(root) : [];

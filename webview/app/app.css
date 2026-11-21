@@ -7321,3 +7321,40 @@ body.vscode-high-contrast .gg-l1 {
   color: var(--muted);
   font-size: 11.5px;
 }
+
+/* A commit in the picture can be picked: what it changed is shown beside the picture */
+.gg-row.gg-pick {
+  cursor: pointer;
+}
+.gg-row.gg-pick:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+.gg-row.gg-current {
+  background: var(--rl-sel, var(--accent-soft));
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+.gg-row.gg-pick:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.gg-rows {
+  position: relative;
+}
+.rl-commit-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.rl-commit-body {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rl-commit-file code {
+  overflow-wrap: anywhere;
+}
+.rl-commit-file .rl-muted {
+  white-space: nowrap;
+  font-size: 11.5px;
+}

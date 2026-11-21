@@ -64,6 +64,18 @@ export const gitCommitSchema = z.object({
 });
 export type GitCommit = z.infer<typeof gitCommitSchema>;
 
+/** What one commit changed: for a merge, what it brought into the branch it is on. */
+export const gitCommitDetailSchema = z.object({
+  hash: z.string(),
+  subject: z.string(),
+  /** The rest of its message, when it has more than one line. */
+  body: z.string(),
+  at: z.number(),
+  merge: z.boolean(),
+  files: z.array(z.object({ path: z.string(), added: z.number().nullable(), removed: z.number().nullable() })),
+});
+export type GitCommitDetail = z.infer<typeof gitCommitDetailSchema>;
+
 /** What adding a job's work would do to the user's uncommitted edits (a dry run): each file both changed. */
 export const gitPreviewSchema = z.object({
   worktreeId: z.string(),

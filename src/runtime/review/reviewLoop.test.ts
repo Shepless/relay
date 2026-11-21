@@ -786,6 +786,11 @@ suite('Review loop, checks and receipts', function () {
     // The shape of it is read back from git: the milestone merged into main, and each slice merged into the milestone
     const graph = await runtime.git.graph(repo);
     const milestoneMerge = graph.find((commit) => commit.subject === 'Milestone: Version one');
+    // What one of those commits changed is read back too: the milestone's merge brought both files into main
+    const detail = await runtime.git.commit(repo, milestoneMerge?.hash as string);
+    assert.deepEqual([detail?.merge, detail?.subject, detail?.files.map((file) => file.path).filter((file) => !file.startsWith('.relay/')).sort()], [true, 'Milestone: Version one', ['a.txt', 'notes.txt']]);
+    assert.equal(detail?.files.every((file) => typeof file.added === 'number'), true);
+    assert.deepEqual([await runtime.git.commit(repo, '0000000'), await runtime.git.commit(repo, 'not-a-hash; rm -rf')], [undefined, undefined]);
     assert.deepEqual([milestoneMerge?.parents.length, milestoneMerge?.refs, graph.filter((commit) => commit.parents.length === 2).length >= 4, graph.every((commit) => /^[0-9a-f]{40}$/.test(commit.hash) && commit.at > 0)], [2, ['main'], true, true]);
     // In main: the first slice's file, and line 2 as whichever of the two was merged last left it, with no markers
     assert.match(read('a.txt'), /^built by /);

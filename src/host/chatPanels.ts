@@ -423,6 +423,11 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const view = root ? await runtime.request('git.view', { cwd: root }) : undefined;
       return view?.ok ? view.value : { repoRoot: null, branch: null, leftovers: [], actions: [] };
     },
+    'host.git.commit': async ({ hash }: { hash: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const detail = root ? await runtime.request('git.commit', { cwd: root, hash }) : undefined;
+      return detail?.ok ? detail.value : undefined;
+    },
     'host.git.graph': async () => {
       const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const graph = root ? await runtime.request('git.graph', { cwd: root }) : undefined;

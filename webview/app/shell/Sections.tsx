@@ -13,7 +13,7 @@ import type { PlanActions } from '../cockpit/Plan';
 import { GitGraph } from '../next/GitGraph';
 import { leftBehind, gitLog, type GitActions } from '../next/GitPanel';
 import type { RoadmapActions } from '../next/Roadmap';
-import type { GitActivityView } from '../../../src/shared/contracts/git';
+import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
@@ -555,7 +555,7 @@ export function LogView({ bridge }: { bridge: Bridge }) {
  * Git: the project's branches as a picture (main, each milestone's branch, each slice's, and where they
  * merged), what was left behind for the owner to decide, then everything Relay did, folded.
  */
-export function GitSection({ bridge, git, act, now }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number }) {
+export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
   return (
     <>
       <div className="rl-head">
@@ -572,13 +572,78 @@ export function GitSection({ bridge, git, act, now }: { bridge: Bridge; git: Git
         <>
           {git.leftovers.length ? <div className="rl-subject">{leftBehind(git, act)}</div> : null}
           <h2 className="rl-s">Branches</h2>
-          <GitGraph bridge={bridge} now={now} />
+          <p className="rl-muted">Click a commit to see what it changed.</p>
+          <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} />
           <details className="rl-fold">
             <summary>Everything Relay did with git, step by step</summary>
             <div className="rl-subject">{gitLog(git, now)}</div>
           </details>
         </>
       )}
+    </>
+  );
+}
+
+/**
+ * Beside the picture of the branches: what the commit that was clicked changed, file by file, and the
+ * slice or milestone it belongs to, one click away.
+ */
+export function CommitSide({ bridge, hash, owner, now }: { bridge: Bridge; hash: string; owner?: { label: string; open(): void }; now: number }) {
+  const detail = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.git.commit', { hash });
+    return answer.ok ? answer.value : null;
+  }, { key: [hash] }).value;
+  if (detail === undefined) {
+    return (
+      <section>
+        <p className="rl-none">Reading it…</p>
+      </section>
+    );
+  }
+  if (detail === null) {
+    return (
+      <section>
+        <p className="rl-none">This commit could not be read.</p>
+      </section>
+    );
+  }
+  const added = detail.files.reduce((sum, file) => sum + (file.added ?? 0), 0);
+  const removed = detail.files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
+  return (
+    <>
+      <section>
+        <div className="rl-h">
+          <span>{detail.merge ? 'A merge' : 'A commit'}</span>
+          <b>{agoOf(detail.at, now)}</b>
+        </div>
+        <b className="rl-commit-subject">{detail.subject}</b>
+        <code className="rl-muted">{detail.hash.slice(0, 7)}</code>
+        {detail.body ? <p className="rl-commit-body">{detail.body}</p> : null}
+        {owner ? (
+          <button type="button" className="rl-btn" onClick={owner.open}>
+            {owner.label}
+          </button>
+        ) : null}
+      </section>
+      <section>
+        <div className="rl-h">
+          <span>{detail.merge ? 'What it brought in' : 'What it changed'}</span>
+          <b>{detail.files.length ? `${detail.files.length} file${detail.files.length === 1 ? '' : 's'}` : ''}</b>
+        </div>
+        {detail.files.length ? (
+          <p className="rl-none">
+            <span className="rl-ok-text">+{added}</span> <span className="rl-bad-text">−{removed}</span> lines
+          </p>
+        ) : null}
+        {detail.files.slice(0, 60).map((file) => (
+          <div key={file.path} className="rl-task rl-commit-file">
+            <code>{file.path}</code>
+            <span className="rl-muted">{file.added === null ? 'not text' : `+${file.added} −${file.removed}`}</span>
+          </div>
+        ))}
+        {detail.files.length > 60 ? <p className="rl-none">and {detail.files.length - 60} more</p> : null}
+        {!detail.files.length ? <p className="rl-none">No file was changed by it.</p> : null}
+      </section>
     </>
   );
 }

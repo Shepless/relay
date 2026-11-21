@@ -6,7 +6,7 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
-import { GitGraphView, layoutGraph, plainSubject } from '../next/GitGraph';
+import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
@@ -461,5 +461,19 @@ suite('Git: the branches as lines and nodes', () => {
     assert.match(html, /<li class="gg-row gg-own"[^>]*><span class="gg-subject">Relay: receipt for Tape model/);
     assert.match(renderToStaticMarkup(<GitGraphView commits={[]} now={NOW} />), /Nothing has been committed/);
     assert.deepEqual([plainSubject("Merge commit 'bb1f989a3b' into slice/03-ans"), plainSubject('M4 03: Ans key')], ['Brought up to date with what was merged before it (slice/03-ans)', 'M4 03: Ans key']);
+  });
+
+  test('a commit can be picked, and says which slice or milestone it belongs to: the merge, the commits it merged, and a branch still open by its name', () => {
+    const picked: string[] = [];
+    const html = renderToStaticMarkup(<GitGraphView commits={history} now={NOW} selected="m3" onPick={(hash) => picked.push(hash)} />);
+    assert.equal((html.match(/class="gg-row[^"]* gg-pick" /g) ?? []).length, 10);
+    assert.match(html, /<li class="gg-row gg-is-merge gg-current gg-pick"[^>]*role="button" tabindex="0" aria-current="true"><span class="gg-subject">M4 02: Clipboard/);
+    const owners = ownersOf(history, [{ commit: 'm3', owner: 'short id, ignored' }, { commit: 'm3xxxxx', owner: 'no such commit' }], [{ ref: 'milestone/m5', owner: 'milestone:m5' }]);
+    assert.deepEqual([...owners], [['m9', 'milestone:m5']], 'a recorded id shorter than seven characters is not matched on');
+    const long = history.map((entry) => ({ ...entry, hash: `${entry.hash}0000000`, parents: entry.parents.map((parent) => `${parent}0000000`) }));
+    const found = ownersOf(long, [{ commit: 'm300000', owner: 'slice:02' }, { commit: 'm200000', owner: 'slice:01' }, { commit: 'M200000', owner: 'milestone:m4' }], [{ ref: 'milestone/m5', owner: 'milestone:m5' }]);
+    const of = (hash: string) => found.get(`${hash}0000000`);
+    // The merge and the branch it merged belong to the slice; the milestone's own line to the milestone; main's own commits to nothing
+    assert.deepEqual([of('m3'), of('b2'), of('b1'), of('m2'), of('a1'), of('M2'), of('r1'), of('M1'), of('m9'), of('s9')], ['slice:02', 'slice:02', 'slice:02', 'slice:01', 'slice:01', 'milestone:m4', undefined, undefined, 'milestone:m5', undefined]);
   });
 });
