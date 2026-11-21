@@ -776,6 +776,29 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
   });
 
+  test('what Relay itself writes under .relay/ in a project it builds slices in is committed by itself, and nothing else is', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec, '.relay/milestones/v1/02-later.md'] }];
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    // As the host does once a slice is done: the roadmap is ticked and a topic's contents rewritten, in the project's folder.
+    // The owner has a change of their own too
+    fs.mkdirSync(path.join(repo, '.relay/knowledge/sums'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/README.md'), 'About 1k tokens in all.\n');
+    fs.writeFileSync(path.join(repo, '.relay/roadmap.md'), '- [x] 01-parser\n');
+    fs.writeFileSync(path.join(repo, 'mine.txt'), 'the owner is half way through this\n');
+    await runtime.landOwnFiles();
+    assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '');
+    assert.match(git('log', '--format=%s', '-1'), /^Relay: its own files \(the roadmap, knowledge, reports\)$/m);
+    assert.match(git('show', '--stat', '--format=', 'HEAD'), /\.relay\/knowledge\/sums\/README\.md[\s\S]*\.relay\/roadmap\.md/);
+    assert.equal(git('status', '--porcelain').trim(), '?? mine.txt');
+  });
+
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });
@@ -798,7 +821,8 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([runtime.milestones.get(repo, 'v1')?.state, runtime.milestones.get(repo, 'v1')?.reason ?? null], ['done', null]);
     const log = git('log', '--format=%s', '-6');
     assert.match(log, /^Milestone: Version one$/m);
-    assert.match(log, /^Relay: its own files, as they were before a milestone's merge$/m);
+    // (by the pass that keeps Relay's own files committed, or, if the merge got there first, by the merge itself)
+    assert.match(log, /^Relay: its own files(, as they were before a milestone's merge| \(the roadmap, knowledge, reports\))$/m);
     assert.equal(git('status', '--porcelain', '--', topic).trim(), '');
   });
 

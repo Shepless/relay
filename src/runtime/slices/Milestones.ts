@@ -278,6 +278,10 @@ export class Milestones {
     if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.commitOwn(worktree.repoRoot, own, "Relay: its own files, as they were before a milestone's merge").catch(() => [])).length) {
       return this.merge(record, true);
     }
+    // The project moved on between bringing it into the milestone and merging (a commit made meanwhile): once more from the top
+    if (!merged.ok && !again && !blocking(merged.detail) && /did not apply cleanly/.test(merged.detail)) {
+      return this.merge(record, true);
+    }
     if (!merged.ok) {
       const inWay = blocking(merged.detail);
       return this.set(record, 'failed', inWay ? `commit first: your uncommitted changes to ${inWay[1]} are in the way` : merged.detail.replace(/\.$/, ''));

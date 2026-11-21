@@ -1410,6 +1410,35 @@ export class Runtime {
       const result = await this.land(runId, { ownFiles: true }).catch(() => undefined);
       this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.value.length });
     }
+    await this.keepOwnFiles();
+  }
+
+  /**
+   * What Relay itself wrote under .relay/ in a project it builds slices in (a slice ticked off in the roadmap,
+   * a topic's list of contents, a report), committed by itself. Left uncommitted, these read as changes of the
+   * owner's and stand in the way of the next merge. Only while nothing is being merged, and only under .relay/.
+   */
+  private async keepOwnFiles(): Promise<void> {
+    if (!this.worktrees || this.sessions.closing || this.orchestrator.landing.size) {
+      return;
+    }
+    const projects = new Set(this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project));
+    for (const project of projects) {
+      // (not under a milestone that is being merged into this folder right now: that merge was tested against the folder as it is)
+      if (this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
+        continue;
+      }
+      const status = await this.gitRunner.run(project, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.relay']).catch(() => undefined);
+      if (!status || status.code !== 0 || !status.stdout) {
+        continue;
+      }
+      // (a rename's second path is its old name: both are given to git, which takes the pair)
+      const files = status.stdout.split('\0').filter(Boolean).map((entry) => (/^.. /.test(entry) ? entry.slice(3) : entry));
+      const kept = await this.worktrees.commitOwn(project, files, "Relay: its own files (the roadmap, knowledge, reports)").catch(() => []);
+      if (kept.length) {
+        this.core.log.info('own_files.kept', { files: kept.length });
+      }
+    }
   }
 
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
@@ -1581,7 +1610,7 @@ export class Runtime {
     this.sliceRecords.start();
     // Relay's own files written by a job are added the moment that job comes to rest
     this.core.onChange((event) => {
-      if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs') {
+      if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
         this.ownSoon ??= setTimeout(() => ((this.ownSoon = undefined), void this.landOwnFiles().catch(() => undefined)), 1500);
         this.ownSoon.unref?.();
       }
