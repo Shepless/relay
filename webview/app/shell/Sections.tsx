@@ -18,6 +18,7 @@ import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
+import { Panel } from './Panel';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
@@ -82,6 +83,8 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
 /** Agents, by what they are doing now. */
 export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
+  // (its groups open and close like every other panel; all start open)
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const groups: [string, TeamAgent[]][] = [
     ['Needs you', agents.filter((agent) => live.get(agent.name) === 'waiting')],
     ['Running', agents.filter((agent) => live.has(agent.name) && live.get(agent.name) !== 'waiting')],
@@ -95,11 +98,7 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
       </div>
       {groups.map(([name, list]) =>
         list.length || name !== 'Needs you' ? (
-          <div key={name} className="rl-group">
-            <div className="rl-sec">
-              <span className="rl-grow">{name}</span>
-              <span className="rl-c">{list.length}</span>
-            </div>
+          <Panel key={name} title={name} mark={<span className={`rl-ring rl-ring-${name === 'Needs you' ? 'needs' : name === 'Running' ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has(name)} onToggle={() => setShut((current) => new Set(current.has(name) ? [...current].filter((other) => other !== name) : [...current, name]))} hint={list.length ? list.slice(0, 3).map((agent) => agent.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '') : 'none'}>
             {list.map((agent) => (
               <button type="button" key={agent.name} className="rl-item" aria-current={selected === agent.name ? 'true' : undefined} onClick={() => onPick(agent.name)}>
                 <Num round>{agent.name.charAt(0)}</Num>
@@ -108,7 +107,8 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
                 <span className="rl-sub">{agent.description ?? agent.runsOn}</span>
               </button>
             ))}
-          </div>
+            {!list.length ? <p className="rl-none">None.</p> : null}
+          </Panel>
         ) : null,
       )}
       <span className="rl-grow" />

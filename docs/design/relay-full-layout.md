@@ -350,3 +350,14 @@ The owner's rule: they should never have to work out how or why something failed
 - **The owner is told what was found.** A failure carries what the agent tried, in its own words with the cause first, and the end of the output of what failed (`failure` on a slice's view and a milestone's record; `checks.tail`, `milestones.detail_json`).
 - **Buttons name what they do.** "Fix it with Lead" opens a chat that already has what failed, the folder, the output and what was tried, and it is tried again by itself when Lead has finished. "Try again" says what it runs. "Retry" on its own is gone.
 - **What only the owner can settle has its own button.** Switch back to the branch, commit first (or keep my changes aside), allow the tests, build it again.
+
+## One panel that opens and closes (after 0.8.1)
+
+The owner chose, from a mock-up of three: the bordered panel with rows inside (A), with a quiet uppercase heading as its header (B), and no count at the end of the header.
+
+- `Panel` (webview/app/shell/Panel.tsx) is the one component: chevron on the left, status mark, title, then a milestone's bar. Closed, it says what is inside in a few words.
+- Used by Home's groups (Needs you, Active, Up next, Done), the Roadmap's milestones and the Agents list's groups. Done is a panel, closed at first; the "Show done" button is gone.
+- Needs you and Active start open, Up next and Done closed. "Needs you" opens by itself when something new needs the owner. A panel holding what is open beside the list is always open.
+- What is open or closed is remembered (`usePanels`), in the page's own storage where it is kept.
+- Detail folded away inside a page (a check's evidence, the plan as written, the output, a reviewer's words, git's details) shares one look, chevron on the left.
+- Still its own: the Roadmap's "To do" and "Complete" are plain labels, with "Show complete" as a button.

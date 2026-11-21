@@ -6,6 +6,7 @@ import { Button } from '../Button';
 import { ActionBar } from '../inside';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
+import { Chevron, Panel } from './Panel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
@@ -223,27 +224,45 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
   );
 }
 
-function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' | 'next' | 'done'; count: number }) {
-  return (
-    <div className="rl-sec">
-      <span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />
-      <span className="rl-grow">{title}</span>
-      <span className="rl-c">{count}</span>
-    </div>
-  );
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What a closed group of slices holds, in a few words: "1 building · 1 testing". */
+function tally(entries: SliceEntry[], more: string[] = []): string {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const word = standingOf(entry).word.toLowerCase();
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return [...[...counts].map(([word, n]) => `${n} ${word}`), ...more].join(' · ') || 'none';
 }
 
+/** The groups of Home, by the name each is remembered under. Up next and Done start closed. */
+export const HOME_CLOSED = ['home:next', 'home:done'];
+
 /**
- * Home: Run the product, then what needs the owner, what is being worked on, what can be
- * started and, when asked for, what is done. Other things that need the owner (a question in a chat, a
+ * Home: Run the product, then what needs the owner, what is being worked on, what can be started and what is
+ * done, each a panel that opens and closes (see Panel). Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
   const done = inGroup(entries, 'done');
+  const [own, setOwn] = useState<ReadonlySet<string>>(() => new Set(HOME_CLOSED));
+  const shut = closed ?? own;
+  const toggle = (id: string) => (onToggle ? onToggle(id) : setOwn((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id])));
+  // (what is open beside the list is always in it: a done slice that is picked shows the done ones)
+  const isOpen = (id: string, list: SliceEntry[]) => !shut.has(id) || (!need && list.some((entry) => entry.slice.specPath === selected));
   const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
+  const problems = others.filter((row) => row.status === 'prob').length;
+  const group = (id: string, title: string, ring: 'needs' | 'work' | 'next' | 'done', list: SliceEntry[], hint: string, none: string, more?: ReactNode) => (
+    <Panel title={title} mark={<span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => toggle(id)} hint={hint}>
+      {list.map(item)}
+      {more}
+      {!list.length && !more ? <p className="rl-none">{none}</p> : null}
+    </Panel>
+  );
   return (
     <>
       <div className="rl-lh">
@@ -256,31 +275,28 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
       </div>
       {top}
       {empty}
-      <Group title="Needs you" ring="needs" count={needs.length + others.length} />
-      {needs.map(item)}
-      {/* (each is one plain item: what it says in full, and what can be done about it, open in the middle) */}
-      {others.map((row) => (
-        <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
-          <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
-          <b>{row.title}</b>
-          <span className="rl-ago" />
-          {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
-        </button>
-      ))}
-      {!needs.length && !others.length ? <p className="rl-none">Nothing needs you.</p> : null}
-      <Group title="Active" ring="work" count={active.length} />
-      {active.map(item)}
-      {!active.length ? <p className="rl-none">Nothing is being built.</p> : null}
-      {next.length ? <Group title="Up next" ring="next" count={next.length} /> : null}
-      {next.map(item)}
-      {showDone ? <Group title="Done" ring="done" count={done.length} /> : null}
-      {showDone ? done.map(item) : null}
-      <span className="rl-grow" />
-      {done.length ? (
-        <button type="button" className="rl-btn" onClick={() => onShowDone(!showDone)}>
-          {showDone ? 'Hide done' : `Show done · ${done.length}`}
-        </button>
-      ) : null}
+      {group(
+        'home:needs',
+        'Needs you',
+        'needs',
+        needs,
+        tally(needs, [...(others.length - problems ? [`${others.length - problems} to decide`] : []), ...(problems ? [plural(problems, 'problem')] : [])]),
+        'Nothing needs you.',
+        // (each is one plain item: what it says in full, and what can be done about it, open in the middle)
+        others.length
+          ? others.map((row) => (
+              <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
+                <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
+                <b>{row.title}</b>
+                <span className="rl-ago" />
+                {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
+              </button>
+            ))
+          : undefined,
+      )}
+      {group('home:active', 'Active', 'work', active, tally(active), 'Nothing is being built.')}
+      {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready to build`, '') : null}
+      {done.length ? group('home:done', 'Done', 'done', done, `last one ${agoOf(Math.max(...done.map((entry) => entry.at ?? 0)), now)}`, '') : null}
     </>
   );
 }
@@ -853,12 +869,12 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
           return (
             <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
               <button type="button" className="rl-evc-head rl-evc-toggle" aria-expanded={open} title={open ? 'Hide what shows it' : 'Show what shows it'} onClick={() => setToggled((current) => new Set(current.has(card.id) ? [...current].filter((id) => id !== card.id) : [...current, card.id]))}>
+                <Chevron open={open} />
                 <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
                 <span className="rl-evc-text">
                   <Inline text={card.text} />
                 </span>
                 {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
-                <span className={`codicon codicon-chevron-${open ? 'down' : 'right'} rl-evc-chev`} aria-hidden="true" />
               </button>
               {open ? (
                 <>

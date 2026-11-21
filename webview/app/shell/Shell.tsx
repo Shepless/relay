@@ -27,7 +27,8 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
-import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { usePanels } from './Panel';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -186,7 +187,8 @@ export function shown(place: Place): View | undefined {
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
 export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string }) {
   const [place, setPlace] = useState<Place>(START);
-  const [showDone, setShowDone] = useState(false);
+  // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
+  const panels = usePanels(HOME_CLOSED);
   const [commanding, setCommanding] = useState(false);
   const [reading, setReading] = useState(false);
   // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
@@ -322,6 +324,15 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
   const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act));
   const others: InboxRow[] = [...milestoneRows, ...rest];
+  // Something new needs the owner: "Needs you" opens by itself, even when they had closed it
+  const needing = entries.filter((entry) => entry.group === 'needs').length + others.length;
+  const [needed, setNeeded] = useState(needing);
+  useEffect(() => {
+    if (needing > needed) {
+      panels.open('home:needs');
+    }
+    setNeeded(needing);
+  }, [needing]);
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
@@ -403,8 +414,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         selected={picked?.kind === 'slice' ? picked.specPath : undefined}
         // (one that waits for the owner's review opens on what they judge it from: its plan and its evidence)
         onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'plan' : 'overview' })}
-        showDone={showDone}
-        onShowDone={setShowDone}
+        closed={panels.closed}
+        onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
         top={<RunControl view={product} actions={{ ...runActions(bridge, feedback.tell), log: () => open({ kind: 'log' }) }} />}
         others={others}

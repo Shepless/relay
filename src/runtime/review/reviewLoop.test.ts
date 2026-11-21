@@ -876,7 +876,8 @@ suite('Review loop, checks and receipts', function () {
     world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
     const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-first-')), 'asked');
     world.agents.Critic.onDispatch = [{ first: marker, ...report({ verdict: 'changes_needed', summary: 'Rename it to parse.' }) }, { later: marker, ...report({ verdict: 'approved' }) }];
-    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    // (its builder takes a moment, so being back in Build is seen and written to its history)
+    world.agents.Coder.onDispatch = [{ wait: 1500 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
     runtime = await world.start();
     const lead = await open();
     const { loopId } = start(lead, { specPath: spec });
