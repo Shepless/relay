@@ -50,10 +50,40 @@ export function SubjectPage({ subject, lead }: { subject: PanelSubject; lead?: R
   );
 }
 
+/** How many chats are "Recent" in the Chats list. */
+export const RECENT_CHATS = 10;
+
 const CHAT_WORD: Record<ChatRow['state'], string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: '' };
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
 export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
+  // The ten that moved last are "Recent"; the rest are "Older", closed until asked for
+  const recent = rows.slice(0, RECENT_CHATS);
+  const older = rows.slice(RECENT_CHATS);
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set(['older']));
+  const toggle = (id: string) => setShut((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]));
+  const said = (list: ChatRow[]) => {
+    const needs = list.filter((row) => row.state === 'needs').length;
+    const work = list.filter((row) => row.state === 'work').length;
+    return [needs ? `${needs} need${needs === 1 ? 's' : ''} you` : '', work ? `${work} working` : ''].filter(Boolean).join(' · ') || `${list.length} chat${list.length === 1 ? '' : 's'}`;
+  };
+  const item = (row: ChatRow) => (
+    <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
+      <Num round>{row.agent.charAt(0)}</Num>
+      <b>{row.title}</b>
+      <span className="rl-ago">{agoOf(row.at, now)}</span>
+      {/* (how it stands is a chip, the same word and colour as everywhere else) */}
+      <span className="rl-sub rl-sub-line">
+        {CHAT_WORD[row.state] ? (
+          <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
+            {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
+            {CHAT_WORD[row.state]}
+          </span>
+        ) : null}
+        {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
+      </span>
+    </button>
+  );
   return (
     <>
       <div className="rl-lh">
@@ -62,23 +92,17 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
           New chat
         </Button>
       </div>
-      {rows.map((row) => (
-        <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-          <Num round>{row.agent.charAt(0)}</Num>
-          <b>{row.title}</b>
-          <span className="rl-ago">{agoOf(row.at, now)}</span>
-          {/* (how it stands is a chip, the same word and colour as everywhere else) */}
-          <span className="rl-sub rl-sub-line">
-            {CHAT_WORD[row.state] ? (
-              <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
-                {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
-                {CHAT_WORD[row.state]}
-              </span>
-            ) : null}
-            {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
-          </span>
-        </button>
-      ))}
+      {/* (the last ten, then the rest folded away; the same panels as Home) */}
+      {rows.length ? (
+        <Panel title="Recent" mark={<span className={`k-mark k-mark-${recent.some((row) => row.state === 'needs') ? 'needs' : recent.some((row) => row.state === 'work') ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has('recent')} onToggle={() => toggle('recent')} hint={said(recent)}>
+          {recent.map(item)}
+        </Panel>
+      ) : null}
+      {older.length ? (
+        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={!shut.has('older') || older.some((row) => row.id === selected)} onToggle={() => toggle('older')} hint={`${older.length} more`}>
+          {older.map(item)}
+        </Panel>
+      ) : null}
       {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
       <span className="k-grow" />
       {old ? (
