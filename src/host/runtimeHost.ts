@@ -219,7 +219,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       roadmapFor: (project) => {
         try {
           const { milestones } = loadWorkspaceRoadmap(project);
-          return milestones.map((milestone) => ({ key: milestone.id, title: milestone.title, slices: milestone.slices.map((slice) => slice.specPath), titles: Object.fromEntries(milestone.slices.map((slice) => [slice.specPath, slice.title])) }));
+          return milestones.map((milestone) => ({ key: milestone.id, title: milestone.title, slices: milestone.slices.map((slice) => slice.specPath), ticked: milestone.slices.filter((slice) => slice.checked).map((slice) => slice.specPath), titles: Object.fromEntries(milestone.slices.map((slice) => [slice.specPath, slice.title])) }));
         } catch {
           return undefined;
         }

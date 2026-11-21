@@ -14,6 +14,8 @@ export interface RoadmapMilestone {
   slices: string[];
   /** Each slice's title, by its spec's path. */
   titles?: Record<string, string>;
+  /** The slices its roadmap has ticked off: done, for one finished before Relay kept a record of each slice. */
+  ticked?: string[];
 }
 
 /** `awaiting`: every slice is done, and it waits for the owner's own review before it is merged (only when the owner asked to be asked). */
@@ -208,9 +210,11 @@ export class Milestones {
 
   /** Every slice the roadmap gives the milestone is done (and it has at least one). */
   finished(record: MilestoneRecord): boolean {
-    const slices = this.deps.roadmap(record.project)?.find((milestone) => milestone.key === record.key)?.slices ?? [];
+    const milestone = this.deps.roadmap(record.project)?.find((candidate) => candidate.key === record.key);
+    const slices = milestone?.slices ?? [];
     const records = this.deps.slices();
-    return slices.length > 0 && slices.every((specPath) => records.get(record.project, specPath)?.state === 'done');
+    // (a slice with a record is done when its record says so; one from before records were kept, when its roadmap has it ticked off)
+    return slices.length > 0 && slices.every((specPath) => ((slice) => (slice ? slice.state === 'done' : !!milestone?.ticked?.includes(specPath)))(records.get(record.project, specPath)));
   }
 
   private approvedAt(record: MilestoneRecord): number | null {

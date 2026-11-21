@@ -701,9 +701,15 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
                   Being merged into <code>{into}</code>: brought up to date with it and tested first.
                 </>
               ) : (
-                <>
-                  When all {entries.length} are done and the tests pass, it is merged into <code>{into}</code> by itself.
-                </>
+                done === entries.length ? (
+                  <>
+                    Every slice is done. It is merged into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass on the whole of it.
+                  </>
+                ) : (
+                  <>
+                    When all {entries.length} are done and the tests pass, it is merged into <code>{into}</code> by itself.
+                  </>
+                )
               )}
             </b>
           </div>

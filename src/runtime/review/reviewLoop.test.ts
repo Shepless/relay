@@ -872,6 +872,23 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.sliceRecords.get(repo, spec)?.reason, 'its builder could not finish it: Stopped before changing anything: three earlier tests assert the MC button is disabled');
   });
 
+  test('a milestone whose early slices were ticked off before Relay kept a record of each slice is finished, and merged, when the rest are done', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const [old, spec, unticked] = ['.relay/milestones/v1/01-old.md', '.relay/milestones/v1/02-parser.md', '.relay/milestones/v1/03-never.md'];
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [old, spec], ticked: [old] }];
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 20000);
+    assert.match(read('a.txt'), /^built by /);
+    // One that has no record and is not ticked off is not done: its milestone waits for it
+    assert.equal(runtime.milestones.finished({ ...(runtime.milestones.get(repo, 'v1') as object), key: 'v2' } as never), false);
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [old, spec, unticked], ticked: [old] }];
+    assert.equal(runtime.milestones.finished(runtime.milestones.get(repo, 'v1') as never), false);
+  });
+
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });

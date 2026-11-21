@@ -41,7 +41,7 @@ export class TestWorld {
   /** When the owner reviews an outcome before it is merged. */
   outcomeReview: 'never' | 'slice' | 'milestone' = 'never';
   /** The project's roadmap, when a test has one: its milestones and the specs of their slices. */
-  milestones: { key: string; title: string; slices: string[] }[] | undefined;
+  milestones: { key: string; title: string; slices: string[]; ticked?: string[] }[] | undefined;
   /** What Codex's own files say its limits are. */
   codexUsage: { label: string; usedPercent: number; resetsAt?: number }[] | undefined;
   /** Tests run with cards unless they set this to 'auto' (the product's default). */
