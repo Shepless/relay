@@ -98,6 +98,13 @@ export class StoreCore {
       }
       this.transaction(() => {
         this.db.exec(migration.sql);
+        // (a column a version makes sure of is added only where it is missing; the names are from our own list)
+        for (const column of migration.columns ?? []) {
+          const has = (this.db.prepare(`PRAGMA table_info(${column.table})`).all() as { name: string }[]).some((row) => row.name === column.name);
+          if (!has) {
+            this.db.exec(`ALTER TABLE ${column.table} ADD COLUMN ${column.name} ${column.type}`);
+          }
+        }
         // (PRAGMA takes no bound values; the version is a number from our own list)
         this.db.exec(`PRAGMA user_version = ${Math.trunc(migration.version)}`);
       });

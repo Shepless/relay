@@ -103,14 +103,27 @@ suite('Runtime', () => {
 
   test('the store is created at the current schema version in WAL mode and is not rebuilt on reopen', () => {
     const first = world.open();
-    assert.equal(first.schemaVersion, 21);
+    assert.equal(first.schemaVersion, 22);
     first.journal.createSession({ id: 'keep', agentName: 'Lead', runnerKind: 'fake' });
     first.close();
     const second = world.open();
-    assert.equal(second.schemaVersion, 21);
+    assert.equal(second.schemaVersion, 22);
     assert.equal(second.journal.getSession('keep')?.agentName, 'Lead');
-    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 21);
+    assert.equal(world.logged.filter((line) => line.event === 'store.migrated').length, 22);
     assert.equal(fs.existsSync(`${world.storePath}-wal`), true);
+  });
+
+  test('a store that ran version 21 before it was complete is brought level: the missing columns are added, and one that has them is left alone', () => {
+    // (as it was first run: what a reviewer said, and nothing else)
+    const early = MIGRATIONS.map((migration) => (migration.version === 21 ? { version: 21, sql: 'ALTER TABLE reviews ADD COLUMN said TEXT;' } : migration)).filter((migration) => migration.version <= 21);
+    new StoreCore({ path: world.storePath, migrations: early }).close();
+    const store = new StoreCore({ path: world.storePath });
+    const columns = (table: string) => store.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name);
+    assert.equal(store.schemaVersion, 22);
+    assert.equal(columns('checks').includes('tail'), true);
+    assert.equal(columns('milestones').includes('detail_json'), true);
+    assert.equal(columns('milestones').filter((name) => name === 'detail_json').length, 1);
+    store.close();
   });
 
   test('a store written by a newer Relay is refused and left as it was', () => {
