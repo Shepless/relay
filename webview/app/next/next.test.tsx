@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, statusOfLoop, statusOfWork } from './status';
 import { checklistOf } from '../chat/Items';
 import { addedNot } from '../shell/Shell';
-import { subStatus, subsSubject } from './SubsDrawer';
+import { SubPage, SubsList, subStatus } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { JobGitSections, byDay, gitSubject } from './GitPanel';
@@ -269,33 +269,28 @@ suite('The redesign: the subscriptions drawer', () => {
   const actions = new Proxy({}, { get: () => () => undefined }) as never;
   const noop = () => undefined;
 
-  test('Usage lists every AI tool, closest to its limit first, each with all its limits, who is signed in and who runs on it', () => {
-    const subject = subsSubject({ subs: [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })], now: 61_000, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(subject.kind, 'Subscriptions');
-    assert.equal(subject.title, '2 AI tools · 2 agents at work');
-    assert.equal(subject.status, 'needs', 'one is near its limit');
-    assert.deepEqual(subject.actions.map((action) => action.label), ['Read usage again', 'Add an AI tool']);
-    const html = renderToStaticMarkup(<>{subject.body}</>);
+  test('Subscriptions lists every AI tool as a panel, closest to its limit first: its header says how full it is, and open it shows every allowance', () => {
+    const subs = [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })];
+    const html = renderToStaticMarkup(<SubsList subs={subs} selected="Codex" onPick={noop} onAdd={noop} reading={false} />);
+    assert.match(html, /^<div class="k-list-head"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/div>/);
     assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
-    assert.equal((html.match(/<details class="sd-sub"/g) ?? []).length, 2, 'each folded until opened');
-    assert.doesNotMatch(html, /<details class="sd-sub"[^>]* open/);
-    assert.match(html, /<b>Claude Code<\/b>.*?<b>88%<\/b><\/span><\/summary>/, 'folded, it shows its fullest limit');
-    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
-    assert.match(html, /Max plan/);
+    // Its name opens its own page; its bar is its fullest allowance, amber as it nears the limit
+    assert.match(html, /<section class="k-panel" aria-label="Claude Code" data-open="true">.*<button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open Claude Code">Claude Code<\/button><div class="k-ph-meta"><span class="k-bar k-bar-needs" role="img" aria-label="Weekly: 88% used"/);
+    assert.match(html, /<section class="k-panel k-panel-current" aria-label="Codex"/);
     assert.match(html, /2 working/);
-    assert.match(html, /Read 1 min ago/);
-    assert.match(html, /<span class="k-chip">Lead<\/span>/);
-    assert.match(html, /Version, models and sign-in/);
+    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
+    assert.match(renderToStaticMarkup(<SubsList subs={[]} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /A subscription is an AI tool/);
+    assert.match(renderToStaticMarkup(<SubsList subs={undefined} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /Loading…/);
   });
 
-  test('a limit used up is a problem, and said; no AI tools says what one is', () => {
+  test('a subscription\'s page: who is signed in, how it stands, every allowance, who runs on it; a limit used up is a problem, and said', () => {
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })} now={61_000} reading={false} actions={actions} />);
+    assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Remove<\/button>.*>Sign in<\/button>.*>Read usage again<\/button>/);
+    assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);
+    assert.match(page, /Allowances.*Weekly.*Five-hour.*Agents on it.*<span class="k-chip">Lead<\/span>.*Version.*Models.*Started with/);
     const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
     assert.equal(subStatus(used), 'prob');
-    const html = renderToStaticMarkup(<>{subsSubject({ subs: [used], now: 0, reading: false, actions, add: noop, readAll: noop }).body}</>);
-    assert.match(html, /Weekly used up\./);
-    const none = subsSubject({ subs: [], now: 0, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(none.title, 'No AI tools yet');
-    assert.match(renderToStaticMarkup(<>{none.body}</>), /A subscription is an AI tool/);
+    assert.match(renderToStaticMarkup(<SubPage sub={used} now={0} reading={false} actions={actions} />), /Used up<\/span>.*Weekly used up\./);
   });
 });
 

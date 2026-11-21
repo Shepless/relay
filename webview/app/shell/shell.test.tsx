@@ -465,9 +465,9 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has seven sections, Home first, with Settings last; five of them have a list', () => {
-    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git']);
-    assert.deepEqual(LISTED, ['slices', 'roadmap', 'chats', 'agents', 'knowledge']);
+  test('the rail has seven sections, Home first, with Settings last; six of them have a list', () => {
+    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Roadmap', 'Chats', 'Agents', 'Subscriptions', 'Knowledge', 'Git']);
+    assert.deepEqual(LISTED, ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge']);
     assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
   });
 
@@ -509,7 +509,7 @@ suite('The full layout: getting around', () => {
   test('the command bar: New chat, the slices under way, chats, every section, and the window; each goes straight there', () => {
     const went: string[] = [];
     const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Home', 'Roadmap', 'Chats', 'Agents', 'Usage', 'Knowledge', 'Git', 'Settings', 'Collapse: put Relay beside your code']);
+    assert.deepEqual(commands.map((command) => command.label), ['New chat', 'Slice 02: Job queue', 'Slice 03: Scrapbook grid', 'Slice 04: Prompts', 'Slice 05: Arcs', 'Slice 07: Timeline', 'Chat: Plan the Foundation milestone', 'Home', 'Roadmap', 'Chats', 'Agents', 'Subscriptions', 'Knowledge', 'Git', 'Settings', 'Collapse: put Relay beside your code']);
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();

@@ -20,22 +20,22 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
 import { RunControl, runActions, useProduct } from '../next/RunControl';
-import { subStatus, subsSubject } from '../next/SubsDrawer';
+import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { useQuery } from '../query';
 import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
-export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Usage'], ['knowledge', 'Knowledge'], ['git', 'Git']];
+export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Subscriptions'], ['knowledge', 'Knowledge'], ['git', 'Git']];
 /** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['slices', 'roadmap', 'chats', 'agents', 'knowledge'];
+export const LISTED: Section[] = ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge'];
 
 /** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
 export const NARROW_PX = 860;
@@ -135,6 +135,8 @@ export type View =
   /** (id 'new': a chat not started yet) */
   | { kind: 'chat'; id: string }
   | { kind: 'agent'; name: string }
+  /** (one AI tool Relay runs agents on) */
+  | { kind: 'sub'; name: string }
   | { kind: 'agentEdit'; name?: string }
   | { kind: 'teamMap'; name?: string }
   | { kind: 'topic'; name: string }
@@ -357,6 +359,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
           ? !!plan.plan?.milestones.some((milestone) => milestone.id === view.id)
           : view.kind === 'agent'
             ? !team || agents.some((agent) => agent.name === view.name)
+            : view.kind === 'sub'
+              ? !subs || subs.some((candidate) => candidate.name === view.name)
             : view.kind === 'topic'
               ? !knowledge || topics.some((topic) => topic.name === view.name)
               : view.kind === 'suggestions'
@@ -373,6 +377,11 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     }
     if (place.section === 'agents') {
       return agents[0] ? { kind: 'agent', name: agents[0].name } : undefined;
+    }
+    if (place.section === 'usage') {
+      // (the one closest to its limit, as the list has it first)
+      const first = [...(subs ?? [])].sort((a, b) => Math.max(-1, ...b.limits.map((row) => row.usedPercent)) - Math.max(-1, ...a.limits.map((row) => row.usedPercent)))[0];
+      return first ? { kind: 'sub', name: first.name } : undefined;
     }
     if (place.section === 'knowledge') {
       return proposals.length ? { kind: 'suggestions' } : topics[0] ? { kind: 'topic', name: topics[0].name } : undefined;
@@ -447,6 +456,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       </>
     ) : place.section === 'chats' ? (
       <ChatList rows={chats} selected={picked?.kind === 'chat' ? picked.id : undefined} onPick={(id) => pick({ kind: 'chat', id })} onNew={() => pick({ kind: 'chat', id: 'new' })} now={now} old={old.length} onDeleteOld={deleteOld} />
+    ) : place.section === 'usage' ? (
+      <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
       <AgentList agents={agents} dashboard={dashboard} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
     ) : place.section === 'knowledge' ? (
@@ -463,7 +474,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const middle = ((): ReactNode => {
     if (!view) {
       if (place.section === 'usage') {
-        return <SubjectPage subject={{ ...subsSubject({ subs, now, reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), kind: 'The AI tools Relay runs agents on, and how much of each allowance is used', title: 'Usage' }} />;
+        return <p className="rl-muted rl-mid">{subs && !subs.length ? 'Add an AI tool to start.' : 'Pick a subscription.'}</p>;
       }
       if (place.section === 'git') {
         return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
@@ -502,6 +513,10 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
             <ChatView key={view.id} bridge={bridge} sessionId={view.id === 'new' ? undefined : view.id} inside={inside} />
           </div>
         );
+      case 'sub': {
+        const shown = subs?.find((candidate) => candidate.name === view.name);
+        return shown ? <SubPage sub={shown} now={now} reading={reading} actions={subActions(bridge, readUsage)} /> : <p className="rl-muted rl-mid">Loading…</p>;
+      }
       case 'agent': {
         const agent = agents.find((candidate) => candidate.name === view.name);
         return agent ? <AgentPage agent={agent} onEdit={() => open({ kind: 'agentEdit', name: agent.name })} onMap={() => open({ kind: 'teamMap', name: agent.name })} /> : <p className="rl-muted rl-mid">Loading…</p>;

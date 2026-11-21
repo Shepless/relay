@@ -4779,7 +4779,7 @@ button.composer-file {
   --rl-soft: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
   --rl-prob-bg: color-mix(in srgb, var(--failed) 16%, transparent);
   display: grid;
-  grid-template-columns: 72px 330px minmax(0, 1fr) 320px;
+  grid-template-columns: 86px 330px minmax(0, 1fr) 320px;
   height: 100vh;
   min-height: 0;
   overflow: hidden;
@@ -4788,10 +4788,10 @@ button.composer-file {
   line-height: 1.45;
 }
 .rl.rl-wide {
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 86px minmax(0, 1fr);
 }
 .rl.rl-noright {
-  grid-template-columns: 72px 330px minmax(0, 1fr);
+  grid-template-columns: 86px 330px minmax(0, 1fr);
 }
 .rl.rl-narrow {
   display: grid;
@@ -4852,7 +4852,7 @@ button.composer-file {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  width: 60px;
+  width: 76px;
   padding: 7px 0;
   border: 0;
   border-radius: var(--k-r-md);
@@ -5503,7 +5503,7 @@ body.vscode-high-contrast .rl-linkish {
  * in the middle (with one way back), its context on the right.
  */
 .rl.rl-nolist {
-  grid-template-columns: 72px minmax(0, 1fr) 320px;
+  grid-template-columns: 86px minmax(0, 1fr) 320px;
 }
 
 /* (a chat, a file, a map: it fills the middle itself, under the way back) */
@@ -6435,4 +6435,11 @@ body.vscode-high-contrast .gg-l1 {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--k-s-1) var(--k-s-2);
+}
+
+/* A subscription's panel in the list: its allowances, one under another */
+.sub-limits {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
 }
