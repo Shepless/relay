@@ -15,8 +15,8 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
-import { Dot, Num } from './Slices';
-import { agoOf, lineOf, type ChatRow, type SliceEntry } from './model';
+import { Dot, Num, SliceItem } from './Slices';
+import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
 export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; icon?: ReactNode; lead?: ReactNode }) {
@@ -501,12 +501,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
           <h2 className="rl-s">Its slices</h2>
           <div className="rl-stack">
             {entries.map((entry) => (
-              <button type="button" key={entry.slice.specPath} className="rl-item" onClick={() => onSlice(entry.slice.specPath)}>
-                <Num bad={entry.phase === 'failed'}>{entry.n}</Num>
-                <b>{entry.slice.title}</b>
-                <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
-                <span className={`rl-sub${entry.phase === 'failed' ? ' rl-bad-text' : entry.group === 'needs' ? ' rl-needs-text' : ''}`}>{lineOf(entry.slice)}</span>
-              </button>
+              <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
             ))}
           </div>
         </>

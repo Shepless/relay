@@ -254,3 +254,32 @@ export function deletedSaid(result: { deleted: number; kept: string[]; problem: 
   const kept = result.kept.length ? ` Not deleted: ${result.kept.map((line) => line.replace(/\.?$/, '.')).join(' ')}` : '';
   return { text: `${deleted}${kept}`.trim(), bad: result.kept.length > 0 };
 }
+
+/** How a slice stands, as one word and a colour, said the same on every list: done, failed, being worked on, or planned (agreed or not). */
+export interface SliceStanding {
+  word: string;
+  tone: 'done' | 'bad' | 'needs' | 'agreed' | 'work' | 'quiet';
+}
+
+export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): SliceStanding {
+  const { slice, phase } = entry;
+  switch (phase) {
+    case 'done':
+      return { word: 'Done', tone: 'done' };
+    case 'failed':
+      return { word: 'Failed', tone: 'bad' };
+    case 'build':
+      return { word: 'Building', tone: 'work' };
+    case 'test':
+      return { word: 'Testing', tone: 'work' };
+    case 'review':
+      return { word: 'Code Review', tone: 'work' };
+    case 'merging':
+      return entry.group === 'needs' ? { word: 'Approved, not merged', tone: 'needs' } : { word: 'Merging', tone: 'work' };
+    default:
+      if (!slice.hasSpec) {
+        return { word: 'No plan yet', tone: 'quiet' };
+      }
+      return slice.status === 'drifted' ? { word: 'Planned · changed since agreed', tone: 'needs' } : slice.status === 'draft' ? { word: 'Planned · not agreed', tone: 'needs' } : { word: 'Planned · agreed', tone: 'agreed' };
+  }
+}

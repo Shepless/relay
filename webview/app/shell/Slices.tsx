@@ -7,7 +7,7 @@ import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
-import { KIND_WORD, PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { KIND_WORD, PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 export type SliceTab = 'overview' | 'phases' | 'plan' | 'evidence' | 'revisions' | 'git';
 export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan'], ['evidence', 'Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
@@ -53,16 +53,34 @@ export function receiptOf(specPath: string): string {
   return `.relay/reports/slice-${(specPath.split('/').pop() ?? '').replace(/\.md$/i, '')}.md`;
 }
 
-function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; current: boolean; onPick(specPath: string): void; now: number }) {
-  const bad = entry.phase === 'failed';
+/**
+ * A slice as an item of a list: its number, its title, how it stands as one coloured word (done, failed,
+ * building, planned and agreed or not), then its line and how long ago it moved.
+ */
+export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; current?: boolean; onPick(specPath: string): void; now: number }) {
+  const standing = standingOf(entry);
   return (
-    <button type="button" className="rl-item" aria-current={current ? 'true' : undefined} onClick={() => onPick(entry.slice.specPath)}>
-      <Num bad={bad}>{entry.n}</Num>
-      <b>{entry.slice.title}</b>
+    <button type="button" className={`rl-item rl-item-slice rl-is-${standing.tone}`} aria-current={current ? 'true' : undefined} onClick={() => onPick(entry.slice.specPath)}>
+      <Num bad={standing.tone === 'bad'}>{standing.tone === 'done' ? TICK : entry.n}</Num>
+      <b>
+        {standing.tone === 'done' ? <span className="rl-item-n">{entry.n} </span> : null}
+        {entry.slice.title}
+      </b>
+      <span className={`rl-chip rl-chip-${standing.tone}`}>
+        {standing.tone === 'work' ? <span className="rl-spin" aria-hidden="true" /> : null}
+        {standing.word}
+      </span>
+      <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>{detailOf(entry)}</span>
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
-      <span className={`rl-sub${bad ? ' rl-bad-text' : entry.group === 'needs' ? ' rl-needs-text' : ''}`}>{lineOf(entry.slice)}</span>
     </button>
   );
+}
+
+/** A slice's line without the word its chip already says: what it waits for, why it failed, where it was merged. */
+function detailOf(entry: SliceEntry): string {
+  const line = lineOf(entry.slice);
+  const rest = line.includes(' · ') ? line.slice(line.indexOf(' · ') + 3) : '';
+  return /^(to agree|agreed, ready to build|ready to build)$/i.test(rest) ? (entry.group === 'next' ? 'Ready to build' : '') : rest ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : '';
 }
 
 function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' | 'next' | 'done'; count: number }) {

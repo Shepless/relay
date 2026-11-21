@@ -6843,3 +6843,74 @@ body.vscode-high-contrast .rl-back {
 .rl-embed .run-head h1 {
   margin: 0;
 }
+
+/* A slice as an item: how it stands is one coloured word, the same on every list */
+.rl-item-slice .rl-sub {
+  grid-column: 2;
+}
+.rl-item-slice .rl-ago {
+  grid-column: 3;
+  text-align: right;
+}
+.rl-item-slice .rl-sub:empty {
+  display: none;
+}
+.rl-item-n {
+  color: var(--muted);
+  font-weight: 500;
+}
+.rl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.rl-chip .rl-spin {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+.rl-chip-done {
+  background: color-mix(in srgb, var(--done) 20%, transparent);
+  color: var(--done);
+}
+.rl-chip-bad {
+  background: var(--rl-prob-bg);
+  color: var(--failed);
+}
+.rl-chip-needs {
+  background: color-mix(in srgb, var(--waiting) 20%, transparent);
+  color: var(--waiting);
+}
+.rl-chip-agreed {
+  border-color: var(--rl-accent-line);
+  color: var(--vscode-foreground);
+}
+.rl-chip-work {
+  background: color-mix(in srgb, var(--working) 18%, transparent);
+  color: var(--working);
+}
+.rl-chip-quiet {
+  border-color: var(--line);
+  color: var(--muted);
+}
+.rl-is-done .rl-ico {
+  background: color-mix(in srgb, var(--done) 22%, transparent);
+  color: var(--done);
+}
+.rl-is-needs .rl-ico {
+  background: color-mix(in srgb, var(--waiting) 20%, transparent);
+  color: var(--waiting);
+}
+.rl-is-quiet .rl-ico {
+  background: var(--rl-card);
+  color: var(--muted);
+}
+.rl-is-done:not([aria-current='true']) b {
+  color: var(--rl-soft);
+}

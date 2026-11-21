@@ -10,7 +10,7 @@ import { RoadmapList } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
 import { NeedPage, SliceList, SlicePage, SliceSide, receiptOf } from './Slices';
-import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, tasksFor, tasksOf, timelineOf, worksOn } from './model';
+import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, worksOn } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -100,13 +100,14 @@ suite('The full layout: the Slices list and the slice page', () => {
     const others = [milestoneRow(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }), { retryMilestone: noop, commitFirst: noop })];
     const html = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} showDone={false} onShowDone={noop} top={<div id="run" />} others={others} now={NOW} />);
     assert.match(html, /^<div class="rl-lh"><h2>Home<\/h2><\/div><div id="run"><\/div><div class="rl-sec">.*?Needs you<\/span><span class="rl-c">3<\/span>/);
-    const items = [...html.matchAll(/<button type="button" class="rl-item"( aria-current="true")?><span class="rl-ico( rl-bad)?">(\d+)<\/span><b>(.*?)<\/b><span class="rl-ago">(.*?)<\/span><span class="rl-sub(?: [\w-]+)?">(.*?)<\/span>/g)].map((m) => [m[3], m[4], m[5], m[6], !!m[1], !!m[2]]);
+    // Each slice: its number, title, how it stands as one coloured word, what there is to add, and how long ago it moved
+    const items = [...html.matchAll(/<button type="button" class="rl-item rl-item-slice rl-is-(\w+)"( aria-current="true")?><span class="rl-ico[^"]*">(\d+)<\/span><b>(.*?)<\/b><span class="rl-chip rl-chip-\w+">(?:<span class="rl-spin" aria-hidden="true"><\/span>)?(.*?)<\/span><span class="rl-sub[^"]*">(.*?)<\/span><span class="rl-ago">(.*?)<\/span>/g)].map((m) => [m[3], m[4], m[1], m[5], m[6], m[7], !!m[2]]);
     assert.deepEqual(items, [
-      ['03', 'Scrapbook grid', '12m ago', 'Failed · the tests still fail after 3 tries (npm test)', true, true],
-      ['05', 'Arcs', '', 'Plan · to agree', false, false],
-      ['02', 'Job queue', '1m ago', 'Merging · settling a clash in index.ts, then the tests again', false, false],
-      ['07', 'Timeline', '5m ago', 'Build · try 2 of 3', false, false],
-      ['04', 'Prompts', '', 'Plan · agreed, ready to build', false, false],
+      ['03', 'Scrapbook grid', 'bad', 'Failed', 'The tests still fail after 3 tries (npm test)', '12m ago', true],
+      ['05', 'Arcs', 'needs', 'Planned · not agreed', '', '', false],
+      ['02', 'Job queue', 'work', 'Merging', 'Settling a clash in index.ts, then the tests again', '1m ago', false],
+      ['07', 'Timeline', 'work', 'Building', 'Try 2 of 3', '5m ago', false],
+      ['04', 'Prompts', 'agreed', 'Planned · agreed', 'Ready to build', '', false],
     ]);
     // Something that needs you and is not a slice is one plain item; its buttons are on its own page, in the middle
     assert.match(html, /<button type="button" class="rl-item rl-item-need"><span class="rl-ico">\?<\/span><b>Foundation is ready to merge: commit first<\/b><span class="rl-ago"><\/span><span class="rl-sub">Commit first: your uncommitted changes to notes\.txt are in the way\.<\/span><\/button>/);
@@ -123,7 +124,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(html, /Active<\/span><span class="rl-c">2<\/span>.*Up next<\/span><span class="rl-c">1<\/span>/);
     assert.match(html, />Show done · 1<\/button>$/);
     const withDone = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} showDone onShowDone={noop} others={[]} now={NOW} />);
-    assert.match(withDone, /Done<\/span><span class="rl-c">1<\/span><\/div><button type="button" class="rl-item"><span class="rl-ico">01<\/span><b>Core backend<\/b><span class="rl-ago">2h ago<\/span>.*>Hide done<\/button>$/);
+    assert.match(withDone, /Done<\/span><span class="rl-c">1<\/span><\/div><button type="button" class="rl-item rl-item-slice rl-is-done"><span class="rl-ico"><svg[^>]*>.*?<\/svg><\/span><b><span class="rl-item-n">01 <\/span>Core backend<\/b><span class="rl-chip rl-chip-done">Done<\/span><span class="rl-sub">Merged into milestone\/v1 as 3f2a91c<\/span><span class="rl-ago">2h ago<\/span>.*>Hide done<\/button>$/);
     const quiet = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} showDone={false} onShowDone={noop} others={[]} now={NOW} />);
     assert.match(quiet, /Nothing needs you\..*Nothing is being built\./);
     assert.doesNotMatch(quiet, /Show done|Up next|New chat/);
@@ -335,7 +336,10 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.match(open, /<span class="rl-badge">In progress<\/span><code class="rl-muted">milestone\/v1<\/code>.*>Delete<\/button>.*<h1>Foundation<\/h1><p>The scrapbook and the queue\.<\/p>/);
     assert.match(open, /Slices done<\/div><div class="rl-bar"><span>1 \/ 8<\/span>/);
     assert.match(open, /When all 8 are done and the tests pass, it is merged into <code>main<\/code> by itself\./);
-    assert.equal((open.match(/class="rl-item"/g) ?? []).length, 8, 'each of its slices, to open');
+    assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
+    // How each stands is said the same way there: done, failed, at work, planned and agreed or not, or with no plan yet
+    assert.deepEqual([...open.matchAll(/<span class="rl-chip rl-chip-(\w+)">(?:<span[^>]*><\/span>)?(.*?)<\/span>/g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'agreed:Planned · agreed', 'needs:Planned · not agreed', 'agreed:Planned · agreed', 'work:Building', 'needs:Planned · not agreed']);
+    assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned · changed since agreed', tone: 'needs' }, { word: 'Testing', tone: 'work' }, { word: 'Code Review', tone: 'work' }]);
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }));
     assert.match(waiting, /<span class="rl-badge rl-b-needs">Commit first<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
     assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /rl-b-bad">Not merged<\/span>.*rl-box rl-box-bad.*>Retry<\/button>/);
