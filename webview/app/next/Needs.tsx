@@ -32,13 +32,12 @@ export interface InboxActions {
 }
 
 const NEEDS_LEAD: Record<NeedsYou['kind'], string> = { answer: 'asks', decision: 'needs your decision', cut_off: 'was cut off', failed: 'has a problem' };
-const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 /**
  * What needs the owner besides slices: what an agent asks (a question, a decision, a chat that was cut off
- * or has a problem), and code a job outside the roadmap built in its own copy, to add or throw away. A
- * slice's work is merged by Relay, and what a job writes under .relay/ is added by itself: neither is here.
- * Changes a chat made in the project's own folder are kept or undone in that chat. Problems first.
+ * or has a problem). Nothing else. A slice's work is merged by Relay, and what a job writes under .relay/ is
+ * added by itself. Code a job outside the roadmap built in its own copy is on the Git page, to add or throw
+ * away there: it is not asked about here. Problems first.
  */
 export function chatNeeds(input: { dashboard?: Dashboard; copies: { worktree: Worktree; files: FileChange[] }[]; /** Jobs that are a slice's: their work is not offered here. */ sliceRuns?: ReadonlySet<string> }, act: InboxActions): InboxRow[] {
   const rows: InboxRow[] = [];
@@ -58,9 +57,6 @@ export function chatNeeds(input: { dashboard?: Dashboard; copies: { worktree: Wo
       open: () => act.openChat(need.chatId),
       chat: { sessionId: need.sessionId, questionId: need.questionId },
     });
-  }
-  for (const { worktree, files } of input.copies.filter((copy) => copy.files.some((file) => !file.path.startsWith('.relay/')) && !(copy.worktree.runId && input.sliceRuns?.has(copy.worktree.runId)))) {
-    rows.push({ key: `copy:${worktree.id}`, status: 'needs', title: `Add a job's work to your project?`, meta: `${plural(files.length, 'file')} in its own copy: ${files.slice(0, 3).map((file) => file.path).join(', ')}${files.length > 3 ? '…' : ''}`, actions: [{ label: 'Add to project', run: () => act.addCopy(worktree) }, { label: 'Throw away', run: () => act.discardCopy(worktree) }] });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];
 }

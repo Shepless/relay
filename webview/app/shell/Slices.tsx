@@ -8,7 +8,8 @@ import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
-import { PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { Icon } from '../ui';
+import { PHASES, PHASE_MEANS, PHASE_NAME, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 export type SliceTab = 'overview' | 'phases' | 'plan' | 'revisions' | 'git';
 export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan & Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
@@ -32,12 +33,15 @@ const TICK = (
   </svg>
 );
 
-/** The small round mark of a step, a task or a check: done, under way, failed, not yet, or a number. */
+/**
+ * The small round mark of a step, a task or a check: done, under way, failed, not yet, or a number. The same
+ * shapes as the Roadmap's marks (see `Mark`): a green tick, a blue turning ring, a red cross, a grey ring.
+ */
 export function Dot({ of, children }: { of: 'ok' | 'wk' | 'bd' | 'no' | 'num'; children?: ReactNode }) {
   const word = { ok: 'Done', wk: 'Under way', bd: 'Failed', no: 'Not yet', num: '' }[of];
   return (
     <span className={`rl-st rl-st-${of}`} {...(word ? { role: 'img', 'aria-label': word, title: word } : { 'aria-hidden': true })}>
-      {of === 'ok' ? TICK : of === 'bd' ? '!' : children}
+      {of === 'ok' ? TICK : of === 'bd' ? <Icon name="close" /> : of === 'wk' ? <i className="mk-spin" /> : children}
     </span>
   );
 }
@@ -75,13 +79,6 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
     </button>
   );
-}
-
-/** A slice's line without the word its chip already says: what it waits for, why it failed, where it was merged. */
-function detailOf(entry: SliceEntry): string {
-  const line = lineOf(entry.slice);
-  const rest = line.includes(' · ') ? line.slice(line.indexOf(' · ') + 3) : '';
-  return /^(to agree|agreed, ready to build|ready to build)$/i.test(rest) ? (entry.group === 'next' ? 'Ready to build' : '') : rest ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : '';
 }
 
 function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' | 'next' | 'done'; count: number }) {

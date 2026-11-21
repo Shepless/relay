@@ -2,6 +2,7 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
+import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
@@ -139,12 +140,19 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
         <>
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
+        // How it stands as one coloured word, the same word and colour as on Home
+        const entry = { slice, phase: phaseOf(slice), group: groupOf(slice, milestone) };
+        const standing = standingOf(entry);
+        const detail = detailOf(entry);
         return (
           <div key={slice.specPath} className={`rm-slice rm-${stepOf(slice)}${selected === slice.specPath ? ' rm-current' : ''}`}>
             <Mark of={markOf(slice)} />
             <button type="button" className="rm-slice-main" onClick={() => onSlice(slice)} title="Open this slice">
               <span className="rm-slice-title">{slice.title}</span>
-              <span className="rm-slice-line">{lineOf(slice)}</span>
+              <span className="rm-slice-line">
+                <span className={`rl-chip rl-chip-${standing.tone}`}>{standing.word}</span>
+                {detail ? <span>{detail}</span> : null}
+              </span>
             </button>
             {action ? (
               <Button variant={stepOf(slice) === 'failed' ? 'primary' : 'secondary'} onClick={action.run}>

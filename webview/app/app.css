@@ -5544,6 +5544,11 @@ button.composer-file {
   overflow-wrap: anywhere;
 }
 .rm-slice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
   font-size: var(--t-small);
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -6331,8 +6336,8 @@ h2.rl-s {
   overflow-wrap: anywhere;
 }
 .rl-st {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -6352,12 +6357,18 @@ h2.rl-s {
   background: var(--rl-sel);
   color: var(--vscode-foreground);
 }
+/* (under way and failed are drawn as the Roadmap's marks are: a turning ring, a cross on red) */
 .rl-st-wk {
-  box-shadow: inset 0 0 0 2px var(--working);
+  background: color-mix(in srgb, var(--working) 18%, transparent);
+  color: var(--working);
 }
 .rl-st-bd {
-  background: var(--rl-prob-bg);
-  color: var(--failed);
+  background: var(--failed);
+  color: var(--vscode-editor-background, #1e1e1e);
+}
+.rl-st .codicon {
+  font-size: 11px;
+  font-weight: 700;
 }
 .rl-spin {
   width: 12px;

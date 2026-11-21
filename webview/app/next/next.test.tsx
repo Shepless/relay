@@ -99,14 +99,15 @@ suite('The roadmap: one slice, one status line', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
     assert.match(html, /<b>Foundation<\/b><code>milestone\/v1<\/code>/);
     assert.match(html, /1 of 6 done/);
-    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line">(.*?)<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], row[3], row[4]?.replace(/<[^>]+>/g, '') ?? null]);
+    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="rl-chip rl-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
     assert.deepEqual(rows, [
-      ['done', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', null],
-      ['merging', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', null],
-      ['failed', 'Scrapbook grid', 'Failed · the tests still fail after 3 tries (npm test)', 'Retry'],
-      ['planned', 'Prompts', 'Plan · agreed, ready to build', 'Build'],
-      ['planned', 'Arcs', 'Plan · to agree', 'Read and agree'],
-      ['planned', 'Voices', 'Plan · waits for Prompts', null],
+      // (how it stands is one coloured word, the same word and colour as on Home, then what there is to add)
+      ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
+      ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
+      ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'Retry'],
+      ['planned', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
+      ['planned', 'Arcs', 'Planned · not agreed (needs)', 'Read and agree'],
+      ['planned', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
     ]);
     assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
     assert.deepEqual([stepOf(slices[0]), markOf(slices[2]), markOf(slices[4]), markOf(slices[5])], ['done', 'prob', 'needs', 'idle']);

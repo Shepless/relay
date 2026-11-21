@@ -296,6 +296,13 @@ export interface SliceStanding {
   tone: 'done' | 'bad' | 'needs' | 'agreed' | 'work' | 'quiet';
 }
 
+/** A slice's line without the word its chip already says: what it waits for, why it failed, where it was merged. */
+export function detailOf(entry: Pick<SliceEntry, 'slice' | 'group'>): string {
+  const line = lineOf(entry.slice);
+  const rest = line.includes(' · ') ? line.slice(line.indexOf(' · ') + 3) : '';
+  return /^(to agree|agreed, ready to build|ready to build)$/i.test(rest) ? (entry.group === 'next' ? 'Ready to build' : '') : rest ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : '';
+}
+
 export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): SliceStanding {
   const { slice, phase } = entry;
   switch (phase) {

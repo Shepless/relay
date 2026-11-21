@@ -438,7 +438,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.equal(deletedSaid({ deleted: 0, kept: [], problem: null }), undefined, 'cancelled: nothing to say');
   });
 
-  test('what needs the owner besides slices: what agents ask, problems first, and code a job outside the roadmap built; never a slice\'s work or what was written under .relay/', () => {
+  test('what needs the owner besides slices: what agents ask, problems first, nothing else: never a job\'s work (a slice\'s is merged by Relay, any other is on the Git page)', () => {
     const calls: string[] = [];
     const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : '…')).join(',')}`) }) as never;
     const rows = chatNeeds(
@@ -452,7 +452,6 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(rows.map((row) => [row.key, row.status, row.title, row.actions.map((a) => a.label)]), [
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
-      ['copy:w2', 'needs', "Add a job's work to your project?", ['Add to project', 'Throw away']],
     ]);
     assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1' });
     rows[1].actions[0].run();

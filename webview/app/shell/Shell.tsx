@@ -558,8 +558,16 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     <div className="rl-box" role="alert">
       <span>{plan.asking.why === 'drifted' ? 'This plan changed after it was agreed. Agents build exactly what an agreed plan says.' : 'This plan is not agreed yet. Agents build exactly what an agreed plan says.'}</span>
       <div className="rl-row">
-        <Button variant="primary" onClick={() => plan.actions.build((plan.asking as { specPath: string }).specPath, true)}>
-          Agree it and build
+        {/* (agreeing is not building: the plan is read and agreed on its page, and built from the Roadmap after) */}
+        <Button
+          variant="primary"
+          onClick={() => {
+            const specPath = (plan.asking as { specPath: string }).specPath;
+            plan.actions.cancel?.();
+            setPlace((current) => go.open(current, { kind: 'slice', specPath, tab: 'plan' }));
+          }}
+        >
+          Read and agree
         </Button>
         <Button onClick={() => plan.actions.cancel?.()}>Not now</Button>
       </div>
