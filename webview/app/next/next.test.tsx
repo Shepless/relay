@@ -98,7 +98,7 @@ suite('The roadmap: one slice, one status line', () => {
   test('each slice is one row: its mark, its one status line, and at most one button', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
     // (what it is and how far: its branch and Delete are on its own page, not on every card of the list)
-    assert.match(html, /<section class="rl-panel" aria-label="Foundation" data-open="true"><div class="rl-ph"><span class="rl-ring rl-ring-\w+" aria-hidden="true"><\/span><span class="rl-ph-title">Foundation<\/span>/);
+    assert.match(html, /<section class="k-panel" aria-label="Foundation" data-open="true"><div class="k-ph"><span class="rl-ring rl-ring-\w+" aria-hidden="true"><\/span><span class="k-ph-title">Foundation<\/span>/);
     assert.doesNotMatch(html, /milestone\/v1<\/code>|>Delete</);
     // (how far it is is a bar: the header carries no count, the numbers are on hover and on its own page)
     assert.match(html, /<span class="rm-bar" role="img" aria-label="1 of 6 slices done" title="1 of 6 slices done">/);
@@ -126,7 +126,7 @@ suite('The roadmap: one slice, one status line', () => {
     const all = [done('m1', 'Scientific', waiting), milestone(), done('m3', 'Parallel test'), done('m4', 'History tape', merged)];
     // Complete: every slice done, and merged when it is one Relay merges. One that waits for the owner is still to do
     assert.deepEqual(all.map(isComplete), [false, false, true, true]);
-    const names = (html: string) => [...html.matchAll(/<section class="rl-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
+    const names = (html: string) => [...html.matchAll(/<section class="k-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
     const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
     assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
     assert.match(list(), /<div class="rl-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 /** The chevron of everything that opens and closes: always on the left, pointing right when closed and down when open. */
 export function Chevron({ open }: { open: boolean }) {
-  return <span className={`codicon codicon-chevron-${open ? 'down' : 'right'} rl-chev`} aria-hidden="true" />;
+  return <span className={`codicon codicon-chevron-${open ? 'down' : 'right'} k-chev`} aria-hidden="true" />;
 }
 
 /**
@@ -15,14 +15,14 @@ export function Chevron({ open }: { open: boolean }) {
  * The whole header opens and closes it, unless its title opens a page of its own (`onTitle`): then the chevron does.
  */
 export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current, children }: { title: string; mark?: ReactNode; open: boolean; /** Left out, it is always open and has no chevron. */ onToggle?(): void; /** What is inside, in a few words, shown while it is closed. */ hint?: ReactNode; /** How far it is, after the title. */ bar?: ReactNode; /** The title opens a page of its own. */ onTitle?(): void; /** Its own page is the one open beside the list. */ current?: boolean; children?: ReactNode }) {
-  const says = !open && hint ? <span className="rl-ph-hint">{hint}</span> : null;
+  const says = !open && hint ? <span className="k-ph-hint">{hint}</span> : null;
   return (
-    <section className={`rl-panel${current ? ' rl-panel-current' : ''}`} aria-label={title} data-open={open}>
-      <div className="rl-ph">
+    <section className={`k-panel${current ? ' k-panel-current' : ''}`} aria-label={title} data-open={open}>
+      <div className="k-ph">
         {onTitle || !onToggle ? (
           <>
             {onToggle ? (
-              <button type="button" className="rl-ph-toggle" aria-expanded={open} aria-label={open ? `Close ${title}` : `Open ${title}`} title={open ? 'Hide what is in it' : 'Show what is in it'} onClick={onToggle}>
+              <button type="button" className="k-ph-toggle" aria-expanded={open} aria-label={open ? `Close ${title}` : `Open ${title}`} title={open ? 'Hide what is in it' : 'Show what is in it'} onClick={onToggle}>
                 <Chevron open={open} />
                 {mark}
               </button>
@@ -30,26 +30,26 @@ export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current
               mark
             )}
             {onTitle ? (
-              <button type="button" className="rl-ph-title rl-ph-link" aria-current={current ? 'true' : undefined} title={`Open ${title}`} onClick={onTitle}>
+              <button type="button" className="k-ph-title k-ph-link" aria-current={current ? 'true' : undefined} title={`Open ${title}`} onClick={onTitle}>
                 {title}
               </button>
             ) : (
-              <span className="rl-ph-title">{title}</span>
+              <span className="k-ph-title">{title}</span>
             )}
             {bar}
             {says}
           </>
         ) : (
-          <button type="button" className="rl-ph-toggle rl-ph-whole" aria-expanded={open} title={open ? 'Hide what is in it' : 'Show what is in it'} onClick={onToggle}>
+          <button type="button" className="k-ph-toggle k-ph-whole" aria-expanded={open} title={open ? 'Hide what is in it' : 'Show what is in it'} onClick={onToggle}>
             <Chevron open={open} />
             {mark}
-            <span className="rl-ph-title">{title}</span>
+            <span className="k-ph-title">{title}</span>
             {bar}
             {says}
           </button>
         )}
       </div>
-      {open ? <div className="rl-pb">{children}</div> : null}
+      {open ? <div className="k-pb">{children}</div> : null}
     </section>
   );
 }

@@ -6,7 +6,7 @@ import { Button } from '../Button';
 import { ActionBar } from '../inside';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
-import { Chevron, Panel } from './Panel';
+import { Chevron, Panel } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';

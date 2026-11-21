@@ -18,7 +18,7 @@ import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
-import { Panel } from './Panel';
+import { Panel } from '../kit/Panel';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */

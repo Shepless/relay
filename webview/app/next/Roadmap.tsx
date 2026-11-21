@@ -4,7 +4,7 @@ import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
-import { Panel } from '../shell/Panel';
+import { Panel } from '../kit/Panel';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */

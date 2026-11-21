@@ -211,7 +211,7 @@ suite('The full layout: the Slices list and the slice page', () => {
   test('the list: Run the product first, then Needs you, Active, Up next, and Done only when asked for', () => {
     const others = [milestoneRow(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }), { retryMilestone: noop, commitFirst: noop })];
     const html = renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/03-grid.md" onPick={noop} top={<div id="run" />} others={others} now={NOW} />);
-    assert.match(html, /^<div class="rl-lh"><h2>Home<\/h2><\/div><div id="run"><\/div><section class="rl-panel" aria-label="Needs you" data-open="true"><div class="rl-ph"><button type="button" class="rl-ph-toggle rl-ph-whole" aria-expanded="true"[^>]*><span class="codicon codicon-chevron-down rl-chev" aria-hidden="true"><\/span><span class="rl-ring rl-ring-needs" aria-hidden="true"><\/span><span class="rl-ph-title">Needs you<\/span><\/button><\/div><div class="rl-pb">/);
+    assert.match(html, /^<div class="rl-lh"><h2>Home<\/h2><\/div><div id="run"><\/div><section class="k-panel" aria-label="Needs you" data-open="true"><div class="k-ph"><button type="button" class="k-ph-toggle k-ph-whole" aria-expanded="true"[^>]*><span class="codicon codicon-chevron-down k-chev" aria-hidden="true"><\/span><span class="rl-ring rl-ring-needs" aria-hidden="true"><\/span><span class="k-ph-title">Needs you<\/span><\/button><\/div><div class="k-pb">/);
     // Each slice: its number, title, how it stands as one coloured word, what there is to add, and how long ago it moved
     const items = [...html.matchAll(/<button type="button" class="rl-item rl-item-slice rl-is-(\w+)"( aria-current="true")?><span class="rl-ico[^"]*">(\d+)<\/span><b>(.*?)<\/b><span class="rl-chip rl-chip-\w+">(?:<span class="rl-spin" aria-hidden="true"><\/span>)?(.*?)<\/span><span class="rl-sub[^"]*">(.*?)<\/span><span class="rl-ago">(.*?)<\/span>/g)].map((m) => [m[3], m[4], m[1], m[5], m[6], m[7], !!m[2]]);
     assert.deepEqual(items, [
@@ -233,13 +233,13 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(page, /<\/div><\/section>$/, 'the answers are the last thing on it');
     assert.match(renderToStaticMarkup(<NeedPage bridge={bridge} row={{ key: 'x', status: 'prob', title: 'Lead was cut off', actions: [{ label: 'Carry on', run: noop }] }} />), /<span class="rl-badge rl-b-bad">Problem<\/span>.*rl-box rl-box-bad/);
     // Each group is a panel that opens and closes. Up next and Done start closed, and say what they hold; no header has a count
-    assert.match(html, /aria-label="Active" data-open="true">.*aria-label="Up next" data-open="false">.*<span class="rl-ph-title">Up next<\/span><span class="rl-ph-hint">1 ready to build<\/span><\/button><\/div><\/section><section class="rl-panel" aria-label="Done" data-open="false">.*<span class="rl-ph-hint">last one 2h ago<\/span><\/button><\/div><\/section>$/);
+    assert.match(html, /aria-label="Active" data-open="true">.*aria-label="Up next" data-open="false">.*<span class="k-ph-title">Up next<\/span><span class="k-ph-hint">1 ready to build<\/span><\/button><\/div><\/section><section class="k-panel" aria-label="Done" data-open="false">.*<span class="k-ph-hint">last one 2h ago<\/span><\/button><\/div><\/section>$/);
     assert.doesNotMatch(html, /rl-c"|Show done|rl-is-done/);
     const withDone = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} closed={new Set()} others={[]} now={NOW} />);
-    assert.match(withDone, /aria-label="Done" data-open="true">.*<div class="rl-pb"><button type="button" class="rl-item rl-item-slice rl-is-done"><span class="rl-ico"><svg[^>]*>.*?<\/svg><\/span><b><span class="rl-item-n">01 <\/span>Core backend<\/b><span class="rl-chip rl-chip-done">Done<\/span><span class="rl-sub">Merged into milestone\/v1 as 3f2a91c<\/span><span class="rl-ago">2h ago<\/span>/);
+    assert.match(withDone, /aria-label="Done" data-open="true">.*<div class="k-pb"><button type="button" class="rl-item rl-item-slice rl-is-done"><span class="rl-ico"><svg[^>]*>.*?<\/svg><\/span><b><span class="rl-item-n">01 <\/span>Core backend<\/b><span class="rl-chip rl-chip-done">Done<\/span><span class="rl-sub">Merged into milestone\/v1 as 3f2a91c<\/span><span class="rl-ago">2h ago<\/span>/);
     // Closed, a group says what is in it in a few words; one whose slice is open beside the list is open whatever was asked
     const shut = renderToStaticMarkup(<SliceList entries={entries} selected={undefined} onPick={noop} closed={new Set(['home:needs', 'home:active'])} others={others} now={NOW} />);
-    assert.match(shut, /aria-label="Needs you" data-open="false">.*<span class="rl-ph-hint">1 failed · 1 planned · not agreed · 1 to decide<\/span>.*aria-label="Active" data-open="false">.*<span class="rl-ph-hint">[^<]*building[^<]*<\/span>/);
+    assert.match(shut, /aria-label="Needs you" data-open="false">.*<span class="k-ph-hint">1 failed · 1 planned · not agreed · 1 to decide<\/span>.*aria-label="Active" data-open="false">.*<span class="k-ph-hint">[^<]*building[^<]*<\/span>/);
     assert.match(renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/01-core.md" onPick={noop} others={[]} now={NOW} />), /aria-label="Done" data-open="true">/);
     const quiet = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} now={NOW} />);
     assert.match(quiet, /Nothing needs you\..*Nothing is being built\./);
@@ -517,11 +517,11 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     const list = (selected: string | undefined) => renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} selected={selected} />);
     assert.match(list('.relay/milestones/v1/03-grid.md'), /<div class="rm-slice rm-failed rm-current">.*?Scrapbook grid/);
     assert.equal((list('.relay/milestones/v1/03-grid.md').match(/rm-current/g) ?? []).length, 1);
-    assert.match(list('v1'), /<section class="rl-panel rl-panel-current" aria-label="Foundation" data-open="true">.*<button type="button" class="rl-ph-title rl-ph-link" aria-current="true" title="Open Foundation">Foundation<\/button>/);
+    assert.match(list('v1'), /<section class="k-panel k-panel-current" aria-label="Foundation" data-open="true">.*<button type="button" class="k-ph-title k-ph-link" aria-current="true" title="Open Foundation">Foundation<\/button>/);
     assert.doesNotMatch(list(undefined), /rm-current/);
     // As the left list, a milestone is closed until asked for: its name, branch and progress, with its slices one click away
     const closed = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set()} onToggle={noop} />);
-    assert.match(closed, /<button type="button" class="rl-ph-toggle" aria-expanded="false" aria-label="Open Foundation"[^>]*><span class="codicon codicon-chevron-right rl-chev"/);
+    assert.match(closed, /<button type="button" class="k-ph-toggle" aria-expanded="false" aria-label="Open Foundation"[^>]*><span class="codicon codicon-chevron-right k-chev"/);
     assert.match(closed, /aria-label="1 of 8 slices done"/);
     assert.doesNotMatch(closed, /rm-slice |When all 8 are done/);
     const opened = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set(['v1'])} onToggle={noop} />);
@@ -597,7 +597,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity' }, { name: 'Coder', description: null, runsOn: 'Claude Code' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity' }] as never;
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
     const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
-    assert.match(html, /aria-label="Running" data-open="true">.*<span class="rl-ph-title">Running<\/span>.*<b>Lead<\/b>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><\/span><span class="rl-sub">Claude Code<\/span>.*<span class="rl-ph-title">Idle<\/span>.*<b>Critic<\/b>/);
+    assert.match(html, /aria-label="Running" data-open="true">.*<span class="k-ph-title">Running<\/span>.*<b>Lead<\/b>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><\/span><span class="rl-sub">Claude Code<\/span>.*<span class="k-ph-title">Idle<\/span>.*<b>Critic<\/b>/);
     assert.doesNotMatch(html, /Needs you/, 'no agent is waiting on the owner');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);
     const topics = [{ name: 'queue', title: 'Queue and jobs', toCheck: [], upkeep: { state: 'none' }, verified: '2026-11-20' }, { name: 'prompts', title: 'Prompt blocks', toCheck: [{ kind: 'changed-ref', text: 'prompts.ts changed.', file: null }], upkeep: { state: 'none' }, verified: null }] as never;

@@ -1,0 +1,678 @@
+/*
+ * Relay's kit: the one set of pieces every screen is built from (webview/app/kit). Each piece has one look.
+ * Everything here is sized and coloured from the tokens below, and nothing else: a test (kit.test.ts) fails the
+ * build when a size or a colour is written by hand in this file, or when a screen adds a box, a badge or a button
+ * of its own in app.css.
+ */
+:root {
+  /* Corners: a control, a container, a pill */
+  --k-r-sm: 6px;
+  --k-r-md: 9px;
+  --k-r-pill: 999px;
+  /* Text: a label, small print, the body, a heading, a page's title */
+  --k-t-xs: 11px;
+  --k-t-sm: 12px;
+  --k-t-md: 13px;
+  --k-t-lg: 16px;
+  --k-t-xl: 22px;
+  /* Space */
+  --k-s-1: 4px;
+  --k-s-2: 8px;
+  --k-s-3: 12px;
+  --k-s-4: 16px;
+  --k-s-5: 24px;
+  /* Surfaces: the editor theme's own, tinted; never a colour of Relay's */
+  --k-fg: var(--vscode-foreground);
+  --k-muted: var(--vscode-descriptionForeground);
+  --k-line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+  --k-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
+  --k-head: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+  --k-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
+  --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
+  /* How something stands: the same four colours everywhere, with a soft ground for each */
+  --k-needs: var(--waiting);
+  --k-work: var(--working);
+  --k-done: var(--done);
+  --k-bad: var(--failed);
+  --k-needs-soft: color-mix(in srgb, var(--waiting) 20%, transparent);
+  --k-work-soft: color-mix(in srgb, var(--working) 18%, transparent);
+  --k-done-soft: color-mix(in srgb, var(--done) 18%, transparent);
+  --k-bad-soft: color-mix(in srgb, var(--failed) 16%, transparent);
+  --k-quiet-soft: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+}
+
+/* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
+.k-panel {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow: hidden;
+  flex: none;
+}
+.k-panel.k-panel-current {
+  border-color: var(--k-accent-line);
+}
+.k-ph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--k-s-2);
+  padding: 0 var(--k-s-3);
+  min-height: 34px;
+  background: var(--k-head);
+}
+.k-panel[data-open='true'] > .k-ph {
+  border-bottom: 1px solid var(--k-line);
+}
+.k-ph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: var(--k-s-2) 0;
+  text-align: left;
+  min-width: 0;
+  cursor: pointer;
+}
+.k-ph-toggle:not(.k-ph-whole) {
+  flex: none;
+}
+.k-ph-whole {
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 var(--k-s-2);
+}
+.k-chev {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  flex: none;
+  align-self: center;
+}
+.k-ph-toggle:hover .k-chev,
+.k-ph-toggle:hover .k-ph-title {
+  color: var(--k-fg);
+}
+.k-ph-title {
+  flex: 1 1 84px;
+  min-width: 0;
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+  overflow-wrap: break-word;
+  text-align: left;
+}
+.k-ph-link {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  padding: var(--k-s-2) 0;
+  cursor: pointer;
+}
+.k-ph-link:hover,
+.k-ph-link[aria-current='true'] {
+  color: var(--k-fg);
+}
+.k-ph-hint {
+  flex: none;
+  max-width: 100%;
+  margin-left: auto;
+  line-height: 24px;
+  font-size: var(--k-t-sm);
+  font-weight: 500;
+  color: var(--k-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-ph .rm-bar,
+.k-ph .k-bar {
+  flex: 0 0 40px;
+}
+.k-ph .rl-ring {
+  width: 11px;
+  height: 11px;
+}
+/* (what is inside a panel is rows of it, not cards of their own) */
+.k-pb > .rl-item,
+.k-pb > .k-row {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.k-pb > * + .rl-item,
+.k-pb > * + .k-row,
+.k-pb > .rl-item + .rl-none {
+  border-top: 1px solid var(--k-line);
+}
+.k-pb > .rl-item:hover,
+.k-pb > .k-row:hover {
+  background: var(--k-sel);
+}
+.k-pb > .rl-item[aria-current='true'],
+.k-pb > .k-row[aria-current='true'] {
+  background: var(--k-sel);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.k-pb > .rl-none,
+.k-pb > .k-empty {
+  padding: var(--k-s-2) var(--k-s-3);
+}
+
+/* Box: one thing set apart. Plain, waiting on the owner, or a problem. */
+.k-box {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  padding: var(--k-s-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  min-width: 0;
+}
+.k-box-needs {
+  border-color: color-mix(in srgb, var(--k-needs) 60%, transparent);
+}
+.k-box-bad {
+  border-color: color-mix(in srgb, var(--k-bad) 60%, transparent);
+}
+.k-box-tight {
+  padding: var(--k-s-3);
+  gap: var(--k-s-2);
+}
+.k-box > h3 {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+  text-wrap: balance;
+}
+.k-box > p {
+  margin: 0;
+}
+
+/* Row: one thing in a list. A tile, its name, how it stands, when, and a line under it. */
+.k-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px var(--k-s-3);
+  align-items: center;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+button.k-row {
+  cursor: pointer;
+}
+.k-row:hover {
+  border-color: var(--k-line-strong);
+}
+.k-row[aria-current='true'] {
+  border-color: var(--k-accent-line);
+  background: var(--k-sel);
+}
+.k-row-title {
+  font-weight: 600;
+  font-size: var(--k-t-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-row-when {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-row-sub {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-1) var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  min-width: 0;
+}
+.k-row-end {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+/* Tile: the square that names a thing (a slice's number, an agent's initial, a milestone's letters). */
+.k-tile {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--k-r-sm);
+  background: var(--k-quiet-soft);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.k-tile-round {
+  border-radius: var(--k-r-pill);
+}
+.k-tile-big {
+  width: 44px;
+  height: 44px;
+  font-size: var(--k-t-md);
+  border-radius: var(--k-r-md);
+}
+.k-tile-done {
+  background: var(--k-done-soft);
+  color: var(--k-done);
+}
+.k-tile-bad {
+  background: var(--k-bad-soft);
+  color: var(--k-bad);
+}
+.k-tile-needs {
+  background: var(--k-needs-soft);
+  color: var(--k-needs);
+}
+
+/* Chip: how something stands, as one coloured word. The only badge there is. */
+.k-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 1px var(--k-s-2);
+  border-radius: var(--k-r-sm);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--k-quiet-soft);
+  color: var(--k-muted);
+}
+.k-chip-lg {
+  padding: var(--k-s-1) var(--k-s-3);
+  font-size: var(--k-t-sm);
+}
+.k-chip-needs {
+  background: var(--k-needs-soft);
+  color: var(--k-needs);
+}
+.k-chip-work {
+  background: var(--k-work-soft);
+  color: var(--k-work);
+}
+.k-chip-done {
+  background: var(--k-done-soft);
+  color: var(--k-done);
+}
+.k-chip-bad {
+  background: var(--k-bad-soft);
+  color: var(--k-bad);
+}
+.k-chip-accent {
+  background: var(--k-sel);
+  color: var(--k-fg);
+}
+
+/* Mark: how something stands, as a small round sign. Spinner: work under way. */
+.k-mark {
+  width: 11px;
+  height: 11px;
+  border-radius: var(--k-r-pill);
+  flex: none;
+  display: inline-block;
+}
+.k-mark-needs {
+  background: var(--k-needs);
+}
+.k-mark-work {
+  box-shadow: inset 0 0 0 2px var(--k-work);
+}
+.k-mark-done {
+  background: var(--k-done);
+}
+.k-mark-bad {
+  background: var(--k-bad);
+}
+.k-mark-next {
+  box-shadow: inset 0 0 0 2px var(--k-muted);
+}
+.k-spin {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--k-r-pill);
+  border: 1.5px solid var(--k-work);
+  border-right-color: transparent;
+  display: inline-block;
+  flex: none;
+  animation: k-turn 0.9s linear infinite;
+}
+@keyframes k-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-spin {
+    animation: none;
+  }
+}
+
+/* Tabs: the views of one thing. */
+.k-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-2);
+}
+.k-tab {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-sm);
+  background: var(--k-card);
+  color: inherit;
+  font: inherit;
+  font-size: var(--k-t-md);
+  padding: var(--k-s-1) var(--k-s-3);
+  min-height: 30px;
+  cursor: pointer;
+}
+.k-tab:hover {
+  border-color: var(--k-line-strong);
+}
+.k-tab[aria-selected='true'] {
+  background: var(--k-sel);
+  border-color: var(--k-accent-line);
+}
+.k-tab-n {
+  margin-left: var(--k-s-1);
+  color: var(--k-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Label: the quiet heading over a run of things. Something may sit at its right. */
+.k-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+.k-label > :first-child {
+  flex: 1;
+}
+.k-label > :not(:first-child) {
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
+}
+
+/* Field: a setting or a choice, with its name and a line of help. */
+.k-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  min-width: 0;
+}
+.k-field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-field-name {
+  font-size: var(--k-t-sm);
+  font-weight: 600;
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-field-help {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-input {
+  font: inherit;
+  font-size: var(--k-t-md);
+  color: var(--vscode-input-foreground, var(--k-fg));
+  background: var(--vscode-input-background, var(--k-card));
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-sm);
+  padding: var(--k-s-1) var(--k-s-2);
+  min-height: 30px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.k-input:focus-visible {
+  outline: 1px solid var(--k-accent-line);
+  outline-offset: 1px;
+}
+/* (one of a few choices, each with what it means) */
+.k-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--k-s-3);
+  align-items: start;
+  padding: var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+.k-choice[aria-checked='true'] {
+  border-color: var(--k-accent-line);
+  background: var(--k-sel);
+}
+.k-choice-dot {
+  width: 12px;
+  height: 12px;
+  margin-top: 3px;
+  border-radius: var(--k-r-pill);
+  box-shadow: inset 0 0 0 1.5px var(--k-muted);
+}
+.k-choice[aria-checked='true'] .k-choice-dot {
+  box-shadow: inset 0 0 0 4px var(--accent);
+}
+.k-choice b {
+  font-size: var(--k-t-md);
+}
+.k-choice span:last-child {
+  grid-column: 2;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+
+/* Fold: detail kept out of the way inside a page. The chevron is on the left, as on a panel. */
+.k-fold {
+  border-top: 1px solid var(--k-line);
+  padding-top: var(--k-s-2);
+}
+.k-fold > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  list-style: none;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.k-fold > summary::before {
+  content: '\eab6';
+  font-family: codicon;
+  font-size: var(--k-t-sm);
+  align-self: center;
+  flex: none;
+}
+.k-fold[open] > summary::before {
+  content: '\eab4';
+}
+.k-fold > summary b {
+  color: var(--k-fg);
+}
+.k-fold[open] > summary {
+  margin-bottom: var(--k-s-2);
+}
+
+/* Empty: there is nothing here, said in a line. Hint: small print under something. */
+.k-empty,
+.k-hint {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+
+/* Table: things with the same few facts each. Facts: a name and its value, down a page. */
+.k-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--k-t-md);
+}
+.k-table th {
+  text-align: left;
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+  padding: var(--k-s-2) var(--k-s-3);
+  background: var(--k-head);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-table td {
+  padding: var(--k-s-2) var(--k-s-3);
+  border-bottom: 1px solid var(--k-line);
+  vertical-align: middle;
+}
+.k-table tr:last-child td {
+  border-bottom: 0;
+}
+.k-table .k-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.k-table-wrap {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow-x: auto;
+}
+.k-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--k-s-1) var(--k-s-4);
+  margin: 0;
+  font-size: var(--k-t-md);
+}
+.k-facts dt {
+  color: var(--k-muted);
+}
+.k-facts dd {
+  margin: 0;
+}
+
+/* Page heading: what is open, how it stands, and what can be done with it. */
+.k-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+}
+.k-page-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-page-top > .k-grow {
+  flex: 1;
+}
+.k-page-name {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--k-s-3);
+}
+.k-page-name h1 {
+  margin: 0;
+  font-size: var(--k-t-xl);
+  font-weight: 700;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.k-page-name p {
+  margin: var(--k-s-1) 0 0;
+  color: var(--k-muted);
+  font-size: var(--k-t-md);
+}
+/* (the heading of a list in the left column) */
+.k-list-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-list-head h2 {
+  margin: 0;
+  flex: 1;
+  font-size: var(--k-t-lg);
+  font-weight: 700;
+}
+
+/* Bar: how far something is. */
+.k-bar {
+  display: block;
+  height: 4px;
+  border-radius: var(--k-r-pill);
+  background: var(--k-line);
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 36px;
+}
+.k-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--k-done);
+}
+.k-bar-bad > i {
+  background: var(--k-bad);
+}
+.k-bar-needs > i {
+  background: var(--k-needs);
+}
+.k-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A line of things side by side; a run of things one under another. */
+.k-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-grow {
+  flex: 1;
+  min-width: 0;
+}

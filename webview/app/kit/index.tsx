@@ -1,0 +1,256 @@
+import type { ReactNode } from 'react';
+
+/**
+ * Relay's kit: the one set of pieces every screen is built from. Each has one look, set in kit.css from one set
+ * of sizes and colours. A screen that needs a box, a row, a badge, a tab, a field or a heading takes it from
+ * here; it does not style its own. The gallery (Gallery.tsx) shows every piece in every state.
+ */
+export { Panel, Chevron, usePanels } from './Panel';
+export { Button, IconButton } from '../Button';
+
+/** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
+export type Tone = 'needs' | 'work' | 'done' | 'bad' | 'quiet' | 'accent';
+
+/** How something stands, as one coloured word. The only badge there is. */
+export function Chip({ tone = 'quiet', spin, big, children }: { tone?: Tone; /** Work is under way: a spinner before the word. */ spin?: boolean; /** At the top of a page. */ big?: boolean; children: ReactNode }) {
+  return (
+    <span className={`k-chip${tone === 'quiet' ? '' : ` k-chip-${tone}`}${big ? ' k-chip-lg' : ''}`}>
+      {spin ? <Spinner /> : null}
+      {children}
+    </span>
+  );
+}
+
+/** How something stands, as a small round sign: beside a panel's title, in a legend. */
+export function Mark({ of }: { of: 'needs' | 'work' | 'done' | 'bad' | 'next' }) {
+  return <span className={`k-mark k-mark-${of}`} aria-hidden="true" />;
+}
+
+/** Work under way. */
+export function Spinner({ label }: { label?: string }) {
+  return <span className="k-spin" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'} />;
+}
+
+/** The square that names a thing: a slice's number, an agent's initial (round), a milestone's letters (big). */
+export function Tile({ tone, round, big, children }: { tone?: 'done' | 'bad' | 'needs'; round?: boolean; big?: boolean; children: ReactNode }) {
+  return <span className={`k-tile${tone ? ` k-tile-${tone}` : ''}${round ? ' k-tile-round' : ''}${big ? ' k-tile-big' : ''}`}>{children}</span>;
+}
+
+/** One thing set apart: plain, waiting on the owner, or a problem. `tight` in the left column. */
+export function Box({ tone = 'plain', tight, title, children }: { tone?: 'plain' | 'needs' | 'bad'; tight?: boolean; title?: string; children?: ReactNode }) {
+  return (
+    <section className={`k-box${tone === 'plain' ? '' : ` k-box-${tone}`}${tight ? ' k-box-tight' : ''}`}>
+      {title ? <h3>{title}</h3> : null}
+      {children}
+    </section>
+  );
+}
+
+/** One thing in a list: what names it, its name, when, a line under it (how it stands, what there is to add), and at most one button. */
+export function Row({ lead, title, when, sub, end, current, onClick }: { lead?: ReactNode; title: ReactNode; when?: string; sub?: ReactNode; /** One button, at its right. */ end?: ReactNode; current?: boolean; onClick?(): void }) {
+  const inside = (
+    <>
+      {lead ?? <span />}
+      <span className="k-row-title">{title}</span>
+      {end ? <span className="k-row-end">{end}</span> : <span className="k-row-when">{when ?? ''}</span>}
+      {sub ? <span className="k-row-sub">{sub}</span> : null}
+    </>
+  );
+  // (with a button of its own at its right, it cannot itself be a button)
+  return onClick && !end ? (
+    <button type="button" className="k-row" aria-current={current ? 'true' : undefined} onClick={onClick}>
+      {inside}
+    </button>
+  ) : (
+    <div className="k-row" aria-current={current ? 'true' : undefined}>
+      {inside}
+    </div>
+  );
+}
+
+/** The views of one thing. */
+export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: { id: T; label: string; n?: number }[]; value: T; onChange(id: T): void; label?: string }) {
+  return (
+    <div className="k-tabs" role="tablist" aria-label={label}>
+      {tabs.map((tab) => (
+        <button type="button" key={tab.id} role="tab" className="k-tab" aria-selected={tab.id === value} onClick={() => onChange(tab.id)}>
+          {tab.label}
+          {tab.n !== undefined ? <span className="k-tab-n">{tab.n}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The quiet heading over a run of things, with anything that belongs at its right (a count that matters, a link). */
+export function Label({ children, end }: { children: ReactNode; end?: ReactNode }) {
+  return (
+    <div className="k-label">
+      <span>{children}</span>
+      {end ? <span>{end}</span> : null}
+    </div>
+  );
+}
+
+/** A setting or a choice, with its name and a line of help. `inline` puts its name beside it. */
+export function Field({ name, help, inline, children }: { name: string; help?: string; inline?: boolean; children: ReactNode }) {
+  return (
+    <label className={`k-field${inline ? ' k-field-inline' : ''}`}>
+      <span className="k-field-name">{name}</span>
+      {children}
+      {help ? <span className="k-field-help">{help}</span> : null}
+    </label>
+  );
+}
+
+/** A pick from a list. */
+export function Select({ value, options, onChange, label }: { value: string; options: { value: string; label: string }[]; onChange(value: string): void; label?: string }) {
+  return (
+    <select className="k-input" value={value} aria-label={label} onChange={(event) => onChange(event.target.value)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** A line of text to type. */
+export function TextInput({ value, onChange, placeholder, label }: { value: string; onChange(value: string): void; placeholder?: string; label?: string }) {
+  return <input className="k-input" type="text" value={value} placeholder={placeholder} aria-label={label} onChange={(event) => onChange(event.target.value)} />;
+}
+
+/** One of a few choices, each with what it means. */
+export function Choices<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; title: string; means: string }[]; onChange(value: T): void; label: string }) {
+  return (
+    <div className="k-stack" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button type="button" key={option.value} role="radio" className="k-choice" aria-checked={option.value === value} onClick={() => onChange(option.value)}>
+          <span className="k-choice-dot" aria-hidden="true" />
+          <b>{option.title}</b>
+          <span>{option.means}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Detail kept out of the way inside a page: what it is, a few words on it, and the detail when opened. */
+export function Fold({ title, hint, open, children }: { title: string; hint?: string; open?: boolean; children: ReactNode }) {
+  return (
+    <details className="k-fold" open={open}>
+      <summary>
+        <b>{title}</b>
+        {hint ? <span>{hint}</span> : null}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+/** There is nothing here, said in a line. */
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="k-empty">{children}</p>;
+}
+
+/** Small print under something. */
+export function Hint({ children }: { children: ReactNode }) {
+  return <p className="k-hint">{children}</p>;
+}
+
+/** Things with the same few facts each. A column of numbers is set to the right (`num`). */
+export function Table({ columns, rows }: { columns: { title: string; num?: boolean }[]; rows: { key: string; cells: ReactNode[] }[] }) {
+  return (
+    <div className="k-table-wrap">
+      <table className="k-table">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column.title} className={column.num ? 'k-num' : undefined}>
+                {column.title}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key}>
+              {row.cells.map((cell, index) => (
+                <td key={index} className={columns[index]?.num ? 'k-num' : undefined}>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** A name and its value, down a page. */
+export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="k-facts">
+      {rows.map(([name, value]) => (
+        <div key={name} style={{ display: 'contents' }}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** What is open in the middle: how it stands, what can be done with it, what names it, its title and a line on it. */
+export function PageHead({ chip, where, actions, tile, title, sub }: { chip?: ReactNode; /** Where it belongs (its milestone, its branch). */ where?: ReactNode; actions?: ReactNode; tile?: ReactNode; title: string; sub?: string }) {
+  return (
+    <header className="k-page">
+      {chip || where || actions ? (
+        <div className="k-page-top">
+          {chip}
+          {where ? <span className="k-hint">{where}</span> : null}
+          <span className="k-grow" />
+          {actions}
+        </div>
+      ) : null}
+      <div className="k-page-name">
+        {tile}
+        <div>
+          <h1>{title}</h1>
+          {sub ? <p>{sub}</p> : null}
+        </div>
+      </div>
+    </header>
+  );
+}
+
+/** The heading of a list in the left column, with its one button. */
+export function ListHead({ title, action }: { title: string; action?: ReactNode }) {
+  return (
+    <div className="k-list-head">
+      <h2>{title}</h2>
+      {action}
+    </div>
+  );
+}
+
+/** How far something is: a bar, with what it counts for anything that reads the page aloud. */
+export function Bar({ value, of, tone, says }: { value: number; of: number; tone?: 'bad' | 'needs'; says: string }) {
+  return (
+    <span className={`k-bar${tone ? ` k-bar-${tone}` : ''}`} role="img" aria-label={says} title={says}>
+      <i style={{ width: `${of ? Math.min(100, Math.round((value / of) * 100)) : 0}%` }} />
+    </span>
+  );
+}
+
+/** Things side by side. */
+export function Line({ children }: { children: ReactNode }) {
+  return <div className="k-line">{children}</div>;
+}
+
+/** Things one under another. */
+export function Stack({ children }: { children: ReactNode }) {
+  return <div className="k-stack">{children}</div>;
+}
