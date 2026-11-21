@@ -185,7 +185,7 @@ export function Dot({ of, children }: { of: 'ok' | 'wk' | 'bd' | 'no' | 'num'; c
   const word = { ok: 'Done', wk: 'Under way', bd: 'Failed', no: 'Not yet', num: '' }[of];
   return (
     <span className={`rl-st rl-st-${of}`} {...(word ? { role: 'img', 'aria-label': word, title: word } : { 'aria-hidden': true })}>
-      {of === 'ok' ? TICK : of === 'bd' ? <Icon name="close" /> : of === 'wk' ? <i className="mk-spin" /> : children}
+      {of === 'ok' ? TICK : of === 'bd' ? <Icon name="close" /> : of === 'wk' ? <i className="k-spin" /> : children}
     </span>
   );
 }

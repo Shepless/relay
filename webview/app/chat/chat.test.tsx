@@ -269,7 +269,7 @@ suite('Chat rendering from journal fixtures', () => {
   test('an open question shows its options; an answered one shows the answer and no buttons', () => {
     const question = { questionId: 'q1', questionKind: 'permission', title: 'Run npm test', options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }, { id: 'reject', label: 'Reject', kind: 'reject_once' }] };
     const open = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'open' })])[0]} actions={actions} />);
-    assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
+    assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="k-label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
     assert.match(open, /<button type="button" class="k-btn k-btn-primary k-btn-lg">Allow<\/button><button type="button" class="k-btn k-btn-lg">Reject<\/button>/);
     const answered = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'answered', answer: 'reject' })])[0]} actions={actions} />);
     assert.match(answered, /<div class="question-result">Answered: Reject<\/div>/);
@@ -307,7 +307,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(html, /<details class="reasoning"><summary>Thinking<\/summary><div class="reasoning-text">hmm<\/div><\/details><div class="summary">/);
     // ("Requested → Done" is a checklist, the summary as written one click away)
     assert.match(html, /<div class="summary"><div class="checklist"><div class="cl-head">Requested → Done<\/div><div class="cl-row"><span class="mk mk-done"[^>]*>.*?<\/span><span class="cl-text"><div class="md"><p>do it → done<\/p><\/div><\/span><\/div><details class="cl-full"><summary>The summary as written<\/summary>/);
-    assert.match(html, /<div class="label">2 files changed<\/div>/);
+    assert.match(html, /<div class="k-label">2 files changed<\/div>/);
     assert.match(html, /<span class="edit-path">src\/a\.ts<\/span><span class="edit-status"><\/span><span class="edit-counts">\+3 −1<\/span>/);
     assert.match(html, /<span class="edit-path">pic\.png<\/span><span class="edit-status">added<\/span><span class="edit-counts">binary<\/span>/);
     assert.match(html, /<div class="turn-end turn-end-stopped">Stopped<\/div>/);

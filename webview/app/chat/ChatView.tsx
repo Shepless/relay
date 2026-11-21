@@ -268,11 +268,11 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
         <span className="chat-agent">{session.agentName}</span>
         {session.runner?.access === 'read' ? (
-          <span className="work-pill" title="This agent looks, runs commands and reports back. It cannot change files.">
+          <span className="k-chip" title="This agent looks, runs commands and reports back. It cannot change files.">
             Read only
           </span>
         ) : session.runner?.access === 'ask' ? (
-          <span className="work-pill" title="Each change this agent wants to make is a card for you to allow.">
+          <span className="k-chip" title="Each change this agent wants to make is a card for you to allow.">
             Asks first
           </span>
         ) : null}
@@ -293,7 +293,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
           ) : null
         ) : null}
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
-        {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
+        {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`k-chip tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
       {job && !embedded && !session.parentSessionId && !inside?.context ? (
         <JobStrip
@@ -345,7 +345,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         <details className="pending">
           <summary className="pending-head">
             <Icon name="chevron-right" />
-            <span className="label">
+            <span className="k-label">
               {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to keep or undo
             </span>
             <Button onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
@@ -436,14 +436,14 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
                 ‹ {session.agentName}'s chat
               </Button>
             ) : null}
-            <div className="pane-tabs" role="tablist">
+            <div className="k-tabs" role="tablist">
               {job ? (
-                <button type="button" role="tab" aria-selected={open === 'job'} className={open === 'job' ? 'active' : ''} onClick={() => setPane('job')}>
+                <button type="button" role="tab" aria-selected={open === 'job'} className="k-tab" onClick={() => setPane('job')}>
                   Job
                 </button>
               ) : null}
               {helpers.map((node) => (
-                <button type="button" key={node.sessionId} role="tab" aria-selected={open === node.sessionId} className={open === node.sessionId ? 'active' : ''} onClick={() => setPane(node.sessionId)}>
+                <button type="button" key={node.sessionId} role="tab" aria-selected={open === node.sessionId} className="k-tab" onClick={() => setPane(node.sessionId)}>
                   {node.agent}
                 </button>
               ))}
@@ -545,7 +545,7 @@ export function Outline({ entries, onJump }: { entries: OutlineEntry[]; onJump(t
       <summary title="Jump to a part of this chat">
         <Icon name="list-tree" /> Outline
       </summary>
-      <div className="outline-panel">
+      <div className="k-pop outline-pop">
         {entries.map((entry, index) => (
           <button type="button" key={`${entry.turnId}:${index}`} onClick={(event) => (onJump(entry.turnId), (event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'))}>
             <NextMark of={entry.status} />
@@ -692,7 +692,7 @@ export function StartForm(props: {
         <h1>What do you want to do?</h1>
       </header>
       {!props.folders.length ? <div className="problem">Open a folder first: a chat works in a folder.</div> : null}
-      <div className={`start-box${props.attach?.dragging ? ' dragging' : ''}`} {...(props.attach?.handlers ?? {})}>
+      <div className={`k-compose${props.attach?.dragging ? ' dragging' : ''}`} {...(props.attach?.handlers ?? {})}>
         {props.attach?.dragging ? <div className="composer-drop">Drop to attach</div> : null}
         {props.attach?.chips}
         <textarea

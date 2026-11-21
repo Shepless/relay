@@ -75,6 +75,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `PageBar`, `About`, `ListHead` | The top of a page; what opens the page under it; the heading of a list. |
 | `Bar` | How far something is. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
+| `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
 | `Empty`, `Hint` | "Nothing here", in a line; small print. |
 | `Line`, `Stack` | Things side by side; things one under another. |
 
@@ -141,13 +142,17 @@ may be added to that list. When a screen is moved onto the kit, the list is shru
 3. Run `npm run kit:gallery` if the kit changed, and look at the page in light and dark.
 4. Design first: the owner sees a mock-up or the gallery before a screen they use is replaced.
 
-## What is not on the kit yet
+## What still has a shape of its own
 
-These screens use the kit's buttons, chips, boxes and labels, but still have rows and cards of their own. They are
-the remaining entries in `baseline.json`.
+Every screen takes its buttons, chips, tabs, labels, boxes, corners and text sizes from the kit. `baseline.json`
+lists no piece of a screen's own any more: only six corner shapes (a chat bubble's, a bar's) and five text sizes
+that are relative to the text around them.
 
-- Usage: its rows of AI tools.
-- Settings: its option cards and tables.
-- Git: the picture of the branches and its tags.
-- The chat page: the job strip, question cards, tool cards and the message box.
-- The Chats list: how a chat stands is coloured text, not a chip.
+A few things are built on a kit surface but keep a layout of their own, because nothing else is shaped like them:
+
+- A job in a chat (`k-card jc`), with its folding rows.
+- The message box (`k-compose`) and the pickers that open from it (`k-pop`).
+- The command bar (`k-pop`).
+- The picture of the branches in Git.
+- A chat's own header: its name that can be edited, its agent, Outline and "Mark as done". It is not the page bar.
+- Usage's rows of AI tools, which open and close but are not the Panel piece.

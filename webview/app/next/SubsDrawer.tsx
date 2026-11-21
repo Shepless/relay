@@ -39,8 +39,8 @@ export function SubDetail({ sub, now, reading, actions }: { sub: Subscription; n
         <Mark of={subStatus(sub)} />
         <Icon name={KIND_ICON[sub.kind] ?? 'plug'} />
         <b>{sub.name}</b>
-        {sub.working ? <span className="pill tone-working">{sub.working} working</span> : null}
-        {sub.version.trying ? <span className="pill tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="pill tone-waiting">Update available</span> : null}
+        {sub.working ? <span className="k-chip tone-working">{sub.working} working</span> : null}
+        {sub.version.trying ? <span className="k-chip tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="k-chip tone-waiting">Update available</span> : null}
         <span className="spacer" />
         {top ? (
           <span className="sub-top" title={`${top.label}: ${Math.round(top.usedPercent)}% used`}>
@@ -76,11 +76,11 @@ export function SubDetail({ sub, now, reading, actions }: { sub: Subscription; n
           </div>
         ) : null}
         <div className="sd-agents">
-          <span className="sub-label">Agents on it</span>
+          <span className="k-label">Agents on it</span>
           {sub.agents.length ? (
             <span className="tags">
               {sub.agents.map((agent) => (
-                <span key={agent} className="tag">
+                <span key={agent} className="k-chip">
                   {agent}
                 </span>
               ))}
@@ -93,14 +93,14 @@ export function SubDetail({ sub, now, reading, actions }: { sub: Subscription; n
           <summary>Version, models and sign-in</summary>
           <VersionBlock sub={sub} actions={actions} />
           <div className="sub-section">
-            <div className="sub-label">
+            <div className="k-label">
               Models
               <IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />
             </div>
             {sub.models.length ? (
               <div className="tags">
                 {sub.models.map((model) => (
-                  <span key={model.id} className="tag" title={model.id}>
+                  <span key={model.id} className="k-chip" title={model.id}>
                     {model.label}
                   </span>
                 ))}
@@ -110,7 +110,7 @@ export function SubDetail({ sub, now, reading, actions }: { sub: Subscription; n
             )}
           </div>
           <div className="sub-section">
-            <div className="sub-label">Started with</div>
+            <div className="k-label">Started with</div>
             <code className="command">{sub.command}</code>
           </div>
           <div className="sub-actions">

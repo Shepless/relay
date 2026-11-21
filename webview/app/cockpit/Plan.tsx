@@ -147,16 +147,16 @@ export function SliceRow({ slice, asking, actions, planning = false, link, next 
           </span>
         ) : null}
         {slice.noTests && finished ? (
-          <span className="work-pill" title="No test run was recorded for the files as they ended up, so it was judged by its reviewers and its acceptance items.">
+          <span className="k-chip" title="No test run was recorded for the files as they ended up, so it was judged by its reviewers and its acceptance items.">
             no test run
           </span>
         ) : null}
         {waiting ? null : slice.hasSpec ? (
-          <span className={`pill tone-${words.tone}`} title={words.title}>
+          <span className={`k-chip tone-${words.tone}`} title={words.title}>
             {slice.status === 'building' ? <RelayMark /> : null} {words.label}
           </span>
         ) : (
-          <span className="pill tone-idle" title={`It is in the list, but its spec (${slice.specFile}) has not been written yet. It can be built once it has one.`}>
+          <span className="k-chip tone-idle" title={`It is in the list, but its spec (${slice.specFile}) has not been written yet. It can be built once it has one.`}>
             {planning ? 'Spec being written' : 'No spec yet'}
           </span>
         )}
@@ -222,7 +222,7 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
             </span>
           </>
         ) : null}
-        <span className={`pill tone-${milestone.tone}`} title={milestone.hint}>
+        <span className={`k-chip tone-${milestone.tone}`} title={milestone.hint}>
           {milestone.planning ? <RelayMark /> : null} {milestone.status}
         </span>
       </summary>
@@ -284,7 +284,7 @@ export function MilestoneCard({ milestone, asking, actions, open, focused }: { m
 export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { specPath: string; why: Asking }; actions: PlanActions }) {
   if (!plan.hasRoadmap && plan.planning) {
     return (
-      <div className="empty-card">
+      <div className="k-box k-box-tight">
         <div className="empty-card-head">
           <RelayMark /> Your plan is being written
         </div>
@@ -299,7 +299,7 @@ export function PlanView({ plan, asking, actions }: { plan: Plan; asking?: { spe
   }
   if (!plan.hasRoadmap) {
     return (
-      <div className="empty-card">
+      <div className="k-box k-box-tight">
         <div className="empty-card-head">
           <Icon name="milestone" /> No plan yet
         </div>

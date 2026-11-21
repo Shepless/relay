@@ -137,7 +137,7 @@ export function gitLog(view: GitActivityView, now: number): ReactNode {
                     <span className="git-what">
                       {action.text}
                       {action.ref ? <code className="git-ref">{action.ref.length === 40 ? action.ref.slice(0, 7) : action.ref}</code> : null}
-                      <span className={`git-tag git-${action.place}`}>{action.place === 'checkout' ? 'your checkout' : 'job copy'}</span>
+                      <span className={`k-chip git-${action.place}`}>{action.place === 'checkout' ? 'your checkout' : 'job copy'}</span>
                       {action.detail ? <span className="git-detail">{action.detail}</span> : null}
                     </span>
                   </li>

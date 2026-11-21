@@ -44,7 +44,7 @@ export const runsOnLine = (agent: Pick<TeamAgent, 'runsOn' | 'model' | 'effort'>
 /** One agent as it is drawn in the team tree: who it is, what it runs on, where it comes from, and what it is doing now. */
 export function AgentCard({ agent, state, onOpen }: { agent: TeamAgent; state: WorkState | undefined; onOpen(): void }) {
   return (
-    <button type="button" className={`agent-card${agent.checks.length ? ' has-checks' : ''}${agent.isDefault ? ' is-lead' : ''}`} onClick={onOpen} title={`Change ${agent.name}`}>
+    <button type="button" className={`k-card agent-tile${agent.checks.length ? ' has-checks' : ''}${agent.isDefault ? ' is-lead' : ''}`} onClick={onOpen} title={`Change ${agent.name}`}>
       <span className="agent-face" aria-hidden="true">
         <Icon name={agent.icon ?? 'person'} />
       </span>
@@ -57,13 +57,13 @@ export function AgentCard({ agent, state, onOpen }: { agent: TeamAgent; state: W
             </span>
           ) : null}
           {agent.isDefault ? (
-            <span className="work-pill" title="New chats start with this agent">
+            <span className="k-chip" title="New chats start with this agent">
               starts new chats
             </span>
           ) : null}
           <span className="spacer" />
           {state ? (
-            <span className={`pill tone-${STATE[state].tone}`}>
+            <span className={`k-chip tone-${STATE[state].tone}`}>
               <StateMark state={state} /> {STATE[state].word}
             </span>
           ) : null}

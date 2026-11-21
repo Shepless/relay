@@ -759,9 +759,9 @@ body{display:flex;flex-direction:column;background:var(--vscode-editor-backgroun
 .bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));flex-wrap:wrap;}
 .name{font-weight:600;}
 .path{color:var(--vscode-descriptionForeground);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;}
-.rb{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--vscode-foreground) 35%,transparent);border-radius:6px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));color:var(--vscode-foreground);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;}
-.rb:hover{border-color:#5b5bd6;}
-body.vscode-dark .rb:hover,body.vscode-high-contrast .rb:hover{border-color:#8f8fff;}
+.k-btn{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--vscode-foreground) 35%,transparent);border-radius:6px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));color:var(--vscode-foreground);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;}
+.k-btn:hover{border-color:#5b5bd6;}
+body.vscode-dark .k-btn:hover,body.vscode-high-contrast .k-btn:hover{border-color:#8f8fff;}
 .where{padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));font-size:12px;background:color-mix(in srgb,var(--vscode-editorWarning-foreground,#cca700) 12%,transparent);}
 iframe{flex:1;width:100%;border:0;background:#fff;}
 </style></head><body>

@@ -23,15 +23,15 @@ export function MapNode({ slice, next }: { slice: PlanSlice; next: boolean }) {
       <span className="job-node-top">
         <span className="hint">Step {slice.step}</span>
         <span className="spacer" />
-        {next ? <span className="work-pill">next</span> : null}
+        {next ? <span className="k-chip">next</span> : null}
         {slice.blockedOn.length && !done ? (
-          <span className="work-pill" title={`Locked until done: ${slice.blockedOn.join(', ')}`}>
+          <span className="k-chip" title={`Locked until done: ${slice.blockedOn.join(', ')}`}>
             <Icon name="lock" /> Needs {slice.blockedOn.length}
           </span>
         ) : null}
       </span>
       <span className="map-node-title">{slice.title}</span>
-      <span className={`pill tone-${done ? 'done' : words.tone}`}>
+      <span className={`k-chip tone-${done ? 'done' : words.tone}`}>
         {slice.status === 'building' ? <RelayMark /> : null} {done && slice.checked && slice.status !== 'shipped' && slice.status !== 'verified' ? 'Done' : words.label}
       </span>
     </span>
@@ -47,7 +47,7 @@ export function MilestoneFrame({ milestone, n }: { milestone: PlanMilestone; n: 
         <span className="hint">Milestone {n}</span>
         <span className="map-node-title">{milestone.title}</span>
         <span className="spacer" />
-        <span className={`pill tone-${milestone.tone}`}>
+        <span className={`k-chip tone-${milestone.tone}`}>
           {milestone.planning ? <RelayMark /> : null} {milestone.status}
         </span>
       </span>
@@ -98,7 +98,7 @@ export function RoadmapMap({ plan, asking, actions, initial }: { plan: Plan; ask
         <div className="plan-map-picked">
           <div className="plan-map-milestone">
             <b>{milestone.title}</b>
-            <span className={`pill tone-${milestone.tone}`} title={milestone.hint}>
+            <span className={`k-chip tone-${milestone.tone}`} title={milestone.hint}>
               {milestone.status}
             </span>
             <span className="spacer" />

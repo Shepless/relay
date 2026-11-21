@@ -124,7 +124,7 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
       ) : null}
       {showComplete ? complete.map(card) : null}
       {complete.length ? (
-        <button type="button" className="rl-btn" onClick={() => setShown(!showComplete)}>
+        <button type="button" className="k-btn" onClick={() => setShown(!showComplete)}>
           {showComplete ? 'Hide complete' : `Show complete · ${complete.length}`}
         </button>
       ) : null}

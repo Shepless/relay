@@ -63,12 +63,12 @@ export function Cockpit({ bridge, onNew }: { bridge: Bridge; popped?: boolean; /
   return (
     <div className="cockpit">
       <header className="ck-header">
-        <div className="ck-tabs" role="tablist">
+        <div className="k-tabs" role="tablist">
           {TABS.filter((entry) => entry.id !== 'changes' || showsChanges(pending, tab === 'changes')).map((entry) => (
-            <button type="button" key={entry.id} role="tab" aria-selected={tab === entry.id} className={`ck-tab${tab === entry.id ? ' active' : ''}`} title={entry.id === 'changes' && badge.changes ? `${badge.changes} changed file${badge.changes === 1 ? '' : 's'} to keep or undo` : entry.label} onClick={() => setTab(entry.id)}>
+            <button type="button" key={entry.id} role="tab" aria-selected={tab === entry.id} className={`k-tab${tab === entry.id ? ' active' : ''}`} title={entry.id === 'changes' && badge.changes ? `${badge.changes} changed file${badge.changes === 1 ? '' : 's'} to keep or undo` : entry.label} onClick={() => setTab(entry.id)}>
               <Icon name={entry.icon} />
               <span>{entry.label}</span>
-              {badge[entry.id] ? <span className="ck-badge">{badge[entry.id]}</span> : null}
+              {badge[entry.id] ? <span className="k-tab-n">{badge[entry.id]}</span> : null}
             </button>
           ))}
         </div>
@@ -189,7 +189,7 @@ function Step({ part, index, lead, now, actions }: { part: { story: LoopStory | 
           <b>{story ? 'Build, check and review' : node?.agent}</b>
           <span className="step-title">{story ? story.title : (node?.headline ?? '')}</span>
         </span>
-        <span className={`pill tone-${status.tone}`}>{status.word}</span>
+        <span className={`k-chip tone-${status.tone}`}>{status.word}</span>
         {began !== null ? <span className="node-time" title={ended ? 'How long this step took' : 'How long this step has been going'}>{elapsed(began, ended ?? now)}</span> : null}
         {/* (inside the summary: a closed step still says what is happening in it) */}
         {doing ? (
@@ -447,7 +447,7 @@ export function ChangesTab({ bridge, pending }: { bridge: Bridge; pending: Pendi
     <>
       <Feedback said={feedback.said} />
       {!chats.length && !copies.length ? (
-        <div className="empty-card">
+        <div className="k-box k-box-tight">
           <div className="empty-card-head">
             <Icon name="pass" /> No changes waiting
           </div>
@@ -553,7 +553,7 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
       ) : null}
       {!helper && session.doneAt ? (
         <>
-          <span className="pill tone-done">Done</span>
+          <span className="k-chip tone-done">Done</span>
           {onReopen ? (
             <Button variant="link" title="Put this chat back on the Dashboard" onClick={(event) => {
                 event.stopPropagation();
@@ -564,7 +564,7 @@ export function HistoryRow({ session, helper, onOpen, onTitle, onDelete, onReope
           ) : null}
         </>
       ) : (
-        <span className={`pill tone-${state.tone}`}>{helper ? (session.state === 'stopped' ? 'Closed' : state.word) : session.state === 'working' || session.state === 'starting' ? 'Working' : session.state === 'needs_user' ? 'Asks you' : session.state === 'failed' || session.state === 'interrupted' ? state.word : 'Open'}</span>
+        <span className={`k-chip tone-${state.tone}`}>{helper ? (session.state === 'stopped' ? 'Closed' : state.word) : session.state === 'working' || session.state === 'starting' ? 'Working' : session.state === 'needs_user' ? 'Asks you' : session.state === 'failed' || session.state === 'interrupted' ? state.word : 'Open'}</span>
       )}
       <span className="node-time">{new Date(session.updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
     </div>
@@ -613,7 +613,7 @@ export function HistoryTab({ bridge }: { bridge: Bridge }) {
           </div>
         ))
       ) : (
-        <div className="empty-card">
+        <div className="k-box k-box-tight">
           <div className="empty-card-head">
             <Icon name="history" /> No chats yet
           </div>
@@ -631,7 +631,7 @@ export function UsageFooter({ usage, onOpen }: { usage: UsageRow[]; onOpen(): vo
     <footer className="ck-footer" aria-label="Usage">
       {chips.length ? (
         chips.map((row) => (
-          <button type="button" key={row.runnerKind} className={`q-chip${row.usedPercent >= 90 ? ' hot' : row.usedPercent >= 70 ? ' warm' : ''}`} title={`${RUNS_ON[row.runnerKind] ?? row.runnerKind}: ${row.label}, ${Math.round(row.usedPercent)}% used. Open Subscriptions.`} onClick={onOpen}>
+          <button type="button" key={row.runnerKind} className={`quota-meter${row.usedPercent >= 90 ? ' hot' : row.usedPercent >= 70 ? ' warm' : ''}`} title={`${RUNS_ON[row.runnerKind] ?? row.runnerKind}: ${row.label}, ${Math.round(row.usedPercent)}% used. Open Subscriptions.`} onClick={onOpen}>
             <span>{RUNS_ON[row.runnerKind] ?? row.runnerKind}</span>
             <span className={`bar${row.usedPercent >= 90 ? ' full' : row.usedPercent >= 70 ? ' high' : ''}`}>
               <i style={{ width: `${Math.min(100, Math.max(0, row.usedPercent))}%` }} />

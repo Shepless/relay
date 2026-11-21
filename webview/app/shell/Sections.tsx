@@ -29,14 +29,20 @@ export function SubjectPage({ subject, lead }: { subject: PanelSubject; lead?: R
     <>
       <PageTitle>{subject.title}</PageTitle>
       <About>{subject.kind}</About>
+      {/* (its buttons are in the page bar: two with words at most, the main one last; what is left, or cannot be undone, under More) */}
       {subject.actions.length ? (
-        <div className="k-line">
-          {subject.actions.map((action, index) => (
-            <Button key={action.label} variant={action.danger ? 'danger' : index === 0 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
-              {action.label}
-            </Button>
-          ))}
-        </div>
+        <ActionBar>
+          <Menu items={[...subject.actions.slice(2), ...subject.actions.slice(0, 2).filter((action) => action.danger)].map((action) => ({ label: action.label, danger: action.danger, run: action.run }))} />
+          {subject.actions
+            .slice(0, 2)
+            .filter((action) => !action.danger)
+            .reverse()
+            .map((action, index, shown) => (
+              <Button key={action.label} variant={index === shown.length - 1 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
+                {action.label}
+              </Button>
+            ))}
+        </ActionBar>
       ) : null}
       {lead}
       <div className="rl-subject">{subject.body}</div>
@@ -61,15 +67,22 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
           <Num round>{row.agent.charAt(0)}</Num>
           <b>{row.title}</b>
           <span className="rl-ago">{agoOf(row.at, now)}</span>
-          <span className={`rl-sub${row.state === 'needs' ? ' rl-needs-text' : ''}`}>
-            {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent, CHAT_WORD[row.state]].filter(Boolean).join(' · ')}
+          {/* (how it stands is a chip, the same word and colour as everywhere else) */}
+          <span className="rl-sub rl-sub-line">
+            {CHAT_WORD[row.state] ? (
+              <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
+                {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
+                {CHAT_WORD[row.state]}
+              </span>
+            ) : null}
+            {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
           </span>
         </button>
       ))}
       {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
       <span className="k-grow" />
       {old ? (
-        <button type="button" className="rl-btn" onClick={onDeleteOld}>
+        <button type="button" className="k-btn" onClick={onDeleteOld}>
           Delete chats older than a week · {old}
         </button>
       ) : null}
@@ -109,7 +122,7 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
         ) : null,
       )}
       <span className="k-grow" />
-      <button type="button" className="rl-btn" onClick={onMap}>
+      <button type="button" className="k-btn" onClick={onMap}>
         Team map: who hands work to whom
       </button>
     </>

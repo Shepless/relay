@@ -37,7 +37,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
       <section className="form-section">
         <h2>When agents are given it</h2>
         <div className="field">
-          <span className="field-label">Parts of the project it covers</span>
+          <span className="k-field-name">Parts of the project it covers</span>
           <div className="path-rows">
             {settings.covers.map((covered, index) => (
               <div key={index} className="fallback-row">
@@ -56,11 +56,11 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
           <YesNo value={String(settings.everyone)} fallback={false} inherited={undefined} onChange={(value) => set('everyone', value === 'true')} />
         </Field>
         <div className="field">
-          <span className="field-label">Agents that have it as their own</span>
+          <span className="k-field-name">Agents that have it as their own</span>
           {topic.owners.length ? (
             <div className="tags">
               {topic.owners.map((owner) => (
-                <button type="button" key={owner} className="tag link-tag" title={`Open ${owner}`} onClick={() => onOpenAgent(owner)}>
+                <button type="button" key={owner} className="k-chip k-chip-go" title={`Open ${owner}`} onClick={() => onOpenAgent(owner)}>
                   {owner}
                 </button>
               ))}
@@ -78,7 +78,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
           <Choice label="Confirm it is still correct" value={settings.reviewEvery} options={REVIEW} empty="Only when something it points to changes" onChange={(value) => set('reviewEvery', value)} />
         </Field>
         <div className="field">
-          <span className="field-label">Who must review changes to what it covers</span>
+          <span className="k-field-name">Who must review changes to what it covers</span>
           <div className="checks">
             {[...new Set([...topic.agents, ...settings.reviewers])].map((agent) => (
               <label key={agent} className="check">
@@ -161,11 +161,11 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         <h1>{settings.title || topic.name}</h1>
         <span className="agent-source">{topic.scope === 'shared' ? 'Shared by all your projects' : 'This project'}</span>
         {busy ? (
-          <span className="pill tone-working">
+          <span className="k-chip tone-working">
             <RelayMark /> {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
           </span>
         ) : topic.upkeep.state === 'waiting' ? (
-          <span className="pill tone-idle" title={topic.upkeep.why}>
+          <span className="k-chip tone-idle" title={topic.upkeep.why}>
             {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Quick check waiting'}
           </span>
         ) : null}

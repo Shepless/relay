@@ -120,7 +120,7 @@ function body(file: ViewerFile, src: string, folder: string, line: number | unde
       return <Code text={file.text ?? ''} line={line} />;
     case 'missing':
       return (
-        <div className="viewer-card">
+        <div className="k-box viewer-note">
           <Icon name="warning" />
           <div>
             <b>{file.name} is not there.</b>
@@ -142,7 +142,7 @@ function body(file: ViewerFile, src: string, folder: string, line: number | unde
       );
     default:
       return (
-        <div className="viewer-card">
+        <div className="k-box viewer-note">
           <Icon name="file-binary" />
           <div>
             <b>{file.name}</b>

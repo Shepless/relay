@@ -25,11 +25,11 @@ suite('Team tab and agent editor', () => {
     assert.match(html, /<span class="agent-card-desc">Reviews<\/span><span class="agent-card-meta">Claude Code · fable · high<\/span>/);
     const marked = (source: 'builtin' | 'builtin_changed' | 'yours' | 'project' | 'project_change') => renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { source })} state={undefined} onOpen={() => undefined} />).includes('agent-source');
     assert.deepEqual([marked('builtin'), marked('builtin_changed'), marked('yours'), marked('project'), marked('project_change')], [false, false, false, true, true]);
-    assert.match(html, /class="pill tone-working">.*Working<\/span>/);
-    assert.match(html, /class="agent-card has-checks"/);
+    assert.match(html, /class="k-chip tone-working">.*Working<\/span>/);
+    assert.match(html, /class="k-card agent-tile has-checks"/);
     assert.match(html, /<span class="team-check">.*Runs on &quot;Cursor&quot;, which is not set up\.<\/span>/);
     const lead = renderToStaticMarkup(<AgentCard agent={team.agents[0]} state={undefined} onOpen={() => undefined} />);
-    assert.match(lead, /class="agent-card is-lead"/);
+    assert.match(lead, /class="k-card agent-tile is-lead"/);
     assert.match(lead, /starts new chats/);
     // A plain built-in carries no mark: only what differs is said
     assert.equal(lead.includes('agent-source'), false);
@@ -59,7 +59,7 @@ suite('Team tab and agent editor', () => {
     ]);
     assert.deepEqual(tree.loose.map((entry) => entry.name), ['Loner']);
     const html = renderToStaticMarkup(<TeamTree team={deep} live={new Map([['Coder', 'working']])} onOpen={() => undefined} />);
-    assert.match(html, /<div class="tree-children" aria-label="Lead may give work to"><div class="tree-branch"><div class="tree-node"><button type="button" class="agent-card" title="Change Architect">/);
+    assert.match(html, /<div class="tree-children" aria-label="Lead may give work to"><div class="tree-branch"><div class="tree-node"><button type="button" class="k-card agent-tile" title="Change Architect">/);
     assert.match(html, /<button type="button" class="tree-ref" title="Reviewer is shown higher up">.*Reviewer <span class="hint">also<\/span><\/button>/);
     assert.match(html, /<div class="tree-ref missing">.*Ghost: there is no agent of that name<\/div>/);
     assert.match(html, /<div class="tree-loose"><h2>On their own<\/h2>.*title="Change Loner"/);
@@ -114,17 +114,17 @@ suite('Team tab and agent editor', () => {
     // On the form: a changed setting is marked and says what the shared agent has; an unchanged one is not
     const edit: AgentEdit = { name: 'Lead', scope: 'project_change', exists: true, own: values, inherited, instructions: 'Use tabs here.', baseInstructions: 'You lead.', source: 'project_change', canReset: false, hasProjectChange: true };
     const form = renderToStaticMarkup(<AgentForm edit={edit} team={team} isNew={false} name="Lead" values={values} instructions="Use tabs here." onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
-    assert.match(form, /<label class="field changed"><span class="field-label">Model<\/span>.*?<span class="changed-tag">Changed for this project<\/span><span class="hint">The shared agent has: fable<\/span><button type="button" class="k-btn k-btn-quiet">Use the shared agent&#x27;s<\/button>/);
-    assert.match(form, /<label class="field"><span class="field-label">How hard it thinks<\/span>/);
-    assert.match(form, /<label class="field changed"><span class="field-label">What it may do<\/span>.*?<option value="read-only" selected="">Read only: looks, runs commands and reports back; cannot change files<\/option>.*?The shared agent has: auto/);
+    assert.match(form, /<label class="field changed"><span class="k-field-name">Model<\/span>.*?<span class="k-chip k-chip-accent">Changed for this project<\/span><span class="hint">The shared agent has: fable<\/span><button type="button" class="k-btn k-btn-quiet">Use the shared agent&#x27;s<\/button>/);
+    assert.match(form, /<label class="field"><span class="k-field-name">How hard it thinks<\/span>/);
+    assert.match(form, /<label class="field changed"><span class="k-field-name">What it may do<\/span>.*?<option value="read-only" selected="">Read only: looks, runs commands and reports back; cannot change files<\/option>.*?The shared agent has: auto/);
     // The AI tool's own mode is not something to choose any more
     assert.equal(/aria-label="Mode"/.test(form), false);
-    assert.match(form, /<div class="field changed"><span class="field-label">May give work to<\/span><span class="changed-line">/);
-    assert.match(form, /<span class="changed-tag">Added for this project<\/span>/);
-    assert.equal(form.split('changed-tag').length - 1, 4);
+    assert.match(form, /<div class="field changed"><span class="k-field-name">May give work to<\/span><span class="changed-line">/);
+    assert.match(form, /<span class="k-chip k-chip-accent">Added for this project<\/span>/);
+    assert.equal(form.split('k-chip k-chip-accent').length - 1, 4);
     // The shared agent's own page marks nothing
     const shared = renderToStaticMarkup(<AgentForm edit={{ ...edit, scope: 'shared', inherited: {} }} team={team} isNew={false} name="Lead" values={values} instructions="x" onName={() => undefined} onValue={() => undefined} onInstructions={() => undefined} />);
-    assert.equal(/changed-tag|field changed|instructions changed/.test(shared), false);
+    assert.equal(/k-chip k-chip-accent|field changed|instructions changed/.test(shared), false);
   });
 
   test('a choice keeps a value that is not in its list, and matches a model by the name the tool shows', () => {

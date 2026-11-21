@@ -18,12 +18,12 @@ export function JobNodeCard({ node, now }: { node: JobNode; now: number }) {
       <span className="job-node-top">
         <Icon name={ICON[node.role]} />
         <span className="job-node-agent">{node.agent}</span>
-        {node.attempt > 1 ? <span className="work-pill">try {node.attempt}</span> : null}
+        {node.attempt > 1 ? <span className="k-chip">try {node.attempt}</span> : null}
         <span className="spacer" />
         <span className="job-node-time">{node.endedAt !== null ? elapsed(node.startedAt, node.endedAt) : working && now ? elapsed(node.startedAt, now) : ''}</span>
       </span>
       <span className="job-node-title">{node.title}</span>
-      <span className={`pill tone-${node.tone}`}>
+      <span className={`k-chip tone-${node.tone}`}>
         {working ? <RelayMark /> : null} {node.word}
       </span>
     </span>
@@ -38,8 +38,8 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       <div className="job-inspector-head">
         <Icon name={ICON[node.role]} />
         <b>{node.agent}</b>
-        {node.attempt > 1 ? <span className="work-pill">try {node.attempt}</span> : null}
-        <span className={`pill tone-${node.tone}`}>{node.word}</span>
+        {node.attempt > 1 ? <span className="k-chip">try {node.attempt}</span> : null}
+        <span className={`k-chip tone-${node.tone}`}>{node.word}</span>
         <span className="spacer" />
         <IconButton icon="close" label="Close" onClick={onClose} />
       </div>
@@ -50,14 +50,14 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
         </div>
       ) : null}
       <div className="sub-section">
-        <div className="sub-label">{node.kind === 'lead' ? 'The job' : node.kind === 'tests' ? 'What ran' : 'What it was asked'}</div>
+        <div className="k-label">{node.kind === 'lead' ? 'The job' : node.kind === 'tests' ? 'What ran' : 'What it was asked'}</div>
         <div className="job-task">
           <Markdown text={detail.task} />
         </div>
       </div>
       {detail.tests ? (
         <div className="sub-section">
-          <div className="sub-label">Tests</div>
+          <div className="k-label">Tests</div>
           <div className="sub-note">
             {detail.tests.passed ?? '—'} passed, {detail.tests.failed ?? '—'} failed
           </div>
@@ -65,7 +65,7 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {detail.result ? (
         <div className="sub-section">
-          <div className="sub-label">What it reported</div>
+          <div className="k-label">What it reported</div>
           <div className="job-task">
             <Markdown text={detail.result} />
           </div>
@@ -73,10 +73,10 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {detail.why.length ? (
         <div className="sub-section">
-          <div className="sub-label">How it ran</div>
+          <div className="k-label">How it ran</div>
           <div className="tags">
             {detail.why.map((reason) => (
-              <span key={reason} className="work-pill">
+              <span key={reason} className="k-chip">
                 {reason}
               </span>
             ))}
@@ -85,7 +85,7 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {detail.knowledge.length ? (
         <div className="sub-section">
-          <div className="sub-label">Knowledge it was given</div>
+          <div className="k-label">Knowledge it was given</div>
           {detail.knowledge.map((entry) => (
             <div key={entry.name} className="sub-note">
               <Icon name="book" /> {entry.name}
@@ -96,10 +96,10 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {detail.tools.length ? (
         <div className="sub-section">
-          <div className="sub-label">What it did</div>
+          <div className="k-label">What it did</div>
           <div className="tags">
             {detail.tools.map((tool) => (
-              <span key={tool.name} className="tag">
+              <span key={tool.name} className="k-chip">
                 {tool.name} × {tool.count}
               </span>
             ))}
@@ -108,7 +108,7 @@ export function Inspector({ node, onOpenChat, onClose }: { node: JobNode; onOpen
       ) : null}
       {detail.files.length ? (
         <div className="sub-section">
-          <div className="sub-label">
+          <div className="k-label">
             Files it changed ({detail.files.length})
           </div>
           {detail.files.slice(0, 12).map((file) => (

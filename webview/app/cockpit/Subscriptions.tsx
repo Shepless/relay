@@ -16,7 +16,7 @@ const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: '
 export function LimitBar({ row }: { row: UsageRow }) {
   return (
     <div className="limit">
-      <span className="limit-label">
+      <span className="limit-name">
         {row.label}
         {row.resetsAt ? ` · starts again ${when(row.resetsAt)}` : ''}
       </span>
@@ -60,7 +60,7 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
   const busy = trying !== null;
   return (
     <div className="sub-section">
-      <div className="sub-label">Version</div>
+      <div className="k-label">Version</div>
       {busy ? (
         <div className="version-line">
           <RelayMark />
@@ -129,8 +129,8 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
       <summary>
         <Icon name={KIND_ICON[sub.kind] ?? 'plug'} />
         <span className="sub-name">{sub.name}</span>
-        {sub.working ? <span className="pill tone-working">{sub.working} working</span> : null}
-        {sub.version.trying ? <span className="pill tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="pill tone-waiting">Update available</span> : null}
+        {sub.working ? <span className="k-chip tone-working">{sub.working} working</span> : null}
+        {sub.version.trying ? <span className="k-chip tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="k-chip tone-waiting">Update available</span> : null}
         <span className="spacer" />
         {top ? (
           <span className="sub-top" title={`${top.label}: ${Math.round(top.usedPercent)}% used`}>
@@ -151,7 +151,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
         ) : null}
         <VersionBlock sub={sub} actions={actions} />
         <div className="sub-section">
-          <div className="sub-label">
+          <div className="k-label">
             Usage
             {sub.usageSupported ? (
               <IconButton icon="refresh" label={`Read the usage of ${sub.name} again`} title="Read usage again. This costs nothing." disabled={reading} onClick={() => actions.refresh(sub.kind)} />
@@ -160,14 +160,14 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           {sub.limits.length ? sub.limits.map((row) => <LimitBar key={row.label} row={row} />) : <div className="sub-note">{sub.usageSupported ? (reading ? 'Reading…' : 'Not read yet.') : `${sub.name} does not tell Relay how much is used.`}</div>}
         </div>
         <div className="sub-section">
-          <div className="sub-label">
+          <div className="k-label">
             Models
             <IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />
           </div>
           {sub.models.length ? (
             <div className="tags">
               {sub.models.map((model) => (
-                <span key={model.id} className="tag" title={model.id}>
+                <span key={model.id} className="k-chip" title={model.id}>
                   {model.label}
                 </span>
               ))}
@@ -177,11 +177,11 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           )}
         </div>
         <div className="sub-section">
-          <div className="sub-label">Agents on it</div>
+          <div className="k-label">Agents on it</div>
           {sub.agents.length ? (
             <div className="tags">
               {sub.agents.map((agent) => (
-                <span key={agent} className="tag">
+                <span key={agent} className="k-chip">
                   {agent}
                 </span>
               ))}
@@ -191,7 +191,7 @@ export function SubscriptionCard({ sub, reading, actions, open = false }: { sub:
           )}
         </div>
         <div className="sub-section">
-          <div className="sub-label">Started with</div>
+          <div className="k-label">Started with</div>
           <code className="command">{sub.command}</code>
         </div>
         <div className="sub-actions">
@@ -245,7 +245,7 @@ export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
           ))}
         </div>
       ) : (
-        <div className="empty-card">
+        <div className="k-box k-box-tight">
           <div className="empty-card-head">
             <Icon name="plug" /> No subscriptions yet
           </div>

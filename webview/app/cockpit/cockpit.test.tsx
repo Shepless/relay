@@ -36,11 +36,11 @@ suite('Cockpit and agent cards', () => {
       ],
     });
     const html = renderToStaticMarkup(<AgentNode node={tree} from={undefined} now={66_000} actions={actions} />);
-    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ship the parser<\/span><span class="pill tone-working">Waiting for 2 agents<\/span>/);
-    assert.match(html, /<span class="node-agent">Lead → Coder<\/span><span class="node-headline">Add the parser<\/span><span class="pill tone-working">Working<\/span><span class="node-time">1m 05s<\/span>/);
+    assert.match(html, /<span class="node-agent">Lead<\/span><span class="node-headline">Ship the parser<\/span><span class="k-chip tone-working">Waiting for 2 agents<\/span>/);
+    assert.match(html, /<span class="node-agent">Lead → Coder<\/span><span class="node-headline">Add the parser<\/span><span class="k-chip tone-working">Working<\/span><span class="node-time">1m 05s<\/span>/);
     assert.match(html, /<div class="node-activity tone-working">Edit src\/parser\.ts<\/div>/);
-    assert.match(html, /<span class="node-agent">Coder → Scout<\/span>.*<span class="pill tone-done">Done<\/span>/);
-    assert.match(html, /<span class="pill tone-waiting">Waiting for you<\/span>/);
+    assert.match(html, /<span class="node-agent">Coder → Scout<\/span>.*<span class="k-chip tone-done">Done<\/span>/);
+    assert.match(html, /<span class="k-chip tone-waiting">Waiting for you<\/span>/);
     // Only a working agent shows the turning mark and a timer; nothing is open until clicked
     assert.equal(html.split('relay-mark').length - 1, 1);
     assert.equal(html.includes('node-detail'), false);
@@ -49,7 +49,7 @@ suite('Cockpit and agent cards', () => {
 
   test('an opened agent row shows why, its result, and the two things you can do: open its chat, or stop it while it works', () => {
     const working = renderToStaticMarkup(<AgentNode node={node('Coder', { state: 'working', since: 0, reasons: ['opus · high', 'attempt 2', 'read only'], result: '**Requested → Done**\n- parser → added' })} from="Lead" now={0} actions={actions} open />);
-    assert.match(working, /<span class="work-pill">opus · high<\/span><span class="work-pill">attempt 2<\/span><span class="work-pill">read only<\/span>/);
+    assert.match(working, /<span class="k-chip">opus · high<\/span><span class="k-chip">attempt 2<\/span><span class="k-chip">read only<\/span>/);
     assert.match(working, /<strong>Requested → Done<\/strong>/);
     assert.match(working, /Open its chat<\/button><button type="button" class="k-btn k-btn-danger">.*Stop<\/button>/);
     const done = renderToStaticMarkup(<AgentNode node={node('Coder', { state: 'done' })} from="Lead" now={0} actions={actions} open />);
@@ -69,10 +69,10 @@ suite('Cockpit and agent cards', () => {
   test('a build, check and review is one card told try by try, in plain words', () => {
     const running = renderToStaticMarkup(<LoopCard story={story()} />);
     assert.match(running, /<details class="loop tone-working" open="">/);
-    assert.match(running, /Build, check and review: Add the parser<\/span><span class="pill tone-working">under way, try 2 of 3<\/span>/);
+    assert.match(running, /Build, check and review: Add the parser<\/span><span class="k-chip tone-working">under way, try 2 of 3<\/span>/);
     assert.match(running, /<span class="node-round">Try 1<\/span><span>Coder built it · tests failed \(2\) → sent back<\/span>/);
     const approved = renderToStaticMarkup(<LoopCard story={story({ state: 'approved' })} />);
-    assert.match(approved, /<details class="loop tone-done">.*<span class="pill tone-done">approved on try 2<\/span>/);
+    assert.match(approved, /<details class="loop tone-done">.*<span class="k-chip tone-done">approved on try 2<\/span>/);
     assert.match(renderToStaticMarkup(<LoopCard story={story({ state: 'changes_needed', tries: 3 })} />), /changes needed after 3 tries/);
     assert.equal(/round|loop<|receipt|verdict/i.test(running.replace(/class="[^"]*"/g, '')), false);
   });
@@ -98,11 +98,11 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /class="work-title" title="Open the chat">Ask the designer for a calculator<\/button>.*<span class="work-total" title="How long it has been going">.*12m 04s<\/span>/);
     assert.match(html, /<div class="work-now tone-working">.*<span>Reviewer is working\. Lead carries on when it reports back\.<\/span><\/div>/);
     // One line per step: number, who and what, how it came out, how long it took
-    assert.match(html, /<details class="step tone-done"><summary><span class="step-no">1<\/span>.*<b>UIDesigner<\/b><span class="step-title">Mock-up variations<\/span><\/span><span class="pill tone-done">Done<\/span><span class="node-time" title="How long this step took">2m 10s<\/span>/);
-    assert.match(html, /<details class="step tone-waiting"><summary><span class="step-no">2<\/span>.*<b>Build, check and review<\/b><span class="step-title">Build the calculator<\/span><\/span><span class="pill tone-waiting">Approved after 2 tries<\/span><span class="node-time" title="How long this step took">6m 00s<\/span>/);
-    assert.match(html, /<span class="step-no">3<\/span>.*<b>Reviewer<\/b>.*<span class="pill tone-waiting">Asked for changes<\/span><span class="node-time"[^>]*>1m 30s<\/span>/);
+    assert.match(html, /<details class="step tone-done"><summary><span class="step-no">1<\/span>.*<b>UIDesigner<\/b><span class="step-title">Mock-up variations<\/span><\/span><span class="k-chip tone-done">Done<\/span><span class="node-time" title="How long this step took">2m 10s<\/span>/);
+    assert.match(html, /<details class="step tone-waiting"><summary><span class="step-no">2<\/span>.*<b>Build, check and review<\/b><span class="step-title">Build the calculator<\/span><\/span><span class="k-chip tone-waiting">Approved after 2 tries<\/span><span class="node-time" title="How long this step took">6m 00s<\/span>/);
+    assert.match(html, /<span class="step-no">3<\/span>.*<b>Reviewer<\/b>.*<span class="k-chip tone-waiting">Asked for changes<\/span><span class="node-time"[^>]*>1m 30s<\/span>/);
     // The step under way says who is doing what right now, and its clock is running
-    assert.match(html, /<details class="step tone-working"><summary><span class="step-no">4<\/span>.*<span class="pill tone-working">Working<\/span><span class="node-time" title="How long this step has been going">2m 04s<\/span><span class="step-now">Reviewer: Thinking<\/span><\/summary>/);
+    assert.match(html, /<details class="step tone-working"><summary><span class="step-no">4<\/span>.*<span class="k-chip tone-working">Working<\/span><span class="node-time" title="How long this step has been going">2m 04s<\/span><span class="step-now">Reviewer: Thinking<\/span><\/summary>/);
     assert.equal(html.split('class="step ').length - 1, 4);
     // How steps can come out, each as a colour and plain words
     const one = (state: WorkNode['state'], more: Partial<WorkNode> = {}) => stepStatus({ story: undefined, nodes: [node('X', { state, ...more })] });
@@ -131,12 +131,12 @@ suite('Cockpit and agent cards', () => {
     assert.equal(tightest(sub.limits)?.label, 'Current week (all models)');
     const html = renderToStaticMarkup(<SubscriptionCard sub={sub} reading={false} actions={none} />);
     // Collapsed by default, with the summary line carrying the essentials
-    assert.match(html, /^<details class="sub"><summary>.*<span class="sub-name">Claude Code<\/span><span class="pill tone-working">2 working<\/span>.*<span class="sub-top" title="Current week \(all models\): 91% used"><span class="bar full"><i style="width:91\.4%"><\/i><\/span><b>91%<\/b><\/span><\/summary>/);
+    assert.match(html, /^<details class="sub"><summary>.*<span class="sub-name">Claude Code<\/span><span class="k-chip tone-working">2 working<\/span>.*<span class="sub-top" title="Current week \(all models\): 91% used"><span class="bar full"><i style="width:91\.4%"><\/i><\/span><b>91%<\/b><\/span><\/summary>/);
     // Opened: every limit with when it starts again, the models, who runs on it, how it is started, and what can be done
-    assert.match(html, /<span class="limit-label">Current session<\/span><span class="limit-value">12%<\/span>/);
-    assert.match(html, /<span class="limit-label">Current week \(all models\) · starts again [^<]+<\/span><span class="limit-value">91%<\/span><span class="bar full" role="progressbar"/);
-    assert.match(html, /<span class="tag" title="opus">Opus 5\.5<\/span>/);
-    assert.match(html, /<span class="tag">Lead<\/span><span class="tag">Coder<\/span>/);
+    assert.match(html, /<span class="limit-name">Current session<\/span><span class="limit-value">12%<\/span>/);
+    assert.match(html, /<span class="limit-name">Current week \(all models\) · starts again [^<]+<\/span><span class="limit-value">91%<\/span><span class="bar full" role="progressbar"/);
+    assert.match(html, /<span class="k-chip" title="opus">Opus 5\.5<\/span>/);
+    assert.match(html, /<span class="k-chip">Lead<\/span><span class="k-chip">Coder<\/span>/);
     assert.match(html, /<div class="sub-account" title="Who this AI tool says is signed in">.*someone@example\.com · Max plan<\/div>/);
     assert.match(html, /<code class="command">npx @agentclientprotocol\/claude-agent-acp@latest<\/code>/);
     assert.match(html, /Sign in<\/button>.*Edit<\/button><button type="button" class="k-btn k-btn-danger">.*Remove<\/button>/);
@@ -160,11 +160,11 @@ suite('Cockpit and agent cards', () => {
     assert.equal(/Update available|Update to/.test(current), false);
     // A newer tested version: a badge on the closed card, and one button
     const newer = draw({ available: '0.109.0' });
-    assert.match(newer, /<summary>.*<span class="pill tone-waiting">Update available<\/span>/);
+    assert.match(newer, /<summary>.*<span class="k-chip tone-waiting">Update available<\/span>/);
     assert.match(newer, /You are on <b>0\.108\.1<\/b>\. Version <b>0\.109\.0<\/b> is available\..*<button type="button" class="k-btn k-btn-primary">.*Update to 0\.109\.0<\/button>.*only switches if it starts/);
     // While it is tried, nothing else is offered
     const trying = draw({ available: '0.109.0', trying: '0.109.0', note: { text: 'old', bad: false, undo: null } });
-    assert.match(trying, /<span class="pill tone-working">Updating…<\/span>.*Trying 0\.109\.0….*keeps working on its current version meanwhile/);
+    assert.match(trying, /<span class="k-chip tone-working">Updating…<\/span>.*Trying 0\.109\.0….*keeps working on its current version meanwhile/);
     assert.equal(/Update to|old/.test(trying), false);
     // What the update did, and a way back when it worked
     assert.match(draw({ current: '0.109.0', note: { text: 'Claude Code is now on 0.109.0. It was tried first and it started.', bad: false, undo: '0.108.1' } }), /<div class="version-note" role="status">.*now on 0\.109\.0.*<button type="button" class="k-btn k-btn-quiet">Go back to 0\.108\.1<\/button>/);
@@ -181,29 +181,29 @@ suite('Cockpit and agent cards', () => {
     const none = { openChat: () => undefined, refresh: () => undefined, open: () => undefined, everyone: () => undefined };
     const ingest = topic('Ingest', { description: 'How files are read in', covers: ['src/ingest'], owners: ['Coder'], verified: '2026-10-01', toCheck: [{ kind: 'missing-ref', text: 'overview.md points to src/old.ts, which no longer exists.', file: 'overview.md' }], given: 3, saved: 2, tokensGiven: 12400 });
     const card = renderToStaticMarkup(<TopicCard topic={ingest} actions={none} />);
-    assert.match(card, /^<details class="sub topic needs"><summary>.*<span class="sub-name" title="How files are read in">Ingest<\/span>.*<span class="pill tone-waiting">1 to check<\/span><\/summary>/);
+    assert.match(card, /^<details class="sub topic needs"><summary>.*<span class="sub-name" title="How files are read in">Ingest<\/span>.*<span class="k-chip tone-waiting">1 to check<\/span><\/summary>/);
     assert.match(card, /overview\.md points to src\/old\.ts, which no longer exists\./);
     assert.match(card, /2 files, about 1\.5k tokens in full\. Last confirmed correct on 2026-10-01\./);
-    assert.match(card, /<span class="tag" title="A task that names a file under this path starts with this topic">src\/ingest<\/span>/);
-    assert.match(card, /<span class="tag">Coder<\/span>/);
+    assert.match(card, /<span class="k-chip" title="A task that names a file under this path starts with this topic">src\/ingest<\/span>/);
+    assert.match(card, /<span class="k-chip">Coder<\/span>/);
     assert.match(card, /Given to agents 3 times \(about 12k tokens\), and left out 2 times because the agent already had it\./);
     const basics = renderToStaticMarkup(<TopicCard topic={topic('Basics', { everyone: true, scope: 'shared' })} actions={none} />);
-    assert.match(basics, /<span class="work-pill" title="Its essentials are given to every agent">everyone<\/span><span class="work-pill" title="Shared by all your projects">shared<\/span>.*<span class="pill tone-done">Up to date<\/span>/);
+    assert.match(basics, /<span class="k-chip" title="Its essentials are given to every agent">everyone<\/span><span class="k-chip" title="Shared by all your projects">shared<\/span>.*<span class="k-chip tone-done">Up to date<\/span>/);
     assert.match(basics, /It names no part of the project, so it is only given when a task or an agent names it\./);
     assert.match(basics, /Every agent gets its essentials\..*Not given to any agent yet\..*Not for everyone<\/button>/);
     // Upkeep that is waiting or under way shows on the closed card; either kind can be started by hand
     const waiting = renderToStaticMarkup(<TopicCard topic={topic('Old', { upkeep: { state: 'waiting', kind: 'deep', why: 'it is past its review date', since: null, sessionId: null } })} actions={none} />);
-    assert.match(waiting, /<span class="pill tone-idle" title="it is past its review date">Waiting for deep research<\/span>/);
+    assert.match(waiting, /<span class="k-chip tone-idle" title="it is past its review date">Waiting for deep research<\/span>/);
     assert.match(waiting, /Waiting for deep research, because it is past its review date\. Relay starts it by itself when no agent is busy, within its daily limit; or start it now below\./);
     assert.match(waiting, /Quick check<\/button><button type="button" class="k-btn" title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model\. Takes longer and uses more of your allowance\.">.*Research in depth<\/button>/);
     const running = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'quick', why: '', since: 1000, sessionId: 's9' } })} actions={none} />);
-    assert.match(running, /<span class="pill tone-working" title="An agent is confirming what was flagged">.*Being checked<\/span>/);
+    assert.match(running, /<span class="k-chip tone-working" title="An agent is confirming what was flagged">.*Being checked<\/span>/);
     // With the clock running: how long it has been going, on the row and inside, and a way to its chat
     const timed = renderToStaticMarkup(<TopicCard topic={topic('Busy', { upkeep: { state: 'running', kind: 'deep', why: '', since: 1000, sessionId: 's9' } })} actions={none} now={76_000} />);
     assert.match(timed, /Being researched · 1m 15s<\/span>/);
     assert.match(timed, /<div class="upkeep-now">.*An agent is researching this topic and rewriting it\. Started 1m 15s ago\. Its edits are yours to keep or undo when it finishes\.<\/span><button type="button" class="k-btn k-btn-quiet">Open its chat<\/button>/);
     // While Relay's own check runs, each row says so
-    assert.match(renderToStaticMarkup(<TopicCard topic={topic('Zed')} actions={none} checking />), /<span class="pill tone-working" title="Relay is looking for files this topic points to that are gone or changed\. No AI is used\.">.*Checking<\/span>/);
+    assert.match(renderToStaticMarkup(<TopicCard topic={topic('Zed')} actions={none} checking />), /<span class="k-chip tone-working" title="Relay is looking for files this topic points to that are gone or changed\. No AI is used\.">.*Checking<\/span>/);
     // The summary reads right for one topic or many
     assert.deepEqual([summaryLine(1, 0), summaryLine(1, 1), summaryLine(2, 0), summaryLine(2, 2), summaryLine(3, 0), summaryLine(3, 1), summaryLine(3, 2), summaryLine(3, 3)], [
       'Your topic is up to date.',
@@ -233,10 +233,10 @@ suite('Cockpit and agent cards', () => {
     const topic: TopicEdit = { name: 'payments', scope: 'project', settings: { title: 'Payments', description: 'How cards are taken', covers: ['src/pay'], everyone: false, reviewEvery: '90d', minEffort: '', reviewers: ['Security', 'Gone'] }, files: [{ rel: 'overview.md', heading: 'How it works', tokens: 1500 }], owners: ['Coder'], agents: ['Coder', 'Security'], upkeep: { state: 'none', kind: null, why: '', since: null, sessionId: null } };
     const none = () => undefined;
     const html = renderToStaticMarkup(<TopicForm topic={topic} settings={topic.settings} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />);
-    assert.match(html, /<span class="field-label">Name<\/span><input type="text" value="Payments"\/>/);
+    assert.match(html, /<span class="k-field-name">Name<\/span><input type="text" value="Payments"\/>/);
     assert.match(html, /<input type="text" aria-label="Path 1" placeholder="src\/payments" value="src\/pay"\/>.*Add a path<\/button>/);
     assert.match(html, /An agent whose task names a file under one of these starts with this topic\./);
-    assert.match(html, /<button type="button" class="tag link-tag" title="Open Coder">Coder<\/button>/);
+    assert.match(html, /<button type="button" class="k-chip k-chip-go" title="Open Coder">Coder<\/button>/);
     assert.match(html, /<option value="90d" selected="">Every 90 days<\/option>/);
     // Reviewers are ticked from the team; one that is gone can still be unticked
     assert.match(html, /<input type="checkbox"\/>Coder<\/label><label class="check"><input type="checkbox" checked=""\/>Security<\/label><label class="check"><input type="checkbox" checked=""\/>Gone \(not found\)<\/label>/);
@@ -263,7 +263,7 @@ suite('Cockpit and agent cards', () => {
   test('the Dashboard\'s footer shows the limit closest to running out for each AI tool', () => {
     const row = (runnerKind: string, label: string, usedPercent: number) => ({ runnerKind, label, usedPercent, resetsAt: null, status: null, updatedAt: 0 });
     const html = renderToStaticMarkup(<UsageFooter usage={[row('claude', 'Session', 12), row('claude', 'Week', 93), row('codex', 'Week', 75)]} onOpen={() => undefined} />);
-    assert.match(html, /^<footer class="ck-footer" aria-label="Usage"><button type="button" class="q-chip hot" title="Claude Code: Week, 93% used\. Open Subscriptions\."><span>Claude Code<\/span>.*<b>93%<\/b><\/button><button type="button" class="q-chip warm"[^>]*><span>Codex<\/span>/);
+    assert.match(html, /^<footer class="ck-footer" aria-label="Usage"><button type="button" class="quota-meter hot" title="Claude Code: Week, 93% used\. Open Subscriptions\."><span>Claude Code<\/span>.*<b>93%<\/b><\/button><button type="button" class="quota-meter warm"[^>]*><span>Codex<\/span>/);
     assert.match(renderToStaticMarkup(<UsageFooter usage={[]} onOpen={() => undefined} />), /Usage has not been read yet/);
   });
 
@@ -274,7 +274,7 @@ suite('Cockpit and agent cards', () => {
     const draw = (session: Session, helper = false) => renderToStaticMarkup(<HistoryRow session={session} helper={helper} onOpen={() => undefined} onTitle={() => undefined} />);
     const named = draw(chat({ runner: { autoTitle: 'Add a parser', title: 'Parser work' } }));
     assert.match(named, /<span class="chat-title" title="Parser work">Parser work<\/span><span role="button" tabindex="0" class="k-btn k-btn-quiet k-btn-icon title-pencil" title="Name this chat"/);
-    assert.match(named, /<span class="hist-who" title="Lead">Lead<\/span><span class="pill tone-working">Working<\/span>/);
+    assert.match(named, /<span class="hist-who" title="Lead">Lead<\/span><span class="k-chip tone-working">Working<\/span>/);
     assert.match(draw(chat({})), /<span class="chat-title unnamed" title="Untitled chat">Untitled chat<\/span>/);
     const helper = draw(chat({ agentName: 'Coder', parentSessionId: 'lead', state: 'stopped' }), true);
     assert.match(helper, /class="hist-row helper".*<span class="node-agent">Coder<\/span>.*Closed/);
@@ -286,9 +286,9 @@ suite('Cockpit and agent cards', () => {
     assert.match(withHelpers(true), /aria-label="Hide the agents that helped"[^>]*aria-expanded="true"[^>]*><span class="codicon codicon-chevron-down"/);
     assert.equal(draw(chat({})).includes('<button type="button" class="k-btn k-btn-quiet k-btn-icon hist-toggle"'), false);
     // An open chat says so; one marked done says so and can be reopened
-    assert.match(draw(chat({ state: 'idle' })), /<span class="pill tone-idle">Open<\/span>/);
+    assert.match(draw(chat({ state: 'idle' })), /<span class="k-chip tone-idle">Open<\/span>/);
     const finished = renderToStaticMarkup(<HistoryRow session={chat({ state: 'stopped', doneAt: 5 })} helper={false} onOpen={() => undefined} onTitle={() => undefined} onReopen={() => undefined} />);
-    assert.match(finished, /<span class="pill tone-done">Done<\/span><button type="button" class="k-btn k-btn-quiet" title="Put this chat back on the Dashboard">Reopen<\/button>/);
+    assert.match(finished, /<span class="k-chip tone-done">Done<\/span><button type="button" class="k-btn k-btn-quiet" title="Put this chat back on the Dashboard">Reopen<\/button>/);
     // Only a chat the user started can be deleted from the list, and only when the list offers it
     const offered = (session: Session, isHelper: boolean) => renderToStaticMarkup(<HistoryRow session={session} helper={isHelper} onOpen={() => undefined} onTitle={() => undefined} onDelete={() => undefined} />).includes('Delete this chat');
     assert.deepEqual([offered(chat({}), false), offered(chat({ parentSessionId: 'lead' }), true), named.includes('Delete this chat')], [true, false, false]);
@@ -317,8 +317,8 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<div class="tl-row ev tone-failed loop-try"><span class="tl-mark st-failed" aria-hidden="true"><\/span><span class="ev-who">Try 1<\/span><span class="ev-what">Coder built it · tests failed \(2\) → sent back<\/span><\/div><div class="tl-sep"><span>Add the parser · try 2 of 3<\/span><span class="tl-sep-note">Coder is fixing<\/span><\/div>/);
     // The builder appears once, as one line that opens; the helper outside the build has a line of its own
     assert.equal(html.split('Lead → Coder').length - 1, 1);
-    assert.match(html, /<details class="tl-row ev handover-line tone-working"><summary><span class="tl-mark st-working" aria-hidden="true"><\/span><span class="ev-who">Lead → Coder<\/span><span class="ev-what">Add the parser<\/span><span class="pill tone-working">Working<\/span>.*Right now: Run npm test/);
-    assert.match(html, /<details class="tl-row ev handover-line tone-done"><summary><span class="tl-mark st-done" aria-hidden="true"><\/span><span class="ev-who">Lead → Scout<\/span><span class="ev-what">Find the grammar<\/span><span class="pill tone-done">Done<\/span>/);
+    assert.match(html, /<details class="tl-row ev handover-line tone-working"><summary><span class="tl-mark st-working" aria-hidden="true"><\/span><span class="ev-who">Lead → Coder<\/span><span class="ev-what">Add the parser<\/span><span class="k-chip tone-working">Working<\/span>.*Right now: Run npm test/);
+    assert.match(html, /<details class="tl-row ev handover-line tone-done"><summary><span class="tl-mark st-done" aria-hidden="true"><\/span><span class="ev-who">Lead → Scout<\/span><span class="ev-what">Find the grammar<\/span><span class="k-chip tone-done">Done<\/span>/);
     // While it runs there is no closing line; once approved, one line says so, with the report and the job
     assert.equal(html.includes('loop-end'), false);
     const ended = renderToStaticMarkup(<TurnView block={block as unknown as Parameters<typeof TurnView>[0]['block']} actions={{ ...chat, loops: new Map([['l1', story({ state: 'approved', reportPath: '/r.md', endedAt: 5 })]]) }} />);
@@ -331,7 +331,7 @@ suite('Cockpit and agent cards', () => {
 
   test('a slice says where it stands in plain words and offers the one next thing to do', () => {
     const row = (value: PlanSlice, asking?: 'draft' | 'drifted') => renderToStaticMarkup(<SliceRow slice={value} asking={asking} actions={planActions} />);
-    assert.match(row(slice()), /Add the parser<\/button><span class="pill tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="k-btn"[^>]*>.*Build<\/button>/);
+    assert.match(row(slice()), /Add the parser<\/button><span class="k-chip tone-waiting"[^>]*> Ready to build<\/span><button type="button" class="k-btn"[^>]*>.*Build<\/button>/);
     // A spec that is not agreed can be agreed there and then, without building it
     assert.match(row(slice({ status: 'draft' })), /Not agreed<\/span><button type="button" class="k-btn"[^>]*>.*Agree<\/button><button[^>]*>.*Build<\/button>/);
     assert.match(row(slice({ status: 'drifted' })), /Changed since agreed.*Agree<\/button>/);
@@ -343,7 +343,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(done, /3 of 3 checks met.*Built and checked.*title="Job report from 2026-11-19: approved, 2 tries".*Report<\/button>/);
     assert.equal(done.includes('Build</button>'), false);
     // A project with no tests says so on a finished slice
-    assert.deepEqual([done.includes('no test run'), row(slice({ status: 'verified', noTests: true })).includes('<span class="work-pill" title="No test run was recorded'), row(slice({ noTests: true })).includes('no test run')], [false, true, false]);
+    assert.deepEqual([done.includes('no test run'), row(slice({ status: 'verified', noTests: true })).includes('<span class="k-chip" title="No test run was recorded'), row(slice({ noTests: true })).includes('no test run')], [false, true, false]);
     assert.match(row(slice({ acceptance: { total: 1, met: null }, blockedOn: ['Set up', 'Add the lexer'] })), /<div class="plan-slice locked">.*<input type="checkbox"[^>]*disabled=""\/><span class="plan-lock" title="Locked until 2 slices are done: Set up, Add the lexer\.">.*codicon-lock/);
   });
 
@@ -358,7 +358,7 @@ suite('Cockpit and agent cards', () => {
     const card = renderToStaticMarkup(<MilestoneCard milestone={milestone()} actions={planActions} />);
     assert.match(card, /<details class="sub plan-milestone">.*First release.*width:50%.*1 of 2 done.*In progress/);
     const finished = renderToStaticMarkup(<MilestoneCard milestone={milestone({ done: 2, status: 'Done', tone: 'done' })} actions={planActions} />);
-    assert.match(finished, /<details class="sub plan-milestone">.*<span class="pill tone-done"[^>]*> Done<\/span>/);
+    assert.match(finished, /<details class="sub plan-milestone">.*<span class="k-chip tone-done"[^>]*> Done<\/span>/);
     const empty = renderToStaticMarkup(<MilestoneCard milestone={milestone({ slices: [], total: 0, done: 0, canPlan: true, status: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet. Plan it to get slices that can be built.' })} actions={planActions} />);
     assert.match(empty, /<details class="sub plan-milestone">.*Needs planning.*has not been broken into slices yet.*Plan this milestone/);
     const view = renderToStaticMarkup(<PlanView plan={plan({ problems: ['m2: no roadmap.md'] })} actions={planActions} />);
@@ -405,7 +405,7 @@ suite('Cockpit and agent cards', () => {
     assert.match(card, /relay-mark.*Being planned.*still being planned\..*Open its chat/);
     assert.match(card, /Not agreed.*Build<\/button>.*Spec being written/);
     const row = renderToStaticMarkup(<SliceRow slice={unwritten} actions={planActions} />);
-    assert.match(row, /<span class="plan-slice-title">Add the parser<\/span><span class="pill tone-idle"[^>]*>No spec yet<\/span>/);
+    assert.match(row, /<span class="plan-slice-title">Add the parser<\/span><span class="k-chip tone-idle"[^>]*>No spec yet<\/span>/);
     assert.equal(row.includes('Build</button>'), false);
   });
   const jobNode = (id: string, more: Partial<JobNode> = {}): JobNode => ({ id, kind: 'agent', agent: 'Coder', title: 'Add the parser', role: 'build', state: 'done', word: 'Built', tone: 'done', attempt: 1, loopId: 'l1', sessionId: `s-${id}`, startedAt: 0, endedAt: 65_000, activity: '', detail: { task: 'Write **a.txt**', why: ['opus · high'], knowledge: [], tools: [], files: [], result: null, tests: null, problem: null }, ...more });
@@ -448,9 +448,9 @@ suite('Cockpit and agent cards', () => {
   test('the job view draws each step as a box that says who, what and how it went, with the story of the job under it', () => {
     const html = renderToStaticMarkup(<JobGraph view={job()} onOpenChat={() => undefined} wide />);
     assert.match(html, /<div class="job wide">.*gave the work.*next step.*sent back.*Drag to move around; pinch, or hold Ctrl and scroll, to zoom\. Click a box to see more\./);
-    assert.match(html, /class="job-node tone-edge-done">.*<span class="job-node-agent">Coder<\/span>.*<span class="job-node-time">1m 05s<\/span>.*Add the parser<\/span><span class="pill tone-done"> Built<\/span>/);
-    assert.match(html, /<span class="job-node-agent">Tests<\/span>.*npm test.*<span class="pill tone-failed"> Failed \(2\)<\/span>/);
-    assert.match(html, /<span class="work-pill">try 2<\/span>.*relay-mark.*Fixing/);
+    assert.match(html, /class="job-node tone-edge-done">.*<span class="job-node-agent">Coder<\/span>.*<span class="job-node-time">1m 05s<\/span>.*Add the parser<\/span><span class="k-chip tone-done"> Built<\/span>/);
+    assert.match(html, /<span class="job-node-agent">Tests<\/span>.*npm test.*<span class="k-chip tone-failed"> Failed \(2\)<\/span>/);
+    assert.match(html, /<span class="k-chip">try 2<\/span>.*relay-mark.*Fixing/);
     assert.match(html, /class="graph-line kind-back" d="M[^"]+" marker-end="url\(#graph-arrow-back\)"/);
     assert.match(html, /What happened<\/h2><ol class="job-timeline"><li class="tone-dot-working">.*Lead gave &quot;Add the parser&quot; to Coder<\/button>.*Tests failed: 2 failing.*<span class="job-line">&quot;Add the parser&quot; was approved<\/span>/);
     // Nothing is picked until a box is clicked
@@ -460,7 +460,7 @@ suite('Cockpit and agent cards', () => {
 
   test('a picked step shows what it was asked, how it ran, what it was given to know, what it did and what it reported', () => {
     const html = renderToStaticMarkup(<Inspector node={job().nodes[3]} onOpenChat={() => undefined} onClose={() => undefined} />);
-    assert.match(html, /<b>Coder<\/b><span class="work-pill">try 2<\/span><span class="pill tone-working">Fixing<\/span>/);
+    assert.match(html, /<b>Coder<\/b><span class="k-chip">try 2<\/span><span class="k-chip tone-working">Fixing<\/span>/);
     assert.match(html, /Edit src\/parser\.ts.*What it was asked.*Fix the failing check.*What it reported.*<strong>empty input<\/strong>.*How it ran.*opus · high.*read only.*Knowledge it was given.*ingest.*covers src\/parser\.ts.*What it did.*Read files × 4.*Edited files × 2.*Files it changed \(1\).*src\/parser\.ts.*Open its chat/);
     const tests = renderToStaticMarkup(<Inspector node={job().nodes[2]} onOpenChat={() => undefined} onClose={() => undefined} />);
     assert.equal(tests.includes('Open its chat'), false);
@@ -478,7 +478,7 @@ suite('Cockpit and agent cards', () => {
     // One canvas holds everything
     assert.equal(html.split('class="graph-canvas').length - 1, 1);
     assert.match(html, /Milestone 1<\/span><span class="map-node-title">Scientific<\/span>.*Milestone 2<\/span><span class="map-node-title">Graph mode<\/span>.*Milestone 3<\/span><span class="map-node-title">Units<\/span>.*Needs planning.*No slices yet/);
-    assert.match(html, /<span class="map-node-title">Keys<\/span>.*<span class="work-pill">next<\/span>.*<span class="map-node-title">Parser<\/span>.*<span class="map-node-title">Window<\/span>.*<span class="map-node tone-edge-idle locked">.*Needs 2.*<span class="map-node-title">Graph screen<\/span>/);
+    assert.match(html, /<span class="map-node-title">Keys<\/span>.*<span class="k-chip">next<\/span>.*<span class="map-node-title">Parser<\/span>.*<span class="map-node-title">Window<\/span>.*<span class="map-node tone-edge-idle locked">.*Needs 2.*<span class="map-node-title">Graph screen<\/span>/);
     assert.deepEqual([html.split('graph-line kind-then').length - 1, html.split('graph-line kind-next').length - 1], [2, 2]);
     // It opens on the first milestone that is not finished, with the next thing to build
     assert.match(html, /<div class="plan-map-picked"><div class="plan-map-milestone"><b>Graph mode<\/b>.*Build next: Parser<\/button>/);

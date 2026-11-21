@@ -31,37 +31,37 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
           {topic.title}
         </span>
         {topic.everyone ? (
-          <span className="work-pill" title="Its essentials are given to every agent">
+          <span className="k-chip" title="Its essentials are given to every agent">
             everyone
           </span>
         ) : null}
         {topic.scope === 'shared' ? (
-          <span className="work-pill" title="Shared by all your projects">
+          <span className="k-chip" title="Shared by all your projects">
             shared
           </span>
         ) : null}
         <span className="spacer" />
         {running ? (
-          <span className="pill tone-working" title={topic.upkeep.kind === 'deep' ? 'An agent is researching this topic and rewriting it' : 'An agent is confirming what was flagged'}>
+          <span className="k-chip tone-working" title={topic.upkeep.kind === 'deep' ? 'An agent is researching this topic and rewriting it' : 'An agent is confirming what was flagged'}>
             <RelayMark /> {what}
             {topic.upkeep.since && now ? ` · ${elapsed(topic.upkeep.since, now)}` : ''}
           </span>
         ) : checking ? (
-          <span className="pill tone-working" title="Relay is looking for files this topic points to that are gone or changed. No AI is used.">
+          <span className="k-chip tone-working" title="Relay is looking for files this topic points to that are gone or changed. No AI is used.">
             <RelayMark /> Checking
           </span>
         ) : topic.upkeep.state === 'waiting' ? (
-          <span className="pill tone-idle" title={topic.upkeep.why}>
+          <span className="k-chip tone-idle" title={topic.upkeep.why}>
             {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Quick check waiting'}
           </span>
         ) : null}
-        <span className={`pill tone-${count ? 'waiting' : 'done'}`}>{count ? `${count} to check` : 'Up to date'}</span>
+        <span className={`k-chip tone-${count ? 'waiting' : 'done'}`}>{count ? `${count} to check` : 'Up to date'}</span>
       </summary>
       <div className="sub-body">
         {topic.description ? <div className="sub-note spaced">{topic.description}</div> : null}
         {count ? (
           <div className="sub-section">
-            <div className="sub-label">To check</div>
+            <div className="k-label">To check</div>
             {topic.toCheck.map((item, index) => (
               <div key={index} className="team-check">
                 <Icon name="warning" /> {item.text}
@@ -70,14 +70,14 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
           </div>
         ) : null}
         <div className="sub-section">
-          <div className="sub-label">What it is</div>
+          <div className="k-label">What it is</div>
           <div className="sub-note">
             {topic.files} file{topic.files === 1 ? '' : 's'}, about {tokens(topic.tokens)} tokens in full{topic.verified ? `. Last confirmed correct on ${topic.verified}` : ''}.
           </div>
           {topic.covers.length ? (
             <div className="tags spaced">
               {topic.covers.map((covered) => (
-                <span key={covered} className="tag" title="A task that names a file under this path starts with this topic">
+                <span key={covered} className="k-chip" title="A task that names a file under this path starts with this topic">
                   {covered}
                 </span>
               ))}
@@ -87,11 +87,11 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
           )}
         </div>
         <div className="sub-section">
-          <div className="sub-label">Whose it is</div>
+          <div className="k-label">Whose it is</div>
           {topic.owners.length ? (
             <div className="tags">
               {topic.owners.map((owner) => (
-                <span key={owner} className="tag">
+                <span key={owner} className="k-chip">
                   {owner}
                 </span>
               ))}
@@ -101,7 +101,7 @@ export function TopicCard({ topic, actions, open = false, checking = false, now 
           )}
         </div>
         <div className="sub-section">
-          <div className="sub-label">Use</div>
+          <div className="k-label">Use</div>
           <div className="sub-note">
             {topic.given
               ? `Given to agents ${topic.given} time${topic.given === 1 ? '' : 's'} (about ${tokens(topic.tokensGiven)} tokens)${topic.saved ? `, and left out ${topic.saved} time${topic.saved === 1 ? '' : 's'} because the agent already had it` : ''}${topic.lastGivenAt ? `. Last on ${day(topic.lastGivenAt)}` : ''}.`
@@ -232,7 +232,7 @@ export function KnowledgeList({ map, filter, actions, now = 0 }: { map: Knowledg
   const busy = map.topics.filter((topic) => topic.upkeep.state === 'running');
   if (!map.topics.length) {
     return (
-      <div className="empty-card">
+      <div className="k-box k-box-tight">
         <div className="empty-card-head">
           <Icon name="book" /> No knowledge yet
         </div>

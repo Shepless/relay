@@ -86,16 +86,16 @@ export function AgentNode({ node, from, now, actions, open: startOpen = false, l
         )}
         <span className="node-agent">{from ? `${from} → ${node.agent}` : node.agent}</span>
         {node.headline ? <span className="node-headline">{node.headline}</span> : <span className="node-headline" />}
-        <span className={`pill tone-${pill.tone}`}>{pill.word}</span>
+        <span className={`k-chip tone-${pill.tone}`}>{pill.word}</span>
         {busy && node.since ? <span className="node-time">{elapsed(node.since, now)}</span> : null}
       </button>
       <div className={`node-activity tone-${STATE[node.state].tone}`}>{waitingOn.length ? `${node.agent} carries on when ${waitingOn.length === 1 ? `${waitingOn[0]} reports` : 'they report'} back.` : node.activity}</div>
       {open ? (
         <div className="node-detail">
           {node.reasons.length ? (
-            <div className="work-pills">
+            <div className="k-line">
               {node.reasons.map((reason) => (
-                <span key={reason} className="work-pill">
+                <span key={reason} className="k-chip">
                   {reason}
                 </span>
               ))}
@@ -192,7 +192,7 @@ export function LoopCard({ story, onOpenJob, children }: { story: LoopStory; onO
       <summary>
         <Icon name="sync" />
         <span className="loop-title">Build, check and review: {story.title}</span>
-        <span className={`pill tone-${tone}`}>
+        <span className={`k-chip tone-${tone}`}>
           {LOOP_STATE[story.state]}
           {story.state === 'running' ? `, try ${story.tries} of ${story.maxTries}` : story.state === 'approved' ? ` on try ${story.tries}` : ` after ${story.tries} ${story.tries === 1 ? 'try' : 'tries'}`}
         </span>

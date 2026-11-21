@@ -22,7 +22,7 @@ suite('The redesign: one status language', () => {
     );
     assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'needs', 'prob', 'idle', 'prob']);
     assert.match(renderToStaticMarkup(<Mark of="needs" />), /^<span class="mk mk-needs" role="img" aria-label="Needs you" title="Needs you"><span class="codicon codicon-bell"/);
-    assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="mk-spin"><\/span>/);
+    assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="k-spin"><\/span>/);
     assert.equal(renderToStaticMarkup(<Pip steps={['done', 'work', '', '']} label="Built" />), '<span class="pip" role="img" aria-label="Built"><i class="pip-done"></i><i class="pip-work"></i><i class=""></i><i class=""></i></span>');
   });
 });
@@ -129,7 +129,7 @@ suite('The roadmap: one slice, one status line', () => {
     const names = (html: string) => [...html.matchAll(/<section class="k-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
     const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
     assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
-    assert.match(list(), /<div class="k-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
+    assert.match(list(), /<div class="k-label">To do<\/div>.*<button type="button" class="k-btn">Show complete · 2<\/button>/);
     assert.doesNotMatch(list(), />Complete<\/span>/);
     // A complete milestone that is open beside the list is in it
     assert.deepEqual(names(list('m4')), ['Scientific', 'Foundation', 'Parallel test', 'History tape']);
@@ -245,8 +245,8 @@ suite('Git: what Relay did with git', () => {
     assert.match(html, /Left behind · 2/);
     // A job's leftover work says what the job was, how it ended and which files it is in, and can be added or thrown away
     assert.match(html, /<b>Work from &quot;Scope milestone M4&quot;, a job of Lead&#x27;s<\/b>.*The job was stopped before its work was added.*<span class="git-left-files"><code>\.relay\/milestones\/M4\/01-tape\.md<\/code><code>calculator\/tape\.js<\/code><\/span>.*>Add its work to the project<\/button>.*>Throw its work away<\/button>/);
-    assert.match(html, /git refused, so nothing was merged<span class="git-tag git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
-    assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="git-tag git-copy">job copy<\/span>/);
+    assert.match(html, /git refused, so nothing was merged<span class="k-chip git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
+    assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="k-chip git-copy">job copy<\/span>/);
     assert.match(html, /Relay never commits your own work, and never pushes\./);
     assert.match(renderToStaticMarkup(<>{gitSubject({ repoRoot: null, branch: null, leftovers: [], actions: [] }, act, now).body}</>), /not in git/);
   });
@@ -284,7 +284,7 @@ suite('The redesign: the subscriptions drawer', () => {
     assert.match(html, /Max plan/);
     assert.match(html, /2 working/);
     assert.match(html, /Read 1 min ago/);
-    assert.match(html, /<span class="tag">Lead<\/span>/);
+    assert.match(html, /<span class="k-chip">Lead<\/span>/);
     assert.match(html, /Version, models and sign-in/);
   });
 

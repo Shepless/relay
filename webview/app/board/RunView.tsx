@@ -112,7 +112,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
 
       {openGates.map((gate) => (
         <div key={gate.id} className="question question-open" role="alert">
-          <div className="label">Decision needed</div>
+          <div className="k-label">Decision needed</div>
           <div className="question-title">{gate.question}</div>
           <div className="question-actions">
             {gate.options.map((option) => (

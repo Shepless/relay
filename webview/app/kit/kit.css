@@ -975,3 +975,53 @@ button.k-file:hover {
 .k-menu-list[hidden] {
   display: none;
 }
+
+/* (a chip coloured by a state's name, as the chat and the older lists give it) */
+.k-chip[class*='tone-'] {
+  background: color-mix(in srgb, var(--tone, var(--k-muted)) 18%, transparent);
+  color: var(--tone, var(--k-muted));
+}
+.k-chip.tone-idle {
+  background: var(--k-quiet-soft);
+  color: var(--k-muted);
+}
+/* (a chip that opens what it names) */
+.k-chip-go {
+  cursor: pointer;
+}
+.k-chip-go:hover {
+  color: var(--k-fg);
+}
+.k-tab.active {
+  background: var(--k-sel);
+  border-color: var(--k-accent-line);
+}
+
+/* Card: a bordered surface with no padding of its own, for a thing with parts (a job in a chat, an agent). A box is a card with room inside. */
+.k-card {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  min-width: 0;
+}
+
+/* Pop: what opens over the page from a button (a menu, an outline, a picker, the command bar). */
+.k-pop,
+.k-menu-list {
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+}
+
+/* Compose: where a message is written. */
+.k-compose {
+  position: relative;
+  border: 1px solid var(--vscode-input-border, var(--k-line-strong));
+  border-radius: var(--k-r-md);
+  background: var(--vscode-input-background, var(--k-card));
+  overflow: hidden;
+}
+.k-compose:focus-within {
+  border-color: var(--k-accent-line);
+}

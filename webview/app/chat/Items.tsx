@@ -287,7 +287,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
         const methods = Array.isArray(item.payload.methods) ? (item.payload.methods as { id: string; name: string; description?: string }[]) : [];
         return (
           <div className="question question-open" role="alert">
-            <div className="label">Sign in needed</div>
+            <div className="k-label">Sign in needed</div>
             <div className="question-title">This agent's AI tool needs you to sign in before it can work.</div>
             <div className="question-actions">
               {methods.map((method) => (
@@ -309,7 +309,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
             <span className="sr-text">
               <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
             </span>
-            <span className={`sr-chip ${failed ? 'sr-chip-failed' : 'sr-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
+            <span className={`k-chip ${failed ? 'k-chip-bad' : 'k-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
           </div>
         );
       }
@@ -324,7 +324,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
         }
         const node = actions.nodes?.get(dispatchId);
         return node ? (
-          <div className={`job-card jc-single jc-${statusOfWork(node.state)}`}>
+          <div className={`k-card jc jc-single jc-${statusOfWork(node.state)}`}>
             <HandoverLine node={node} actions={actions} />
           </div>
         ) : (
@@ -422,7 +422,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   return (
     <div className={`question question-${state}`} role={state === 'open' ? 'alert' : undefined}>
       <div className="question-head">
-        <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
+        <div className="k-label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
         {state === 'open' && own ? (
           <IconButton icon="close" label="Dismiss this question" onClick={() => actions.answer(questionId, { cancel: true })} />
         ) : null}
@@ -548,7 +548,7 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
           {node.agent}
         </span>
         <span className="ev-what">{node.headline}</span>
-        <span className={`pill tone-${tone}`}>{wordOf(node)}</span>
+        <span className={`k-chip tone-${tone}`}>{wordOf(node)}</span>
         {node.startedAt !== null && end !== null ? <span className="tl-time">{elapsed(node.startedAt, end)}</span> : null}
       </summary>
       <div className="ev-more">
@@ -557,7 +557,7 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
         {node.reasons.length ? (
           <div className="tags">
             {node.reasons.map((reason) => (
-              <span key={reason} className="work-pill">
+              <span key={reason} className="k-chip">
                 {reason}
               </span>
             ))}
@@ -590,7 +590,7 @@ export function JobCard({ story, actions }: { story: LoopStory; actions: ItemAct
   const now = useNow(story.state === 'running');
   const pip: Step[] = nodes.map((node) => (node.verdict === 'changes_needed' ? 'needs' : statusOfWork(node.state)));
   return (
-    <details className={`job-card jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
+    <details className={`k-card jc jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
       <summary>
         <NextMark of={status} />
         <span className="jc-titles">
@@ -816,7 +816,7 @@ export const opensAsPage = (file: Pick<FileChange, 'path' | 'status'>): boolean 
 export function Edits({ files, actions }: { files: FileChange[]; actions: ItemActions }) {
   return (
     <div className="edits">
-      <div className="label">
+      <div className="k-label">
         {files.length} file{files.length === 1 ? '' : 's'} changed
       </div>
       {files.map((file) => (

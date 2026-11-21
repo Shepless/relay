@@ -575,8 +575,8 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(oldChats(rows, NOW), ['old'], 'older than a week, with no agent at work and nothing asked');
     const html = renderToStaticMarkup(<ChatList rows={rows} selected="chat-2" onPick={noop} onNew={noop} now={NOW} old={1} onDeleteOld={noop} />);
     assert.match(html, /<h2>Chats<\/h2><button[^>]*>New chat<\/button>/);
-    assert.match(html, /aria-current="true"><span class="rl-ico rl-round">L<\/span><b>Chat chat-2<\/b><span class="rl-ago">2m ago<\/span><span class="rl-sub">Slice 02 · Lead<\/span>/);
-    assert.match(html, /<span class="rl-sub rl-needs-text">Chat · Lead · Needs you<\/span>/);
+    assert.match(html, /aria-current="true"><span class="rl-ico rl-round">L<\/span><b>Chat chat-2<\/b><span class="rl-ago">2m ago<\/span><span class="rl-sub rl-sub-line">Slice 02 · Lead<\/span>/);
+    assert.match(html, /<span class="rl-sub rl-sub-line"><span class="k-chip k-chip-needs">Needs you<\/span>Chat · Lead<\/span>/);
     assert.match(html, />Delete chats older than a week · 1<\/button>$/);
     assert.match(renderToStaticMarkup(<ChatList rows={[]} selected={undefined} onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />), /No chats yet\. New chat starts one with Lead\./);
     assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: 'Deleted 3 chats.', bad: false });

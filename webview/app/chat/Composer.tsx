@@ -249,13 +249,13 @@ export function Composer(props: {
       <div className="composer-bar">
         <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={attached.pick} />
         {props.options.length ? (
-          <details className="who-chip">
+          <details className="who-pick">
             {/* Who answers, on which model, how hard it thinks and how careful it is: one chip, its switches one click away */}
             <summary title="Who answers, on which model, how hard it thinks, and how careful">
               <span className="codicon codicon-account" aria-hidden="true" />
               {[props.agent, ...[...props.options].sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful')).filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful').map((option) => option.values.find((choice) => choice.id === option.current)?.label ?? option.current)].filter(Boolean).join(' · ')}
             </summary>
-            <div className="who-panel">
+            <div className="k-pop who-pop">
               {[...props.options]
                 .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
                 .map((option) => (

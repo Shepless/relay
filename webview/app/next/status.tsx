@@ -13,7 +13,7 @@ export const STATUS_WORD: Record<Status, string> = { needs: 'Needs you', work: '
 export function Mark({ of, title }: { of: Status; title?: string }) {
   return (
     <span className={`mk mk-${of}`} role="img" aria-label={title ?? STATUS_WORD[of]} title={title ?? STATUS_WORD[of]}>
-      {of === 'work' ? <span className="mk-spin" /> : of === 'needs' ? <Icon name="bell" /> : of === 'done' ? <Icon name="check" /> : of === 'prob' ? <Icon name="close" /> : of === 'skip' ? <Icon name="circle-slash" /> : null}
+      {of === 'work' ? <span className="k-spin" /> : of === 'needs' ? <Icon name="bell" /> : of === 'done' ? <Icon name="check" /> : of === 'prob' ? <Icon name="close" /> : of === 'skip' ? <Icon name="circle-slash" /> : null}
     </span>
   );
 }

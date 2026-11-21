@@ -20,7 +20,7 @@ export interface Change {
 function ChangedLine({ change }: { change: Change }) {
   return (
     <span className="changed-line">
-      <span className="changed-tag">Changed for this project</span>
+      <span className="k-chip k-chip-accent">Changed for this project</span>
       <span className="hint">The shared agent has: {change.shared || 'nothing set'}</span>
       <Button variant="link" onClick={(event) => {
           event.preventDefault();
@@ -35,7 +35,7 @@ function ChangedLine({ change }: { change: Change }) {
 export function Field({ label, hint, change, children }: { label: string; hint?: string; change?: Change; children: ReactNode }) {
   return (
     <label className={`field${change ? ' changed' : ''}`}>
-      <span className="field-label">{label}</span>
+      <span className="k-field-name">{label}</span>
       {children}
       {change ? <ChangedLine change={change} /> : null}
       {hint ? <span className="hint">{hint}</span> : null}
@@ -284,7 +284,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
           <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} inherited={under('effort')} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
         <div className={`field${changeOf('fallbacks') ? ' changed' : ''}`}>
-          <span className="field-label">If its usage runs out, use instead</span>
+          <span className="k-field-name">If its usage runs out, use instead</span>
           {changeOf('fallbacks') ? <ChangedLine change={changeOf('fallbacks') as Change} /> : null}
           <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
           <span className="hint">{layered && inherited.fallbacks && !values.fallbacks ? `Same as the shared agent: ${inherited.fallbacks}. Adding one here replaces that list.` : 'Tried in this order. With none, it waits for its usage to start again.'}</span>
@@ -297,7 +297,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
       <section className="form-section">
         <h2>Its place in the team</h2>
         <div className={`field${changeOf('handoffs') ? ' changed' : ''}`}>
-          <span className="field-label">May give work to</span>
+          <span className="k-field-name">May give work to</span>
           {changeOf('handoffs') ? <ChangedLine change={changeOf('handoffs') as Change} /> : null}
           {ticks(
             'handoffs',
@@ -316,7 +316,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
       <section className="form-section">
         <h2>What it knows</h2>
         <div className={`field${changeOf('knowledge') ? ' changed' : ''}`}>
-          <span className="field-label">Knowledge topics it is given</span>
+          <span className="k-field-name">Knowledge topics it is given</span>
           {changeOf('knowledge') ? <ChangedLine change={changeOf('knowledge') as Change} /> : null}
           {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
           {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
@@ -333,7 +333,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         ) : null}
         {layered && instructions.trim() ? (
           <span className="changed-line">
-            <span className="changed-tag">Added for this project</span>
+            <span className="k-chip k-chip-accent">Added for this project</span>
             <span className="hint">The agent is told this after the shared instructions.</span>
           </span>
         ) : null}
@@ -421,13 +421,13 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
         </div>
       ) : scope !== 'project' ? (
         <div className="scope-bar" role="tablist" aria-label="Which file you are changing">
-          <button type="button" role="tab" aria-selected={scope === 'shared'} className={`ck-tab${scope === 'shared' ? ' active' : ''}`} onClick={() => go('shared')}>
+          <button type="button" role="tab" aria-selected={scope === 'shared'} className={`k-tab${scope === 'shared' ? ' active' : ''}`} onClick={() => go('shared')}>
             {SCOPE_TITLE.shared}
           </button>
           {team.hasProject ? (
-            <button type="button" role="tab" aria-selected={scope === 'project_change'} className={`ck-tab${scope === 'project_change' ? ' active' : ''}`} onClick={() => go('project_change')}>
+            <button type="button" role="tab" aria-selected={scope === 'project_change'} className={`k-tab${scope === 'project_change' ? ' active' : ''}`} onClick={() => go('project_change')}>
               {SCOPE_TITLE.project_change}
-              {scope === 'project_change' && edit ? changes.length ? <span className="ck-badge">{changes.length}</span> : null : edit?.hasProjectChange ? <span className="ck-badge">on</span> : null}
+              {scope === 'project_change' && edit ? changes.length ? <span className="k-tab-n">{changes.length}</span> : null : edit?.hasProjectChange ? <span className="k-tab-n">on</span> : null}
             </button>
           ) : null}
         </div>
