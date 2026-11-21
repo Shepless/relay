@@ -288,6 +288,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
     approveMilestone: (id) => void bridge.host('host.plan.approveMilestone', { id }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
     milestoneChanges: (id, title, text) => void bridge.host('host.plan.milestoneChanges', { id, title, text }).then((answer) => feedback.tell(answer, 'Sent to Lead, who plans the changes as new slices.')),
+    fixMilestone: (id) => void bridge.host('host.plan.fixWithLead', { milestoneId: id }).then((answer) => feedback.tell(answer, 'Given to Lead. It is merged again by itself when Lead has finished.')),
+    settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }), map: undefined };
@@ -301,6 +303,9 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
     approve: (specPath) => void bridge.host('host.plan.approveSlice', { specPath }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
     requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
+    fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
+    settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
+    setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
   const readUsage = (kind?: string) => {
@@ -743,8 +748,9 @@ function Toast({ said: first, others, onClose }: { said: { text: string; bad: bo
   );
 }
 
-export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone'>, open?: () => void): InboxRow {
+export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone' | 'fixMilestone' | 'settleMilestone'>, open?: () => void): InboxRow {
   const commit = /^commit first\b/i.test(milestone.record?.reason ?? '');
+  const failure = milestone.record?.failure;
   // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes
   if (milestone.record?.state === 'awaiting') {
     return {
@@ -760,7 +766,20 @@ export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions,
     status: commit ? 'needs' : 'prob',
     title: commit ? `${milestone.title} is ready to merge: commit first` : `${milestone.title} could not be merged`,
     meta: sentence(milestone.record?.reason ?? 'it could not be merged'),
-    actions: commit ? [{ label: 'Commit and carry on', run: act.commitFirst }] : [{ label: 'Retry', run: () => act.retryMilestone(milestone.id) }],
+    // (never a bare Retry: the one thing only the owner can do, or Lead looks into it; why and what was tried are on its page)
+    actions: commit
+      ? [{ label: 'Commit and carry on', run: act.commitFirst }]
+      : [
+          ...(failure?.owner === 'switch' && failure.branch && act.settleMilestone
+            ? [{ label: `Switch back to ${failure.branch}`, run: () => act.settleMilestone?.(milestone.id, 'switch') }]
+            : failure?.owner === 'allow' && act.settleMilestone
+              ? [{ label: 'Allow the tests and try again', run: () => act.settleMilestone?.(milestone.id, 'allow') }]
+              : act.fixMilestone
+                ? [{ label: 'Fix it with Lead', run: () => act.fixMilestone?.(milestone.id) }]
+                : []),
+          { label: 'Try again', run: () => act.retryMilestone(milestone.id) },
+          ...(open ? [{ label: 'See why', run: open }] : []),
+        ],
   };
 }
 

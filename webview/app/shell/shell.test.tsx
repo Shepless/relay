@@ -37,7 +37,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), { ...(node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts') as object), role: 'review' }], edges: [] } as unknown as JobView;
-const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop };
+const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop, fix: noop, settle: noop, setAside: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -262,9 +262,22 @@ suite('The full layout: the Slices list and the slice page', () => {
   test('Overview says what waits on the owner, with the one thing to do: Retry, or Agree the plan; a ready slice points to the Roadmap', () => {
     const failed = page('03');
     assert.match(failed, /<span class="rl-badge rl-b-bad">Failed<\/span>/);
-    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="rl-box rl-box-bad">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3><p class="rl-muted">Retry builds it again, with what went wrong told to its builder\.<\/p>.*>Retry<\/button>.*>Open its chat<\/button>.*>Its receipt<\/button>/);
-    const merge = renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('03'), slice: { ...slices[2], record: { ...(slices[2].record as object), retry: 'merge' } as never } }} tab="overview" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
-    assert.match(merge, /Retry merges the same work again; nothing is built again\./);
+    // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
+    assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="rl-box rl-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its chat<\/button>.*>Its receipt<\/button>/);
+    assert.doesNotMatch(failed, />Retry<\/button>/);
+    const failing = (failure: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+      renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('03'), slice: { ...slices[2], record: { ...(slices[2].record as object), ...more, failure: { owner: null, branch: null, again: 'Trying again builds it again, with what went wrong told to its builder.', output: null, tried: [], ...failure } } as never } }} tab="overview" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
+    // What Relay had an agent try first is said in the agent's words, and the output is there to open
+    const tried = failing({ tried: [{ agent: 'Coder', said: 'A package was **missing**. I could not install it.' }], output: 'Error: Cannot find module x' });
+    assert.match(tried, /<span>What Relay tried first<\/span>.*<b>Coder<\/b>.*A package was <strong>missing<\/strong>\. I could not install it\..*<summary><b>The output<\/b>.*<pre class="rl-out">Error: Cannot find module x<\/pre>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*<p class="rl-muted">Trying again builds it again, with what went wrong told to its builder\.<\/p>/);
+    // What only the owner can settle has its own button, and no "Fix it with Lead"
+    assert.match(failing({ owner: 'allow' }), />Allow the tests and try again<\/button>/);
+    assert.doesNotMatch(failing({ owner: 'allow' }), /Fix it with Lead/);
+    assert.match(failing({ owner: 'commit' }), /rl-b-needs">Commit first<\/span>.*>Keep my changes aside and merge it<\/button>/);
+    const rebuild = failing({ owner: 'rebuild' });
+    assert.match(rebuild, />Build it again<\/button>/);
+    assert.doesNotMatch(rebuild, />Try again<\/button>|Fix it with Lead/);
+    assert.match(failing({}, { retry: 'merge' }), /Its work is approved and kept\./);
     const agree = page('05');
     assert.match(agree, /<span class="rl-badge rl-b-needs">Plan<\/span>/);
     assert.match(agree, /Waiting on you<\/h2>.*Plan to agree.*<h3>Are these the right checks\?<\/h3>.*4 checks, written before any code\..*Agreeing does not start anything: you start the build from the Roadmap\..*>Agree the plan<\/button>.*>Read the plan<\/button>/);
@@ -526,7 +539,7 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned · changed since agreed', tone: 'needs' }, { word: 'Testing', tone: 'work' }, { word: 'Code Review', tone: 'work' }]);
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } }));
     assert.match(waiting, /<span class="rl-badge rl-b-needs">Commit first<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
-    assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /rl-b-bad">Not merged<\/span>.*rl-box rl-box-bad.*>Retry<\/button>/);
+    assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /rl-b-bad">Not merged<\/span>.*rl-box rl-box-bad.*>Try again<\/button>/);
     assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } })), /rl-b-done">Merged<\/span>.*Merged into <code>main<\/code> as <code>abc1234<\/code>/);
     const unplanned = page(milestone({ slices: [], canPlan: true, record: null }), []);
     assert.match(unplanned, /<h3>Not broken into slices yet<\/h3>.*>Plan its slices<\/button>/);

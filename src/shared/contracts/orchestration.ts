@@ -143,6 +143,8 @@ export const checkSchema = z.object({
   failCount: z.number().nullable(),
   startedAt: z.number(),
   endedAt: z.number().nullable(),
+  /** The end of its output, kept when it did not pass: what a person or an agent reads to find the cause. */
+  tail: z.string().nullable().optional(),
 });
 export type Check = z.infer<typeof checkSchema>;
 

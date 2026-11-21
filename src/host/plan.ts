@@ -223,8 +223,17 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         void landNow(entry);
       }
     }
+    // A failure the owner handed to the agent in charge: once that chat has finished with it, it is tried again, once
+    for (const [key, fix] of [...handed]) {
+      if (!runtime.chatBusy(fix.sessionId) && hadLastWord(runtime.journal.listTurns(fix.sessionId).at(-1), fix.at)) {
+        handed.delete(key);
+        void fix.again();
+      }
+    }
     // (approved work is merged by the engine itself, the moment it is approved: see SliceRecords. Nothing here starts it.)
   };
+  /** Failures handed to the agent in charge ("Fix it with Lead"): the chat that has each, since when, and how it is tried again. */
+  const handed = new Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>();
   let settling: NodeJS.Timeout | undefined;
   const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
   context.subscriptions.push({ dispose: runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && settleSoon()) });
@@ -232,7 +241,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   settleSoon();
 
   /** Starts a chat with the agent in charge and gives it its first message. */
+  /** The chat the last `ask` opened. */
+  let asked: string | undefined;
   const ask = async (text: string, title: string, what?: string): Promise<string | null> => {
+    asked = undefined;
     const root = rootOf();
     const agent = lead();
     if (!root || !agent) {
@@ -242,6 +254,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     if (!opened.ok) {
       return opened.error.issues[0] || 'The agent could not be started.';
     }
+    asked = opened.value.id;
     await runtime.request('session.send', { sessionId: opened.value.id, text });
     // (named for what it is for, so it can be told apart on the Dashboard and in History)
     await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
@@ -322,7 +335,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
             next: next?.specPath ?? null,
             ready: ready.map((slice) => slice.specPath),
             serial: inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
-            record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt } : null))(runtime.milestones.get(root, milestone.id)),
+            record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, milestone.id)),
             slices: milestone.slices.map((slice) => {
               const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
               const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
@@ -768,6 +781,56 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         `Changes: ${title || id}`,
         id,
       );
+    },
+    /**
+     * "Fix it with Lead": a failure the owner does not want to look into themselves is given to the agent in charge,
+     * in a chat of its own, with everything known about it: what failed, where its work is, the output, and what
+     * was already tried. When that chat has finished, it is tried again by itself.
+     */
+    async fixWithLead(target: { milestoneId?: string; specPath?: string }): Promise<string | null> {
+      const root = rootOf();
+      if (!root) {
+        return 'Open a project folder first.';
+      }
+      const milestone = target.milestoneId ? runtime.milestones.get(root, target.milestoneId) : undefined;
+      const slice = target.specPath ? runtime.sliceRecords.get(root, target.specPath) : undefined;
+      const failure = milestone ? runtime.milestones.failureOf(milestone) : slice ? runtime.sliceRecords.view(slice).failure : undefined;
+      const reason = (milestone ?? slice)?.reason;
+      if (!failure || !(milestone ?? slice)) {
+        return 'It has not failed, so there is nothing to fix.';
+      }
+      const title = milestone ? milestone.title : ((target.specPath && findSlice(load(root).roadmap, target.specPath)?.slice.title) || target.specPath || '');
+      const worktreeId = milestone ? milestone.worktreeId : slice?.runId ? runtime.orchestration.getRun(slice.runId)?.worktreeId : undefined;
+      const folder = worktreeId ? runtime.worktrees?.get(worktreeId) : undefined;
+      const at = runtime.now();
+      const problem = await ask(
+        [
+          `${milestone ? `The milestone "${title}" could not be merged` : `The slice "${title}" (${target.specPath}) could not be finished`}: ${reason ?? 'no reason was recorded'}.`,
+          folder ? `Its work is in ${folder.path}, on the branch ${folder.branch}. Work there, not in the project's own folder.` : 'Its own folder is no longer there.',
+          failure.tried.length ? `What was already tried:\n${failure.tried.map((tried) => `- ${tried.agent}: ${tried.said}`).join('\n')}` : '',
+          failure.output ? `The end of the output of what failed:\n\n\`\`\`\n${failure.output}\n\`\`\`` : '',
+          'Find the cause and fix it. It may be the code, or the folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not there. Commit any code you change. Do not start the work again, and do not build anything new.',
+          'Then tell me, in plain words: one sentence on what the cause was, and what you did. If only I can settle it, say exactly what I have to do. When you have finished, Relay tries again by itself.',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        `Fix: ${title}`,
+      );
+      if (!problem && asked) {
+        const specPath = target.specPath;
+        handed.set(milestone ? `milestone:${milestone.key}` : `slice:${specPath}`, { sessionId: asked, at, again: () => (milestone ? this.retryMilestone(milestone.key) : this.retry(specPath as string)) });
+      }
+      return problem;
+    },
+    /** The owner settles a failure that was theirs to settle, from its card: switches back to the branch, or allows the tests. Then it is tried again. */
+    async settleFailure(target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }): Promise<string | null> {
+      const root = rootOf();
+      const settled = root ? await runtime.request('failure.settle', { project: root, key: target.milestoneId, specPath: target.specPath, action: target.action }) : undefined;
+      changed();
+      if (!settled?.ok || settled.value.problem) {
+        return settled?.ok ? settled.value.problem : 'It could not be done.';
+      }
+      return target.specPath && !target.milestoneId ? this.retry(target.specPath) : null;
     },
     /** Tries again to merge a milestone that could not be merged. */
     async retryMilestone(id: string): Promise<string | null> {

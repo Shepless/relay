@@ -148,6 +148,10 @@ export const hostRequests = {
   'host.plan.setOutcomeReview': { params: z.object({ review: z.enum(['never', 'slice', 'milestone']) }), result: z.object({}) },
   'host.plan.retryMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Commit first": asks for a commit message, commits the user's uncommitted changes with it, and the merge that waited carries on. */
+  /** "Fix it with Lead": hands a failed slice or milestone to the agent in charge, with what failed, the output and what was tried; tried again by itself after. */
+  'host.plan.fixWithLead': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional() }), result: z.object({ problem: z.string().nullable() }) },
+  /** The owner settles a failure that was theirs to settle (switch back to the branch, allow the tests); then it is tried again. */
+  'host.plan.settleFailure': { params: z.object({ milestoneId: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },

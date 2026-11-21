@@ -267,6 +267,9 @@ function taskName(node: JobView['nodes'][number], build: number): string {
   if (/^Check the acceptance items/i.test(node.title)) {
     return 'Confirm the checks';
   }
+  if (/^Fix a failure/i.test(node.title)) {
+    return 'Fix the failing tests';
+  }
   if (/^Settle a clash/i.test(node.title)) {
     return 'Settle a merge clash';
   }

@@ -368,6 +368,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       tell('plan');
       return {};
     },
+    'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
+    'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),

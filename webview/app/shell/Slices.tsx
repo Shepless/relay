@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import type { SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
+import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar } from '../inside';
@@ -28,6 +28,84 @@ export interface SliceActions {
   /** The owner's own review of a slice that waits for it: approve the outcome (it is merged), or ask for changes in their words. */
   approve(specPath: string): void;
   requestChanges(specPath: string, text: string): void;
+  /** "Fix it with Lead": a failed slice is handed to the agent in charge with everything known about it, then tried again by itself. */
+  fix?(specPath: string): void;
+  /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
+  settle?(specPath: string, action: 'switch' | 'allow'): void;
+  /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
+  setAside?(specPath: string): void;
+}
+
+/**
+ * A failure, for a slice or a milestone: never a line and a Retry alone. What failed, what Relay had an agent try
+ * first (in the agent's words, the cause first), the output folded away, and buttons that name what they do: the
+ * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
+ * what trying again runs.
+ */
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, more }: { reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Other buttons, after its own. */ more?: ReactNode }) {
+  const owner = failure?.owner ?? null;
+  const yours = owner === 'commit' && onCommit;
+  return (
+    <section className={`rl-box${yours ? '' : ' rl-box-bad'} rl-failure`}>
+      <div className="rl-row">
+        <span className={`rl-badge rl-sm ${yours ? 'rl-b-needs' : 'rl-b-bad'}`}>{yours ? 'Commit first' : 'Failed'}</span>
+      </div>
+      <h3>{sentence(reason)}</h3>
+      {children}
+      {failure?.tried.length ? (
+        <div className="rl-tried">
+          <div className="rl-h">
+            <span>What Relay tried first</span>
+          </div>
+          {failure.tried.map((tried, index) => (
+            <div key={index} className="rl-tried-row">
+              <b>{tried.agent}</b>
+              <Markdown text={tried.said} />
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {failure?.output ? (
+        <details className="rl-said">
+          <summary>
+            <b>The output</b>
+            <span className="rl-muted">the end of what failed</span>
+          </summary>
+          <pre className="rl-out">{failure.output}</pre>
+        </details>
+      ) : null}
+      <div className="rl-row">
+        {owner === 'switch' && onSettle && failure?.branch ? (
+          <Button variant="primary" title={`Switches your project to ${failure.branch}, then merges it again`} onClick={() => onSettle('switch')}>
+            Switch back to {failure.branch}
+          </Button>
+        ) : yours ? (
+          <Button variant="primary" title={onCommit.title} onClick={onCommit.run}>
+            {onCommit.label}
+          </Button>
+        ) : owner === 'allow' && onSettle ? (
+          <Button variant="primary" title="Allows Relay to run this project's tests from now on, then tries again" onClick={() => onSettle('allow')}>
+            Allow the tests and try again
+          </Button>
+        ) : owner === 'rebuild' ? (
+          <Button variant="primary" onClick={onAgain}>
+            Build it again
+          </Button>
+        ) : onFix ? (
+          <Button variant="primary" title="Opens a chat with Lead that already has what failed, the output and what was tried. When Lead has finished, it is tried again by itself" onClick={onFix}>
+            Fix it with Lead
+          </Button>
+        ) : null}
+        {owner !== 'rebuild' ? (
+          <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
+            Try again
+          </Button>
+        ) : null}
+        {more}
+      </div>
+      {failure?.again && owner !== 'rebuild' ? <p className="rl-muted">{failure.again}</p> : null}
+    </section>
+  );
 }
 
 /**
@@ -345,28 +423,30 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     return (
       <>
         <h2 className="rl-s">Waiting on you</h2>
-        <section className="rl-box rl-box-bad">
-          <div className="rl-row">
-            <span className="rl-badge rl-b-bad rl-sm">Failed</span>
-          </div>
-          <h3>{sentence(slice.record?.reason ?? 'it could not be finished')}</h3>
+        <FailureCard
+          reason={slice.record?.reason ?? 'it could not be finished'}
+          failure={slice.record?.failure}
+          onAgain={() => act.retry(slice.specPath)}
+          onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
+          onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
+          onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
+          more={
+            <>
+              {chatButton}
+              <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
+                Its receipt
+              </Button>
+            </>
+          }
+        >
           {unmet.length ? (
             <p className="rl-muted">
               {unmet.length === 1 ? 'One of its checks is not met' : `${unmet.length} of its checks are not met`}: {unmet.slice(0, 3).map((check) => `"${check.text}"`).join(', ')}
               {unmet.length > 3 ? ` and ${unmet.length - 3} more` : ''}.
             </p>
           ) : null}
-          <p className="rl-muted">{slice.record?.retry === 'merge' ? 'Its work is approved and kept. Retry merges the same work again; nothing is built again.' : 'Retry builds it again, with what went wrong told to its builder.'}</p>
-          <div className="rl-row">
-            <Button variant="primary" onClick={() => act.retry(slice.specPath)}>
-              Retry
-            </Button>
-            {chatButton}
-            <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
-              Its receipt
-            </Button>
-          </div>
-        </section>
+          {slice.record?.retry === 'merge' ? <p className="rl-muted">Its work is approved and kept.</p> : null}
+        </FailureCard>
       </>
     );
   }

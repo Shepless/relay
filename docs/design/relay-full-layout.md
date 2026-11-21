@@ -341,3 +341,12 @@ Seen on a real project: more than half of the builds needed a second try, and th
 - The slice's Overview shows a "Sent back" card while it is worked on; its History keeps it after it is done.
 - The word is "try" everywhere, as in the chat's job strip.
 - Relay's version is shown small at the foot of the rail in the full view.
+
+## A failure is never a line and a Retry (after 0.8.1)
+
+The owner's rule: they should never have to work out how or why something failed, or what to do about it.
+
+- **Relay tries first.** When the tests fail on work about to be merged (a slice combined with earlier work, or a whole milestone), an agent is given the output and the folder, told the cause may be the code or the folder itself, and asked to fix it. The tests are run again. Two tries, then the owner is asked.
+- **The owner is told what was found.** A failure carries what the agent tried, in its own words with the cause first, and the end of the output of what failed (`failure` on a slice's view and a milestone's record; `checks.tail`, `milestones.detail_json`).
+- **Buttons name what they do.** "Fix it with Lead" opens a chat that already has what failed, the folder, the output and what was tried, and it is tried again by itself when Lead has finished. "Try again" says what it runs. "Retry" on its own is gone.
+- **What only the owner can settle has its own button.** Switch back to the branch, commit first (or keep my changes aside), allow the tests, build it again.

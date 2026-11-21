@@ -7795,6 +7795,42 @@ body.vscode-high-contrast .gg-l1 {
   margin-bottom: 6px;
 }
 
+/* A failure: what Relay tried first, and the output of what failed, folded away */
+.rl-failure > p {
+  margin: 0;
+}
+.rl-tried {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.rl-tried-row {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+.rl-tried-row > :last-child > :first-child {
+  margin-top: 0;
+}
+.rl-tried-row > :last-child > :last-child {
+  margin-bottom: 0;
+}
+.rl-out {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--rl-side);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* A check is one line until it is opened */
 .rl-evc-toggle {
   width: 100%;

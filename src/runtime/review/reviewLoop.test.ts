@@ -889,6 +889,87 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.sliceRecords.history(repo, spec).filter((event) => event.state === 'building').map((event) => event.text), ['', 'sent back by its review (Critic): try 2 of 3']);
   });
 
+  test('the tests fail on a whole milestone: an agent finds out why and fixes it in the milestone\'s folder, they are run again, and it is merged with nothing asked of the owner', async () => {
+    // (the slice's own tests pass; on the whole milestone they fail once, then pass after the fix)
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: 'Error: Cannot find module rollup-darwin\n' }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'], summary: 'A package was missing in this folder. I installed it.' })];
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the milestone to be merged', () => ['done', 'failed'].includes(runtime.milestones.get(repo, 'v1')?.state ?? ''), 30000);
+    const record = runtime.milestones.get(repo, 'v1') as NonNullable<ReturnType<typeof runtime.milestones.get>>;
+    assert.deepEqual([record.state, record.reason ?? null, runtime.milestones.failureOf(record)], ['done', null, null]);
+    // The agent was given the output and told the cause may be the folder itself; the tests ran again after it
+    const fix = runtime.orchestration.listRuns().flatMap((run) => runtime.orchestration.listTasks(run.id)).filter((task) => /^Fix a failure: the whole milestone Version one/.test(task.title));
+    assert.equal(fix.length, 1);
+    assert.match(fix[0].spec, /Cannot find module rollup-darwin[\s\S]*/);
+    assert.match(fix[0].spec, /It may also be this folder itself/);
+    assert.equal((world.commands as ScriptedCommands).calls.length, 3);
+  });
+
+  test('the tests still fail on a whole milestone after an agent tried twice: the owner is told what was found and tried, with the output, and is never left with a line and a Retry', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: 'Error: Cannot find module rollup-darwin\n' }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'], summary: 'A package is missing in this folder. I could not install it: the registry refused.' })];
+    runtime = await world.start();
+    const lead = await open();
+    start(lead, { specPath: spec });
+    await waitFor('the milestone to fail', () => runtime.milestones.get(repo, 'v1')?.state === 'failed', 30000);
+    const record = runtime.milestones.get(repo, 'v1') as NonNullable<ReturnType<typeof runtime.milestones.get>>;
+    assert.equal(record.reason, 'the tests fail on the whole milestone (./run-checks)');
+    assert.deepEqual(runtime.milestones.failureOf(record), {
+      owner: null,
+      branch: null,
+      again: 'Trying again brings the milestone up to date with main, runs the tests on all of it, and merges it. Nothing is built again.',
+      output: 'Error: Cannot find module rollup-darwin\n',
+      tried: [1, 2].map(() => ({ agent: 'Coder', said: 'A package is missing in this folder. I could not install it: the registry refused.' })),
+    });
+    // The list a screen reads carries it too
+    const listed = value((await runtime.request('milestones.list', { project: repo })) as Outcome<{ failure?: { tried: unknown[] } | null }[]>);
+    assert.equal(listed[0].failure?.tried.length, 2);
+    // A failure only the owner can settle says which, with the branch to switch back to
+    const theirs = runtime.milestones.failureOf({ ...record, reason: 'your project has other checked out; this milestone is merged into main: switch back to it', detailJson: null } as typeof record);
+    assert.deepEqual([theirs?.owner, theirs?.branch, theirs?.tried], ['switch', 'main', []]);
+  });
+
+  test('a slice whose tests fail once it is combined with work merged before it: its builder finds out why and fixes it, they are run again, and it is merged with nothing asked of the owner', async () => {
+    // The tests pass on each slice alone, and fail the first time they are run where both slices' files are
+    let combined = 0;
+    const calls: string[] = [];
+    world.commands = {
+      run: async (input: { cwd: string; command: string }) => {
+        const both = fs.existsSync(path.join(input.cwd, 'left.txt')) && fs.existsSync(path.join(input.cwd, 'right.txt'));
+        const fails = both && combined++ === 0;
+        calls.push(fails ? 'failed' : 'passed');
+        return { code: fails ? 1 : 0, timedOut: false, tail: fails ? '1 failing: left.txt and right.txt disagree\n' : '' };
+      },
+    } as never;
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const specs = ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-notes.md'];
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: specs }];
+    // (each builder takes a moment, so both slices are cut from the milestone before either is merged into it)
+    world.agents.Coder.onDispatch = [{ wait: 1500 }, { write: { path: 'left.txt', text: 'built by $dispatch\n' } }, report({ files: ['left.txt'], summary: 'The two files disagreed. I made them agree.' })];
+    world.agents.Second = { onDispatch: [{ wait: 1500 }, { write: { path: 'right.txt', text: 'built by $dispatch\n' } }, report({ files: ['right.txt'], summary: 'The two files disagreed. I made them agree.' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const jobs = [start(lead, { specPath: specs[0] }), start(lead, { title: 'Notes', builder: 'Second', specPath: specs[1] })];
+    await waitFor('both slices to be done', () => specs.every((spec) => ['done', 'failed'].includes(runtime.sliceRecords.get(repo, spec)?.state ?? '')), 60000);
+    assert.deepEqual(specs.map((spec) => [runtime.sliceRecords.get(repo, spec)?.state, runtime.sliceRecords.get(repo, spec)?.reason ?? null]), [['done', null], ['done', null]]);
+    // One of them met the other's work when it was merged: its own builder was asked to fix it, once, with the output
+    const fixes = jobs.flatMap((job) => runtime.orchestration.listTasks(job.runId)).filter((task) => task.title.startsWith('Fix a failure'));
+    assert.equal(fixes.length, 1);
+    assert.match(fixes[0].spec, /1 failing: left\.txt and right\.txt disagree/);
+    assert.equal(calls.filter((call) => call === 'failed').length, 1);
+  });
+
   test('a slice held by a late check, with the changes then made on the same job: it is merged, and no longer says it is held', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
     world.permissions = 'auto';

@@ -35,13 +35,18 @@ export interface RoadmapActions {
   /** The owner's own review of a finished milestone that waits for it: approve it (it is merged), or ask for changes in their words. */
   approveMilestone?(id: string): void;
   milestoneChanges?(id: string, title: string, text: string): void;
+  /** "Fix it with Lead": a milestone that could not be merged is handed to the agent in charge, then merged again by itself. */
+  fixMilestone?(id: string): void;
+  /** The owner settles what was theirs to settle (switch back to its branch, allow the tests); then it is merged again. */
+  settleMilestone?(id: string, action: 'switch' | 'allow'): void;
 }
 
 /** The one thing to do about a slice from its row, when there is one: retry a failed one, build a ready one, agree a spec. */
 export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build'> & Pick<RoadmapActions, 'retry'>, open: () => void): { label: string; run(): void } | null {
   const step = stepOf(slice);
   if (step === 'failed') {
-    return { label: 'Retry', run: () => act.retry(slice.specPath) };
+    // (why it failed, what was tried and what can be done are on its page: a bare Retry says none of it)
+    return { label: 'See why', run: open };
   }
   // (approved by the reviewers and waiting for the owner: reviewed on its page, from its evidence)
   if (step === 'awaiting') {
@@ -237,10 +242,25 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
             <Button variant="primary" title="Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself" onClick={more.commitFirst}>
               Commit and carry on
             </Button>
-          ) : (
-            <Button variant="primary" onClick={() => more.retryMilestone(milestone.id)}>
-              Retry
+          ) : record.failure?.owner === 'switch' && more.settleMilestone && record.failure.branch ? (
+            <Button variant="primary" onClick={() => more.settleMilestone?.(milestone.id, 'switch')}>
+              Switch back to {record.failure.branch}
             </Button>
+          ) : record.failure?.owner === 'allow' && more.settleMilestone ? (
+            <Button variant="primary" onClick={() => more.settleMilestone?.(milestone.id, 'allow')}>
+              Allow the tests and try again
+            </Button>
+          ) : (
+            <>
+              {more.fixMilestone ? (
+                <Button variant="primary" title="Opens a chat with Lead that already has what failed, the output and what was tried. When Lead has finished, it is merged again by itself" onClick={() => more.fixMilestone?.(milestone.id)}>
+                  Fix it with Lead
+                </Button>
+              ) : null}
+              <Button variant={more.fixMilestone ? 'secondary' : 'primary'} title={record.failure?.again} onClick={() => more.retryMilestone(milestone.id)}>
+                Try again
+              </Button>
+            </>
           )}
         </div>
       ) : record?.state === 'awaiting' ? (

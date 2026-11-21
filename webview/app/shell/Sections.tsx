@@ -17,7 +17,7 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
-import { Dot, Num, SliceItem, ReviewCard } from './Slices';
+import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
@@ -591,8 +591,6 @@ export function UsageTable({ limits, now, onRead }: { limits: { runnerKind: stri
   );
 }
 
-const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
-
 /**
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
@@ -662,23 +660,18 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
       ) : record?.state === 'failed' ? (
         <>
           <h2 className="rl-s">Waiting on you</h2>
-          <section className={`rl-box${commitFirst ? '' : ' rl-box-bad'}`}>
-            <h3>{sentence(record.reason ?? 'it could not be merged')}</h3>
+          <FailureCard
+            reason={record.reason ?? 'it could not be merged'}
+            failure={record.failure ?? (commitFirst ? { owner: 'commit', branch: null, again: '', output: null, tried: [] } : null)}
+            onAgain={() => more.retryMilestone(milestone.id)}
+            onFix={more.fixMilestone ? () => more.fixMilestone?.(milestone.id) : undefined}
+            onSettle={more.settleMilestone ? (action) => more.settleMilestone?.(milestone.id, action) : undefined}
+            onCommit={{ label: 'Commit and carry on', title: 'Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself', run: more.commitFirst }}
+          >
             <p className="rl-muted">
               Every slice is done, but the milestone is not merged into <code>{into}</code> yet.
             </p>
-            <div className="rl-row">
-              {commitFirst ? (
-                <Button variant="primary" title="Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself" onClick={more.commitFirst}>
-                  Commit and carry on
-                </Button>
-              ) : (
-                <Button variant="primary" onClick={() => more.retryMilestone(milestone.id)}>
-                  Retry
-                </Button>
-              )}
-            </div>
-          </section>
+          </FailureCard>
         </>
       ) : (
         <section className="rl-box">

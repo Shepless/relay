@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { failureSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
 /**
  * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
@@ -86,7 +86,7 @@ export const planMilestoneSchema = z.object({
   slices: z.array(planSliceSchema),
   /** The engine's record of the milestone, once its first slice has started: its branch, and how merging it into the project went. */
   record: z
-    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable() })
+    .object({ branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), failure: failureSchema.nullable().optional() })
     .nullable()
     .optional(),
 });

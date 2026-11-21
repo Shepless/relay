@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { Failure, OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -439,7 +439,7 @@ export class SliceRecords {
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
     // (said after what it is doing, so anything that reads how its line begins still reads the same)
-    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack };
+    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
   }
 
   /**
@@ -470,6 +470,35 @@ export class SliceRecords {
   private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string): void {
     const { core } = this.deps;
     core.run('INSERT INTO slice_events (slice_id, run_id, at, kind, state, text) VALUES (?, ?, ?, ?, ?, ?)', record.id, record.runId, core.clock.now(), kind, state, text);
+  }
+
+  /**
+   * What a slice's failure carries for the owner: who can settle it, the output of what failed, what an agent tried,
+   * and what trying again runs. Read from the job's own facts, so it is the same after a restart.
+   */
+  private failureOf(record: SliceRecord): Failure {
+    const { store } = this.deps;
+    const reason = record.reason ?? '';
+    const landing = record.runId ? store.landingOf(record.runId) : undefined;
+    const loop = record.runId ? this.loopOf(record.runId) : undefined;
+    const merge = this.retryOf(record) === 'merge';
+    const lastCheck = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
+    const owner =
+      landing?.state === 'in_the_way'
+        ? ('commit' as const)
+        : landing?.state === 'refused' || loop?.endedReason === 'check_refused'
+          ? ('allow' as const)
+          : /^its (job was deleted|chat ended|worktree was removed)|^it was stopped|^its job ended/.test(reason)
+            ? ('rebuild' as const)
+            : null;
+    return {
+      owner,
+      branch: null,
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      // (the tests on the combined work, or the last tests of a build that did not get through)
+      output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
+      tried: landing?.tried ?? [],
+    };
   }
 
   /** What to say of a move back to Build from its tests or its review: who sent it back, and which try begins. */

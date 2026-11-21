@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import type { Check } from '../../shared/contracts/orchestration';
 import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
@@ -47,6 +48,16 @@ export class Checks {
     this.waiting.delete(key);
   }
 
+  /** The owner allows the project's tests from a failure's own card: it stands, as if they had answered "always". False when the project has no tests. */
+  allow(project: string): boolean {
+    const command = resolveProjectCheck(project).command;
+    if (!command) {
+      return false;
+    }
+    this.deps.consents.set(Consents.commandKey('check', project, command), `Run "${command}" to test ${path.basename(project)}`, 'allow');
+    return true;
+  }
+
   /** The host is shutting down: nobody will answer the open cards, so the checks waiting on them are refused. */
   cancelWaiting(): void {
     for (const key of [...this.waiting.keys()]) {
@@ -83,7 +94,7 @@ export class Checks {
     const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs });
     const counts = parseTestCounts(result.tail);
     const state = result.code === 0 ? 'passed' : result.code === null ? 'errored' : 'failed';
-    const finished = store.finishCheck(check.id, state, { exitCode: result.code ?? undefined, ...counts });
+    const finished = store.finishCheck(check.id, state, { exitCode: result.code ?? undefined, ...counts, tail: state === 'passed' ? undefined : result.tail });
     log.info('check.finished', { runId: input.runId, checkId: check.id, state, exitCode: result.code, timedOut: result.timedOut });
     return { kind: 'ran', check: finished.ok ? finished.value : (store.getCheck(check.id) as Check), tail: result.tail };
   }
