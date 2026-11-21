@@ -1,4 +1,4 @@
-// The live matrix (docs/design/relay-product-on-new-engine.md, section 12): drives the engine against
+// The live matrix (docs/what-relay-is.md, section 12): drives the engine against
 // a REAL runner and reports, cell by cell, what worked. It spends a few short turns of the owner's
 // subscription, so it is never part of `npm test` and is run only with the owner's yes.
 //

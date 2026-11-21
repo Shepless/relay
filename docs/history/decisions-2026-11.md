@@ -1,3 +1,5 @@
+> **History, not the current design.** This is the record of design decisions as they were made in November 2026, in order. Its early sections are corrected by its later ones. For how Relay is now, read [what Relay is](../what-relay-is.md), [how it works](../how-relay-works.md) and [how it should look and feel](../look-and-feel.md).
+
 # Relay's layout and evidence workflow
 
 Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stages A, B and C are

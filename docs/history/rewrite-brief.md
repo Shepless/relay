@@ -1,3 +1,5 @@
+> **History, not the current design.** This is the brief the engine was rebuilt from. Comments in the code cite its section numbers ("brief, section 10.2"), which is why it is kept. Where it and the code differ, the code is right; [how Relay works](../how-relay-works.md) describes the code as it is.
+
 # Relay rewrite brief
 
 Status: draft 1, 2026-11-19. Written by Lead from a first research pass on Orca and from the evidence of the 2026-11-19 monitoring run. Not yet reviewed by a second agent. Section 16 lists what the owner still has to decide.

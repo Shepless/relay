@@ -1,4 +1,4 @@
-// Relay's layer rule (docs/design/relay-rewrite-brief.md, section 6): dependencies point downward only.
+// Relay's layer rule (docs/history/rewrite-brief.md, section 6): dependencies point downward only.
 // A file may import relative paths only inside the folders its layer allows, and may not import
 // the bare modules its layer bans. Paths are resolved, so `../roadmap/x` inside src/runtime is
 // told apart from the old `src/roadmap/x`.

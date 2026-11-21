@@ -26,7 +26,7 @@ export interface UsageDeps {
 }
 
 /**
- * Usage as a service (docs/design/relay-product-on-new-engine.md, section 12): every runner's
+ * Usage as a service (docs/what-relay-is.md, section 12): every runner's
  * limits in one table, kept current without the user opening anything, so that routing and the
  * Usage tab never work from stale numbers. No reading costs a model call.
  *

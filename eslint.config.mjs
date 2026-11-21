@@ -60,7 +60,7 @@ export default defineConfig(
     },
   },
   {
-    // The rewrite's layers (docs/design/relay-rewrite-brief.md, section 6): dependencies point downward only
+    // The rewrite's layers (docs/history/rewrite-brief.md, section 6): dependencies point downward only
     files: ["src/shared/**/*.ts"],
     plugins: { relay },
     rules: {

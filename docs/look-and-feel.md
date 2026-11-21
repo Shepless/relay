@@ -1,0 +1,153 @@
+# How Relay should look and feel
+
+This is the rule book for every Relay screen. It says what the screens are made of, how they are laid out and how
+they speak. The code that holds it is the kit, in `webview/app/kit/`. A test keeps the screens on it.
+
+The other documents: [what Relay is](what-relay-is.md) and [how it works](how-relay-works.md).
+
+## The gallery
+
+Every piece, in every state, on one page. It is what the owner signs off, and what a new screen is checked against.
+
+- Open it: [`docs/kit/gallery.html`](kit/gallery.html), a page with nothing to install.
+- Regenerate it after changing the kit: `npm run kit:gallery`.
+- Fill it with a real project's data, to judge it on real names: `node scripts/kit-gallery.mjs data.json out.html`.
+  A project's data is never kept in this repository.
+
+| Dark | Light |
+| --- | --- |
+| ![The kit in the dark theme](kit/gallery-dark.png) | ![The kit in the light theme](kit/gallery-light.png) |
+
+## What it should feel like
+
+1. **Simple before complete.** A screen shows what the owner needs to decide or know now. Detail is one click
+   away, folded. If a screen feels busy, something moves out of it.
+2. **One of each thing.** There is one panel, one row, one badge, one button, one heading. A screen does not style
+   its own.
+3. **It says what happened and what to do.** No state is shown as a bare word with a Retry. A failure says what
+   failed, what was tried, and offers buttons that name what they do.
+4. **The owner does not read code.** They judge what was built from its outcome, its checks and its evidence.
+5. **Nothing opens a VS Code tab.** Everything opens in its place inside Relay, with Back.
+
+## The layout
+
+Relay fills the window with four columns. "Collapse" puts it beside the code as one column.
+
+| Column | What it holds |
+| --- | --- |
+| The rail | The sections: Home, Roadmap, Chats, Agents, Usage, Knowledge, Git, then Collapse and Settings. Relay's version is at its foot. |
+| The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. |
+| The middle | The one thing that is open. It starts with the page bar. |
+| The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
+
+### The page bar
+
+The top of the middle column is the same on every page, and it stays put while the page scrolls.
+
+- **Left:** Back, as an arrow, when there is somewhere to go back to. Then the name of what is open, on one line.
+  The full name shows on hover.
+- **Right:** what can be done, which changes with the page. At most two buttons have words. The main one is last,
+  at the far right. Anything rare, and anything that cannot be undone, is under More.
+- **Not in the bar:** how it stands, where it belongs, a one-line description, tabs. These open the page under the
+  bar (the About piece, then Tabs) and scroll away with it.
+
+A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` (both in `webview/app/inside.tsx`).
+
+## The pieces
+
+All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/kit.css`.
+
+| Piece | What it is for |
+| --- | --- |
+| `Panel` | A group that opens and closes: Home's groups, a milestone, a group of agents. Chevron on the left. A group's title is a quiet uppercase heading; a thing's own name reads as a name, two lines at most. No count. Closed, it says what is inside in a few words. |
+| `Row` | One thing in a list: what names it, its name, when it moved, one line under it, at most one button. |
+| `Tile` | The square that names a thing: a slice's number, an agent's initial. |
+| `Chip` | How something stands, as one coloured word. The only badge. |
+| `Mark`, `Spinner` | How something stands, as a small round sign; work under way. |
+| `Box` | One thing set apart: plain, waiting on the owner, or a problem. |
+| `Button`, `IconButton` | One shape, the height of a tab or a field. Primary (one a page), plain, danger, quiet. A button that goes somewhere is quiet with an arrow (`to`). There are no text links. |
+| `Menu` | More: what is rare or cannot be undone. |
+| `Tabs` | The views of one thing. |
+| `Field`, `Select`, `TextInput`, `Choices` | A setting or a choice, with its name and a line of help. |
+| `Label` | The one small heading over a run of things. |
+| `Fold` | Detail kept out of the way inside a page. Chevron on the left, as on a panel. |
+| `Table`, `Facts` | Things with the same few facts each; a name and its value down a page. |
+| `PageBar`, `About`, `ListHead` | The top of a page; what opens the page under it; the heading of a list. |
+| `Bar` | How far something is. |
+| `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
+| `Empty`, `Hint` | "Nothing here", in a line; small print. |
+| `Line`, `Stack` | Things side by side; things one under another. |
+
+Rules that go with them:
+
+- **Panels are never nested.** One level only.
+- **A path is never wrapped.** A file shows its name first and its folder quietly under it.
+- **Lines added and removed are always green and red**, wherever they appear.
+- **A closed panel that holds what is open is opened.** "Needs you" opens by itself when something new arrives.
+
+## Sizes and colours
+
+Everything is sized and coloured from one set of tokens at the top of `kit.css`.
+
+| Kind | Tokens |
+| --- | --- |
+| Corners | `--k-r-sm` 6px (a control), `--k-r-md` 9px (a container), `--k-r-pill` |
+| Text | `--k-t-xs` 11, `--k-t-sm` 12, `--k-t-md` 13, `--k-t-lg` 16, `--k-t-xl` 22 |
+| Space | `--k-s-1` 4 to `--k-s-5` 24 |
+| Surfaces | The editor theme's own colours, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. Relay has no colours of its own except its accent. |
+
+Relay follows the editor's theme, light or dark. It never sets a background of its own.
+
+### How something stands
+
+Four colours, each with one meaning, the same on every screen.
+
+| Colour | Means | Token |
+| --- | --- | --- |
+| Amber | It needs the owner | `--k-needs` |
+| Blue, with a spinner | It is being worked on | `--k-work` |
+| Green | It is done | `--k-done` |
+| Red | It went wrong | `--k-bad` |
+
+Grey is "still to come". Relay's indigo marks what is selected, and the one primary button.
+
+## The words
+
+- **Phases are named exactly:** Plan, Build, Test, Code Review, Your Review, Merging, Done.
+- **A slice has one status line**, the same wherever it is shown: "Build · try 2 of 3, fixing what the review asked for".
+- **The word is "try"**, not "round" or "attempt".
+- **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did
+  not use first.
+- **A button says what happens:** "Agree the plan", "Fix it with Lead", "Try again", "Switch back to main".
+- **"Needs you" is short.** It holds slices and questions. A "Needs you" page shows the thing to decide, never chat
+  history.
+
+## Keeping it this way
+
+`webview/app/kit/kit.test.ts` runs with the other tests and fails the build when:
+
+1. the kit's own styles write a corner, a text size or a colour by hand, not from a token;
+2. the screens' stylesheet (`app.css`) gains a box, badge, button, tab, panel or label of its own, or a new corner
+   or text size.
+
+What `app.css` still had of its own when the kit was made is listed in `webview/app/kit/baseline.json`. Nothing
+may be added to that list. When a screen is moved onto the kit, the list is shrunk with
+`KIT_BASELINE=write node scripts/runtime-test.mjs --grep "The kit"`.
+
+### Adding or changing a screen
+
+1. Build it from the pieces above. If a piece is missing, add it to the kit and to the gallery first.
+2. Put its name and buttons in the page bar. Keep to two buttons with words.
+3. Run `npm run kit:gallery` if the kit changed, and look at the page in light and dark.
+4. Design first: the owner sees a mock-up or the gallery before a screen they use is replaced.
+
+## What is not on the kit yet
+
+These screens use the kit's buttons, chips, boxes and labels, but still have rows and cards of their own. They are
+the remaining entries in `baseline.json`.
+
+- Usage: its rows of AI tools.
+- Settings: its option cards and tables.
+- Git: the picture of the branches and its tags.
+- The chat page: the job strip, question cards, tool cards and the message box.
+- The Chats list: how a chat stands is coloured text, not a chip.

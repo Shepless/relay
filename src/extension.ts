@@ -17,7 +17,7 @@ export interface RelayExtensionApi {
 }
 
 /**
- * Thin wiring (docs/design/relay-rewrite-brief.md, section 6): start the headless runtime, then
+ * Thin wiring (docs/history/rewrite-brief.md, section 6): start the headless runtime, then
  * register the VS Code surfaces that are clients of it. Nothing here holds state of its own.
  */
 export function activate(context: vscode.ExtensionContext): RelayExtensionApi {

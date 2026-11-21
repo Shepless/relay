@@ -6,7 +6,7 @@ import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { chatTitle } from '../../../src/shared/title';
 
 /**
- * The phases of a slice, and the only words for where it is (docs/design/relay-full-layout.md). "Code Review"
+ * The phases of a slice, and the only words for where it is (docs/look-and-feel.md). "Code Review"
  * is the agents' reading of the code. "Your Review" is the owner's own look at the outcome, between Code Review
  * and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
  */
