@@ -180,6 +180,8 @@ export function tasksFor(slice: Pick<PlanSlice, 'tasks'>, job: JobView | undefin
 export interface TaskRow {
   key: string;
   title: string;
+  /** The task's title as its agent wrote it, when the row shows a shorter name. */
+  full?: string;
   who: string;
   state: 'done' | 'work' | 'failed' | 'todo';
 }
@@ -188,7 +190,37 @@ const TONE_STATE = { done: 'done', working: 'work', waiting: 'work', failed: 'fa
 
 /** What a slice's job has handed out, in order: each piece of work, who has it, and how it stands. */
 export function tasksOf(job: JobView | undefined): TaskRow[] {
-  return (job?.nodes ?? []).filter((node) => node.kind !== 'lead').map((node) => ({ key: node.id, title: node.title || node.word, who: node.kind === 'tests' ? 'Relay' : node.agent, state: TONE_STATE[node.tone] }));
+  let builds = 0;
+  return (job?.nodes ?? []).filter((node) => node.kind !== 'lead').map((node) => ({ key: node.id, title: taskName(node, node.role === 'build' && node.kind === 'agent' ? ++builds : 0), full: node.title || node.word, who: node.kind === 'tests' ? 'Relay' : node.agent, state: TONE_STATE[node.tone] }));
+}
+
+/**
+ * A piece of a job's work in a few plain words. Agents title their tasks after the slice, so every row would
+ * repeat its name: what kind of work it is says more. The title as written is kept beside it (`full`).
+ */
+function taskName(node: JobView['nodes'][number], build: number): string {
+  const round = Number(/\(round (\d+)\)\s*$/.exec(node.title)?.[1] ?? 1);
+  if (node.kind === 'tests') {
+    return 'Run the tests';
+  }
+  if (node.role === 'build') {
+    return build > 1 ? 'Fix what the review found' : 'Build';
+  }
+  if (node.role === 'review') {
+    return round > 1 ? `Code review, round ${round}` : 'Code review';
+  }
+  if (/^Knowledge:/i.test(node.title)) {
+    return 'Update the knowledge';
+  }
+  if (/^Check the acceptance items/i.test(node.title)) {
+    return 'Confirm the checks';
+  }
+  if (/^Settle a clash/i.test(node.title)) {
+    return 'Settle a merge clash';
+  }
+  // (anything else an agent asked for: its own title, without the slice's name or number in front, kept short)
+  const own = (node.title || node.word).replace(/^[^:]{0,40}:\s+/, '').trim() || node.word;
+  return own.length > 48 ? `${own.slice(0, 47).trimEnd()}…` : own;
 }
 
 /** The agents on a slice's job, each once, with what it is doing or last did. */

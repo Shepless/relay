@@ -5569,6 +5569,11 @@ button.composer-file {
   flex: 1 1 200px;
   min-width: 0;
 }
+/* (its mark keeps its own size: it is not the sentence) */
+.rm-foot > .mk {
+  flex: none;
+  align-self: flex-start;
+}
 .rm-foot-quiet {
   color: var(--muted);
 }
@@ -7489,4 +7494,11 @@ body.vscode-high-contrast .gg-l1 {
 }
 .rl-ev-tests .rl-ev-older {
   margin-left: 0;
+}
+
+/* A check with nothing recorded for it yet: how it is to be proved, under its sentence */
+.rl-evc > .rl-k {
+  margin: -4px 0 0 26px;
+  font-size: 11.5px;
+  color: var(--muted);
 }

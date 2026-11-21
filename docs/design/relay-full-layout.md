@@ -27,7 +27,7 @@ stays, and is what this is built on.
    when asked for, "Done". A row is the slice's number, its title, how long ago it moved, and one line: its
    phase and what it waits for.
 3. **The selected thing.** For a slice: its phase, commit and milestone; its title and its outcome in one
-   sentence; the tabs Overview, Phases, Plan, Evidence, Revisions, Git.
+   sentence; the tabs Overview, Phases, Plan & Evidence (one tab since 2026-11-21), Revisions, Git.
 4. **Its context**, for a slice: Agents, Tasks, Timeline.
 
 Usage, Git, Roadmap and Settings have no list: they take the width.
@@ -275,3 +275,21 @@ Until E works, a check "in the product" can be met by hand: the owner looks at t
 1. Whether the first release is stage A alone (the new layout on today's engine, with merging by itself as
    it is now), or waits for B to D so that the review exists from the start.
 2. What is shown for "Review" before stage E exists: tests and the reviewers' verdicts only, or held back.
+
+## After the first whole milestone (M4, 2026-11-21)
+
+What the owner's first full milestone in the dev window changed:
+
+- **One tab, "Plan & Evidence".** Plan and Evidence listed the same checks twice. They are one tab now: the
+  outcome, each check once (what it asks; once something is built, how it stands and what shows it), the
+  tasks, the plan as written. The tabs are Overview, Phases, Plan & Evidence, Revisions, Git.
+- **Every reviewer's answers on the checks count.** Only the first reviewer's list was read, so a check one
+  reviewer could not judge (in a browser) stayed "not said" although another had ruled it met. Each check now
+  takes the firmest answer (not met, else met, else not known) and keeps who ruled it.
+- **Whoever judges a slice is a reviewer of its loop.** Relay merges the moment the named reviewers approve;
+  a check asked for afterwards cannot hold the merge. Lead is told so. Work on a slice after it was merged
+  reads as a follow-up, with what it is for.
+- **Tasks are named by the kind of work** (Build, Run the tests, Code review, Update the knowledge), not by
+  the slice's title again; the title as written is the row's tooltip.
+- **Relay's own files never ask for "commit first".** A finished milestone held up only by uncommitted files
+  under `.relay/` commits them by themselves and merges.

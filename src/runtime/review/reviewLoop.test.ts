@@ -374,6 +374,29 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(asked.length, 1);
   });
 
+  test('every reviewer\'s answers on the checks count: what one could not check and another did is met, and says who ruled it', async () => {
+    world.commands = new ScriptedCommands([{ code: 0, tail: '  4 passing\n' }, { code: 0, tail: '  4 passing\n' }]);
+    world.permissions = 'auto';
+    world.acceptance = {
+      items: () => ({ spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }, { n: 2, text: 'In the browser: it shows' }, { n: 3, text: 'Nobody can tell' }] }),
+      rule: ({ reply }) => ({ spec: '120c#abcd1234', verifier: '', results: [1, 2, 3].map((n) => (new RegExp(`ACCEPTANCE ${n}: MET`).test(reply) ? { n, hash: `9c#0000000${n}`, status: 'met' as const, evidence: ['a.txt'] } : { n, hash: `9c#0000000${n}`, status: 'unknown' as const, reason: 'no-claim', evidence: [] })) }),
+    };
+    // The first reviewer reads code and cannot open a browser; the second can
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: UNKNOWN\nACCEPTANCE 3: UNKNOWN' })];
+    world.agents.Looker = { onDispatch: [report({ verdict: 'approved', summary: 'ACCEPTANCE 2: MET (evidence: a.txt)\nACCEPTANCE 3: UNKNOWN' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const spec = '.relay/milestones/v1/parser.md';
+    const { loopId, runId } = start(lead, { specPath: spec, reviewers: [{ agent: 'Critic' }, { agent: 'Looker' }] });
+    await ended(loopId);
+    await settle(lead);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    assert.deepEqual(runtime.sliceRecords.checks(repo, spec).map((check) => [check.checkId, check.status, check.ruledBy]), [['c1', 'met', 'Critic'], ['c2', 'met', 'Looker'], ['c3', 'unknown', 'Critic']]);
+    // Nobody was asked a second time, and the receipt names each check's own reviewer
+    assert.deepEqual(runtime.orchestration.listTasks(runId).map((task) => task.title.split(':')[0]), ['Add the parser', 'Review', 'Review']);
+    assert.match(receiptOf(loopId), /\| 2 \| `9c#00000002` \| met \| — \| `a\.txt` \| Looker \|/);
+  });
+
   test('each check of a slice is tracked on its own, by its id, from the first round of reviews; its builder ticks the plan\'s tasks as it goes', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0, tail: '  4 passing\n' })));
     world.permissions = 'auto';
@@ -722,6 +745,32 @@ suite('Review loop, checks and receipts', function () {
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
     assert.match(read('a.txt'), /^built by /);
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+  });
+
+  test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
+    const topic = '.relay/knowledge/sums/sums.md';
+    fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });
+    fs.writeFileSync(path.join(repo, topic), 'one\ntwo\nthree\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'a topic');
+    world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-sums.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    // The slice's job rewrites the topic's second line; so did an earlier knowledge update, left uncommitted in the project
+    world.agents.Second = { onDispatch: [{ write: { path: topic, text: 'one\nfrom the slice\nthree\n' } }, report({ files: [topic] })] };
+    runtime = await world.start();
+    const lead = await open();
+    fs.writeFileSync(path.join(repo, topic), 'one\nfrom before\nthree\n');
+    start(lead, { title: 'Sums', builder: 'Second', specPath: spec });
+    await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done' || runtime.milestones.get(repo, 'v1')?.state === 'failed', 20000);
+    // Nobody was asked to "commit first": Relay's file was committed on its own, then the milestone went in
+    assert.deepEqual([runtime.milestones.get(repo, 'v1')?.state, runtime.milestones.get(repo, 'v1')?.reason ?? null], ['done', null]);
+    const log = git('log', '--format=%s', '-6');
+    assert.match(log, /^Milestone: Version one$/m);
+    assert.match(log, /^Relay: its own files, as they were before a milestone's merge$/m);
+    assert.equal(git('status', '--porcelain', '--', topic).trim(), '');
   });
 
   test('main → milestone/<name> → slice/<name>: slices are merged into their milestone\'s branch, never the user\'s folder; the finished milestone is merged into main, after "commit first" when the user\'s changes are in the way', async () => {

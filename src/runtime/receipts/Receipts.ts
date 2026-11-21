@@ -40,6 +40,8 @@ export interface AcceptanceRow {
   status: 'met' | 'not-met' | 'unknown';
   reason?: string;
   evidence: string[];
+  /** The reviewer whose answer this ruling is from, when several answered. */
+  by?: string;
 }
 
 /** The acceptance items of a spec as they were ruled, against the spec's text at the time. */
@@ -197,7 +199,7 @@ export class Receipts {
       table(
         'Acceptance items',
         ['Item', 'Hash', 'Status', 'Reason', 'Evidence', 'Verifier'],
-        data.acceptance.results.map((row) => [String(row.n), `\`${row.hash}\``, row.status, row.reason ?? '—', row.evidence.slice(0, 5).map((file) => `\`${file}\``).join(', ') || '—', data.acceptance?.verifier ?? 'none']),
+        data.acceptance.results.map((row) => [String(row.n), `\`${row.hash}\``, row.status, row.reason ?? '—', row.evidence.slice(0, 5).map((file) => `\`${file}\``).join(', ') || '—', row.by ?? data.acceptance?.verifier ?? 'none']),
       );
     }
     return `${head.join('\n')}\n${body.join('\n')}\n`;

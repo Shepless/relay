@@ -36,7 +36,7 @@ const entry = (n: string) => entries.find((candidate) => candidate.n === n) as (
 const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state'], text: string, minutesAgo: number): SliceEvent => ({ seq, sliceId: 's', runId: 'r', at: NOW - minutesAgo * MIN, kind, state, text });
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
-const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts')], edges: [] } as unknown as JobView;
+const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), { ...(node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts') as object), role: 'review' }], edges: [] } as unknown as JobView;
 const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
@@ -93,7 +93,14 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
   });
 
   test('tasks are what its job handed out, with who has each; agents are listed once with what they are doing', () => {
-    assert.deepEqual(tasksOf(job).map((task) => [task.title, task.who, task.state]), [['Build the queue', 'Coder', 'done'], ['npm test', 'Relay', 'done'], ['Review the queue', 'Critic', 'work']]);
+    assert.deepEqual(tasksOf(job).map((task) => [task.title, task.who, task.state]), [['Build', 'Coder', 'done'], ['Run the tests', 'Relay', 'done'], ['Code review', 'Critic', 'work']]);
+    // A job's work is named by what kind it is, not by the slice's title again; the title as written is kept beside it
+    const named = (role: string, title: string, kind = 'agent') => ({ ...(node('x', kind as never, 'A', title, 'Did', 'done') as object), role });
+    assert.deepEqual(
+      tasksOf({ runId: 'r', title: 't', edges: [], nodes: [named('build', 'M4 05: Ans key, Copy and Paste on screen'), named('other', 'node --test calculator/', 'tests'), named('review', 'Review: M4 05: Ans key (round 1)'), named('build', 'M4 05: Ans key, Copy and Paste on screen'), named('review', 'Review: M4 05: Ans key (round 2)'), named('other', 'Knowledge: quick check of Basic Mathematics'), named('check', 'M4 04: Browser audit of the tape panel'), named('other', 'Settle a clash: the milestone M4')] } as unknown as JobView).map((task) => task.title),
+      ['Build', 'Run the tests', 'Code review', 'Fix what the review found', 'Code review, round 2', 'Update the knowledge', 'Browser audit of the tape panel', 'Settle a merge clash'],
+    );
+    assert.equal(tasksOf(job)[0].full, 'Build the queue');
     assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
     assert.deepEqual([tasksOf(undefined), agentsOf(undefined)], [[], []]);
   });
@@ -138,11 +145,11 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   const page = (n: string, tab: Parameters<typeof SlicePage>[0]['tab'] = 'overview', events: SliceEvent[] = [], view: JobView | undefined = undefined) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={entry(n)} tab={tab} onTab={noop} act={sliceAct} history={events} job={view} now={NOW} />);
 
-  test('the page: its phase, its milestone and branch, its number and title, its one line, and its six tabs', () => {
+  test('the page: its phase, its milestone and branch, its number and title, its one line, and its five tabs', () => {
     const html = page('02', 'overview', history, job);
     assert.match(html, /^<div class="rl-top"><span class="rl-badge">Merging<\/span><span class="rl-soft">Foundation <code class="rl-muted">milestone\/v1<\/code><\/span><span class="rl-grow"><\/span><button[^>]*>Open its chat<\/button><\/div>/);
     assert.match(html, /<span class="rl-ico rl-big">02<\/span><div><h1>Job queue<\/h1><p>Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="rl-tab" aria-selected="(true|false)">(\w+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Phases:false', 'Plan:false', 'Evidence:false', 'Revisions:false', 'Git:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="rl-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Phases:false', 'Plan &amp; Evidence:false', 'Revisions:false', 'Git:false']);
     // Work complete counts what its job handed out; nothing waits on the owner while it is merged
     assert.match(html, /Work complete<\/div><div class="rl-bar"><span>2 \/ 3<\/span>/);
     assert.match(html, /Merging into <code>milestone\/v1<\/code>: settling a clash in index\.ts, then the tests again/);
@@ -182,8 +189,9 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.deepEqual(marks(page('03', 'phases', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:ok', 'Build:ok · 30m ago', 'Test:bd · it stopped here · 20m ago', 'Code Review:no', 'Merging:no', 'Done:no']);
     assert.deepEqual(marks(page('01', 'phases')), ['Plan:ok', 'Build:ok', 'Test:ok', 'Code Review:ok', 'Merging:ok', 'Done:ok']);
     assert.deepEqual(marks(page('04', 'phases')), ['Plan:wk · now', 'Build:no', 'Test:no', 'Code Review:no', 'Merging:no', 'Done:no']);
-    assert.match(page('01', 'evidence'), /No evidence was recorded for it\..*>Open its receipt<\/button>/);
-    assert.match(page('04', 'evidence'), /No evidence yet: nothing has been built to check\./);
+    // A slice from before evidence was kept points at its receipt; one not built yet says nothing of evidence
+    assert.match(page('01', 'plan'), /it is from before Relay kept evidence\.<\/span><button[^>]*>Open its receipt<\/button>/);
+    assert.doesNotMatch(page('04', 'plan'), /Open its receipt|rl-chip/);
     assert.match(page('01', 'revisions'), /No revision yet\. One is made each time its build is approved/);
     assert.match(page('04', 'git'), /Merges into<\/dt><dd><code>milestone\/v1<\/code>, then <code>main<\/code> with the milestone<\/dd><dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
     assert.match(page('01', 'git'), /Into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>/);
@@ -192,7 +200,7 @@ suite('The full layout: the Slices list and the slice page', () => {
   test('beside it: its agents, its tasks with how many are done, and its timeline numbered from the first', () => {
     const html = renderToStaticMarkup(<SliceSide entry={entry('02')} history={history.slice(0, 2)} job={job} now={NOW} onAgent={noop} />);
     assert.match(html, /<span>Agents<\/span><b>3<\/b>.*<b>Critic<\/b><span class="rl-spin" aria-label="At work"><\/span><span class="rl-sub">Reading queue\.service\.ts<\/span>/);
-    assert.match(html, /<span>Tasks<\/span><b>2 \/ 3<\/b>.*Build the queue<span class="rl-muted"> · Coder<\/span>/);
+    assert.match(html, /<span>Tasks<\/span><b>2 \/ 3<\/b>.*<div class="rl-task" title="Build the queue"><span>Build<span class="rl-muted"> · Coder<\/span>/);
     assert.match(html, /<span>Timeline<\/span><\/div><div class="rl-tl"><span class="rl-st rl-st-num" aria-hidden="true">2<\/span><b>Moved to Test<\/b><span class="rl-w">20m ago<\/span>.*<span class="rl-st rl-st-num" aria-hidden="true">1<\/span><b>Moved to Build<\/b>/);
     const planned = renderToStaticMarkup(<SliceSide entry={entry('04')} history={[]} job={undefined} now={NOW} onAgent={noop} />);
     assert.match(planned, /None yet: it has not been started\..*Nothing has been handed out yet\..*Nothing has happened yet\./);
@@ -215,17 +223,21 @@ suite('The plan: outcome, checks and tasks', () => {
     const html = at(planned({}), 'plan');
     assert.match(html, /<span>Outcome<\/span><\/div><span class="rl-outcome">Shots are ordered on a timeline and stitched into one video\.<\/span>/);
     assert.match(html, /<span>Checks · written before any code<\/span><b class="">1 of 3 met<\/b>/);
-    const rows = [...html.matchAll(/<div class="rl-check"><span class="rl-st rl-st-(\w+)"[^>]*>.*?<\/span><span>(.*?)<\/span><span class="rl-k">(.*?)<\/span><\/div>/g)].map((m) => [m[1], m[2], m[3]]);
+    const rows = [...html.matchAll(/<section class="rl-evc rl-evc-(\w+)"><div class="rl-evc-head">.*?<span class="rl-evc-text">(.*?)<\/span><span class="rl-chip rl-chip-\w+">(.*?)<\/span><\/div><span class="rl-k">(.*?)<\/span><\/section>/g)].map((m) => [m[1], m[2], m[3], m[4]]);
     assert.deepEqual(rows, [
-      ['ok', 'The drawer opens from any screen', 'In the product · shown by web/Drawer.tsx, web/App.tsx and 1 more'],
-      ['bd', 'A failed job says why', 'Tests · The reviewers found it is not met.'],
-      ['no', 'Nothing else broke', 'Judged by the reviewers · The tests did not pass on this code.'],
+      ['done', 'The drawer opens from any screen', 'Met', 'Proved in the product · shown by web/Drawer.tsx, web/App.tsx and 1 more'],
+      ['bad', 'A failed job says why', 'Not met', 'Proved by tests · The reviewers found it is not met.'],
+      ['quiet', 'Nothing else broke', 'No reviewer checked it', 'Judged by the reviewers'],
     ]);
+    // There is one tab for the plan and what shows it: no Evidence tab beside it
+    assert.match(html, /aria-selected="true">Plan &amp; Evidence<\/button>/);
+    assert.doesNotMatch(html, />Evidence<\/button>/);
     assert.match(html, /<span>Tasks<\/span><b>1 \/ 2<\/b>.*Add the queue service.*Show the drawer.*>Open the file<\/button>.*<summary>The plan as written<\/summary>/);
     assert.doesNotMatch(html, /Agree the plan/, 'it is being built: its plan was agreed');
     // Before any review nothing is ruled: the checks say whether they are agreed
     const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'plan', 'needs');
     assert.match(draft, /<b class="">not agreed yet<\/b>.*>Agree the plan<\/button>/);
+    assert.doesNotMatch(draft, /rl-chip/, 'nothing is built: a check says what it asks, not how it stands');
     assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: 'met' as const })) }), 'plan'), /<b class="rl-ok-text">3 of 3 met<\/b>/);
     assert.match(at(planned({ outcome: null, checks: [], tasks: [] }), 'plan'), /Its plan does not say, in a sentence, what it is for\..*Its plan lists no checks\./);
     assert.match(at(planned({ hasSpec: false }), 'plan'), /Its plan is not written yet\./);
@@ -261,18 +273,18 @@ suite('The plan: outcome, checks and tasks', () => {
       ],
       revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 50 * MIN, met: 2, total: 3, current: false }, { n: 2, commit: 'e4f5a6b', at: NOW - 5 * MIN, met: 3, total: 3, current: true }],
     });
-    const html = at(withEvidence, 'evidence');
+    const html = at(withEvidence, 'plan');
     // The tabs count what there is
-    assert.match(html, /aria-selected="true">6 Evidence<\/button><button[^>]*>2 Revisions<\/button>/);
-    // First, in a sentence: how many checks are met, and the tests on this code. The older, failed run is folded away
-    assert.match(html, /<p class="rl-ev-sum"><b>1 of 4 checks met<\/b>.*A check is met when the code review rules it so/);
+    assert.match(html, /aria-selected="true">Plan &amp; Evidence<\/button><button[^>]*>2 Revisions<\/button>/);
+    // First how many checks are met, and the tests on this code. The older, failed run is folded away
+    assert.match(html, /<span>Checks · written before any code<\/span><b class="">1 of 4 met<\/b>/);
     assert.match(html, /<div class="rl-ev-tests rl-ev-pass">.*?<b>The tests pass on this code<\/b><span class="rl-evl-who"><code>npm test<\/code>: 148 passed · run by Relay 4m ago<\/span><details class="rl-fold rl-ev-older"><summary>1 from older code: kept, not counted<\/summary>.*?npm test: 140 passed, 2 failed/);
     // Then one card per check: how it stands as one word, and under it who showed what, newest first, with files to open
     const cards = [...html.matchAll(/<section class="rl-evc rl-evc-(\w+)"><div class="rl-evc-head">.*?<span class="rl-evc-text">(.*?)<\/span><span class="rl-chip rl-chip-\w+">(.*?)<\/span><\/div>(.*?)<\/section>/g)].map((m) => [m[1], m[2], m[3], (m[4].match(/class="rl-evl"/g) ?? []).length]);
     assert.deepEqual(cards, [
       ['done', 'The drawer opens from any screen', 'Met', 2],
       ['bad', 'A failed job says why', 'Not met', 1],
-      ['quiet', 'Nothing else broke', 'Nothing shown yet', 0],
+      ['quiet', 'Nothing else broke', 'No reviewer checked it', 0],
       ['work', 'A check the plan no longer lists (gone)', 'Shown · waits for code review', 1],
     ]);
     assert.match(html, /Critic ruled, in code review · 3m ago<\/span><span>It is met\.<\/span>.*?<code>web\/Drawer\.tsx<\/code>.*?Coder showed · 5m ago<\/span><span>Opened the drawer from the Settings screen\.<\/span>.*?<code>web\/Drawer\.test\.tsx<\/code>/);
@@ -284,9 +296,11 @@ suite('The plan: outcome, checks and tasks', () => {
       { word: 'Shown · waits for code review', tone: 'work' },
       { word: 'Shown not to hold', tone: 'bad' },
       { word: 'Nothing shown yet', tone: 'quiet' },
-      { word: 'Nothing shown yet', tone: 'quiet' },
+      { word: 'No reviewer checked it', tone: 'quiet' },
       { word: 'Met', tone: 'done' },
     ]);
+    // Ruled on, and no reviewer could check it: it stays as its builder showed it, and says so
+    assert.deepEqual(checkStanding('unknown', shown('passed')), { word: 'Shown by its builder · no reviewer checked it', tone: 'work' });
     // Code an agent wrote between backticks is set as code; a stray backtick is left as written
     assert.equal(renderToStaticMarkup(<Inline text="`node --test calculator/` passes with 0 failures; `git diff` is one line." />), '<code>node --test calculator/</code> passes with 0 failures; <code>git diff</code> is one line.');
     assert.equal(renderToStaticMarkup(<Inline text="a ` b" />), 'a ` b');

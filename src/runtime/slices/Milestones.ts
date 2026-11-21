@@ -234,7 +234,7 @@ export class Milestones {
     return null;
   }
 
-  private async merge(record: MilestoneRecord): Promise<void> {
+  private async merge(record: MilestoneRecord, again = false): Promise<void> {
     const { git, log } = this.deps;
     const worktrees = this.deps.worktrees();
     const worktree = record.worktreeId ? worktrees?.get(record.worktreeId) : undefined;
@@ -269,9 +269,17 @@ export class Milestones {
         return this.set(record, 'failed', `the tests fail on the whole milestone (${checked.check.command})`);
       }
     }
+    const blocking = (detail: string) => /^in the way: (.+?)\. /.exec(detail);
     const merged = await worktrees.merge(worktree.id, `Milestone: ${record.title}`, { strict: true });
+    // Only Relay's own files in the way (knowledge it brought up to date, left uncommitted in the project): they are
+    // committed by themselves, as they are, and the merge is gone through again from the top, so a clash with them is
+    // settled like any other. The owner is not asked about Relay's files
+    const own = merged.ok ? [] : (blocking(merged.detail)?.[1].split(', ') ?? []);
+    if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.commitOwn(worktree.repoRoot, own, "Relay: its own files, as they were before a milestone's merge").catch(() => [])).length) {
+      return this.merge(record, true);
+    }
     if (!merged.ok) {
-      const inWay = /^in the way: (.+?)\. /.exec(merged.detail);
+      const inWay = blocking(merged.detail);
       return this.set(record, 'failed', inWay ? `commit first: your uncommitted changes to ${inWay[1]} are in the way` : merged.detail.replace(/\.$/, ''));
     }
     this.deps.core.run('UPDATE milestones SET merge_commit = ?, merged_at = ?, worktree_id = NULL WHERE id = ?', merged.value.commit ?? null, this.deps.core.clock.now(), record.id);

@@ -8,10 +8,10 @@ import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
-import { KIND_WORD, PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { PHASES, PHASE_MEANS, PHASE_NAME, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
-export type SliceTab = 'overview' | 'phases' | 'plan' | 'evidence' | 'revisions' | 'git';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan'], ['evidence', 'Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
+export type SliceTab = 'overview' | 'phases' | 'plan' | 'revisions' | 'git';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan & Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -416,10 +416,8 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
 }
 
 /** The Plan tab: the outcome, the checks written before any code with where each stands, the tasks, and the plan as written. */
-function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; job: JobView | undefined }) {
+function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; job: JobView | undefined; now: number }) {
   const { slice, phase } = entry;
-  const checks = slice.checks ?? [];
-  const counted = checksOf(slice);
   const tasks = (slice.tasks ?? []).length ? tasksFor(slice, job) : [];
   const toAgree = phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted');
   if (!slice.hasSpec) {
@@ -433,26 +431,8 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
         </div>
         <span className="rl-outcome">{slice.outcome ?? 'Its plan does not say, in a sentence, what it is for.'}</span>
       </div>
-      <div className="rl-h rl-h-row">
-        <span>Checks · written before any code</span>
-        <b className={counted.ruled && counted.met === counted.total ? 'rl-ok-text' : ''}>{counted.ruled ? `${counted.met} of ${counted.total} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
-      </div>
-      <div className="rl-stack">
-        {checks.map((check) => (
-          <div key={check.id} className="rl-check">
-            <Dot of={check.status === 'met' ? 'ok' : check.status === 'not-met' ? 'bd' : 'no'} />
-            <span>
-              <Inline text={check.text} />
-            </span>
-            <span className="rl-k">
-              {check.kind ? KIND_WORD[check.kind] : 'Judged by the reviewers'}
-              {check.status === 'met' && check.evidence.length ? ` · shown by ${check.evidence.slice(0, 2).join(', ')}${check.evidence.length > 2 ? ` and ${check.evidence.length - 2} more` : ''}` : ''}
-              {check.status && check.status !== 'met' && check.why ? ` · ${check.why}` : ''}
-            </span>
-          </div>
-        ))}
-        {!checks.length ? <p className="rl-muted">Its plan lists no checks. They go under "## Acceptance" in its file.</p> : null}
-      </div>
+      {/* (each check once: what it asks, how it stands, and what shows it) */}
+      <Checks entry={entry} act={act} now={now} />
       {tasks.length ? (
         <>
           <div className="rl-h rl-h-row">
@@ -516,7 +496,11 @@ export function checkStanding(status: 'met' | 'not-met' | 'unknown' | null | und
     return { word: 'Shown not to hold', tone: 'bad' };
   }
   // (what its builder showed is not a ruling: it is met when the code review says so)
-  return now.some((item) => item.result === 'passed') ? { word: 'Shown · waits for code review', tone: 'work' } : { word: 'Nothing shown yet', tone: 'quiet' };
+  if (now.some((item) => item.result === 'passed')) {
+    // (ruled on, and no reviewer could check it: it stays as its builder showed it)
+    return status === 'unknown' ? { word: 'Shown by its builder · no reviewer checked it', tone: 'work' } : { word: 'Shown · waits for code review', tone: 'work' };
+  }
+  return status === 'unknown' ? { word: 'No reviewer checked it', tone: 'quiet' } : { word: 'Nothing shown yet', tone: 'quiet' };
 }
 
 /** One thing recorded for a check, as a line: who, what it showed, the files to open, when. */
@@ -562,73 +546,79 @@ function Older({ items, act, now }: { items: Evidence[]; act: SliceActions; now:
 }
 
 /**
- * Evidence: one card per check, saying how it stands and what shows it, on the code as it is now. Above
- * them, the run of the tests Relay made on that code. Evidence from older code is folded under each.
+ * A slice's checks, once: what each asks, and (from the moment something is built) how it stands and
+ * what shows it, on the code as it is now. With them, the run of the tests Relay made on that code.
+ * Evidence from older code is folded under each.
  */
-function EvidenceTab({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
+function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
   const { slice, phase } = entry;
   const evidence = [...(slice.evidence ?? [])].reverse();
-  if (!evidence.length) {
-    const ended = !!slice.record && (phase === 'done' || phase === 'failed');
-    return (
-      <div className="rl-stack">
-        <p className="rl-muted">{phase === 'plan' ? 'No evidence yet: nothing has been built to check.' : slice.record ? 'No evidence was recorded for it. Evidence is kept from this version of Relay on; what there is from before is in its receipt.' : 'No evidence yet.'}</p>
-        {ended ? (
-          <div className="rl-row">
-            <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
-          </div>
-        ) : null}
-      </div>
-    );
-  }
+  const counted = checksOf(slice);
+  // (before anything is built there is nothing to say of how a check stands)
+  const built = evidence.length > 0 || counted.ruled;
   const tests = evidence.filter((item) => item.checkId === null);
   const lastRun = tests.find((item) => item.current);
   const checks = slice.checks ?? [];
   // (evidence for a check the plan no longer lists is still shown, under its id)
   const stray = [...new Set(evidence.filter((item) => item.checkId !== null && !checks.some((check) => check.id === item.checkId)).map((item) => item.checkId as string))];
-  const cards = [...checks.map((check) => ({ id: check.id, text: check.text, status: check.status })), ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, status: null }))].map((check) => {
+  const cards = [...checks, ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, kind: null, status: null, why: null, evidence: [] as string[] }))].map((check) => {
     const own = evidence.filter((item) => item.checkId === check.id);
     return { ...check, now: own.filter((item) => item.current), older: own.filter((item) => !item.current), standing: checkStanding(check.status, own) };
   });
   const met = cards.filter((card) => card.standing.tone === 'done').length;
-  const shown = cards.filter((card) => card.standing.tone === 'work').length;
   return (
-    <div className="rl-stack">
-      <p className="rl-ev-sum">
-        <b>
-          {met} of {cards.length} checks met
-        </b>
-        {shown ? ` · ${shown} shown by the builder and waiting for the code review` : ''}
-        <span className="rl-muted"> · A check is met when the code review rules it so, on the code as it is now.</span>
-      </p>
-      <div className={`rl-ev-tests${lastRun ? (lastRun.result === 'passed' ? ' rl-ev-pass' : ' rl-ev-fail') : ''}`}>
-        <Dot of={lastRun ? (lastRun.result === 'passed' ? 'ok' : 'bd') : 'no'} />
-        <span className="rl-evl-main">
-          <b>{lastRun ? (lastRun.result === 'passed' ? 'The tests pass on this code' : 'The tests fail on this code') : 'Relay has not run the tests on this code yet'}</b>
-          {lastRun ? (
-            <span className="rl-evl-who">
-              <Inline text={`\`${lastRun.text.replace(/: /, '`: ')}`} /> · run by Relay {agoOf(lastRun.at, now)}
-            </span>
-          ) : null}
-          <Older items={tests.filter((item) => item !== lastRun)} act={act} now={now} />
-        </span>
+    <>
+      <div className="rl-h rl-h-row">
+        <span>Checks · written before any code</span>
+        <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
       </div>
-      {cards.map((card) => (
-        <section key={card.id} className={`rl-evc rl-evc-${card.standing.tone}`}>
-          <div className="rl-evc-head">
-            <Dot of={card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
-            <span className="rl-evc-text">
-              <Inline text={card.text} />
+      <div className="rl-stack">
+        {evidence.length ? (
+          <div className={`rl-ev-tests${lastRun ? (lastRun.result === 'passed' ? ' rl-ev-pass' : ' rl-ev-fail') : ''}`}>
+            <Dot of={lastRun ? (lastRun.result === 'passed' ? 'ok' : 'bd') : 'no'} />
+            <span className="rl-evl-main">
+              <b>{lastRun ? (lastRun.result === 'passed' ? 'The tests pass on this code' : 'The tests fail on this code') : 'Relay has not run the tests on this code yet'}</b>
+              {lastRun ? (
+                <span className="rl-evl-who">
+                  <Inline text={`\`${lastRun.text.replace(/: /, '`: ')}`} /> · run by Relay {agoOf(lastRun.at, now)}
+                </span>
+              ) : null}
+              <Older items={tests.filter((item) => item !== lastRun)} act={act} now={now} />
             </span>
-            <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span>
           </div>
-          {card.now.map((item) => (
-            <EvidenceLine key={item.id} item={item} act={act} now={now} />
-          ))}
-          <Older items={card.older} act={act} now={now} />
-        </section>
-      ))}
-    </div>
+        ) : null}
+        {cards.map((card) => (
+          <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
+            <div className="rl-evc-head">
+              <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
+              <span className="rl-evc-text">
+                <Inline text={card.text} />
+              </span>
+              {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
+            </div>
+            {/* (nothing recorded for it: how it is to be proved, and what its ruling named) */}
+            {!card.now.length ? (
+              <span className="rl-k">
+                {card.kind ? { product: 'Proved in the product', tests: 'Proved by tests', hand: 'Proved by hand' }[card.kind] : 'Judged by the reviewers'}
+                {card.status === 'met' && card.evidence.length ? ` · shown by ${card.evidence.slice(0, 2).join(', ')}${card.evidence.length > 2 ? ` and ${card.evidence.length - 2} more` : ''}` : ''}
+                {card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
+              </span>
+            ) : null}
+            {card.now.map((item) => (
+              <EvidenceLine key={item.id} item={item} act={act} now={now} />
+            ))}
+            <Older items={card.older} act={act} now={now} />
+          </section>
+        ))}
+        {!cards.length ? <p className="rl-muted">Its plan lists no checks. They go under "## Acceptance" in its file.</p> : null}
+        {!evidence.length && slice.record && (phase === 'done' || phase === 'failed') ? (
+          <div className="rl-row">
+            <span className="rl-muted">What showed each check was not kept for this slice: it is from before Relay kept evidence.</span>
+            <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
+          </div>
+        ) : null}
+      </div>
+    </>
   );
 }
 
@@ -696,15 +686,14 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
       <div className="rl-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
-            {id === 'evidence' && slice.evidence?.length ? `${slice.evidence.length} ` : id === 'revisions' && slice.revisions?.length ? `${slice.revisions.length} ` : ''}
+            {id === 'revisions' && slice.revisions?.length ? `${slice.revisions.length} ` : ''}
             {label}
           </button>
         ))}
       </div>
       {tab === 'overview' ? <Overview entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
       {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
-      {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} /> : null}
-      {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
+      {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} now={now} /> : null}
       {tab === 'revisions' ? <RevisionsTab entry={entry} now={now} /> : null}
       {tab === 'git' ? (
         <div className="rl-stack">
@@ -749,7 +738,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
           <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
         </div>
         {tasks.map((task) => (
-          <div key={task.key} className="rl-task">
+          <div key={task.key} className="rl-task" title={task.full}>
             <span>
               {task.title}
               {task.who ? <span className="rl-muted"> · {task.who}</span> : null}

@@ -135,7 +135,7 @@ export class SliceRecords {
    * A job's checks were ruled on (after a round of reviews, or when its build was approved): each check
    * now stands as this ruling says, by its id. Checks the ruling does not name are left as they were.
    */
-  ruled(runId: string, ruling: { spec: string; verifier: string; results: { n: number; status: string; reason?: string; evidence: string[] }[] }, idOf: (n: number) => string, stamp?: string): void {
+  ruled(runId: string, ruling: { spec: string; verifier: string; results: { n: number; status: string; reason?: string; evidence: string[]; by?: string }[] }, idOf: (n: number) => string, stamp?: string): void {
     const record = this.ofRun(runId);
     if (!record || this.stopped) {
       return;
@@ -149,10 +149,10 @@ export class SliceRecords {
       core.run(
         `INSERT INTO slice_checks (slice_id, check_id, n, status, reason, evidence, spec, run_id, ruled_by, ruled_at, stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (slice_id, check_id) DO UPDATE SET n = excluded.n, status = excluded.status, reason = excluded.reason, evidence = excluded.evidence, spec = excluded.spec, run_id = excluded.run_id, ruled_by = excluded.ruled_by, ruled_at = excluded.ruled_at, stamp = excluded.stamp`,
-        record.id, idOf(row.n), row.n, row.status, row.reason ?? null, JSON.stringify(row.evidence), ruling.spec, runId, ruling.verifier, now, stamp ?? null,
+        record.id, idOf(row.n), row.n, row.status, row.reason ?? null, JSON.stringify(row.evidence), ruling.spec, runId, row.by ?? ruling.verifier, now, stamp ?? null,
       );
       // The ruling is itself evidence for the check, on this code: what the reviewer showed, or why it is not met
-      this.keep(record, { checkId: idOf(row.n), kind: 'review', result: row.status === 'met' ? 'passed' : row.status === 'not-met' ? 'failed' : 'unknown', text: row.reason ?? '', files: row.evidence, stamp: stamp ?? null, by: ruling.verifier, source: `ruling:${runId}:${stamp ?? now}:${idOf(row.n)}:${ruling.verifier}` });
+      this.keep(record, { checkId: idOf(row.n), kind: 'review', result: row.status === 'met' ? 'passed' : row.status === 'not-met' ? 'failed' : 'unknown', text: row.reason ?? '', files: row.evidence, stamp: stamp ?? null, by: row.by ?? ruling.verifier, source: `ruling:${runId}:${stamp ?? now}:${idOf(row.n)}:${row.by ?? ruling.verifier}` });
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, runId });
   }

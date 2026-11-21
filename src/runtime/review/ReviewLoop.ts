@@ -444,7 +444,7 @@ export class ReviewLoop {
             passed ? `Relay ran the project check on this exact state and it passed (\`${passed.command}\`). Do not run it again.` : 'Relay knows no command that runs this project\'s tests, so it ran none. Check for yourself that the tests covering this change pass, and say what you ran.',
             'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.',
             // The acceptance items are judged in the review itself, so nobody goes over the same ground twice
-            accepting ? [`This is a slice of the roadmap, with acceptance items. Go through each one against the files as they are. ${ACCEPTANCE_FORM}`, 'An item that is not met means your verdict is "changes_needed".', `Acceptance items:\n${accepting.items.map(listed).join('\n')}`, accepting.items.some((item) => item.proof === 'tests') ? 'An item marked "proof: tests" is met only when a test covers it: name that test file as its evidence.' : ''].filter(Boolean).join('\n\n') : '',
+            accepting ? [`This is a slice of the roadmap, with acceptance items. Go through each one against the files as they are. ${ACCEPTANCE_FORM}`, 'Check every item you are able to check, running the product when an item is about what is seen in it; say UNKNOWN only for an item you have no way to check. An item that is not met means your verdict is "changes_needed".', `Acceptance items:\n${accepting.items.map(listed).join('\n')}`, accepting.items.some((item) => item.proof === 'tests') ? 'An item marked "proof: tests" is met only when a test covers it: name that test file as its evidence.' : ''].filter(Boolean).join('\n\n') : '',
           ]
             .filter(Boolean)
             .join('\n\n'),
@@ -538,10 +538,12 @@ export class ReviewLoop {
       // Not approved: what the reviewers said of each check is ruled on now, so each check shows where it stands while
       // the slice is still being worked on (an approved build's checks are ruled on once, as it is finished)
       if (result.verdict !== 'approved' && accepting && this.deps.onRuled) {
-        const said = verdicts.flatMap(({ event }) => (event.kind === 'reported' && HAS_ACCEPTANCE.test(event.summary) ? [event.summary] : []))[0];
-        const ruling = said ? this.deps.acceptance?.rule({ root: this.projectOf(run), folder, specPath: accepting.specPath, reply: said, checkPassed: passed ? true : store.listChecks(run.id).length ? undefined : true }) : undefined;
+        const ruling = this.ruleAll(
+          verdicts.flatMap(({ reviewer, event }) => (event.kind === 'reported' ? [{ agent: reviewer.agent, said: event.summary }] : [])),
+          { root: this.projectOf(run), folder, specPath: accepting.specPath, checkPassed: passed ? true : store.listChecks(run.id).length ? undefined : true },
+        );
         if (ruling) {
-          this.deps.onRuled(run, { ...ruling, verifier: verdicts.find(({ event }) => event.kind === 'reported' && event.summary === said)?.reviewer.agent ?? '' }, stamp ?? after);
+          this.deps.onRuled(run, ruling, stamp ?? after);
         }
       }
       if (result.verdict === 'approved') {
@@ -687,8 +689,9 @@ export class ReviewLoop {
       const event = review.taskId ? this.settled(review.taskId) : undefined;
       return review.taskId && event?.kind === 'reported' ? [{ reviewer: review.reviewer, sessionId: event.sessionId, said: this.saidIn(review.taskId, event) }] : [];
     });
-    let from = reviewed.find((review) => HAS_ACCEPTANCE.test(review.said));
-    let said = from?.said ?? '';
+    const from = reviewed.find((review) => HAS_ACCEPTANCE.test(review.said));
+    // (every reviewer that listed them is read: one may be able to check what another could not)
+    let answers = reviewed.filter((review) => HAS_ACCEPTANCE.test(review.said)).map((review) => ({ agent: review.reviewer.agent, said: review.said }));
     // 2. Nobody listed them: one reviewer is asked, in the chat it reviewed in (it did not build the work)
     if (!from) {
       const asked = reviewed[0];
@@ -723,20 +726,39 @@ export class ReviewLoop {
       if (event.kind === 'reported') {
         await this.deps.settled?.(event.sessionId);
       }
-      said = this.saidIn(started.value.taskId, event);
-      from = { reviewer: asked?.reviewer ?? { agent: verifier, shard: '', reason: '' }, sessionId: event.kind === 'reported' ? event.sessionId : '', said };
+      answers = [{ agent: verifier, said: this.saidIn(started.value.taskId, event) }];
     }
     const checks = store.listChecks(run.id);
     const stamp = (await this.deps.changes.snapshot(folder, { runId: run.id })) ?? '';
     const lastCheck = checks.filter((check) => check.treeStamp === stamp && (check.state === 'passed' || check.state === 'failed' || check.state === 'errored')).at(-1);
     // (a project with no tests is not held to a passing run of them)
     const checkPassed = lastCheck ? lastCheck.state === 'passed' : checks.length ? undefined : true;
-    const ruling = host.rule({ root, folder, specPath, reply: said, checkPassed });
-    this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0, askedAgain: !reviewed.some((review) => HAS_ACCEPTANCE.test(review.said)) });
+    // (asked again and it listed nothing: every item is ruled as not said, as before)
+    const ruling = this.ruleAll(answers, { root, folder, specPath, checkPassed }) ?? (answers[0] ? this.ruleAll(answers, { root, folder, specPath, checkPassed }, true) : undefined);
+    this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0, askedAgain: !from, answered: answers.length });
     if (ruling) {
-      this.deps.onRuled?.(run, { ...ruling, verifier: from.reviewer.agent }, stamp);
+      this.deps.onRuled?.(run, ruling, stamp);
     }
-    return ruling && { ...ruling, verifier: from.reviewer.agent };
+    return ruling;
+  }
+
+  /**
+   * One ruling from what every reviewer said of a slice's checks. Each reviewer's list is ruled on by
+   * itself, then each check takes the firmest answer: not met from anyone, else met from anyone (one
+   * reviewer can check in a browser what another cannot), else not known. Each check keeps who ruled it.
+   */
+  private ruleAll(answers: { agent: string; said: string }[], input: { root: string; folder: string; specPath: string; checkPassed: boolean | undefined }, all = false): AcceptanceRuling | undefined {
+    const weight = (row: AcceptanceRuling['results'][number]) => (row.status === 'not-met' ? 3 : row.status === 'met' ? 2 : row.reason === 'no-claim' ? 0 : 1);
+    let merged: AcceptanceRuling | undefined;
+    for (const answer of answers) {
+      const ruling = all || HAS_ACCEPTANCE.test(answer.said) ? this.deps.acceptance?.rule({ ...input, reply: answer.said }) : undefined;
+      if (!ruling) {
+        continue;
+      }
+      const results = ruling.results.map((row) => ({ ...row, by: answer.agent }));
+      merged = merged ? { ...merged, results: merged.results.map((row) => { const other = results.find((candidate) => candidate.n === row.n); return other && weight(other) > weight(row) ? other : row; }) } : { ...ruling, results };
+    }
+    return merged && { ...merged, verifier: [...new Set(merged.results.map((row) => row.by ?? ''))].filter(Boolean).join(', ') };
   }
 
   /** The checkout the run's worktree came from (the project), else the coordinator's folder. */
