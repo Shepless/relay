@@ -11,7 +11,7 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
-import { NeedPage, SliceList, SlicePage, SliceSide, receiptOf } from './Slices';
+import { Inline, NeedPage, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, worksOn } from './model';
 
 const noop = () => undefined;
@@ -246,7 +246,7 @@ suite('The plan: outcome, checks and tasks', () => {
     assert.match(side, /<span>Tasks<\/span><b>1 \/ 2<\/b><\/div><div class="rl-task"><span>Add the queue service<\/span>/);
   });
 
-  test('Evidence: Relay\'s test runs for the slice, then each check with what was shown for it; evidence from older code is kept and marked. Revisions: R1, R2, the latest current', () => {
+  test('Evidence: how many checks are met and the tests on this code, then one card per check with how it stands and what shows it; older evidence is folded. Revisions: R1, R2, the latest current', () => {
     const ev = (id: number, checkId: string | null, kind: 'tests' | 'review' | 'shown', result: 'passed' | 'failed' | 'unknown', text: string, more: Record<string, unknown> = {}) => ({ id, checkId, kind, result, text, files: [], stamp: 't2', by: 'Critic', at: NOW - id * MIN, current: true, ...more });
     const withEvidence = planned({
       evidence: [
@@ -262,13 +262,32 @@ suite('The plan: outcome, checks and tasks', () => {
     const html = at(withEvidence, 'evidence');
     // The tabs count what there is
     assert.match(html, /aria-selected="true">6 Evidence<\/button><button[^>]*>2 Revisions<\/button>/);
-    // Relay's own runs first, newest first: the latest passed on this code, the older one failed on older code
-    assert.match(html, /Tests run by Relay · for the slice as a whole<\/span><b>2<\/b><\/div><div class="rl-ev">.*?npm test: 148 passed.*?<span class="rl-k">Relay · 4m ago<\/span>.*?rl-chip-agreed">On this code<\/span><\/div><div class="rl-ev rl-ev-old"><span class="rl-st rl-st-bd".*?npm test: 140 passed, 2 failed.*?rl-chip-quiet">Older code<\/span>/);
-    // Then each check, with what was shown for it: the ruling from code review, and what the builder showed, with its files to open
-    assert.match(html, /<span>The drawer opens from any screen<\/span><b>2<\/b><\/div><div class="rl-ev">.*?<span>Met\.<\/span>.*?<code>web\/Drawer\.tsx<\/code>.*?Critic · Ruled in code review · 3m ago.*?Opened the drawer from the Settings screen\..*?<code>web\/Drawer\.test\.tsx<\/code>.*?Coder · Shown by the agent · 5m ago/);
-    assert.match(html, /<span>A failed job says why<\/span><b>1<\/b>.*?The reviewers found it is not met\./);
-    assert.match(html, /<span>Nothing else broke<\/span><b><\/b><\/div><p class="rl-none">Nothing recorded for it yet\.<\/p>/);
-    assert.match(html, /A check the plan no longer lists \(gone\)/);
+    // First, in a sentence: how many checks are met, and the tests on this code. The older, failed run is folded away
+    assert.match(html, /<p class="rl-ev-sum"><b>1 of 4 checks met<\/b>.*A check is met when the code review rules it so/);
+    assert.match(html, /<div class="rl-ev-tests rl-ev-pass">.*?<b>The tests pass on this code<\/b><span class="rl-evl-who"><code>npm test<\/code>: 148 passed · run by Relay 4m ago<\/span><details class="rl-fold rl-ev-older"><summary>1 from older code: kept, not counted<\/summary>.*?npm test: 140 passed, 2 failed/);
+    // Then one card per check: how it stands as one word, and under it who showed what, newest first, with files to open
+    const cards = [...html.matchAll(/<section class="rl-evc rl-evc-(\w+)"><div class="rl-evc-head">.*?<span class="rl-evc-text">(.*?)<\/span><span class="rl-chip rl-chip-\w+">(.*?)<\/span><\/div>(.*?)<\/section>/g)].map((m) => [m[1], m[2], m[3], (m[4].match(/class="rl-evl"/g) ?? []).length]);
+    assert.deepEqual(cards, [
+      ['done', 'The drawer opens from any screen', 'Met', 2],
+      ['bad', 'A failed job says why', 'Not met', 1],
+      ['quiet', 'Nothing else broke', 'Nothing shown yet', 0],
+      ['work', 'A check the plan no longer lists (gone)', 'Shown · waits for code review', 1],
+    ]);
+    assert.match(html, /Critic ruled, in code review · 3m ago<\/span><span>It is met\.<\/span>.*?<code>web\/Drawer\.tsx<\/code>.*?Coder showed · 5m ago<\/span><span>Opened the drawer from the Settings screen\.<\/span>.*?<code>web\/Drawer\.test\.tsx<\/code>/);
+    assert.match(html, /The reviewers found it is not met\./);
+    assert.doesNotMatch(html, /On this code/);
+    // What a builder showed is not a ruling: the check waits for the code review; shown to fail, it says so
+    const shown = (result: 'passed' | 'failed', current = true) => [{ id: 1, checkId: 'c', kind: 'shown' as const, result, text: '', files: [], stamp: 't', by: 'Coder', at: NOW, current }];
+    assert.deepEqual([checkStanding(null, shown('passed')), checkStanding(null, shown('failed')), checkStanding(null, shown('passed', false)), checkStanding('unknown', []), checkStanding('met', shown('failed'))], [
+      { word: 'Shown · waits for code review', tone: 'work' },
+      { word: 'Shown not to hold', tone: 'bad' },
+      { word: 'Nothing shown yet', tone: 'quiet' },
+      { word: 'Nothing shown yet', tone: 'quiet' },
+      { word: 'Met', tone: 'done' },
+    ]);
+    // Code an agent wrote between backticks is set as code; a stray backtick is left as written
+    assert.equal(renderToStaticMarkup(<Inline text="`node --test calculator/` passes with 0 failures; `git diff` is one line." />), '<code>node --test calculator/</code> passes with 0 failures; <code>git diff</code> is one line.');
+    assert.equal(renderToStaticMarkup(<Inline text="a ` b" />), 'a ` b');
     const revisions = at(withEvidence, 'revisions');
     assert.deepEqual([...revisions.matchAll(/<span class="rl-badge rl-sm">(R\d)<\/span>(?:<b>(Current)<\/b>|<span class="rl-muted">(Replaced by R\d)<\/span>)<span class="rl-grow"><\/span><code>(\w+)<\/code>.*?<dd>(\d of \d met when it was put up)<\/dd>/g)].map((m) => [m[1], m[2] ?? m[3], m[4], m[5]]), [['R2', 'Current', 'e4f5a6b', '3 of 3 met when it was put up'], ['R1', 'Replaced by R2', 'a1b2c3d', '2 of 3 met when it was put up']]);
   });

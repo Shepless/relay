@@ -441,7 +441,9 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
         {checks.map((check) => (
           <div key={check.id} className="rl-check">
             <Dot of={check.status === 'met' ? 'ok' : check.status === 'not-met' ? 'bd' : 'no'} />
-            <span>{check.text}</span>
+            <span>
+              <Inline text={check.text} />
+            </span>
             <span className="rl-k">
               {check.kind ? KIND_WORD[check.kind] : 'Judged by the reviewers'}
               {check.status === 'met' && check.evidence.length ? ` · shown by ${check.evidence.slice(0, 2).join(', ')}${check.evidence.length > 2 ? ` and ${check.evidence.length - 2} more` : ''}` : ''}
@@ -489,14 +491,48 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
   );
 }
 
-const EVIDENCE_KIND = { tests: 'Tests run by Relay', review: 'Ruled in code review', shown: 'Shown by the agent' } as const;
+/** A sentence with the code in it set as code: what agents write between backticks. */
+export function Inline({ text }: { text: string }) {
+  const parts = text.split('`');
+  // (an odd backtick left open is left as written)
+  if (parts.length < 3 || parts.length % 2 === 0) {
+    return <>{text}</>;
+  }
+  return <>{parts.map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part))}</>;
+}
 
-function EvidenceRow({ item, act, now }: { item: NonNullable<SliceEntry['slice']['evidence']>[number]; act: SliceActions; now: number }) {
+type Evidence = NonNullable<SliceEntry['slice']['evidence']>[number];
+
+/** How one check stands, from its ruling and from what was recorded for it on the code as it is now. */
+export function checkStanding(status: 'met' | 'not-met' | 'unknown' | null | undefined, evidence: Evidence[]): { word: string; tone: 'done' | 'bad' | 'work' | 'quiet' } {
+  if (status === 'met') {
+    return { word: 'Met', tone: 'done' };
+  }
+  if (status === 'not-met') {
+    return { word: 'Not met', tone: 'bad' };
+  }
+  const now = evidence.filter((item) => item.current);
+  if (now.some((item) => item.result === 'failed')) {
+    return { word: 'Shown not to hold', tone: 'bad' };
+  }
+  // (what its builder showed is not a ruling: it is met when the code review says so)
+  return now.some((item) => item.result === 'passed') ? { word: 'Shown · waits for code review', tone: 'work' } : { word: 'Nothing shown yet', tone: 'quiet' };
+}
+
+/** One thing recorded for a check, as a line: who, what it showed, the files to open, when. */
+function EvidenceLine({ item, act, now }: { item: Evidence; act: SliceActions; now: number }) {
+  const who = item.kind === 'review' ? `${item.by || 'A reviewer'} ruled, in code review` : item.kind === 'tests' ? 'Relay ran the tests' : `${item.by || 'An agent'} showed`;
+  const said = item.kind === 'review' ? (item.result === 'passed' ? 'It is met.' : item.text || 'It is not shown to be met.') : item.text;
   return (
-    <div className={`rl-ev${item.current ? '' : ' rl-ev-old'}`}>
+    <div className="rl-evl">
       <Dot of={item.result === 'passed' ? 'ok' : item.result === 'failed' ? 'bd' : 'no'} />
-      <span className="rl-ev-main">
-        <span>{item.kind === 'review' && item.result === 'passed' ? 'Met.' : item.text || (item.result === 'passed' ? 'Passed.' : 'Not shown.')}</span>
+      <span className="rl-evl-main">
+        <span className="rl-evl-who">
+          {who} · {agoOf(item.at, now)}
+        </span>
+        <span>
+          <Inline text={said} />
+        </span>
         {item.files.length ? (
           <span className="rl-ev-files">
             {item.files.map((file) => (
@@ -506,25 +542,34 @@ function EvidenceRow({ item, act, now }: { item: NonNullable<SliceEntry['slice']
             ))}
           </span>
         ) : null}
-        <span className="rl-k">
-          {[item.by || 'Relay', item.kind === 'tests' ? '' : EVIDENCE_KIND[item.kind], agoOf(item.at, now)].filter(Boolean).join(' · ')}
-        </span>
       </span>
-      <span className={`rl-chip ${item.current ? 'rl-chip-agreed' : 'rl-chip-quiet'}`}>{item.current ? 'On this code' : 'Older code'}</span>
     </div>
   );
 }
 
+/** Evidence from code that has since changed: kept, folded away, and not counted. */
+function Older({ items, act, now }: { items: Evidence[]; act: SliceActions; now: number }) {
+  return items.length ? (
+    <details className="rl-fold rl-ev-older">
+      <summary>
+        {items.length} from older code: kept, not counted
+      </summary>
+      {items.map((item) => (
+        <EvidenceLine key={item.id} item={item} act={act} now={now} />
+      ))}
+    </details>
+  ) : null;
+}
+
 /**
- * Evidence: everything recorded for the slice, with the code it was recorded on. First the runs of the
- * tests Relay made, then each check with what was shown for it. Evidence from older code is kept, and
- * marked: it does not count.
+ * Evidence: one card per check, saying how it stands and what shows it, on the code as it is now. Above
+ * them, the run of the tests Relay made on that code. Evidence from older code is folded under each.
  */
 function EvidenceTab({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
   const { slice, phase } = entry;
   const evidence = [...(slice.evidence ?? [])].reverse();
-  const ended = !!slice.record && (phase === 'done' || phase === 'failed');
   if (!evidence.length) {
+    const ended = !!slice.record && (phase === 'done' || phase === 'failed');
     return (
       <div className="rl-stack">
         <p className="rl-muted">{phase === 'plan' ? 'No evidence yet: nothing has been built to check.' : slice.record ? 'No evidence was recorded for it. Evidence is kept from this version of Relay on; what there is from before is in its receipt.' : 'No evidence yet.'}</p>
@@ -537,39 +582,52 @@ function EvidenceTab({ entry, act, now }: { entry: SliceEntry; act: SliceActions
     );
   }
   const tests = evidence.filter((item) => item.checkId === null);
+  const lastRun = tests.find((item) => item.current);
   const checks = slice.checks ?? [];
   // (evidence for a check the plan no longer lists is still shown, under its id)
   const stray = [...new Set(evidence.filter((item) => item.checkId !== null && !checks.some((check) => check.id === item.checkId)).map((item) => item.checkId as string))];
+  const cards = [...checks.map((check) => ({ id: check.id, text: check.text, status: check.status })), ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, status: null }))].map((check) => {
+    const own = evidence.filter((item) => item.checkId === check.id);
+    return { ...check, now: own.filter((item) => item.current), older: own.filter((item) => !item.current), standing: checkStanding(check.status, own) };
+  });
+  const met = cards.filter((card) => card.standing.tone === 'done').length;
+  const shown = cards.filter((card) => card.standing.tone === 'work').length;
   return (
     <div className="rl-stack">
-      <p className="rl-muted">Everything recorded for this slice, newest first. Only evidence on the code as it is now counts; evidence from older code is kept and marked.</p>
-      {tests.length ? (
-        <>
-          <div className="rl-h rl-h-row">
-            <span>{EVIDENCE_KIND.tests} · for the slice as a whole</span>
-            <b>{tests.length}</b>
+      <p className="rl-ev-sum">
+        <b>
+          {met} of {cards.length} checks met
+        </b>
+        {shown ? ` · ${shown} shown by the builder and waiting for the code review` : ''}
+        <span className="rl-muted"> · A check is met when the code review rules it so, on the code as it is now.</span>
+      </p>
+      <div className={`rl-ev-tests${lastRun ? (lastRun.result === 'passed' ? ' rl-ev-pass' : ' rl-ev-fail') : ''}`}>
+        <Dot of={lastRun ? (lastRun.result === 'passed' ? 'ok' : 'bd') : 'no'} />
+        <span className="rl-evl-main">
+          <b>{lastRun ? (lastRun.result === 'passed' ? 'The tests pass on this code' : 'The tests fail on this code') : 'Relay has not run the tests on this code yet'}</b>
+          {lastRun ? (
+            <span className="rl-evl-who">
+              <Inline text={`\`${lastRun.text.replace(/: /, '`: ')}`} /> · run by Relay {agoOf(lastRun.at, now)}
+            </span>
+          ) : null}
+          <Older items={tests.filter((item) => item !== lastRun)} act={act} now={now} />
+        </span>
+      </div>
+      {cards.map((card) => (
+        <section key={card.id} className={`rl-evc rl-evc-${card.standing.tone}`}>
+          <div className="rl-evc-head">
+            <Dot of={card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
+            <span className="rl-evc-text">
+              <Inline text={card.text} />
+            </span>
+            <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span>
           </div>
-          {tests.map((item) => (
-            <EvidenceRow key={item.id} item={item} act={act} now={now} />
+          {card.now.map((item) => (
+            <EvidenceLine key={item.id} item={item} act={act} now={now} />
           ))}
-        </>
-      ) : null}
-      {[...checks.map((check) => ({ id: check.id, text: check.text, status: check.status })), ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, status: null }))].map((check) => {
-        const own = evidence.filter((item) => item.checkId === check.id);
-        return (
-          <div key={check.id} className="rl-stack">
-            <div className="rl-h rl-h-row rl-ev-check">
-              <Dot of={check.status === 'met' ? 'ok' : check.status === 'not-met' ? 'bd' : 'no'} />
-              <span>{check.text}</span>
-              <b>{own.length || ''}</b>
-            </div>
-            {own.map((item) => (
-              <EvidenceRow key={item.id} item={item} act={act} now={now} />
-            ))}
-            {!own.length ? <p className="rl-none">Nothing recorded for it yet.</p> : null}
-          </div>
-        );
-      })}
+          <Older items={card.older} act={act} now={now} />
+        </section>
+      ))}
     </div>
   );
 }

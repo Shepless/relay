@@ -7410,3 +7410,83 @@ body.vscode-high-contrast .gg-l1 {
 .rl-h.rl-ev-check > .rl-st {
   flex: none;
 }
+
+/* Evidence, one card per check: how it stands, then what shows it */
+.rl-ev-sum {
+  margin: 0;
+  font-size: 13px;
+}
+.rl-ev-tests {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl-ev-tests.rl-ev-pass {
+  border-color: color-mix(in srgb, var(--done) 45%, transparent);
+}
+.rl-ev-tests.rl-ev-fail {
+  border-color: var(--failed);
+}
+.rl-evc {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl-evc.rl-evc-bad {
+  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+}
+.rl-evc-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+.rl-evc-text {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.rl-evc-text code,
+.rl-evl code,
+.rl-check code {
+  font-weight: 400;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+}
+.rl-evl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-left: 26px;
+  padding: 8px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: 12.5px;
+}
+.rl-evl-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rl-evl-who {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-ev-older {
+  margin-left: 26px;
+}
+.rl-ev-older .rl-evl {
+  margin-left: 0;
+  opacity: 0.7;
+}
+.rl-ev-tests .rl-ev-older {
+  margin-left: 0;
+}
