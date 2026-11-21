@@ -320,6 +320,13 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.equal((list('.relay/milestones/v1/03-grid.md').match(/rm-current/g) ?? []).length, 1);
     assert.match(list('v1'), /<section class="rm-milestone rm-current" aria-label="Foundation">.*<button type="button" class="rm-ms-open" aria-current="true" title="Open this milestone">Foundation<\/button>/);
     assert.doesNotMatch(list(undefined), /rm-current/);
+    // As the left list, a milestone is closed until asked for: its name, branch and progress, with its slices one click away
+    const closed = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set()} onToggle={noop} />);
+    assert.match(closed, /<button type="button" class="rm-toggle" aria-expanded="false" aria-label="Open Foundation: its slices"[^>]*><span class="codicon codicon-chevron-right"/);
+    assert.match(closed, /1 of 8 done/);
+    assert.doesNotMatch(closed, /rm-slice |When all 8 are done/);
+    const opened = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set(['v1'])} onToggle={noop} />);
+    assert.match(opened, /aria-expanded="true".*codicon-chevron-down.*rm-slice rm-done.*When all 8 are done/);
   });
 
   test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {

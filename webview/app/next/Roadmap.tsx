@@ -55,7 +55,7 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  * The roadmap: each milestone with its branch and how far it is, and under it one row per slice with
  * one status line and, at most, one button. Everything else about a slice is on its own page.
  */
-export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string }) {
+export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected, opened, onToggle }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string; /** As a list: each milestone is closed until asked for; these are the ones open. */ opened?: ReadonlySet<string>; onToggle?(id: string): void }) {
   if (!plan.hasRoadmap || !plan.milestones.length) {
     return (
       <div className="pb-empty">
@@ -90,13 +90,13 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
         </span>
       </div>
       {plan.milestones.map((milestone) => (
-        <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} />
+        <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
       ))}
     </div>
   );
 }
 
-function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selected }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string }) {
+function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
   const done = doneIn(milestone);
   const total = milestone.slices.length;
   const record = milestone.record;
@@ -105,6 +105,11 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
     <section className={`rm-milestone${selected === milestone.id ? ' rm-current' : ''}`} aria-label={milestone.title}>
       <header className="rm-ms-head">
         <div className="rm-ms-title">
+          {onToggle ? (
+            <button type="button" className="rm-toggle" aria-expanded={open} aria-label={open ? `Close ${milestone.title}` : `Open ${milestone.title}: its slices`} title={open ? 'Hide its slices' : 'Show its slices'} onClick={onToggle}>
+              <span className={`codicon codicon-chevron-${open ? 'down' : 'right'}`} aria-hidden="true" />
+            </button>
+          ) : null}
           {onMilestone ? (
             <button type="button" className="rm-ms-open" aria-current={selected === milestone.id ? 'true' : undefined} title="Open this milestone" onClick={() => onMilestone(milestone)}>
               {milestone.title}
@@ -130,6 +135,8 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
           </div>
         ) : null}
       </header>
+      {open ? (
+        <>
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
         return (
@@ -197,6 +204,8 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
         <div className="rm-foot rm-foot-quiet">
           When all {total} are done and the tests pass, this milestone is merged into <code>{into}</code> by itself.
         </div>
+      ) : null}
+        </>
       ) : null}
     </section>
   );

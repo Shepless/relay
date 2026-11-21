@@ -1,6 +1,7 @@
 import { Button, IconButton } from '../Button';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
+import { ActionBar, InsideRelay } from '../inside';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
@@ -120,6 +121,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
 /** A knowledge topic's page: what it is, when agents get it, how it is kept right, and its files. */
 export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: string }) {
   const [settings, setSettings] = useState<Settings | undefined>();
+  const inside = useContext(InsideRelay);
   const feedback = useFeedback();
   // (read again when knowledge or the team changes; a topic no longer there says so)
   const read = useQuery(bridge, async () => {
@@ -175,9 +177,9 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         onChange={setSettings}
         onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })}
         onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName }).then((answer) => feedback.tell(answer))}
-        onOpenAgent={(name) => void bridge.host('host.openAgent', { name, scope: 'shared' })}
+        onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
       />
-      <footer className="editor-actions">
+      <ActionBar>
         <Button variant="primary" size="md" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
           Save
         </Button>
@@ -195,7 +197,7 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         <Button size="md" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
           <Icon name="trash" /> Delete this topic
         </Button>
-      </footer>
+      </ActionBar>
     </div>
   );
 }

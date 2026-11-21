@@ -417,7 +417,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       {chat}
       {open ? (
         <aside className="chat-pane" aria-label={tabbed ? 'Chosen in the job strip' : 'Beside this chat'}>
-          {tabbed ? null : <div className="pane-head">
+          {/* (inside Relay the strip under the chat's title picks what is beside it: no second row of tabs) */}
+          {tabbed || inside ? null : <div className="pane-head">
             {narrow ? (
               <Button variant="link" onClick={() => setPane(undefined)}>
                 ‹ {session.agentName}'s chat

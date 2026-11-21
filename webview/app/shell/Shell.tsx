@@ -12,6 +12,7 @@ import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
 import { Feedback, useFeedback } from '../feedback';
+import { InsideRelay } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
 import { gitActions, gitSubject, needsDeciding, useGit } from '../next/GitPanel';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
@@ -186,6 +187,10 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const [showDone, setShowDone] = useState(false);
   const [commanding, setCommanding] = useState(false);
   const [reading, setReading] = useState(false);
+  // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  // The milestones opened in the Roadmap's list: each is closed until asked for
+  const [openMilestones, setOpenMilestones] = useState<ReadonlySet<string>>(() => new Set());
   const width = useWidth();
   const narrow = width < NARROW_PX;
   const feedback = useFeedback();
@@ -397,6 +402,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
             actions={planActions}
             more={roadmap}
             selected={picked?.kind === 'slice' ? picked.specPath : picked?.kind === 'milestone' ? picked.id : undefined}
+            opened={openMilestones}
+            onToggle={(id) => setOpenMilestones((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]))}
             onSlice={(chosen) => pick({ kind: 'slice', specPath: chosen.specPath, tab: chosen.hasSpec && !chosen.record && (chosen.status === 'draft' || chosen.status === 'drifted') ? 'plan' : 'overview' })}
             onMilestone={(milestone) => pick({ kind: 'milestone', id: milestone.id })}
           />
@@ -554,11 +561,16 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     </button>
   );
   const centre = (
-    <>
-      {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}
+    <InsideRelay.Provider value={{ actions: actionsSlot, openAgent: (name) => open({ kind: 'agentEdit', name }) }}>
+      {/* (one row: the way back on the left, the buttons of what is shown on the right. With neither, it takes no room) */}
+      <div className="rl-bar-row">
+        {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}
+        <span className="rl-grow" />
+        <div className="rl-bar-actions" ref={setActionsSlot} />
+      </div>
       {asking}
       {middle}
-    </>
+    </InsideRelay.Provider>
   );
 
   if (narrow) {

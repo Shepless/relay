@@ -1,6 +1,7 @@
 import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
+import { ActionBar } from '../inside';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
@@ -438,7 +439,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
 
       {isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 
-      <footer className="editor-actions">
+      <ActionBar>
         <Button variant="primary" size="md" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
           Save
         </Button>
@@ -492,7 +493,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
             </Button>
           )
         ) : null}
-      </footer>
+      </ActionBar>
     </div>
   );
 }

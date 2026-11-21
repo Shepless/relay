@@ -6772,3 +6772,74 @@ body.vscode-high-contrast .rl-back {
   background: var(--rl-sel, var(--accent-soft));
   box-shadow: inset 2px 0 0 var(--accent);
 }
+
+/* The row at the top of the middle: Back on the left, the buttons of what is shown on the right */
+.rl-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  position: sticky;
+  top: -18px;
+  z-index: 2;
+  margin: -18px -24px 0;
+  padding: 10px 24px;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-bottom: 1px solid var(--line);
+}
+.rl-bar-row:not(:has(button)) {
+  display: none;
+}
+.rl-narrow .rl-bar-row {
+  top: -12px;
+  margin: -12px -14px 0;
+  padding: 8px 14px;
+}
+.rl-centre-fill > .rl-bar-row {
+  position: static;
+  margin: 0;
+  padding: 8px 16px;
+}
+.rl-centre-fill > .rl-bar-row .rl-back,
+.rl-bar-row .rl-back {
+  margin: 0;
+}
+.rl-bar-actions {
+  display: flex;
+  min-width: 0;
+}
+.editor-actions.editor-actions-top {
+  position: static;
+  padding: 0;
+  border: 0;
+  background: none;
+  justify-content: flex-end;
+}
+/* A screen made for a tab of its own, shown in the middle: it takes the pane's width and the pane's padding */
+.rl-embed .agent-editor,
+.rl-embed .run {
+  max-width: 900px;
+  margin: 0;
+  padding: 0;
+}
+.rl-embed .agent-editor > :first-child,
+.rl-embed .run > :first-child {
+  margin-top: 0;
+}
+/* The Roadmap's list: a milestone is closed until asked for */
+.rm-toggle {
+  border: 0;
+  background: none;
+  padding: 0 2px 0 0;
+  color: var(--muted);
+  align-self: center;
+}
+.rm-toggle:hover {
+  color: var(--vscode-foreground);
+}
+.rm-milestone:not(:has(.rm-slice, .rm-foot)) .rm-ms-head {
+  border-bottom: 0;
+}
+.rl-embed .run-head h1 {
+  margin: 0;
+}
