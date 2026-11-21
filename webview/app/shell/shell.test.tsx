@@ -10,7 +10,7 @@ import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGr
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, UsageTable, untilOf } from './Sections';
-import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
+import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
@@ -113,6 +113,8 @@ suite('Settings: usage as bars', () => {
     assert.deepEqual(meters, [['Weekly limit', '16%', '', 'Starts again in 3h 20m'], ['Weekly Fable limit', '78%', 'rl-meter-warn', 'Starts again in 6 days'], ['30-day limit', '93%', 'rl-meter-bad', 'No reset time given']]);
     assert.deepEqual([...html.matchAll(/<b class="rl-usage-tool">(\w+)<\/b>/g)].map((m) => m[1]), ['claude', 'codex']);
     assert.deepEqual([untilOf(NOW - 1, NOW), untilOf(NOW + 5 * MIN, NOW), untilOf(NOW + 120 * MIN, NOW)], ['now', 'in 5m', 'in 2h']);
+    // A toast is read and then goes: a few seconds, more for a problem and for more words, never more than twenty
+    assert.deepEqual([toastMs({ text: 'Plan agreed.', bad: false }), toastMs({ text: 'Plan agreed.', bad: true }), toastMs({ text: 'x'.repeat(1000), bad: true })], [5480, 9480, 20000]);
     assert.match(renderToStaticMarkup(<UsageTable now={NOW} onRead={noop} limits={[]} />), /Nothing heard yet/);
   });
 });

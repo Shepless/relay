@@ -11,7 +11,7 @@ import { useHealth } from '../cockpit/Health';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
-import { Feedback, useFeedback } from '../feedback';
+import { useFeedback } from '../feedback';
 import { InsideRelay } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
 import { ownersOf } from '../next/GitGraph';
@@ -452,7 +452,12 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
       }
       if (place.section === 'settings') {
-        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} />;
+        return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
+          // (an agent or a topic picked here opens where it lives: in its own section, with its page and its side pane)
+          onAgent={agents.length ? (name) => (agents.some((agent) => agent.name === name) ? setPlace((current) => go.jump(current, 'agents', { kind: 'agent', name })) : undefined) : undefined}
+          onTopic={(name) => (topics.some((topic) => topic.name === name) ? setPlace((current) => go.jump(current, 'knowledge', { kind: 'topic', name })) : undefined)}
+          known={{ agents: agents.map((agent) => agent.name), topics: topics.map((topic) => topic.name) }}
+        />;
       }
       const nothing: Partial<Record<Section, string>> = {
         slices: plan.plan ? (plan.plan.hasRoadmap ? 'This roadmap has no slices yet. Milestones are broken into slices on the Roadmap.' : 'No roadmap yet. New chat starts one with Lead.') : 'Loading…',
@@ -584,12 +589,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     </div>
   ) : null;
   const said = feedback.said ?? plan.said ?? setup.said;
-  const toast = said ? (
-    <div className="rl-toast" role={said.bad ? 'alert' : 'status'}>
-      <Feedback said={said} />
-      <IconButton icon="close" label="Close" onClick={feedback.clear} />
-    </div>
-  ) : null;
+  const toast = <Toast said={said} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
   const commands = commandsOf({ entries, chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow });
   const sectionButtons = (
@@ -698,6 +698,37 @@ function NoRoadmap({ planning, onPlan, onChat }: { planning: string | null; onPl
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 
 /** A milestone whose slices are all done but which could not be merged: why, with the one step (commit first, or retry). */
+/** How long a toast stays: long enough to read it, longer for a problem. */
+export const toastMs = (said: { text: string; bad: boolean }) => Math.min(20_000, (said.bad ? 9000 : 5000) + said.text.length * 40);
+
+/**
+ * How the last thing the owner did went, in the corner: what happened in bold, a tick or a warning beside it.
+ * It goes by itself once there has been time to read it (a problem stays longer), waits while the pointer is on
+ * it, and can be closed at once.
+ */
+function Toast({ said, onClose }: { said: { text: string; bad: boolean } | undefined; onClose(): void }) {
+  // (the one that went by itself: the same words said again later are a new toast)
+  const [gone, setGone] = useState<object | undefined>();
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!said || held) {
+      return;
+    }
+    const timer = setTimeout(() => setGone(said), toastMs(said));
+    return () => clearTimeout(timer);
+  }, [said, held]);
+  if (!said || gone === said) {
+    return null;
+  }
+  return (
+    <div className={`rl-toast ${said.bad ? 'rl-toast-bad' : 'rl-toast-ok'}`} role={said.bad ? 'alert' : 'status'} onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+      <span className={`codicon codicon-${said.bad ? 'warning' : 'pass-filled'} rl-toast-icon`} aria-hidden="true" />
+      <b className="rl-toast-text">{said.text}</b>
+      <IconButton icon="close" label="Close" onClick={() => (setGone(said), onClose())} />
+    </div>
+  );
+}
+
 export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone'>, open?: () => void): InboxRow {
   const commit = /^commit first\b/i.test(milestone.record?.reason ?? '');
   // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes

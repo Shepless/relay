@@ -109,6 +109,9 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
   const total = milestone.slices.length;
   const record = milestone.record;
   const into = record?.baseBranch ?? 'your branch';
+  // What is going on in it, said on the card itself: its slices are folded away most of the time
+  const working = milestone.slices.filter((slice) => ['building', 'checking', 'reviewing', 'merging'].includes(stepOf(slice))).length + (record?.state === 'merging' ? 1 : 0);
+  const waiting = milestone.slices.filter((slice) => stepOf(slice) === 'failed' || stepOf(slice) === 'awaiting').length + (record?.state === 'failed' || record?.state === 'awaiting' ? 1 : 0);
   return (
     <section className={`rm-milestone${selected === milestone.id ? ' rm-current' : ''}`} aria-label={milestone.title}>
       <header className="rm-ms-head">
@@ -140,6 +143,22 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
             <span className="rm-count">
               {done} of {total} done
             </span>
+          </div>
+        ) : null}
+        {working || waiting ? (
+          <div className="rm-nowrow">
+            {working ? (
+              <span className="rm-now rm-now-work" title={record?.state === 'merging' ? 'The milestone is being merged' : `${working} of its slices ${working === 1 ? 'is' : 'are'} being worked on now`}>
+                <Mark of="work" />
+                {record?.state === 'merging' ? 'merging' : `${working} in progress`}
+              </span>
+            ) : null}
+            {waiting ? (
+              <span className="rm-now rm-now-needs" title="Something in it waits for you">
+                <Mark of="needs" />
+                {waiting === 1 ? 'needs you' : `${waiting} need you`}
+              </span>
+            ) : null}
           </div>
         ) : null}
       </header>

@@ -5499,6 +5499,30 @@ button.composer-file {
   align-items: center;
   gap: 10px;
 }
+/* What is going on in a milestone, on its card: a slice being built, something waiting for the owner */
+.rm-nowrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.rm-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--t-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rm-now .mk {
+  width: 16px;
+  height: 16px;
+}
+.rm-now-work {
+  color: var(--working);
+}
+.rm-now-needs {
+  color: var(--waiting);
+}
 .rm-bar {
   flex: 1 1 auto;
   height: 6px;
@@ -6433,11 +6457,49 @@ h2.rl-s {
   max-width: min(420px, calc(100vw - 32px));
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   border: 1px solid var(--rl-accent-line);
+  border-left-width: 4px;
   border-radius: 9px;
-  padding: 6px 8px 6px 12px;
-  font-size: 12.5px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  padding: 10px 8px 10px 12px;
+  font-size: 13px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5);
   z-index: 30;
+  align-items: center;
+  gap: 10px;
+}
+.rl-toast-ok {
+  border-color: var(--done);
+  background: color-mix(in srgb, var(--done) 14%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+}
+.rl-toast-bad {
+  border-color: var(--failed);
+  background: color-mix(in srgb, var(--failed) 16%, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+}
+.rl-toast-icon {
+  font-size: 18px;
+  flex: none;
+}
+.rl-toast-ok .rl-toast-icon {
+  color: var(--done);
+}
+.rl-toast-bad .rl-toast-icon {
+  color: var(--failed);
+}
+.rl-toast-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rl-toast {
+    animation: rl-toast-in 0.18s ease-out;
+  }
+  @keyframes rl-toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
 }
 /* (beside the code, Relay is one narrow column: at its top, clear of a chat's message box) */
 .rl-narrow .rl-toast {
@@ -7616,4 +7678,24 @@ body.vscode-high-contrast .gg-l1 {
 }
 .rl-meter:not(.rl-meter-warn):not(.rl-meter-bad) .rl-track > i {
   background: var(--working);
+}
+
+/* (a row that opens something: the whole row is the button) */
+.rl-rowline-pick {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rl-rowline-pick:hover,
+.rl-rowline-pick:focus-visible {
+  background: var(--rl-sel);
+  outline: none;
+}
+.rl-rowline + .rl-rowline-pick {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }

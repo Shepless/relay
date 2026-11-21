@@ -283,7 +283,7 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
 }
 
 /** Settings: how Relay sits in the window, what is left to set up in this project, what Relay noticed about itself, then the rest. */
-export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
+export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onAgent, onTopic, known }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** An agent or a topic picked in its tab: opened in its own section. */ onAgent?(name: string): void; onTopic?(name: string): void; /** The agents and topics that have a page of their own to open. */ known?: { agents: string[]; topics: string[] } }) {
   const [openFull, setOpenFull] = useState<boolean | undefined>();
   const [review, setReview] = useState<'required' | 'off' | undefined>();
   const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
@@ -452,35 +452,58 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
       {tab === 'usage' ? <UsageTable limits={data?.usage} now={Date.now()} onRead={() => void bridge.request('usage.refresh', {})} /> : null}
       {tab === 'agents' ? (
         <div className="rl-stack rl-narrowcol">
-          <p className="rl-muted">Who is on the team and what each runs on. An agent is added, changed or removed in Agents, on the left.</p>
+          <p className="rl-muted">Who is on the team and what each runs on. Pick one to open it in Agents, where it is read and edited.</p>
           <div className="rl-rows">
-            {(data?.agents ?? []).map((agent) => (
-              <div key={agent.name} className="rl-rowline rl-rowline-top">
-                <Num round>{agent.name.charAt(0).toUpperCase()}</Num>
-                <span className="rl-grow rl-rowtext">
-                  <b>{agent.name}</b>
-                  <span className="rl-muted">{agent.description || 'No description.'}</span>
-                </span>
-                <span className="rl-chip rl-chip-quiet">{agent.runnerKind}</span>
-              </div>
-            ))}
+            {(data?.agents ?? []).map((agent) => {
+              const inside = (
+                <>
+                  <Num round>{agent.name.charAt(0).toUpperCase()}</Num>
+                  <span className="rl-grow rl-rowtext">
+                    <b>{agent.name}</b>
+                    <span className="rl-muted">{agent.description || 'No description.'}</span>
+                  </span>
+                  <span className="rl-chip rl-chip-quiet">{agent.runnerKind}</span>
+                </>
+              );
+              // (one of the team has a page to open; an AI tool listed as itself has none)
+              return onAgent && known?.agents.includes(agent.name) ? (
+                <button type="button" key={agent.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${agent.name}`} onClick={() => onAgent(agent.name)}>
+                  {inside}
+                </button>
+              ) : (
+                <div key={agent.name} className="rl-rowline rl-rowline-top">
+                  {inside}
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}
       {tab === 'knowledge' ? (
         <div className="rl-stack rl-narrowcol">
-          <p className="rl-muted">What agents are given to read about this project, by topic. A topic is read, checked or changed in Knowledge, on the left.</p>
+          <p className="rl-muted">What agents are given to read about this project, by topic. Pick one to open it in Knowledge, where it is read, checked and edited.</p>
           {data?.packs.length ? (
             <div className="rl-rows">
-              {data.packs.map((pack) => (
-                <div key={pack.name} className="rl-rowline rl-rowline-top">
-                  <span className="rl-grow rl-rowtext">
-                    <b>{pack.name}</b>
-                    <span className="rl-muted">{pack.summary}</span>
-                  </span>
-                  <span className="rl-chip rl-chip-quiet" title={`${pack.characters.toLocaleString()} characters`}>{sizeOf(pack.characters)}</span>
-                </div>
-              ))}
+              {data.packs.map((pack) => {
+                const inside = (
+                  <>
+                    <span className="rl-grow rl-rowtext">
+                      <b>{pack.name}</b>
+                      <span className="rl-muted">{pack.summary}</span>
+                    </span>
+                    <span className="rl-chip rl-chip-quiet" title={`${pack.characters.toLocaleString()} characters`}>{sizeOf(pack.characters)}</span>
+                  </>
+                );
+                return onTopic && known?.topics.includes(pack.name) ? (
+                  <button type="button" key={pack.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${pack.name}`} onClick={() => onTopic(pack.name)}>
+                    {inside}
+                  </button>
+                ) : (
+                  <div key={pack.name} className="rl-rowline rl-rowline-top">
+                    {inside}
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <p className="rl-none">This project has no knowledge yet, or no chat has been started.</p>
