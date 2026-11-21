@@ -287,7 +287,8 @@ What the owner's first full milestone in the dev window changed:
   reviewer could not judge (in a browser) stayed "not said" although another had ruled it met. Each check now
   takes the firmest answer (not met, else met, else not known) and keeps who ruled it.
 - **Whoever judges a slice is a reviewer of its loop.** Relay merges the moment the named reviewers approve;
-  a check asked for afterwards cannot hold the merge. Lead is told so. Work on a slice after it was merged
+  Lead is told so. A check asked for afterwards is waited for, and if it says changes are needed the slice is
+  not merged: the changes are made on the same run, or the owner's Retry merges it as it is. Work on a slice after it was merged
   reads as a follow-up, with what it is for.
 - **Tasks are named by the kind of work** (Build, Run the tests, Code review, Update the knowledge), not by
   the slice's title again; the title as written is the row's tooltip.

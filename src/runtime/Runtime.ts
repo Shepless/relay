@@ -1022,7 +1022,14 @@ export class Runtime {
       'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
       'slice.checks': (params) => this.sliceRecords.checks(params.project, params.specPath),
       'slice.tasksDone': (params) => this.sliceRecords.tasksDone(params.project, params.specPath),
-      'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
+      'slice.retry': (params) => {
+        // (the owner's Retry of a slice held by a late check: merged as it is)
+        const held = this.sliceRecords.get(params.project, params.specPath)?.runId;
+        if (held && this.heldBy(held)) {
+          this.mergeAnyway.add(held);
+        }
+        return { did: this.sliceRecords.retry(params.project, params.specPath) ?? null };
+      },
       'milestones.list': (params) =>
         this.milestones.list(params.project).map((record) => ({
           key: record.key,
@@ -1210,6 +1217,14 @@ export class Runtime {
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
+      // A check asked for after the reviewers approved (an audit of Lead's own) that says changes are needed holds
+      // the merge: nothing is merged over a finding. The owner's Retry merges it as it is
+      const held = this.mergeAnyway.delete(runId) ? undefined : this.heldBy(runId);
+      if (held) {
+        const result = { state: 'blocked' as const, files: [], text: held };
+        this.orchestration.setLanding(runId, result);
+        return result;
+      }
       this.orchestrator.landing.add(runId);
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       try {
@@ -1237,6 +1252,22 @@ export class Runtime {
       () => this.sliceRecords.sync(),
     );
     return next;
+  }
+
+  /** Slices the owner said to merge as they are, over a check that asked for changes. */
+  private readonly mergeAnyway = new Set<string>();
+
+  /**
+   * Why a slice's approved work is not merged yet: a check or review of it that was asked for after its
+   * reviewers approved, and that says changes are needed. Undefined when there is none (or it is no slice).
+   */
+  private heldBy(runId: string): string | undefined {
+    const loop = this.orchestration.listLoops(runId).filter((candidate) => candidate.kind === 'review_loop').at(-1);
+    if (!this.sliceRecords.ofRun(runId) || loop?.state !== 'approved' || !loop.endedAt) {
+      return undefined;
+    }
+    const late = this.orchestration.listTasks(runId).filter((task) => (task.role === 'check' || task.role === 'review') && task.createdAt >= (loop.endedAt as number) && (task.result as { verdict?: string } | undefined)?.verdict === 'changes_needed').at(-1);
+    return late ? `a check asked for after it was approved says changes are needed ("${late.title.slice(0, 80)}"). Have them made on the same run (review_loop_start with runId ${runId}), or Retry to merge it as it is` : undefined;
   }
 
   /**

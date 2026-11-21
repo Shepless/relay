@@ -747,6 +747,35 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
   });
 
+  test('a check asked for after the reviewers approved, that says changes are needed, holds the merge; the owner\'s Retry merges it as it is', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    world.agents.Looker = { onDispatch: [report({ verdict: 'changes_needed', summary: 'MUST CHANGE: the button is too big.' })] };
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    // Lead asks for an audit of its own, after the approval: it finds something
+    const run = runtime.orchestration.getRun(runId) as NonNullable<ReturnType<typeof runtime.orchestration.getRun>>;
+    const audit = value(runtime.orchestrator.startTask(run, { title: 'Browser audit of the parser', spec: 'Look at it', role: 'check', agent: 'Looker' }));
+    await audit.ended;
+    const held = await runtime.land(runId);
+    assert.equal(held.state, 'blocked');
+    assert.match(held.text, /^a check asked for after it was approved says changes are needed \("Browser audit of the parser"\)\. Have them made on the same run/);
+    // Nothing was merged, and the slice says why
+    await waitFor('the slice to say so', () => runtime.sliceRecords.get(repo, spec)?.state === 'failed');
+    assert.equal(runtime.sliceRecords.get(repo, spec)?.mergeCommit ?? null, null);
+    assert.equal(runtime.orchestration.landedAt(runId), null);
+    // The owner's Retry: merged as it is
+    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: spec })) as Outcome<{ did: string | null }>), { did: 'merge' });
+    assert.equal((await runtime.land(runId)).state, 'added');
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
+  });
+
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });
