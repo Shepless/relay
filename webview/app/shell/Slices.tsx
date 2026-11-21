@@ -487,11 +487,126 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
   );
 }
 
+const EVIDENCE_KIND = { tests: 'Tests run by Relay', review: 'Ruled in code review', shown: 'Shown by the agent' } as const;
+
+function EvidenceRow({ item, act, now }: { item: NonNullable<SliceEntry['slice']['evidence']>[number]; act: SliceActions; now: number }) {
+  return (
+    <div className={`rl-ev${item.current ? '' : ' rl-ev-old'}`}>
+      <Dot of={item.result === 'passed' ? 'ok' : item.result === 'failed' ? 'bd' : 'no'} />
+      <span className="rl-ev-main">
+        <span>{item.kind === 'review' && item.result === 'passed' ? 'Met.' : item.text || (item.result === 'passed' ? 'Passed.' : 'Not shown.')}</span>
+        {item.files.length ? (
+          <span className="rl-ev-files">
+            {item.files.map((file) => (
+              <button type="button" key={file} className="rl-ev-file" title="Open this file" onClick={() => act.openFile(file)}>
+                <code>{file}</code>
+              </button>
+            ))}
+          </span>
+        ) : null}
+        <span className="rl-k">
+          {[item.by || 'Relay', item.kind === 'tests' ? '' : EVIDENCE_KIND[item.kind], agoOf(item.at, now)].filter(Boolean).join(' · ')}
+        </span>
+      </span>
+      <span className={`rl-chip ${item.current ? 'rl-chip-agreed' : 'rl-chip-quiet'}`}>{item.current ? 'On this code' : 'Older code'}</span>
+    </div>
+  );
+}
+
+/**
+ * Evidence: everything recorded for the slice, with the code it was recorded on. First the runs of the
+ * tests Relay made, then each check with what was shown for it. Evidence from older code is kept, and
+ * marked: it does not count.
+ */
+function EvidenceTab({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
+  const { slice, phase } = entry;
+  const evidence = [...(slice.evidence ?? [])].reverse();
+  const ended = !!slice.record && (phase === 'done' || phase === 'failed');
+  if (!evidence.length) {
+    return (
+      <div className="rl-stack">
+        <p className="rl-muted">{phase === 'plan' ? 'No evidence yet: nothing has been built to check.' : slice.record ? 'No evidence was recorded for it. Evidence is kept from this version of Relay on; what there is from before is in its receipt.' : 'No evidence yet.'}</p>
+        {ended ? (
+          <div className="rl-row">
+            <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+  const tests = evidence.filter((item) => item.checkId === null);
+  const checks = slice.checks ?? [];
+  // (evidence for a check the plan no longer lists is still shown, under its id)
+  const stray = [...new Set(evidence.filter((item) => item.checkId !== null && !checks.some((check) => check.id === item.checkId)).map((item) => item.checkId as string))];
+  return (
+    <div className="rl-stack">
+      <p className="rl-muted">Everything recorded for this slice, newest first. Only evidence on the code as it is now counts; evidence from older code is kept and marked.</p>
+      {tests.length ? (
+        <>
+          <div className="rl-h rl-h-row">
+            <span>{EVIDENCE_KIND.tests} · for the slice as a whole</span>
+            <b>{tests.length}</b>
+          </div>
+          {tests.map((item) => (
+            <EvidenceRow key={item.id} item={item} act={act} now={now} />
+          ))}
+        </>
+      ) : null}
+      {[...checks.map((check) => ({ id: check.id, text: check.text, status: check.status })), ...stray.map((id) => ({ id, text: `A check the plan no longer lists (${id})`, status: null }))].map((check) => {
+        const own = evidence.filter((item) => item.checkId === check.id);
+        return (
+          <div key={check.id} className="rl-stack">
+            <div className="rl-h rl-h-row rl-ev-check">
+              <Dot of={check.status === 'met' ? 'ok' : check.status === 'not-met' ? 'bd' : 'no'} />
+              <span>{check.text}</span>
+              <b>{own.length || ''}</b>
+            </div>
+            {own.map((item) => (
+              <EvidenceRow key={item.id} item={item} act={act} now={now} />
+            ))}
+            {!own.length ? <p className="rl-none">Nothing recorded for it yet.</p> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Revisions: the code put up at one commit each time the slice's build was approved, newest first. */
+function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
+  const revisions = [...(entry.slice.revisions ?? [])].reverse();
+  if (!revisions.length) {
+    return <p className="rl-muted">No revision yet. One is made each time its build is approved by the reviewers: the code as it is then, at one commit.</p>;
+  }
+  return (
+    <div className="rl-stack">
+      {revisions.map((revision) => (
+        <section key={revision.n} className="rl-box">
+          <div className="rl-row">
+            <span className="rl-badge rl-sm">R{revision.n}</span>
+            {revision.current ? <b>Current</b> : <span className="rl-muted">Replaced by R{revision.n + 1}</span>}
+            <span className="rl-grow" />
+            {revision.commit ? <code>{revision.commit}</code> : null}
+            <span className="rl-ago">{agoOf(revision.at, now)}</span>
+          </div>
+          <dl className="rl-kv">
+            <dt>Checks</dt>
+            <dd>{revision.total ? `${revision.met} of ${revision.total} met when it was put up` : 'Its plan listed no checks'}</dd>
+            <dt>Code review</dt>
+            <dd>Approved by the reviewers</dd>
+            <dt>Your review</dt>
+            <dd>Not part of Relay yet: an approved revision is merged by itself</dd>
+          </dl>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 /** The slice page: where it is, its title and its one line, and its tabs. */
 export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
   const { slice, milestone, phase } = entry;
   const chat = slice.chatId ?? slice.sessionId;
-  const ended = !!slice.record && (phase === 'done' || phase === 'failed');
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   return (
     <>
@@ -521,6 +636,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
       <div className="rl-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
+            {id === 'evidence' && slice.evidence?.length ? `${slice.evidence.length} ` : id === 'revisions' && slice.revisions?.length ? `${slice.revisions.length} ` : ''}
             {label}
           </button>
         ))}
@@ -528,19 +644,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
       {tab === 'overview' ? <Overview entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
       {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
       {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} /> : null}
-      {tab === 'evidence' ? (
-        <div className="rl-stack">
-          <p className="rl-muted">Nothing here yet. Relay does not record evidence for each thing a slice must do; that is built next. What there is today, the tests Relay ran and what the reviewers said, is in its receipt.</p>
-          {ended ? (
-            <div className="rl-row">
-              <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
-            </div>
-          ) : (
-            <p className="rl-muted">Its receipt is written when it is done or has failed.</p>
-          )}
-        </div>
-      ) : null}
-      {tab === 'revisions' ? <p className="rl-muted">Nothing here yet. A revision is the code put up for your review, at one commit; it comes with the outcome review, which is not part of Relay yet.</p> : null}
+      {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
+      {tab === 'revisions' ? <RevisionsTab entry={entry} now={now} /> : null}
       {tab === 'git' ? (
         <div className="rl-stack">
           <dl className="rl-kv">

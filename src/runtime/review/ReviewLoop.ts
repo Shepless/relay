@@ -57,7 +57,7 @@ export interface ReviewLoopDeps {
   /** Why a build of this slice may not be started by this chat now (it is already being built from another), or undefined when it may. */
   sliceTaken?(input: { caller: string; specPath: string; runId?: string }): string | undefined;
   /** Told each time a slice's checks are ruled on: after a round of reviews that did not approve it, and when its build is approved. */
-  onRuled?(run: Run, ruling: AcceptanceRuling): void;
+  onRuled?(run: Run, ruling: AcceptanceRuling, /** The code it was ruled on. */ stamp?: string): void;
   /** Told when a spec's sign-off was approved, with the spec as it was read: the host records that it is agreed. */
   onSpecApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Told when a build has been approved: the knowledge its changes made out of date is brought up to date in the same job. */
@@ -336,7 +336,10 @@ export class ReviewLoop {
     // The plan's own tasks are ticked by the builder as it goes: it is what the user sees of how far the slice is
     const planTasks = specPath ? (this.deps.acceptance?.tasks?.({ root: this.projectOf(run), specPath }) ?? []) : [];
     const tasksNote = planTasks.length ? `The plan lists these tasks:\n${planTasks.map((task, index) => `${index + 1}. ${task}`).join('\n')}\n\nAs you finish each one, call task_done with its number. Do it as you go, not all at the end.` : '';
-    let buildSpec = [input.spec, specNote, tasksNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
+    // What shows each check is met is recorded as it is done, for the user to read under the slice's Evidence
+    const planChecks = this.acceptanceOf(run, specPath);
+    const evidenceNote = planChecks ? `The plan's checks, by number:\n${planChecks.items.map(listed).join('\n')}\n\nWhen you have something that shows one of them is met (a test you wrote and ran, what you saw when you ran it), record it with evidence_record, giving the check's number.` : '';
+    let buildSpec = [input.spec, specNote, tasksNote, evidenceNote, input.lanes?.length ? `You may change files only under: ${input.lanes.join(', ')}.` : '', note].filter(Boolean).join('\n\n');
     let buildTitle = input.title;
     let reviewedStamp = resumed?.reviewedStamp;
     // Approved before the restart: nothing is built or reviewed again; only what was left is finished
@@ -538,7 +541,7 @@ export class ReviewLoop {
         const said = verdicts.flatMap(({ event }) => (event.kind === 'reported' && HAS_ACCEPTANCE.test(event.summary) ? [event.summary] : []))[0];
         const ruling = said ? this.deps.acceptance?.rule({ root: this.projectOf(run), folder, specPath: accepting.specPath, reply: said, checkPassed: passed ? true : store.listChecks(run.id).length ? undefined : true }) : undefined;
         if (ruling) {
-          this.deps.onRuled(run, ruling);
+          this.deps.onRuled(run, { ...ruling, verifier: verdicts.find(({ event }) => event.kind === 'reported' && event.summary === said)?.reviewer.agent ?? '' }, stamp ?? after);
         }
       }
       if (result.verdict === 'approved') {
@@ -731,7 +734,7 @@ export class ReviewLoop {
     const ruling = host.rule({ root, folder, specPath, reply: said, checkPassed });
     this.deps.log.info('acceptance.ruled', { runId: run.id, loopId: loop.id, met: ruling?.results.filter((row) => row.status === 'met').length ?? 0, total: ruling?.results.length ?? 0, askedAgain: !reviewed.some((review) => HAS_ACCEPTANCE.test(review.said)) });
     if (ruling) {
-      this.deps.onRuled?.(run, { ...ruling, verifier: from.reviewer.agent });
+      this.deps.onRuled?.(run, { ...ruling, verifier: from.reviewer.agent }, stamp);
     }
     return ruling && { ...ruling, verifier: from.reviewer.agent };
   }

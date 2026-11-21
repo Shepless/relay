@@ -13,6 +13,10 @@ export interface SliceReceiptFacts {
   acceptance: number | null;
   /** How many of its checks were met when they were last ruled on, of how many ruled. Null: they were never ruled on. */
   checks?: { met: number; of: number } | null;
+  /** How much evidence was recorded for it, and how much of that is on the code as it ended. */
+  evidence?: { recorded: number; current: number } | null;
+  /** Its latest revision: the code put up when its build was approved. */
+  revision?: { n: number; commit: string | null } | null;
   /** What the merge changed. */
   changed: { files: number; added: number; removed: number } | null;
   tests: { command: string; passed: boolean; passCount: number | null } | null;
@@ -45,6 +49,8 @@ export function sliceReceipt(facts: SliceReceiptFacts): string {
     ['Result', facts.state === 'done' ? `Done, merged into ${facts.mergedInto ?? 'your branch'}${facts.mergeCommit ? ` as ${facts.mergeCommit}` : ''} on ${when(facts.at)}` : `Failed on ${when(facts.at)}: ${facts.reason ?? 'it could not be finished'}`],
     ['Asked', `${facts.specPath}${facts.acceptance !== null ? ` (${facts.acceptance} check${facts.acceptance === 1 ? '' : 's'})` : ''}`],
     ['Checks', facts.checks ? `${facts.checks.met} of ${facts.checks.of} met` : facts.acceptance ? 'not ruled on' : 'none written'],
+    ['Evidence', facts.evidence?.recorded ? `${facts.evidence.recorded} recorded, ${facts.evidence.current} on the code as it ended` : 'none recorded'],
+    ['Revision', facts.revision ? `R${facts.revision.n}${facts.revision.commit ? ` at ${facts.revision.commit}` : ''}` : 'none: its build was never approved'],
     ['Changed', facts.changed ? `${facts.changed.files} file${facts.changed.files === 1 ? '' : 's'} (+${facts.changed.added} −${facts.changed.removed})` : facts.state === 'done' ? 'not recorded' : 'nothing merged'],
     ['Tests', facts.tests ? `${facts.tests.command} ${facts.tests.passed ? 'passed' : 'failed'}${facts.tests.passCount !== null ? `, ${facts.tests.passCount} test${facts.tests.passCount === 1 ? '' : 's'}` : ''}` : 'none ran'],
     ['Review', facts.reviews.length ? facts.reviews.map((review) => `${review.reviewer} ${review.verdict === 'approved' ? 'approved' : review.verdict === 'changes_needed' ? 'asked for changes' : 'gave no verdict'}`).join('; ') : 'not reviewed'],

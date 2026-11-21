@@ -442,10 +442,10 @@ export class Runtime {
         // (its own job carrying on, a fix round or a build started for it by Relay, is not a second build)
         return underWay && record.runId && record.runId !== runId ? `this slice is already being built (run ${record.runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` : undefined;
       },
-      onRuled: (run, ruling) => {
+      onRuled: (run, ruling, stamp) => {
         const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
         const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
-        this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`);
+        this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`, stamp);
       },
       onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
@@ -482,6 +482,12 @@ export class Runtime {
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
       autoMerge: () => deps.autoMerge?.() ?? true,
+      headOf: async (runId) => {
+        const run = this.orchestration.getRun(runId);
+        const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+        const head = worktree?.state === 'ready' ? await this.gitRunner.run(worktree.path, ['rev-parse', '--short', 'HEAD']) : undefined;
+        return head?.code === 0 ? head.stdout.trim() : undefined;
+      },
       ended: (record) => void this.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
       supersede: (project, specPath, keepRunId) => {
         // An earlier build of the slice, never merged: the merged one replaces it
@@ -517,6 +523,30 @@ export class Runtime {
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
         reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
+        // An agent shows something for one check of its slice: kept as evidence, on the code as it is at that moment
+        evidence: (caller, input) => {
+          const runId = this.orchestrator.runOfWorker(caller);
+          const record = runId ? this.sliceRecords.ofRun(runId) : undefined;
+          if (!runId || !record) {
+            return refuse('conflict', 'your task is not part of a roadmap slice, so it has no checks to record evidence for');
+          }
+          const items = this.acceptanceItems?.({ root: record.project, specPath: record.specPath })?.items ?? [];
+          const item = items.find((candidate) => candidate.n === input.check);
+          if (!item) {
+            return refuse('not_found', items.length ? `the plan lists ${items.length} check${items.length === 1 ? '' : 's'}; there is no check ${input.check}` : 'the plan lists no checks');
+          }
+          const id = this.sliceRecords.shown(runId, { checkId: item.id ?? `c${item.n}`, result: input.result, text: input.what, files: (input.files ?? []).slice(0, 5), by: this.journal.getSession(caller)?.agentName ?? '' });
+          // (which code it is on is worked out after the reply is on its way: taking stock of the files takes a moment)
+          const run = this.orchestration.getRun(runId);
+          const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+          if (id && worktree?.state === 'ready') {
+            void this.changes
+              .snapshot(worktree.path, { runId })
+              .then((stamp) => stamp && this.sliceRecords.stampEvidence(id, stamp))
+              .catch(() => undefined);
+          }
+          return ok({ next: 'Recorded. A check is ruled met from the review, on the code as it is then; carry on.' });
+        },
         // A builder ticks a task of its slice's plan as it finishes it
         taskDone: (caller, input) => {
           const runId = this.orchestrator.runOfWorker(caller);
@@ -989,6 +1019,7 @@ export class Runtime {
       },
       'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
       'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
+      'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
       'slice.checks': (params) => this.sliceRecords.checks(params.project, params.specPath),
       'slice.tasksDone': (params) => this.sliceRecords.tasksDone(params.project, params.specPath),
       'slice.retry': (params) => ({ did: this.sliceRecords.retry(params.project, params.specPath) ?? null }),
@@ -1242,6 +1273,8 @@ export class Runtime {
       specPath: record.specPath,
       acceptance: this.acceptanceItems?.({ root: record.project, specPath: record.specPath })?.items.length ?? null,
       checks: ((ruled) => (ruled.length ? { met: ruled.filter((check) => check.status === 'met').length, of: ruled.length } : null))(this.sliceRecords.checks(record.project, record.specPath)),
+      evidence: ((evidence) => ({ recorded: evidence.length, current: evidence.filter((entry) => entry.current).length }))(this.sliceRecords.evidence(record.project, record.specPath)),
+      revision: ((revision) => (revision ? { n: revision.n, commit: revision.commit } : null))(this.sliceRecords.revisions(record.project, record.specPath).at(-1)),
       changed: counted ? { files: Number(counted[1]), added: Number(counted[2] ?? 0), removed: Number(counted[3] ?? 0) } : null,
       tests: check ? { command: check.command, passed: check.state === 'passed', passCount: check.passCount } : null,
       reviews,

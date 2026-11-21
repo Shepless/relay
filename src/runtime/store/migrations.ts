@@ -462,4 +462,43 @@ CREATE TABLE slice_tasks (
 );
 `,
   },
+  {
+    // Evidence: what was recorded for a slice, and for which of its checks: a run of the tests by Relay, what a
+    // reviewer ruled, what an agent showed. Each names the code it was recorded on (a fingerprint of the
+    // slice's files as they were), so evidence from older code is kept and never counted. And revisions: the
+    // code put up at one commit each time a slice's build is approved (R1, R2…). A slice knows the code it is
+    // at now, and each check's standing knows the code it was ruled on.
+    version: 19,
+    sql: `
+ALTER TABLE slices ADD COLUMN stamp TEXT;
+ALTER TABLE slice_checks ADD COLUMN stamp TEXT;
+CREATE TABLE slice_evidence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slice_id TEXT NOT NULL,
+  check_id TEXT,
+  kind TEXT NOT NULL,
+  result TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  files TEXT NOT NULL DEFAULT '[]',
+  stamp TEXT,
+  phase TEXT NOT NULL DEFAULT '',
+  recorded_by TEXT NOT NULL DEFAULT '',
+  run_id TEXT,
+  source TEXT UNIQUE,
+  at INTEGER NOT NULL
+);
+CREATE INDEX slice_evidence_slice ON slice_evidence (slice_id, id);
+CREATE TABLE slice_revisions (
+  slice_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  commit_id TEXT,
+  stamp TEXT,
+  run_id TEXT,
+  met INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (slice_id, n)
+);
+`,
+  },
 ];

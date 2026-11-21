@@ -25,6 +25,8 @@ export const sliceRecordSchema = z.object({
   mergedAt: z.number().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
+  /** The code it is at now: a fingerprint of its files as they were last built, tested or reviewed. */
+  stamp: z.string().nullable().optional(),
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 
@@ -68,8 +70,44 @@ export const sliceCheckSchema = z.object({
   spec: z.string(),
   ruledBy: z.string(),
   ruledAt: z.number(),
+  /** The code it was ruled on. */
+  stamp: z.string().nullable().optional(),
 });
 export type SliceCheck = z.infer<typeof sliceCheckSchema>;
+
+/**
+ * One piece of evidence for a slice: a run of the tests by Relay ('tests', for the slice as a whole), what a
+ * reviewer ruled of one check ('review'), or what an agent showed for one check ('shown'). It names the code
+ * it was recorded on; `current` says whether that is the code the slice is at now.
+ */
+export const sliceEvidenceSchema = z.object({
+  id: z.number(),
+  /** The check it is for; null for the slice as a whole. */
+  checkId: z.string().nullable(),
+  kind: z.enum(['tests', 'review', 'shown']),
+  result: z.enum(['passed', 'failed', 'unknown']),
+  /** What was shown, in a line; for a ruling, the engine's short reason when it is not met. */
+  text: z.string(),
+  files: z.array(z.string()),
+  stamp: z.string().nullable(),
+  by: z.string(),
+  at: z.number(),
+  current: z.boolean(),
+});
+export type SliceEvidence = z.infer<typeof sliceEvidenceSchema>;
+
+/** The code of a slice put up at one commit, each time its build was approved: R1, R2… */
+export const sliceRevisionSchema = z.object({
+  n: z.number(),
+  commit: z.string().nullable(),
+  at: z.number(),
+  /** How its checks stood when it was put up. */
+  met: z.number(),
+  total: z.number(),
+  /** The latest, on the code the slice is at now. */
+  current: z.boolean(),
+});
+export type SliceRevision = z.infer<typeof sliceRevisionSchema>;
 
 /** The phases of a slice, and the only words for where it is. A slice with no record is in Plan. */
 export const PHASE_WORD: Record<SliceState | 'planned', string> = { planned: 'Plan', building: 'Build', checking: 'Test', reviewing: 'Code Review', merging: 'Merging', done: 'Done', failed: 'Failed' };

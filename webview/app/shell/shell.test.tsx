@@ -174,15 +174,15 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.deepEqual([done, agree, failed, page('07'), page('02')].map((html) => />Delete<\/button>/.test(html)), [true, true, true, false, false]);
   });
 
-  test('Phases shows the path with where it is; a failed slice shows where it stopped; Evidence and Revisions say there is nothing yet', () => {
+  test('Phases shows the path with where it is; a failed slice shows where it stopped; Evidence and Revisions say so when there is nothing', () => {
     const marks = (html: string) => [...html.matchAll(/<div class="rl-check"><span class="rl-st rl-st-(\w+)"[^>]*>.*?<\/span><span><b>([^<]+)<\/b>(.*?)<\/span><span class="rl-k">/g)].map((m) => `${m[2].replace('&amp;', '&')}:${m[1]}${m[3].replace(/<[^>]+>/g, '')}`);
     assert.deepEqual(marks(page('02', 'phases', history)), ['Plan:ok', 'Build:ok · 40m ago', 'Test:ok · 20m ago', 'Code Review:ok · 15m ago', 'Merging:wk · now · 4m ago', 'Done:no']);
     assert.deepEqual(marks(page('03', 'phases', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:ok', 'Build:ok · 30m ago', 'Test:bd · it stopped here · 20m ago', 'Code Review:no', 'Merging:no', 'Done:no']);
     assert.deepEqual(marks(page('01', 'phases')), ['Plan:ok', 'Build:ok', 'Test:ok', 'Code Review:ok', 'Merging:ok', 'Done:ok']);
     assert.deepEqual(marks(page('04', 'phases')), ['Plan:wk · now', 'Build:no', 'Test:no', 'Code Review:no', 'Merging:no', 'Done:no']);
-    assert.match(page('01', 'evidence'), /Nothing here yet\..*>Open its receipt<\/button>/);
-    assert.match(page('07', 'evidence'), /Its receipt is written when it is done or has failed\./);
-    assert.match(page('01', 'revisions'), /Nothing here yet\. A revision is the code put up for your review/);
+    assert.match(page('01', 'evidence'), /No evidence was recorded for it\..*>Open its receipt<\/button>/);
+    assert.match(page('04', 'evidence'), /No evidence yet: nothing has been built to check\./);
+    assert.match(page('01', 'revisions'), /No revision yet\. One is made each time its build is approved/);
     assert.match(page('04', 'git'), /Merges into<\/dt><dd><code>milestone\/v1<\/code>, then <code>main<\/code> with the milestone<\/dd><dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
     assert.match(page('01', 'git'), /Into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>/);
   });
@@ -244,6 +244,33 @@ suite('The plan: outcome, checks and tasks', () => {
     assert.equal(tasksFor(planned({ tasks: [] }), job).length, 3);
     const side = renderToStaticMarkup(<SliceSide entry={{ ...entry('07'), slice: planned({}) }} history={[]} job={job} now={NOW} onAgent={noop} />);
     assert.match(side, /<span>Tasks<\/span><b>1 \/ 2<\/b><\/div><div class="rl-task"><span>Add the queue service<\/span>/);
+  });
+
+  test('Evidence: Relay\'s test runs for the slice, then each check with what was shown for it; evidence from older code is kept and marked. Revisions: R1, R2, the latest current', () => {
+    const ev = (id: number, checkId: string | null, kind: 'tests' | 'review' | 'shown', result: 'passed' | 'failed' | 'unknown', text: string, more: Record<string, unknown> = {}) => ({ id, checkId, kind, result, text, files: [], stamp: 't2', by: 'Critic', at: NOW - id * MIN, current: true, ...more });
+    const withEvidence = planned({
+      evidence: [
+        ev(6, null, 'tests', 'failed', 'npm test: 140 passed, 2 failed', { by: 'Relay', current: false, stamp: 't1' }),
+        ev(5, 'drawer', 'shown', 'passed', 'Opened the drawer from the Settings screen.', { by: 'Coder', files: ['web/Drawer.test.tsx'] }),
+        ev(4, null, 'tests', 'passed', 'npm test: 148 passed', { by: 'Relay' }),
+        ev(3, 'drawer', 'review', 'passed', '', { files: ['web/Drawer.tsx'] }),
+        ev(2, 'why', 'review', 'failed', 'The reviewers found it is not met.'),
+        ev(1, 'gone', 'review', 'passed', ''),
+      ],
+      revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 50 * MIN, met: 2, total: 3, current: false }, { n: 2, commit: 'e4f5a6b', at: NOW - 5 * MIN, met: 3, total: 3, current: true }],
+    });
+    const html = at(withEvidence, 'evidence');
+    // The tabs count what there is
+    assert.match(html, /aria-selected="true">6 Evidence<\/button><button[^>]*>2 Revisions<\/button>/);
+    // Relay's own runs first, newest first: the latest passed on this code, the older one failed on older code
+    assert.match(html, /Tests run by Relay · for the slice as a whole<\/span><b>2<\/b><\/div><div class="rl-ev">.*?npm test: 148 passed.*?<span class="rl-k">Relay · 4m ago<\/span>.*?rl-chip-agreed">On this code<\/span><\/div><div class="rl-ev rl-ev-old"><span class="rl-st rl-st-bd".*?npm test: 140 passed, 2 failed.*?rl-chip-quiet">Older code<\/span>/);
+    // Then each check, with what was shown for it: the ruling from code review, and what the builder showed, with its files to open
+    assert.match(html, /<span>The drawer opens from any screen<\/span><b>2<\/b><\/div><div class="rl-ev">.*?<span>Met\.<\/span>.*?<code>web\/Drawer\.tsx<\/code>.*?Critic · Ruled in code review · 3m ago.*?Opened the drawer from the Settings screen\..*?<code>web\/Drawer\.test\.tsx<\/code>.*?Coder · Shown by the agent · 5m ago/);
+    assert.match(html, /<span>A failed job says why<\/span><b>1<\/b>.*?The reviewers found it is not met\./);
+    assert.match(html, /<span>Nothing else broke<\/span><b><\/b><\/div><p class="rl-none">Nothing recorded for it yet\.<\/p>/);
+    assert.match(html, /A check the plan no longer lists \(gone\)/);
+    const revisions = at(withEvidence, 'revisions');
+    assert.deepEqual([...revisions.matchAll(/<span class="rl-badge rl-sm">(R\d)<\/span>(?:<b>(Current)<\/b>|<span class="rl-muted">(Replaced by R\d)<\/span>)<span class="rl-grow"><\/span><code>(\w+)<\/code>.*?<dd>(\d of \d met when it was put up)<\/dd>/g)].map((m) => [m[1], m[2] ?? m[3], m[4], m[5]]), [['R2', 'Current', 'e4f5a6b', '3 of 3 met when it was put up'], ['R1', 'Replaced by R2', 'a1b2c3d', '2 of 3 met when it was put up']]);
   });
 
   test('with plan review off nothing waits to be agreed: a plan that can be built is up next', () => {

@@ -1,11 +1,11 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { SliceCheck, SliceEvent, SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 
 const COLUMNS = `id, project, spec_path AS specPath, state, reason, run_id AS runId, merge_commit AS mergeCommit, merged_into AS mergedInto,
-  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt`;
+  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, stamp`;
 
 /** How long a slice's chat may take to start its build before a quiet chat means it never will. */
 const STARTING_MS = 3 * 60_000;
@@ -31,6 +31,8 @@ export interface SliceRecordsDeps {
   autoMerge(): boolean;
   /** An earlier build of a slice that is now merged from a newer one: its unmerged copy is removed. */
   supersede(project: string, specPath: string, keepRunId: string): void;
+  /** The commit a job's own copy of the project is at, when it still has one. */
+  headOf?(runId: string): Promise<string | undefined>;
   /** A slice has just become done, or failed: its one line is said in its chat and its receipt written. */
   ended?(record: SliceRecord): void;
 }
@@ -107,7 +109,7 @@ export class SliceRecords {
   /** Where each check of a slice stands, as last ruled, in the order of its plan. */
   checks(project: string, specPath: string): SliceCheck[] {
     const record = this.get(project, specPath);
-    const rows = record ? this.deps.core.all<Omit<SliceCheck, 'evidence'> & { evidence: string }>('SELECT check_id AS checkId, n, status, reason, evidence, spec, ruled_by AS ruledBy, ruled_at AS ruledAt FROM slice_checks WHERE slice_id = ? ORDER BY n', record.id) : [];
+    const rows = record ? this.deps.core.all<Omit<SliceCheck, 'evidence'> & { evidence: string }>('SELECT check_id AS checkId, n, status, reason, evidence, spec, ruled_by AS ruledBy, ruled_at AS ruledAt, stamp FROM slice_checks WHERE slice_id = ? ORDER BY n', record.id) : [];
     return rows.map((row) => ({ ...row, evidence: JSON.parse(row.evidence) as string[] }));
   }
 
@@ -133,21 +135,104 @@ export class SliceRecords {
    * A job's checks were ruled on (after a round of reviews, or when its build was approved): each check
    * now stands as this ruling says, by its id. Checks the ruling does not name are left as they were.
    */
-  ruled(runId: string, ruling: { spec: string; verifier: string; results: { n: number; status: string; reason?: string; evidence: string[] }[] }, idOf: (n: number) => string): void {
+  ruled(runId: string, ruling: { spec: string; verifier: string; results: { n: number; status: string; reason?: string; evidence: string[] }[] }, idOf: (n: number) => string, stamp?: string): void {
     const record = this.ofRun(runId);
     if (!record || this.stopped) {
       return;
     }
     const { core } = this.deps;
     const now = core.clock.now();
+    if (stamp) {
+      core.run('UPDATE slices SET stamp = ? WHERE id = ?', stamp, record.id);
+    }
     for (const row of ruling.results) {
       core.run(
-        `INSERT INTO slice_checks (slice_id, check_id, n, status, reason, evidence, spec, run_id, ruled_by, ruled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (slice_id, check_id) DO UPDATE SET n = excluded.n, status = excluded.status, reason = excluded.reason, evidence = excluded.evidence, spec = excluded.spec, run_id = excluded.run_id, ruled_by = excluded.ruled_by, ruled_at = excluded.ruled_at`,
-        record.id, idOf(row.n), row.n, row.status, row.reason ?? null, JSON.stringify(row.evidence), ruling.spec, runId, ruling.verifier, now,
+        `INSERT INTO slice_checks (slice_id, check_id, n, status, reason, evidence, spec, run_id, ruled_by, ruled_at, stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (slice_id, check_id) DO UPDATE SET n = excluded.n, status = excluded.status, reason = excluded.reason, evidence = excluded.evidence, spec = excluded.spec, run_id = excluded.run_id, ruled_by = excluded.ruled_by, ruled_at = excluded.ruled_at, stamp = excluded.stamp`,
+        record.id, idOf(row.n), row.n, row.status, row.reason ?? null, JSON.stringify(row.evidence), ruling.spec, runId, ruling.verifier, now, stamp ?? null,
       );
+      // The ruling is itself evidence for the check, on this code: what the reviewer showed, or why it is not met
+      this.keep(record, { checkId: idOf(row.n), kind: 'review', result: row.status === 'met' ? 'passed' : row.status === 'not-met' ? 'failed' : 'unknown', text: row.reason ?? '', files: row.evidence, stamp: stamp ?? null, by: ruling.verifier, source: `ruling:${runId}:${stamp ?? now}:${idOf(row.n)}:${ruling.verifier}` });
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+  }
+
+  /** The evidence recorded for a slice, oldest first: each says whether it is on the code the slice is at now. */
+  evidence(project: string, specPath: string): SliceEvidence[] {
+    const record = this.get(project, specPath);
+    const rows = record
+      ? this.deps.core.all<Omit<SliceEvidence, 'files' | 'current'> & { files: string; phase: string }>('SELECT id, check_id AS checkId, kind, result, text, files, stamp, phase, recorded_by AS by, at FROM slice_evidence WHERE slice_id = ? ORDER BY id', record.id)
+      : [];
+    // (a test run made while it was being merged is on the code as merged: it counts as now)
+    return rows.map(({ phase, ...row }) => ({ ...row, files: JSON.parse(row.files) as string[], current: phase === 'merging' || (!!row.stamp && row.stamp === record?.stamp) }));
+  }
+
+  /** A slice's revisions, oldest first: the code put up at one commit each time its build was approved. */
+  revisions(project: string, specPath: string): SliceRevision[] {
+    const record = this.get(project, specPath);
+    const rows = record ? this.deps.core.all<{ n: number; commit: string | null; at: number; met: number; total: number }>('SELECT n, commit_id AS "commit", at, met, total FROM slice_revisions WHERE slice_id = ? ORDER BY n', record.id) : [];
+    return rows.map((row, index) => ({ ...row, current: index === rows.length - 1 }));
+  }
+
+  /**
+   * An agent shows something for one check of its slice (a file, a run, what it saw): kept as evidence on
+   * the code as it is. It does not by itself make the check met: that is ruled from the review. Returns the
+   * evidence's id, or undefined when the job is not a slice's.
+   */
+  shown(runId: string, input: { checkId: string; result: 'passed' | 'failed'; text: string; files: string[]; by: string }): number | undefined {
+    const record = this.ofRun(runId);
+    if (!record || this.stopped) {
+      return undefined;
+    }
+    const id = this.keep(record, { ...input, kind: 'shown', stamp: record.stamp ?? null, source: null });
+    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
+    return id;
+  }
+
+  /** The code a piece of evidence was recorded on, once it has been worked out. */
+  stampEvidence(id: number, stamp: string): void {
+    this.deps.core.run('UPDATE slice_evidence SET stamp = ? WHERE id = ?', stamp, id);
+  }
+
+  private keep(record: SliceRecord, input: { checkId: string | null; kind: SliceEvidence['kind']; result: SliceEvidence['result']; text: string; files: string[]; stamp: string | null; by: string; source: string | null }): number {
+    const { core } = this.deps;
+    core.run(
+      'INSERT OR IGNORE INTO slice_evidence (slice_id, check_id, kind, result, text, files, stamp, phase, recorded_by, run_id, source, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      record.id, input.checkId, input.kind, input.result, input.text, JSON.stringify(input.files), input.stamp, record.state, input.by, record.runId, input.source, core.clock.now(),
+    );
+    return core.get<{ id: number }>('SELECT max(id) AS id FROM slice_evidence WHERE slice_id = ?', record.id)?.id ?? 0;
+  }
+
+  /** Each run of the tests Relay made for a slice's job is evidence for the slice as a whole, on exactly the code it ran on. */
+  private testRuns(record: SliceRecord): void {
+    const { core, store } = this.deps;
+    for (const check of store.listChecks(record.runId as string).filter((candidate) => candidate.state === 'passed' || candidate.state === 'failed' || candidate.state === 'errored')) {
+      const counts = check.passCount !== null ? `${check.passCount} passed${check.failCount ? `, ${check.failCount} failed` : ''}` : check.state === 'passed' ? 'passed' : check.state === 'failed' ? 'failed' : 'could not run';
+      const before = core.get<{ n: number }>('SELECT count(*) AS n FROM slice_evidence WHERE slice_id = ?', record.id)?.n ?? 0;
+      this.keep(record, { checkId: null, kind: 'tests', result: check.state === 'passed' ? 'passed' : 'failed', text: `${check.command}: ${counts}`, files: [], stamp: check.treeStamp || null, by: 'Relay', source: `check:${check.id}` });
+      // (while it is being built, tested and reviewed, the code it was last tested on is the code it is at)
+      if ((core.get<{ n: number }>('SELECT count(*) AS n FROM slice_evidence WHERE slice_id = ?', record.id)?.n ?? 0) > before && check.treeStamp && record.state !== 'merging') {
+        core.run('UPDATE slices SET stamp = ? WHERE id = ?', check.treeStamp, record.id);
+      }
+    }
+  }
+
+  /** A slice's build was approved: the code as it is, at its commit, is a revision (R1, the next time R2…). */
+  private revise(record: SliceRecord): void {
+    const { core } = this.deps;
+    const runId = record.runId as string;
+    const next = (core.get<{ n: number }>('SELECT coalesce(max(n), 0) AS n FROM slice_revisions WHERE slice_id = ?', record.id)?.n ?? 0) + 1;
+    // (the same approval, seen again after a restart, is not a second revision)
+    if (core.get<{ n: number }>('SELECT n FROM slice_revisions WHERE slice_id = ? AND run_id = ?', record.id, runId)) {
+      return;
+    }
+    const checks = core.all<{ status: string }>('SELECT status FROM slice_checks WHERE slice_id = ?', record.id);
+    const stamp = (this.get(record.project, record.specPath) as SliceRecord).stamp ?? null;
+    core.run('INSERT INTO slice_revisions (slice_id, n, commit_id, stamp, run_id, met, total, at) VALUES (?, ?, NULL, ?, ?, ?, ?, ?)', record.id, next, stamp, runId, checks.filter((check) => check.status === 'met').length, checks.length, core.clock.now());
+    void this.deps
+      .headOf?.(runId)
+      .then((commit) => commit && core.run('UPDATE slice_revisions SET commit_id = ? WHERE slice_id = ? AND n = ? AND commit_id IS NULL', commit, record.id, next))
+      .catch(() => undefined);
   }
 
   /** A clash between a job's work and work merged before it was settled by its builder, or could not be. */
@@ -176,6 +261,7 @@ export class SliceRecords {
     }
     if (existing) {
       // (built again: what was ruled of its checks was ruled of other code)
+      // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision)
       core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
       core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
       core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
@@ -204,6 +290,7 @@ export class SliceRecords {
     }
     for (const record of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state != 'done' AND run_id IS NOT NULL`)) {
       const runId = record.runId as string;
+      this.testRuns(record);
       const next = this.where(record);
       if (next.state !== record.state || next.reason !== record.reason) {
         this.set(record, next.state, next.reason);
@@ -364,6 +451,9 @@ export class SliceRecords {
       const now = this.get(record.project, record.specPath) as SliceRecord;
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
       this.note(record, 'state', state, reason ?? merged);
+    }
+    if (state === 'merging' && record.state !== 'merging' && record.runId) {
+      this.revise(record);
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });
     this.deps.log.info('slice.state', { sliceId: record.id, runId: record.runId, from: record.state, to: state, ...(reason ? { reason } : {}) });

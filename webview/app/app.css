@@ -7358,3 +7358,55 @@ body.vscode-high-contrast .gg-l1 {
   white-space: nowrap;
   font-size: 11.5px;
 }
+
+/* Evidence: one row per thing recorded, with the code it was recorded on */
+.rl-ev {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 9px;
+  align-items: start;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  font-size: 12.5px;
+}
+.rl-ev.rl-ev-old {
+  opacity: 0.62;
+}
+.rl-ev-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rl-ev-main .rl-k {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rl-ev-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.rl-ev-file {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  padding: 1px 6px;
+  color: inherit;
+}
+.rl-ev-file:hover {
+  border-color: var(--rl-accent-line);
+}
+.rl-h.rl-ev-check {
+  align-items: center;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12.5px;
+  color: var(--vscode-foreground);
+  margin-top: 10px;
+}
+.rl-h.rl-ev-check > .rl-st {
+  flex: none;
+}

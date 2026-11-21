@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
-import { sliceCheckSchema, sliceEventSchema, sliceViewSchema } from './slices';
+import { sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -226,6 +226,8 @@ export const runtimeRequests = {
   'slice.history': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
   /** Where each check of a slice stands, as last ruled. Empty before its first review. */
   'slice.checks': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(sliceCheckSchema) },
+  /** The evidence recorded for a slice, oldest first, and its revisions. */
+  'slice.evidence': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ evidence: z.array(sliceEvidenceSchema), revisions: z.array(sliceRevisionSchema) }) },
   /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
   'slice.tasksDone': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.array(z.number()) },
   /** Retry of a failed slice: its approved work is merged again ('merge'), or it must be built again, which the caller starts ('build'). */

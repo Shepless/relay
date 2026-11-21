@@ -1,7 +1,7 @@
 # Relay's layout and evidence workflow
 
-Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stages A and B are
-built (branch `feat/slice-workflow`, unreleased); C and D are not; E is parked. It replaces the screens of
+Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stages A, B and C are
+built (branch `feat/slice-workflow`, unreleased); D is not; E is parked. It replaces the screens of
 `slice-workflow.md` (the roadmap rows, the slice page, Home's slice rows); the engine that document describes
 stays, and is what this is built on.
 
@@ -222,6 +222,26 @@ Built on 2026-11-20. How it works, and what it leaves for the later stages:
 - "Met" worked out per check from the evidence on the code as it is now.
 - Revisions: one each time a slice is put up for review.
 - The Evidence and Revisions tabs; the receipt written from the evidence.
+
+Built on 2026-11-21. How it works, and what it leaves for D:
+
+- **The code a slice is at** is a fingerprint of its files, taken each time Relay tests or reviews it (the
+  same one a test run is tied to). Every piece of evidence carries the fingerprint it was recorded on.
+- **Three kinds of evidence** (`slice_evidence`): a run of the tests by Relay, for the slice as a whole;
+  what a reviewer ruled of one check in code review, with the files shown; and what an agent showed for
+  one check, recorded with the tool `evidence_record` (builders are given the checks by number and told to
+  use it).
+- **Evidence from older code is kept and marked "Older code".** A check ruled on older code is no longer
+  met: it reads "Its evidence is from older code" until the next review rules on it again. A test run made
+  while a slice is being merged is on the code as merged, and counts.
+- **A check is met by the reviewers' ruling on the code as it is now** (files shown that exist, and the tests
+  having passed on that code). What an agent shows is kept beside it, and does not by itself make a check
+  met. The owner saying an "in the product" check is met comes with D.
+- **A revision** (`slice_revisions`) is made each time a slice's build is approved: R1, then R2 if it is
+  built and approved again, each at the commit its work was at, with how its checks stood.
+- **The receipt** says how much evidence was recorded and how much of it is on the code as it ended, and
+  names the revision.
+- Slices finished before this have no evidence and no revision; their receipt is what there is.
 
 ### D. The outcome review
 

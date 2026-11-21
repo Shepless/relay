@@ -361,8 +361,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 outcome: slice.spec?.outcome ?? null,
                 checks: (slice.spec?.acceptance ?? []).map((item) => {
                   const ruling = ruled.get(item.id);
-                  return { id: item.id, text: item.text, kind: item.kind, status: ruling?.status ?? null, why: ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: ruling?.evidence ?? [] };
+                  // (met only on the code as it is now: a ruling made on older code no longer counts)
+                  const older = !!ruling?.stamp && !!record?.stamp && ruling.stamp !== record.stamp && record.state !== 'done' && record.state !== 'merging';
+                  return { id: item.id, text: item.text, kind: item.kind, status: older ? ('unknown' as const) : (ruling?.status ?? null), why: older ? 'Its evidence is from older code: it is ruled on again at the next review.' : ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: older ? [] : (ruling?.evidence ?? []) };
                 }),
+                evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
+                revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
                 tasks: (slice.spec?.tasks ?? []).map((task, index) => ({ text: task.text, done: task.checked || ticked.has(index + 1) || (!!record && record.state === 'done') })),
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,

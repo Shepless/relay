@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sliceViewSchema } from './slices';
+import { sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
 /**
  * The Plan tab's picture (design, section 11): the project's roadmap as milestones and the slices
@@ -50,6 +50,9 @@ export const planSliceSchema = z.object({
   checks: z
     .array(z.object({ id: z.string(), text: z.string(), kind: z.enum(['product', 'tests', 'hand']).nullable(), status: z.enum(['met', 'not-met', 'unknown']).nullable(), why: z.string().nullable(), evidence: z.array(z.string()) }))
     .optional(),
+  /** The evidence recorded for it, oldest first, each saying whether it is on the code as it is now; and its revisions. */
+  evidence: z.array(sliceEvidenceSchema).optional(),
+  revisions: z.array(sliceRevisionSchema).optional(),
   /** The tasks of its plan, each ticked by its builder as it is done. */
   tasks: z.array(z.object({ text: z.string(), done: z.boolean() })).optional(),
   /** The chat its job is, or was, run from, while that chat is still kept. */

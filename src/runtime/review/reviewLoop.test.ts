@@ -385,7 +385,7 @@ suite('Review loop, checks and receipts', function () {
       rule: ({ reply }) => ({ spec: 'plan-1', verifier: '', results: [1, 2].map((n) => (new RegExp(`ACCEPTANCE ${n}: MET`).test(reply) ? { n, hash: `h${n}`, status: 'met' as const, evidence: ['a.txt'] } : { n, hash: `h${n}`, status: 'not-met' as const, reason: 'claimed-not-met', evidence: [] })) }),
     };
     // The builder ticks task 1, and a task the plan does not have; the reviewer finds one check met and one not
-    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'task_done', args: { task: 1 } } }, { relay: { tool: 'task_done', args: { task: 9 } } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Coder.onDispatch = [{ echoPrompt: true }, { relay: { tool: 'task_done', args: { task: 1 } } }, { relay: { tool: 'task_done', args: { task: 9 } } }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, { relay: { tool: 'evidence_record', args: { check: 1, result: 'passed', what: 'Ran the parser on a.txt and it wrote the file.', files: ['a.txt'] } } }, { relay: { tool: 'evidence_record', args: { check: 7, result: 'passed', what: 'A check the plan does not have.' } } }, report({ files: ['a.txt'] })];
     world.agents.Critic.onDispatch = [{ echoPrompt: true }, report({ verdict: 'changes_needed', summary: 'ACCEPTANCE 1: MET (evidence: a.txt)\nACCEPTANCE 2: NOT MET' })];
     runtime = await world.start();
     const lead = await open();
@@ -404,10 +404,19 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(value((await runtime.request('slice.tasksDone', { project: repo, specPath: spec })) as Outcome<number[]>), [1]);
     // The reviewer was given each check with the kind of proof it asks for
     assert.match(told('Critic'), /Acceptance items:\n1\. a\.txt is written \(proof: tests\)\n2\. There is a readme\n\nAn item marked "proof: tests" is met only when a test covers it/);
+    // Evidence: Relay's own runs of the tests for the slice as a whole, what the reviewer ruled of each check, and what the builder showed
+    const { evidence, revisions } = value((await runtime.request('slice.evidence', { project: repo, specPath: spec })) as Outcome<{ evidence: { checkId: string | null; kind: string; result: string; by: string; text: string; files: string[]; stamp: string | null; current: boolean }[]; revisions: unknown[] }>);
+    const of = (kind: string) => evidence.filter((entry) => entry.kind === kind);
+    assert.equal(of('tests').length >= 1 && of('tests').every((entry) => entry.checkId === null && entry.by === 'Relay' && entry.result === 'passed' && /^\.\/run-checks: /.test(entry.text) && !!entry.stamp), true);
+    assert.deepEqual(of('review').slice(0, 2).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', '', ['a.txt'], 'Critic'], ['c2', 'failed', 'claimed-not-met', [], 'Critic']]);
+    assert.deepEqual(of('shown').slice(0, 1).map((entry) => [entry.checkId, entry.result, entry.text, entry.files, entry.by]), [['file-written', 'passed', 'Ran the parser on a.txt and it wrote the file.', ['a.txt'], 'Coder']]);
+    assert.equal(of('shown').every((entry) => entry.checkId === 'file-written'), true, 'evidence for a check the plan does not have was refused');
+    // (never approved, so nothing was put up: no revision)
+    assert.deepEqual(revisions, []);
     // Its receipt says how its checks came out
     const receiptFile = path.join(repo, '.relay', 'reports', 'slice-parser.md');
     await waitFor('its receipt', () => fs.existsSync(receiptFile));
-    assert.match(fs.readFileSync(receiptFile, 'utf8'), /^Asked:    \.relay\/milestones\/v1\/parser\.md \(2 checks\)\nChecks:   1 of 2 met$/m);
+    assert.match(fs.readFileSync(receiptFile, 'utf8'), /^Asked:     \.relay\/milestones\/v1\/parser\.md \(2 checks\)\nChecks:    1 of 2 met\nEvidence:  \d+ recorded, \d+ on the code as it ended\nRevision:  none: its build was never approved$/m);
     // An agent that is not working on a slice has no plan to tick
     assert.equal(runtime.orchestrator.runOfWorker(lead.id), undefined);
     // Built again: what was ruled of other code, and the ticks, are gone
@@ -438,7 +447,8 @@ suite('Review loop, checks and receipts', function () {
     // review is asked without the items here, so it lists none; asked for them afterwards, it does)
     let calls = 0;
     world.acceptance = {
-      items: () => (++calls === 1 ? undefined : { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }] }),
+      // (the plan's checks are read twice before the review is asked: for the builder's own list, then for the review)
+      items: () => (++calls <= 2 ? undefined : { spec: '120c#abcd1234', items: [{ n: 1, text: 'a.txt is written' }] }),
       rule: ({ reply }) => ({ spec: '120c#abcd1234', verifier: '', results: [{ n: 1, hash: '9c#00000001', status: /ACCEPTANCE 1: MET/.test(reply) ? ('met' as const) : ('unknown' as const), evidence: ['a.txt'] }] }),
     };
     world.agents.Critic.onDispatch = [report({ verdict: 'approved', summary: '$prompt' })];
@@ -586,13 +596,15 @@ suite('Review loop, checks and receipts', function () {
           '^# parser',
           '',
           '```',
-          `Result:   Done, merged into main as ${record.mergeCommit} on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d`,
-          'Asked:    \\.relay/milestones/v1/parser\\.md',
-          'Checks:   none written',
-          'Changed:  1 file \\(\\+1 −1\\)',
-          'Tests:    \\./run-checks passed',
-          'Review:   Critic approved',
-          'Tries:    1 of 3',
+          `Result:    Done, merged into main as ${record.mergeCommit} on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d`,
+          'Asked:     \\.relay/milestones/v1/parser\\.md',
+          'Checks:    none written',
+          'Evidence:  1 recorded, 1 on the code as it ended',
+          'Revision:  R1 at [0-9a-f]{7,}',
+          'Changed:   1 file \\(\\+1 −1\\)',
+          'Tests:     \\./run-checks passed',
+          'Review:    Critic approved',
+          'Tries:     1 of 3',
           '```',
           '$',
         ].join('\n'),
@@ -604,6 +616,10 @@ suite('Review loop, checks and receipts', function () {
     // The Plan is given the same record
     const listed = value((await runtime.request('slices.list', { project: repo })) as Outcome<SliceView[]>);
     assert.deepEqual(listed.map((slice) => [slice.specPath, slice.state, slice.retry]), [[spec, 'done', null]]);
+    // Its build was approved once: one revision, at the commit its work was at; Relay's test run is evidence on that code
+    const kept = value((await runtime.request('slice.evidence', { project: repo, specPath: spec })) as Outcome<{ evidence: { kind: string; current: boolean; result: string }[]; revisions: { n: number; commit: string | null; current: boolean }[] }>);
+    assert.deepEqual(kept.revisions.map((revision) => [revision.n, /^[0-9a-f]{7,}$/.test(revision.commit ?? ''), revision.current]), [[1, true, true]]);
+    assert.deepEqual(kept.evidence.map((entry) => [entry.kind, entry.result, entry.current]), [['tests', 'passed', true]]);
     // Its history: each move once, in order, ending with what it was merged into
     const history = value((await runtime.request('slice.history', { project: repo, specPath: spec })) as Outcome<SliceEvent[]>);
     const moves = history.map((event) => event.state);
@@ -631,7 +647,11 @@ suite('Review loop, checks and receipts', function () {
     await ended(elsewhere.loopId);
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
     // Done: it may be built again when asked
-    assert.equal(runtime.reviewLoop.start(other.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec }).ok, true);
+    const rebuilt = runtime.reviewLoop.start(other.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec });
+    assert.equal(rebuilt.ok, true);
+    // (left to finish, so nothing is still at work in the folder when the test is cleared away)
+    await ended((value(rebuilt) as { loopId: string }).loopId);
+    await settle(other);
   });
 
   test('a slice that fails says why in one line; Retry merges approved work again, or says it must be built again', async () => {
