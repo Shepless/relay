@@ -6,7 +6,7 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
-import { gitActivitySchema, gitJobSchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { sliceCheckSchema, sliceEventSchema, sliceViewSchema } from './slices';
 import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
@@ -255,6 +255,8 @@ export const runtimeRequests = {
   'worktree.merge': { params: z.object({ worktreeId: z.string().min(1), message: z.string().min(1) }), result: z.object({ merged: z.boolean(), files: z.array(fileChangeSchema) }) },
   /** Library › Git for the project a folder is in: what Relay did with git and what it left behind (tidied first). */
   'git.view': { params: z.object({ cwd: z.string().min(1) }), result: gitActivitySchema },
+  /** The latest commits of the branch checked out and of every milestone's and slice's branch, newest first, each with its parents: the shape of the project's branches. */
+  'git.graph': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitCommitSchema) },
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run; nothing is touched). */
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
   /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */

@@ -50,6 +50,20 @@ export const gitActivitySchema = z.object({
 });
 export type GitActivityView = z.infer<typeof gitActivitySchema>;
 
+/** One commit of the project's history, for the picture of its branches: main, each milestone's branch, each slice's. */
+export const gitCommitSchema = z.object({
+  hash: z.string(),
+  /** Its parents: the first is the branch it is on; a second is the branch that was merged in. */
+  parents: z.array(z.string()),
+  at: z.number(),
+  subject: z.string(),
+  /** The branches that end here, by name (the one checked out first). */
+  refs: z.array(z.string()),
+  /** The commit that is checked out in the project's own folder. */
+  head: z.boolean().optional(),
+});
+export type GitCommit = z.infer<typeof gitCommitSchema>;
+
 /** What adding a job's work would do to the user's uncommitted edits (a dry run): each file both changed. */
 export const gitPreviewSchema = z.object({
   worktreeId: z.string(),

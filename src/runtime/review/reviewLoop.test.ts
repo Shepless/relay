@@ -783,6 +783,10 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(settled.length, 1);
     assert.deepEqual(runtime.git.list(fs.realpathSync(repo)).filter((action) => /^Settled a clash/.test(action.text)).length, 1);
     assert.deepEqual(specs.flatMap((spec) => runtime.sliceRecords.history(repo, spec)).filter((event) => event.kind === 'clash').map((event) => event.text), ['a clash in notes.txt was settled by its builder']);
+    // The shape of it is read back from git: the milestone merged into main, and each slice merged into the milestone
+    const graph = await runtime.git.graph(repo);
+    const milestoneMerge = graph.find((commit) => commit.subject === 'Milestone: Version one');
+    assert.deepEqual([milestoneMerge?.parents.length, milestoneMerge?.refs, graph.filter((commit) => commit.parents.length === 2).length >= 4, graph.every((commit) => /^[0-9a-f]{40}$/.test(commit.hash) && commit.at > 0)], [2, ['main'], true, true]);
     // In main: the first slice's file, and line 2 as whichever of the two was merged last left it, with no markers
     assert.match(read('a.txt'), /^built by /);
     assert.ok([lines('from Second'), lines('from Third')].includes(read('notes.txt')), read('notes.txt'));

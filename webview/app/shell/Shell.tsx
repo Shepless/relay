@@ -14,7 +14,7 @@ import { subActions } from '../cockpit/Subscriptions';
 import { Feedback, useFeedback } from '../feedback';
 import { InsideRelay } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
-import { gitActions, gitSubject, needsDeciding, useGit } from '../next/GitPanel';
+import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
 import { RunControl, runActions, useProduct } from '../next/RunControl';
@@ -24,7 +24,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentPage, AgentSide, ChatList, FileView, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry } from './model';
 
@@ -434,7 +434,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         return <SubjectPage subject={{ ...subsSubject({ subs, now, reading, actions: subActions(bridge, readUsage), add: () => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer)), readAll: () => readUsage() }), kind: 'The AI tools Relay runs agents on, and how much of each allowance is used', title: 'Usage' }} />;
       }
       if (place.section === 'git') {
-        return <SubjectPage subject={{ ...gitSubject(git, gitAct, now), title: 'Git activity', kind: git?.branch ? `What Relay did with git in this project, on ${git.branch}` : 'What Relay did with git in this project' }} />;
+        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear} />;

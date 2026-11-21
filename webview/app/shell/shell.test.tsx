@@ -6,6 +6,8 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
+import { GitGraphView, layoutGraph, plainSubject } from '../next/GitGraph';
+import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
@@ -409,5 +411,55 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.match(renderToStaticMarkup(<AgentPage agent={lead} onEdit={noop} onMap={noop} />), /<h1>Lead<\/h1><p>Plans the work<\/p>.*Antigravity · Gemini 4 Carbon.*>Edit this agent<\/button>.*>Show on the team map<\/button>/);
     assert.match(renderToStaticMarkup(<AgentSide agent={lead} working={['Work in s1']} />), /<span>Working on<\/span><b>1<\/b>.*Work in s1.*<span>Hands work to<\/span><b>2<\/b>.*Coder.*Critic.*<span>Knows<\/span>.*No topic of its own\./);
     assert.match(renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />), /<span>Given to<\/span><b>1<\/b>.*Coder.*12 times.*3 files.*This project.*No paths named\./);
+  });
+});
+
+suite('Git: the branches as lines and nodes', () => {
+  const commit = (hash: string, parents: string[], subject: string, refs: string[] = []): GitCommit => ({ hash, parents, at: NOW - 60_000, subject, refs });
+  // main ← milestone/m4 (merged) ← two slices (merged); another slice still open on a second milestone
+  const history = [
+    commit('s9', ['m9'], 'M5 01: Graph window', ['slice/01-window']),
+    commit('m9', ['M2'], 'Start M5', ['milestone/m5']),
+    { ...commit('M2', ['r1', 'm3'], 'Milestone: History tape', ['main']), head: true },
+    commit('r1', ['M1'], 'Relay: receipt for Tape model'),
+    commit('m3', ['m2', 'b2'], 'M4 02: Clipboard'),
+    commit('b2', ['b1'], 'clipboard tests'),
+    commit('b1', ['m2'], 'clipboard'),
+    commit('m2', ['M1', 'a1'], 'M4 01: Tape model'),
+    commit('a1', ['M1'], 'tape model'),
+    commit('M1', [], 'Start'),
+  ];
+
+  test('each commit is on its branch\'s line: your branch first, a milestone merged into it beside it, a slice merged into that beside that', () => {
+    const layout = layoutGraph(history);
+    const at = (hash: string) => ((placed) => [placed?.col, placed?.level, placed?.merge])(layout.commits.find((candidate) => candidate.hash === hash));
+    assert.deepEqual([at('M2'), at('r1'), at('M1')], [[0, 0, true], [0, 0, false], [0, 0, false]], 'your branch runs down the first column');
+    assert.deepEqual([at('m3'), at('m2')], [[1, 1, true], [1, 1, true]], 'the milestone that was merged into it');
+    assert.deepEqual([at('b2'), at('b1'), at('a1')], [[2, 2, false], [2, 2, false], [2, 2, false]], 'its slices');
+    // Branches not merged yet are placed by their names, clear of what runs beside them
+    assert.deepEqual([at('m9')[1], at('s9')[1], at('m9')[0] !== at('s9')[0]], [1, 2, true]);
+    assert.equal(layout.commits.map((placed) => placed.row).join(), '0,1,2,3,4,5,6,7,8,9');
+    assert.equal(layout.cols >= 3, true);
+  });
+
+  test('lines join the nodes: along a branch, from a merge into what was merged, and from a branch\'s first commit back to where it started', () => {
+    const { edges } = layoutGraph(history);
+    const kind = (from: number, to: number) => edges.find((edge) => edge.from.row === from && edge.to.row === to)?.kind;
+    assert.deepEqual([kind(2, 3), kind(2, 4), kind(7, 9), kind(8, 9), kind(4, 5), kind(5, 6)], ['straight', 'merge', 'fork', 'fork', 'merge', 'straight']);
+    // A parent that is older than what was read is simply not drawn
+    assert.deepEqual(layoutGraph([commit('x', ['gone'], 'Only one')]).edges, []);
+    assert.deepEqual(layoutGraph([]), { commits: [], edges: [], cols: 1 });
+  });
+
+  test('the picture: a legend, a node and a line per commit, branch names where they end, Relay\'s own commits quieter', () => {
+    const html = renderToStaticMarkup(<GitGraphView commits={history} now={NOW} />);
+    assert.match(html, /Your branch.*A milestone.*A slice.*A merge/);
+    assert.equal((html.match(/<circle /g) ?? []).length, 10);
+    assert.equal((html.match(/<path /g) ?? []).length, 12);
+    assert.match(html, /<li class="gg-row gg-is-merge"[^>]*><span class="gg-ref gg-l0">main<\/span><span class="gg-subject">Milestone: History tape<\/span><code class="gg-hash">M2<\/code><span class="gg-when">1m ago<\/span>/);
+    assert.match(html, /<span class="gg-ref gg-l2">slice\/01-window<\/span>[^]*<span class="gg-ref gg-l1">milestone\/m5<\/span>/);
+    assert.match(html, /<li class="gg-row gg-own"[^>]*><span class="gg-subject">Relay: receipt for Tape model/);
+    assert.match(renderToStaticMarkup(<GitGraphView commits={[]} now={NOW} />), /Nothing has been committed/);
+    assert.deepEqual([plainSubject("Merge commit 'bb1f989a3b' into slice/03-ans"), plainSubject('M4 03: Ans key')], ['Brought up to date with what was merged before it (slice/03-ans)', 'M4 03: Ans key']);
   });
 });

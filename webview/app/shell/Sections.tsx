@@ -10,7 +10,10 @@ import { SettingsView } from '../board/SettingsView';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
+import { GitGraph } from '../next/GitGraph';
+import { leftBehind, gitLog, type GitActions } from '../next/GitPanel';
 import type { RoadmapActions } from '../next/Roadmap';
+import type { GitActivityView } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import type { PanelSubject } from '../next/SidePanel';
@@ -544,6 +547,38 @@ export function LogView({ bridge }: { bridge: Bridge }) {
         <h1 className="rl-title">The log of the running product</h1>
       </div>
       <pre className="rl-log">{log ?? 'Reading it…'}</pre>
+    </>
+  );
+}
+
+/**
+ * Git: the project's branches as a picture (main, each milestone's branch, each slice's, and where they
+ * merged), what was left behind for the owner to decide, then everything Relay did, folded.
+ */
+export function GitSection({ bridge, git, act, now }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number }) {
+  return (
+    <>
+      <div className="rl-head">
+        <div className="rl-grow">
+          <h1>Git</h1>
+          <p>{git?.branch ? `Your branch is ${git.branch}. Relay never commits your own work, and never pushes.` : 'Relay never commits your own work, and never pushes.'}</p>
+        </div>
+      </div>
+      {!git ? (
+        <p className="rl-muted">Loading…</p>
+      ) : !git.repoRoot ? (
+        <p className="rl-muted">This project is not in git, so Relay does nothing with git here.</p>
+      ) : (
+        <>
+          {git.leftovers.length ? <div className="rl-subject">{leftBehind(git, act)}</div> : null}
+          <h2 className="rl-s">Branches</h2>
+          <GitGraph bridge={bridge} now={now} />
+          <details className="rl-fold">
+            <summary>Everything Relay did with git, step by step</summary>
+            <div className="rl-subject">{gitLog(git, now)}</div>
+          </details>
+        </>
+      )}
     </>
   );
 }

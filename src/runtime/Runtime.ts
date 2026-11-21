@@ -1022,6 +1022,7 @@ export class Runtime {
       'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'git.view': (params) => this.git.view(params.cwd),
+      'git.graph': (params) => this.git.graph(params.cwd),
       'git.preview': async (params) => {
         const root = await this.git.repoOf(params.cwd);
         return root ? this.git.previews(root) : [];

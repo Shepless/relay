@@ -1,4 +1,4 @@
-import type { GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
+import type { GitCommit, GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { GitRunner } from './Git';
@@ -60,6 +60,37 @@ export class GitActivity {
   async repoOf(cwd: string): Promise<string | undefined> {
     const top = await this.deps.git.run(cwd, ['rev-parse', '--show-toplevel']);
     return top.code === 0 ? top.stdout.trim() : undefined;
+  }
+
+  /**
+   * The shape of the project's branches, read from git itself: the latest commits of the branch checked
+   * out and of every milestone's and slice's branch, newest first, each with its parents. A merge has two:
+   * the branch it is on, and the branch that was merged into it.
+   */
+  async graph(cwd: string, limit = 150): Promise<GitCommit[]> {
+    const repoRoot = await this.repoOf(cwd);
+    if (!repoRoot) {
+      return [];
+    }
+    const log = await this.deps.git.run(repoRoot, ['log', '--date-order', `-n${limit}`, '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%D', 'HEAD', '--branches=milestone/*', '--branches=slice/*']);
+    if (log.code !== 0) {
+      return [];
+    }
+    return log.stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [hash, parents, at, subject, refs] = line.split('\x1f');
+        return {
+          hash,
+          parents: parents ? parents.split(' ') : [],
+          at: Number(at) * 1000,
+          subject: subject ?? '',
+          // ("HEAD -> main, milestone/m4": the branches, the one checked out first)
+          ...(/(^|, )HEAD( -> |,|$)/.test(refs ?? '') ? { head: true } : {}),
+          refs: (refs ?? '').split(', ').map((ref) => ref.replace(/^HEAD -> /, '')).filter((ref) => ref && ref !== 'HEAD' && !ref.startsWith('tag: ') && !ref.includes('/HEAD') && !ref.startsWith('origin/')),
+        };
+      });
   }
 
   /** Library › Git for the project a folder is in: tidied first, so what is shown as left behind is what needs the user. */

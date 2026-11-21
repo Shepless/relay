@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { GitAction, GitActivityView, GitJob, GitLeftover } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
@@ -72,21 +73,10 @@ export function needsDeciding(view: GitActivityView | undefined): GitLeftover[] 
   return (view?.leftovers ?? []).filter((left) => left.kind === 'stash' ? left.differs.length > 0 : true);
 }
 
-/** Library › Git in the side panel: what was left behind, then everything Relay did, by day. */
-export function gitSubject(view: GitActivityView | undefined, act: GitActions, now: number): PanelSubject {
-  const left = view?.leftovers ?? [];
-  return {
-    kind: view?.branch ? `Git · ${view.branch}` : 'Git',
-    title: 'Git activity',
-    status: needsDeciding(view).length ? 'needs' : 'done',
-    actions: [],
-    body: !view ? (
-      <p className="lane-empty">Loading…</p>
-    ) : !view.repoRoot ? (
-      <p className="lane-empty">This project is not in git, so Relay does nothing with git here.</p>
-    ) : (
-      <>
-        {left.length ? (
+/** What Relay left behind with git, for the owner to decide: a stash of their changes, a job's copy that still holds work. */
+export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
+  const left = view.leftovers;
+  return left.length ? (
           <PanelSection title={`Left behind · ${left.length}`}>
             <div className="git-left">
               {left.map((item) => (
@@ -131,8 +121,12 @@ export function gitSubject(view: GitActivityView | undefined, act: GitActions, n
               ))}
             </div>
           </PanelSection>
-        ) : null}
-        {view.actions.length ? (
+        ) : null;
+}
+
+/** Everything Relay did with git, by day, each step tagged with where it happened. */
+export function gitLog(view: GitActivityView, now: number): ReactNode {
+  return view.actions.length ? (
           byDay(view.actions, now).map((group) => (
             <PanelSection key={group.day} title={group.day}>
               <ol className="git-events">
@@ -153,7 +147,24 @@ export function gitSubject(view: GitActivityView | undefined, act: GitActions, n
           ))
         ) : (
           <p className="lane-empty">Relay has done nothing with git in this project yet.</p>
-        )}
+        );
+}
+
+/** Git as one subject: what was left behind, then everything Relay did, by day. */
+export function gitSubject(view: GitActivityView | undefined, act: GitActions, now: number): PanelSubject {
+  return {
+    kind: view?.branch ? `Git · ${view.branch}` : 'Git',
+    title: 'Git activity',
+    status: needsDeciding(view).length ? 'needs' : 'done',
+    actions: [],
+    body: !view ? (
+      <p className="lane-empty">Loading…</p>
+    ) : !view.repoRoot ? (
+      <p className="lane-empty">This project is not in git, so Relay does nothing with git here.</p>
+    ) : (
+      <>
+        {leftBehind(view, act)}
+        {gitLog(view, now)}
         <p className="sp-note">Relay never commits your own work, and never pushes.</p>
       </>
     ),
