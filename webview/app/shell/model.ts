@@ -176,7 +176,8 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
       if (phase === 'build' && /^a follow-up\b/.test(event.text)) {
         return { ...entry, title: 'A follow-up was started', detail: sentence(event.text.replace(/^a follow-up /, '')), tone: 'plain' };
       }
-      return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: sentence(PHASE_MEANS[phase]), tone: 'plain' };
+      // (what each phase means is on its step, under the slice's title: the timeline says only what happened)
+      return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: '', tone: 'plain' };
     });
 }
 

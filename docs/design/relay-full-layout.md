@@ -311,3 +311,20 @@ What the owner's first full milestone in the dev window changed:
 - The owner's verdicts are in the slice's timeline and on its Revisions tab, in their own words.
 - Not built: before and after, and a strip of screenshots (that is stage E, parked). The owner judges from the
   checks and what was recorded for each, and by running the product.
+
+## Decluttered (2026-11-21)
+
+Agreed by the owner from a clickable mock-up (https://claude.ai/artifact/BcZYBatm9DKCzhknDQ5fc3). One rule:
+each screen shows what needs you, what is happening and what is done; the rest is one click away.
+
+- **A row of steps under a slice's title** (Plan · Build · Test · Code Review · Your Review · Merging · Done)
+  replaces the Phases tab and the "Work complete" bar. The Tasks list beside a slice is shown only when its
+  plan lists tasks of its own.
+- **Three tabs:** Overview, Plan & Evidence, History (revisions, then git).
+- **A check is one line** (what it asks, how it stands) until it is opened; one that is not met starts open.
+- **Fewer words.** The timeline says what happened, not what each phase means (that is each step's tooltip);
+  the review card and the Overview lost their sentences about how Relay works. "On the way here" is shown only
+  when something out of the ordinary happened.
+- **The Roadmap's cards** no longer carry the branch name and Delete: both are on the milestone's page.
+- **"Run the product" is one line** (what to run, Start) until it runs or a run fails.
+- Settings was left as it is, at the owner's word.

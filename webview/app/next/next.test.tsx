@@ -97,7 +97,9 @@ suite('The roadmap: one slice, one status line', () => {
 
   test('each slice is one row: its mark, its one status line, and at most one button', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
-    assert.match(html, /<b>Foundation<\/b><code>milestone\/v1<\/code>/);
+    // (what it is and how far: its branch and Delete are on its own page, not on every card of the list)
+    assert.match(html, /<b>Foundation<\/b><\/div>/);
+    assert.doesNotMatch(html, /milestone\/v1<\/code>|>Delete</);
     assert.match(html, /1 of 6 done/);
     const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="rl-chip rl-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
     assert.deepEqual(rows, [
@@ -164,7 +166,9 @@ suite('Run the product', () => {
   test('pick main or a milestone and start it; while it runs, where it runs and on what content, with Stop', () => {
     const stopped = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: null }} actions={actions} />);
     assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
-    assert.match(stopped, />Start<\/button>.*Not running\./);
+    // (one line while nothing runs: what to run, and Start)
+    assert.match(stopped, /<section class="run-control rc-one"[^>]*>.*<span>Run<\/span>.*>Start<\/button>/);
+    assert.doesNotMatch(stopped, /Not running|rc-line/);
     const running = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run('running') }} actions={actions} />);
     assert.match(running, /<select disabled="">.*<option value="v1" selected="">/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);

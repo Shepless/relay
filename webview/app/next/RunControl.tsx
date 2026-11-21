@@ -80,11 +80,14 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
       </section>
     );
   }
+  // One line until there is something to say: what to run, and Start. Its state, its address and its log are
+  // shown while it runs, and after a run that failed
+  const quiet = !running && view.run?.state !== 'failed';
   return (
-    <section className="run-control" aria-label="Run the product">
+    <section className={`run-control${quiet ? ' rc-one' : ''}`} aria-label="Run the product">
       <div className="rc-row">
         <label className="rc-pick">
-          <span>Run the product</span>
+          <span>{quiet ? "Run" : "Run the product"}</span>
           <select value={target} disabled={!!running} onChange={(event) => setPicked(event.target.value)}>
             {offered.map((entry) => (
               <option key={entry.key} value={entry.key}>
@@ -101,11 +104,13 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
           </Button>
         )}
       </div>
-      <p className={`rc-line rc-${view.run?.state ?? 'stopped'}`}>
-        <i className="rc-dot" aria-hidden="true" />
-        <span>{runLine(view)}</span>
-      </p>
-      <div className="rc-links">
+      {quiet ? null : (
+        <p className={`rc-line rc-${view.run?.state ?? 'stopped'}`}>
+          <i className="rc-dot" aria-hidden="true" />
+          <span>{runLine(view)}</span>
+        </p>
+      )}
+      <div className="rc-links" hidden={quiet}>
         {running?.state === 'running' && running.url ? (
           <Button variant="link" onClick={actions.open}>
             Open it

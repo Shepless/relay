@@ -9,10 +9,10 @@ import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASES, PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, onTheWay, reachedAt, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
-export type SliceTab = 'overview' | 'phases' | 'plan' | 'revisions' | 'git';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['phases', 'Phases'], ['plan', 'Plan & Evidence'], ['revisions', 'Revisions'], ['git', 'Git']];
+export type SliceTab = 'overview' | 'plan' | 'history';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['plan', 'Plan & Evidence'], ['history', 'History']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -83,7 +83,7 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
       {/* (on Plan & Evidence the outcome is just below, with the checks) */}
       {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
       <p className="rl-muted">
-        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Relay's reviewers approved the code and the tests pass. Approving merges it by itself; asking for changes sends it back to Build with your words. You are not asked to read code.
+        {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving merges it. Asking for changes sends it back to Build with your words.
       </p>
     </ReviewCard>
   );
@@ -464,28 +464,12 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   );
 }
 
-function Overview({ bridge, entry, act, onTab, history, job }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[]; job: JobView | undefined }) {
-  const { slice, milestone, phase } = entry;
-  const tasks = tasksFor(slice, job);
+function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[] }) {
+  const { slice, phase } = entry;
   const checks = checksOf(slice);
-  // Work complete: its plan's tasks (or, when its plan lists none, what its job handed out); with neither, the phases it has passed
-  const reached = phase === 'failed' ? 0 : Math.max(0, pathFor(phase === 'yours').indexOf(phase));
-  const [did, of] = phase === 'done' ? [Math.max(tasks.length, 1), Math.max(tasks.length, 1)] : tasks.length ? [tasks.filter((task) => task.state === 'done').length, tasks.length] : [reached, PHASES.length - 1];
   const way = onTheWay(slice, history);
-  const branch = milestone.record?.branch;
   return (
     <>
-      <div>
-        <div className="rl-label">Work complete</div>
-        <div className="rl-bar">
-          <span>
-            {did} / {of}
-          </span>
-          <div className="rl-track" role="img" aria-label={`${did} of ${of} done`}>
-            <i style={{ width: `${of ? Math.round((did / of) * 100) : 0}%` }} />
-          </div>
-        </div>
-      </div>
       <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} />
       {checks.total && phase !== 'plan' ? (
         <button type="button" className="rl-checksline" onClick={() => onTab('plan')}>
@@ -494,26 +478,24 @@ function Overview({ bridge, entry, act, onTab, history, job }: { bridge: Bridge;
           <span className="rl-linkish">See the checks</span>
         </button>
       ) : null}
-      <h2 className="rl-s">The slice</h2>
-      <div className="rl-two">
-        <div className="rl-mini">
-          <div className="rl-h">
-            <span>{phase === 'done' ? 'How it was merged' : 'When it is approved'}</span>
-          </div>
-          {phase === 'done' ? 'By Relay, after its tests passed and its reviewers approved the code.' : <>Merged into {branch ? <code>{branch}</code> : "its milestone's branch"} by itself. You are not asked to read code: the reviewers do that.</>}
-        </div>
+      {/* (only what was out of the ordinary on the way here: more than one try, a clash, a retry) */}
+      {way ? (
         <div className="rl-mini">
           <div className="rl-h">
             <span>On the way here</span>
           </div>
-          {way || (phase === 'plan' ? 'Not started.' : 'On its own branch, in its own worktree.')}
+          {way}
         </div>
-      </div>
+      ) : null}
     </>
   );
 }
 
-function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
+/**
+ * Where a slice is, as a row of steps under its title: those behind it ticked, the one it is in marked (turning
+ * while agents work, amber when it waits for the owner, red where it stopped), those ahead plain.
+ */
+export function Steps({ entry, history, now }: { entry: SliceEntry; history: SliceEvent[]; now: number }) {
   const { phase, slice } = entry;
   // (a failed slice stopped while merging when its approved work is still there to merge again; otherwise while building or testing)
   const stoppedAt: Phase = slice.record?.retry === 'merge' ? 'merging' : history.some((event) => event.state === 'reviewing') ? 'review' : history.some((event) => event.state === 'checking') ? 'test' : 'build';
@@ -523,24 +505,18 @@ function Phases({ entry, history, now }: { entry: SliceEntry; history: SliceEven
   const at = path.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
   const reached = reachedAt(history);
   return (
-    <div className="rl-stack">
+    <ol className="rl-steps" aria-label="Where it is">
       {path.map((name, index) => {
-        const mark = phase === 'done' || index < at ? 'ok' : index === at ? (phase === 'failed' ? 'bd' : 'wk') : 'no';
+        const state = phase === 'done' || index < at ? 'past' : index !== at ? 'ahead' : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
         const when = name === 'plan' ? undefined : reached[name];
         return (
-          <div key={name} className="rl-check">
-            <Dot of={mark} />
-            <span>
-              <b>{PHASE_NAME[name]}</b>
-              {index === at && phase !== 'done' ? (phase === 'failed' ? ' · it stopped here' : ' · now') : ''}
-              {when && index <= at ? <span className="rl-when"> · {agoOf(when, now)}</span> : null}
-            </span>
-            <span className="rl-k">{PHASE_MEANS[name]}.</span>
-          </div>
+          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}`}>
+            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : null}
+            {PHASE_NAME[name]}
+          </li>
         );
       })}
-      {reviewed ? null : <p className="rl-muted">You are not asked to review each slice: the reviewers' approval is what merges it. To review each one yourself before it is merged, see "When do you approve?" in Settings.</p>}
-    </div>
+    </ol>
   );
 }
 
@@ -683,6 +659,8 @@ function Older({ items, act, now }: { items: Evidence[]; act: SliceActions; now:
  */
 function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now: number }) {
   const { slice, phase } = entry;
+  /** The checks whose fold was changed by hand: one not met starts open, every other closed. */
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const evidence = [...(slice.evidence ?? [])].reverse();
   const counted = checksOf(slice);
   // (before anything is built there is nothing to say of how a check stands)
@@ -700,7 +678,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
   return (
     <>
       <div className="rl-h rl-h-row">
-        <span>Checks · written before any code</span>
+        <span>Checks</span>
         <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
       </div>
       <div className="rl-stack">
@@ -718,29 +696,36 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
             </span>
           </div>
         ) : null}
-        {cards.map((card) => (
-          <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
-            <div className="rl-evc-head">
-              <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
-              <span className="rl-evc-text">
-                <Inline text={card.text} />
-              </span>
-              {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
-            </div>
-            {/* (nothing recorded for it: how it is to be proved, and what its ruling named) */}
-            {!card.now.length ? (
-              <span className="rl-k">
-                {card.kind ? { product: 'Proved in the product', tests: 'Proved by tests', hand: 'Proved by hand' }[card.kind] : 'Judged by the reviewers'}
-                {card.status === 'met' && card.evidence.length ? ` · shown by ${card.evidence.slice(0, 2).join(', ')}${card.evidence.length > 2 ? ` and ${card.evidence.length - 2} more` : ''}` : ''}
-                {card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
-              </span>
-            ) : null}
-            {card.now.map((item) => (
-              <EvidenceLine key={item.id} item={item} act={act} now={now} />
-            ))}
-            <Older items={card.older} act={act} now={now} />
-          </section>
-        ))}
+        {cards.map((card) => {
+          // One line each: what it asks and how it stands. What shows it is a click away; one that is not met is open already
+          const open = (built && card.standing.tone === 'bad') !== toggled.has(card.id);
+          return (
+            <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
+              <button type="button" className="rl-evc-head rl-evc-toggle" aria-expanded={open} title={open ? 'Hide what shows it' : 'Show what shows it'} onClick={() => setToggled((current) => new Set(current.has(card.id) ? [...current].filter((id) => id !== card.id) : [...current, card.id]))}>
+                <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
+                <span className="rl-evc-text">
+                  <Inline text={card.text} />
+                </span>
+                {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
+                <span className={`codicon codicon-chevron-${open ? 'down' : 'right'} rl-evc-chev`} aria-hidden="true" />
+              </button>
+              {open ? (
+                <>
+                  {/* (how it is to be proved, and, with nothing recorded for it, what its ruling named) */}
+                  <span className="rl-k">
+                    {card.kind ? { product: 'Proved in the product', tests: 'Proved by tests', hand: 'Proved by hand' }[card.kind] : 'Judged by the reviewers'}
+                    {!card.now.length && card.status === 'met' && card.evidence.length ? ` · shown by ${card.evidence.slice(0, 2).join(', ')}${card.evidence.length > 2 ? ` and ${card.evidence.length - 2} more` : ''}` : ''}
+                    {!card.now.length && card.status === 'not-met' && card.why ? ` · ${card.why}` : ''}
+                  </span>
+                  {card.now.map((item) => (
+                    <EvidenceLine key={item.id} item={item} act={act} now={now} />
+                  ))}
+                  <Older items={card.older} act={act} now={now} />
+                </>
+              ) : null}
+            </section>
+          );
+        })}
         {!cards.length ? <p className="rl-muted">Its plan lists no checks. They go under "## Acceptance" in its file.</p> : null}
         {!evidence.length && slice.record && (phase === 'done' || phase === 'failed') ? (
           <div className="rl-row">
@@ -757,7 +742,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
 function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
   const revisions = [...(entry.slice.revisions ?? [])].reverse();
   if (!revisions.length) {
-    return <p className="rl-muted">No revision yet. One is made each time its build is approved by the reviewers: the code as it is then, at one commit.</p>;
+    return <p className="rl-muted">No revision yet.</p>;
   }
   return (
     <div className="rl-stack">
@@ -815,20 +800,27 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
           <p>{slice.outcome || lineOf(slice)}</p>
         </div>
       </div>
+      <Steps entry={entry} history={history} now={now} />
       <div className="rl-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
-            {id === 'revisions' && slice.revisions?.length ? `${slice.revisions.length} ` : ''}
             {label}
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
-      {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} history={history} /> : null}
       {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} now={now} /> : null}
-      {tab === 'revisions' ? <RevisionsTab entry={entry} now={now} /> : null}
-      {tab === 'git' ? (
+      {/* (History: its revisions, then where its work is in git) */}
+      {tab === 'history' ? (
         <div className="rl-stack">
+          <div className="rl-h">
+            <span>Revisions</span>
+            <b>{slice.revisions?.length || ''}</b>
+          </div>
+          <RevisionsTab entry={entry} now={now} />
+          <div className="rl-h">
+            <span>Git</span>
+          </div>
           <dl className="rl-kv">
             <dt>Merges into</dt>
             <dd>{milestone.record ? <><code>{milestone.record.branch}</code>, then <code>{milestone.record.baseBranch ?? 'your branch'}</code> with the milestone</> : "Its milestone's branch, made when its first slice starts"}</dd>
@@ -864,22 +856,25 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
         ))}
         {!agents.length ? <p className="rl-none">{entry.phase === 'plan' ? 'None yet: it has not been started.' : 'Its job is no longer kept.'}</p> : null}
       </section>
-      <section>
-        <div className="rl-h">
-          <span>Tasks</span>
-          <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
-        </div>
-        {tasks.map((task) => (
-          <div key={task.key} className="rl-task" title={task.full}>
-            <span>
-              {task.title}
-              {task.who ? <span className="rl-muted"> · {task.who}</span> : null}
-            </span>
-            <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
+      {/* (the steps under the title say how far it is; tasks are listed only when its plan has its own) */}
+      {(entry.slice.tasks ?? []).length ? (
+        <section>
+          <div className="rl-h">
+            <span>Tasks</span>
+            <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
           </div>
-        ))}
-        {!tasks.length ? <p className="rl-none">Nothing has been handed out yet.</p> : null}
-      </section>
+          {tasks.map((task) => (
+            <div key={task.key} className="rl-task" title={task.full}>
+              <span>
+                {task.title}
+                {task.who ? <span className="rl-muted"> · {task.who}</span> : null}
+              </span>
+              <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
+            </div>
+          ))}
+          {!tasks.length ? <p className="rl-none">Nothing has been handed out yet.</p> : null}
+        </section>
+    ) : null}
       <section>
         <div className="rl-h">
           <span>Timeline</span>
@@ -889,7 +884,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
             <Dot of={item.tone === 'bad' ? 'bd' : item.tone === 'ok' ? 'ok' : 'num'}>{timeline.length - index}</Dot>
             <b>{item.title}</b>
             <span className="rl-w">{agoOf(item.at, now)}</span>
-            <span className="rl-d">{item.detail}</span>
+            {item.detail ? <span className="rl-d">{item.detail}</span> : null}
           </div>
         ))}
         {!timeline.length ? <p className="rl-none">{entry.phase === 'plan' ? 'Nothing has happened yet.' : 'What happened before Relay kept a history is not recorded.'}</p> : null}

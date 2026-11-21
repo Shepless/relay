@@ -163,12 +163,7 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
           ) : (
             <b>{milestone.title}</b>
           )}
-          {record ? <code>{record.branch}</code> : null}
-          {more.deleteMilestone && record?.state !== 'merging' ? (
-            <button type="button" className="rm-delete" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
-              Delete
-            </button>
-          ) : null}
+          {/* (its branch and Delete are on its own page: the list says what it is and how far) */}
         </div>
         {total ? (
           <div className="rm-progress">
