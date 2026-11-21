@@ -368,6 +368,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       tell('plan');
       return {};
     },
+    'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
+    'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
     'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
     'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
     'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
@@ -983,7 +985,8 @@ function html(webview: vscode.Webview, media: vscode.Uri, icons: vscode.Uri, boo
     `script-src 'nonce-${nonce}'${viewer ? ` ${webview.cspSource}` : ''}`,
     ...(viewer ? [`media-src ${webview.cspSource}`, `connect-src ${webview.cspSource}`, `worker-src ${webview.cspSource} blob:`] : []),
   ].join('; ');
-  const escaped = JSON.stringify(boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const version = String((vscode.extensions.getExtension('shepless.relay')?.packageJSON as { version?: string } | undefined)?.version ?? '');
+  const escaped = JSON.stringify(version ? { ...boot, version } : boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

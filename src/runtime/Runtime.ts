@@ -143,7 +143,7 @@ const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value ==
  * host and the MCP server) through `request` and `onChange`. No `vscode` here.
  */
 /** How adding a job's work went. `carried`: the user's own changes that were put back on top of it; `setAside`: ones kept in git's stash to be brought back. */
-export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string };
+export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string; /** What an agent tried when its tests failed on the combined work, before the owner was asked. */ tried?: { agent: string; said: string }[] };
 
 export class Runtime {
   readonly journal: JournalStore;
@@ -368,6 +368,23 @@ export class Runtime {
         this.orchestration.setRunWorktree(run.id, worktreeId);
         try {
           return await this.settleClash({ run, worktreeId, agent: builder, what: `the milestone ${title}`, files });
+        } finally {
+          this.orchestration.setRunState(run.id, 'completed');
+        }
+      },
+      repair: async ({ title, worktreeId, runId, command, output }) => {
+        // (by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
+        const last = this.orchestration.getRun(runId);
+        const builder = this.builderOf(runId);
+        const created = last && builder ? this.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Fix the tests on the milestone ${title}` }) : undefined;
+        const run = created?.ok ? this.orchestration.getRun(created.value.runId as string) : undefined;
+        if (!run || !builder) {
+          return null;
+        }
+        this.orchestration.setRunWorktree(run.id, worktreeId);
+        try {
+          const said = await this.repair({ run, agent: builder, what: `the whole milestone ${title}`, command, output });
+          return said === null ? null : { agent: builder, said };
         } finally {
           this.orchestration.setRunState(run.id, 'completed');
         }
@@ -1043,10 +1060,25 @@ export class Runtime {
           baseBranch: record.baseBranch,
           state: record.state,
           reason: record.reason,
+          failure: this.milestones.failureOf(record),
           mergeCommit: record.mergeCommit,
           mergedAt: record.mergedAt,
           path: (record.worktreeId && this.worktrees?.get(record.worktreeId)?.path) || null,
         })),
+      'failure.settle': async (params) => {
+        if (params.action === 'switch') {
+          return { problem: params.key ? await this.milestones.switchBack(params.project, params.key) : 'Only a milestone waits on a branch.' };
+        }
+        // (allowed for the project, as if the owner had answered "always" on the card; then tried again by itself)
+        if (!this.checks.allow(params.project)) {
+          return { problem: 'This project has no tests set for Relay to run.' };
+        }
+        // (a slice is tried again by whoever asked, as its Retry is: built again, or merged again)
+        if (params.key) {
+          await this.milestones.retry(params.project, params.key);
+        }
+        return { problem: null };
+      },
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
       'milestone.approve': async (params) => ({ approved: await this.milestones.approve(params.project, params.key) }),
       'slice.approve': (params) => ({ revision: this.sliceRecords.approve(params.project, params.specPath) ?? null }),
@@ -1243,7 +1275,7 @@ export class Runtime {
         } else if (result.state === 'nothing') {
           this.orchestration.setLanding(runId, null);
         } else {
-          this.orchestration.setLanding(runId, { state: result.state, files: result.files, text: result.text });
+          this.orchestration.setLanding(runId, { state: result.state, files: result.files, text: result.text, ...(result.tried?.length ? { tried: result.tried } : {}) });
         }
         return result;
       } catch (error) {
@@ -1420,6 +1452,38 @@ export class Runtime {
     return this.worktrees.settled(input.worktreeId);
   }
 
+  /**
+   * The tests fail on work that is about to be merged: an agent finds out why and fixes it, in the folder the work
+   * is in, before the owner hears of it. The cause may be the code or the folder itself (packages half installed,
+   * a link replaced by a copy), so the agent is told to look at both. What it reported, the cause first; null when
+   * it could not be asked or did not report.
+   */
+  private async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
+    const started = this.orchestrator.startTask(input.run, {
+      title: `Fix a failure: ${input.what}`,
+      spec: [
+        `The tests fail on ${input.what}, as it stands in this folder (\`${input.command}\`). It is not merged until they pass.`,
+        'Find the cause first. It may be the code. It may also be this folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not here. Fix whichever it is, here in this folder. Do not start the work again, and change no more than the fix needs.',
+        `The end of the output:\n\n\`\`\`\n${input.output.slice(-4000)}\n\`\`\``,
+        'Commit any code you change. Then report with report_done. Begin your summary with one plain sentence that says what the cause was, then say what you did. If you cannot fix it, say what the cause is and what the owner would have to do.',
+        'Relay runs the tests again when you report.',
+      ].join('\n\n'),
+      role: 'other',
+      agent: input.agent,
+      whileMerging: input.whileMerging,
+    });
+    if (!started.ok) {
+      return null;
+    }
+    const event = await started.value.ended;
+    const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
+    if (sessionId) {
+      await this.sessions.settled(sessionId);
+    }
+    this.core.log.info('failure.repair_ended', { runId: input.run.id, reported: event.kind === 'reported' });
+    return event.kind === 'reported' && event.summary.trim() ? event.summary.trim().slice(0, 1500) : null;
+  }
+
   /** Jobs whose own files were added here by Relay itself, or tried: each once. */
   private readonly ownLanded = new Set<string>();
   private ownSoon: NodeJS.Timeout | undefined;
@@ -1522,6 +1586,9 @@ export class Runtime {
     return closed;
   }
 
+  /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
+  private static readonly FIX_TRIES = 2;
+
   private async landNow(runId: string, options: { setAside?: boolean; ownFiles?: boolean }): Promise<LandResult> {
     {
       const run = this.orchestration.getRun(runId);
@@ -1562,13 +1629,30 @@ export class Runtime {
       // already did (the job's own last test run, on files that have not changed since). Whether the
       // work was combined with newer work just now is not asked: a combination left by an earlier
       // attempt, whose tests failed, must be tested again too.
-      const stamp = await this.changes.snapshot(worktree.path, { runId });
+      let stamp = await this.changes.snapshot(worktree.path, { runId });
       const earlier = this.orchestration.listChecks(runId);
       if (!stamp) {
         return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
       }
       if (!options.ownFiles && !earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
-        const checked = await this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
+        const test = () => this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
+        let checked = await test();
+        // The tests fail on the combined work: a slice's builder finds out why and fixes it in the slice's own
+        // worktree, and they are run again. The owner is asked only when that did not work, with what was found
+        const fixer = this.sliceRecords.ofRun(runId) ? this.builderOf(runId) : undefined;
+        const tried: { agent: string; said: string }[] = [];
+        for (let n = 0; fixer && checked.kind === 'ran' && checked.check.state !== 'passed' && n < Runtime.FIX_TRIES; n++) {
+          this.orchestration.setLanding(runId, { state: 'adding', files: [], text: 'the tests fail on the combined work: its builder is finding out why, then the tests again' });
+          const said = await this.repair({ run, agent: fixer, what: title, command: checked.check.command, output: checked.tail, whileMerging: true });
+          if (said === null) {
+            break;
+          }
+          tried.push({ agent: fixer, said });
+          await this.worktrees.commit(worktree.id, title);
+          stamp = (await this.changes.snapshot(worktree.path, { runId })) ?? stamp;
+          this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
+          checked = await test();
+        }
         if (checked.kind === 'no_stamp') {
           return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
         }
@@ -1576,7 +1660,7 @@ export class Runtime {
           return { state: 'refused' as const, files: [], text: 'The tests were not allowed to run on the combined work, so it was not added.' };
         }
         if (checked.kind === 'ran' && checked.check.state !== 'passed') {
-          return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000) };
+          return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000), tried };
         }
       }
       // (exactly what was tested goes in: files changed since, by anything, stop it)

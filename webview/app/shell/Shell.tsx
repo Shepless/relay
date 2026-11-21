@@ -27,7 +27,8 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
-import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { usePanels } from './Panel';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -184,9 +185,10 @@ export function shown(place: Place): View | undefined {
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
-export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
+export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string }) {
   const [place, setPlace] = useState<Place>(START);
-  const [showDone, setShowDone] = useState(false);
+  // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
+  const panels = usePanels(HOME_CLOSED);
   const [commanding, setCommanding] = useState(false);
   const [reading, setReading] = useState(false);
   // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
@@ -288,6 +290,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     deleteMilestone: (id) => void bridge.host('host.plan.deleteMilestone', { id }).then((answer) => feedback.tell(answer)),
     approveMilestone: (id) => void bridge.host('host.plan.approveMilestone', { id }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
     milestoneChanges: (id, title, text) => void bridge.host('host.plan.milestoneChanges', { id, title, text }).then((answer) => feedback.tell(answer, 'Sent to Lead, who plans the changes as new slices.')),
+    fixMilestone: (id) => void bridge.host('host.plan.fixWithLead', { milestoneId: id }).then((answer) => feedback.tell(answer, 'Given to Lead. It is merged again by itself when Lead has finished.')),
+    settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }), map: undefined };
@@ -301,6 +305,9 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
     approve: (specPath) => void bridge.host('host.plan.approveSlice', { specPath }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
     requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
+    fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
+    settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
+    setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
   const readUsage = (kind?: string) => {
@@ -317,6 +324,15 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
   const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act));
   const others: InboxRow[] = [...milestoneRows, ...rest];
+  // Something new needs the owner: "Needs you" opens by itself, even when they had closed it
+  const needing = entries.filter((entry) => entry.group === 'needs').length + others.length;
+  const [needed, setNeeded] = useState(needing);
+  useEffect(() => {
+    if (needing > needed) {
+      panels.open('home:needs');
+    }
+    setNeeded(needing);
+  }, [needing]);
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
@@ -398,8 +414,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         selected={picked?.kind === 'slice' ? picked.specPath : undefined}
         // (one that waits for the owner's review opens on what they judge it from: its plan and its evidence)
         onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'plan' : 'overview' })}
-        showDone={showDone}
-        onShowDone={setShowDone}
+        closed={panels.closed}
+        onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
         top={<RunControl view={product} actions={{ ...runActions(bridge, feedback.tell), log: () => open({ kind: 'log' }) }} />}
         others={others}
@@ -661,6 +677,11 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         <span className="rl-grow" />
         <RailButton icon="collapse" label="Collapse" onClick={() => setFull(false)} />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
+        {version ? (
+          <span className="rl-ver" title={`Relay ${version}`}>
+            v{version}
+          </span>
+        ) : null}
       </nav>
       {hasList ? (
         <section className="rl-list" aria-label={place.section}>
@@ -738,8 +759,9 @@ function Toast({ said: first, others, onClose }: { said: { text: string; bad: bo
   );
 }
 
-export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone'>, open?: () => void): InboxRow {
+export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone' | 'fixMilestone' | 'settleMilestone'>, open?: () => void): InboxRow {
   const commit = /^commit first\b/i.test(milestone.record?.reason ?? '');
+  const failure = milestone.record?.failure;
   // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes
   if (milestone.record?.state === 'awaiting') {
     return {
@@ -755,7 +777,20 @@ export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions,
     status: commit ? 'needs' : 'prob',
     title: commit ? `${milestone.title} is ready to merge: commit first` : `${milestone.title} could not be merged`,
     meta: sentence(milestone.record?.reason ?? 'it could not be merged'),
-    actions: commit ? [{ label: 'Commit and carry on', run: act.commitFirst }] : [{ label: 'Retry', run: () => act.retryMilestone(milestone.id) }],
+    // (never a bare Retry: the one thing only the owner can do, or Lead looks into it; why and what was tried are on its page)
+    actions: commit
+      ? [{ label: 'Commit and carry on', run: act.commitFirst }]
+      : [
+          ...(failure?.owner === 'switch' && failure.branch && act.settleMilestone
+            ? [{ label: `Switch back to ${failure.branch}`, run: () => act.settleMilestone?.(milestone.id, 'switch') }]
+            : failure?.owner === 'allow' && act.settleMilestone
+              ? [{ label: 'Allow the tests and try again', run: () => act.settleMilestone?.(milestone.id, 'allow') }]
+              : act.fixMilestone
+                ? [{ label: 'Fix it with Lead', run: () => act.fixMilestone?.(milestone.id) }]
+                : []),
+          { label: 'Try again', run: () => act.retryMilestone(milestone.id) },
+          ...(open ? [{ label: 'See why', run: open }] : []),
+        ],
   };
 }
 

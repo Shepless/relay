@@ -5843,6 +5843,12 @@ button.composer-file {
   min-height: 0;
   overflow-y: auto;
 }
+.rl-ver {
+  font-size: 10px;
+  color: var(--muted);
+  padding-top: 4px;
+  user-select: text;
+}
 .rl-rail.rl-rail-row {
   flex-direction: row;
   border-right: 0;
@@ -7747,6 +7753,73 @@ body.vscode-high-contrast .gg-l1 {
   background: var(--rl-prob-bg);
   border-color: color-mix(in srgb, var(--failed) 60%, transparent);
 }
+.rl-step-back {
+  color: var(--vscode-foreground);
+  border-style: dashed;
+}
+.rl-step-note {
+  font-weight: 400;
+  color: var(--muted);
+}
+.rl-step-try {
+  border-color: transparent;
+  background: var(--rl-sel);
+  color: var(--vscode-foreground);
+}
+
+/* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
+.rl-sent > p {
+  margin: 0;
+}
+.rl-said {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.rl-said > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rl-said[open] > summary {
+  margin-bottom: 6px;
+}
+
+/* A failure: what Relay tried first, and the output of what failed, folded away */
+.rl-failure > p {
+  margin: 0;
+}
+.rl-tried {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.rl-tried-row {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+.rl-tried-row > :last-child > :first-child {
+  margin-top: 0;
+}
+.rl-tried-row > :last-child > :last-child {
+  margin-bottom: 0;
+}
+.rl-out {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--rl-side);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /* A check is one line until it is opened */
 .rl-evc-toggle {
@@ -7789,4 +7862,172 @@ body.vscode-high-contrast .gg-l1 {
 }
 .run-control.rc-one .rc-pick > select {
   min-width: 0;
+}
+
+/*
+ * The one panel that opens and closes (Panel.tsx): Home's groups, a milestone on the Roadmap, the groups of agents.
+ * A bordered box; its header is its top edge, a quiet heading with the chevron on the left; its items are rows inside.
+ */
+.rl-panel {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--rl-card);
+  overflow: hidden;
+  flex: none;
+}
+.rl-panel.rl-panel-current {
+  border-color: var(--rl-accent-line);
+}
+.rl-ph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  padding: 0 11px;
+  min-height: 34px;
+  background: var(--rl-panel);
+}
+.rl-panel[data-open='true'] > .rl-ph {
+  border-bottom: 1px solid var(--line);
+}
+.rl-ph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 8px 0;
+  text-align: left;
+  min-width: 0;
+}
+.rl-ph-toggle:not(.rl-ph-whole) {
+  flex: none;
+}
+.rl-ph-whole {
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.rl-chev {
+  font-size: 12px;
+  color: var(--muted);
+  flex: none;
+}
+.rl-ph-toggle:hover .rl-chev,
+.rl-ph-toggle:hover .rl-ph-title {
+  color: var(--vscode-foreground);
+}
+.rl-ph-title {
+  flex: 1 1 84px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  overflow-wrap: break-word;
+  text-align: left;
+}
+.rl-ph-link {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.rl-ph-link:hover,
+.rl-ph-link[aria-current='true'] {
+  color: var(--vscode-foreground);
+}
+.rl-ph-hint {
+  flex: none;
+  max-width: 100%;
+  margin-left: auto;
+  line-height: 24px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rl-ph .rm-bar {
+  flex: 0 0 40px;
+  height: 4px;
+}
+.rl-ph .rl-ring {
+  width: 11px;
+  height: 11px;
+}
+/* (its items are rows of it, not cards of their own) */
+.rl-pb > .rl-item {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.rl-pb > .rl-item + .rl-item,
+.rl-pb > .rl-item + .rl-none {
+  border-top: 1px solid var(--line);
+}
+.rl-pb > .rl-item:hover {
+  background: var(--rl-sel);
+}
+.rl-pb > .rl-item[aria-current='true'] {
+  background: var(--rl-sel);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.rl-pb > .rl-none {
+  padding: 9px 11px;
+}
+/* A plain label over a run of panels (the Roadmap's "To do" and "Complete") */
+.rl-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 4px 2px 0;
+}
+
+/* Detail folded away inside a page (a check's evidence, the plan as written, the output, a reviewer's words, git's
+   details): one look, the chevron on the left as on a panel */
+.rl-fold > summary,
+.rl-said > summary,
+.sp-fold > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  list-style: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+.rl-fold > summary::-webkit-details-marker,
+.rl-said > summary::-webkit-details-marker,
+.sp-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.rl-fold > summary::before,
+.rl-said > summary::before,
+.sp-fold > summary::before {
+  content: '\eab6';
+  font-family: codicon;
+  font-size: 12px;
+  color: var(--muted);
+  align-self: center;
+  flex: none;
+}
+.rl-fold[open] > summary::before,
+.rl-said[open] > summary::before,
+.sp-fold[open] > summary::before {
+  content: '\eab4';
+}
+.rl-said > summary b {
+  color: var(--vscode-foreground);
+}
+.rl-evc-toggle > .rl-chev {
+  align-self: center;
 }

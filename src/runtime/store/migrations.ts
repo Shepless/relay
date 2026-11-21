@@ -513,4 +513,15 @@ ALTER TABLE slice_revisions ADD COLUMN outcome_text TEXT;
 ALTER TABLE milestones ADD COLUMN approved_at INTEGER;
 `,
   },
+  {
+    // What a reviewer said with its verdict, kept so a slice sent back by its review can show what was asked for.
+    // And what a failure leaves for whoever reads it: the end of a failed test run's output, and, on a milestone
+    // that could not be merged, that output with what an agent tried before the owner was asked.
+    version: 21,
+    sql: `
+ALTER TABLE reviews ADD COLUMN said TEXT;
+ALTER TABLE checks ADD COLUMN tail TEXT;
+ALTER TABLE milestones ADD COLUMN detail_json TEXT;
+`,
+  },
 ];

@@ -176,6 +176,13 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
       if (phase === 'build' && /^a follow-up\b/.test(event.text)) {
         return { ...entry, title: 'A follow-up was started', detail: sentence(event.text.replace(/^a follow-up /, '')), tone: 'plain' };
       }
+      // (back in Build from its tests or its review: "sent back by its review (Reviewer, UIDesigner): try 2 of 3")
+      const back = phase === 'build' ? /^sent back(?: by its (tests|review)(?: \(([^)]*)\))?)?: (.+)$/.exec(event.text) : null;
+      if (back) {
+        const names = (back[2] ?? '').split(', ').filter(Boolean);
+        const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+        return { ...entry, title: back[1] === 'tests' ? 'The tests failed' : back[1] === 'review' ? 'The review asked for changes' : 'Sent back to be built again', detail: sentence(`${back[1] === 'review' && who ? `${who} sent it back. ` : ''}${back[3].charAt(0).toUpperCase()}${back[3].slice(1)} started`), tone: 'plain' };
+      }
       // (what each phase means is on its step, under the slice's title: the timeline says only what happened)
       return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: '', tone: 'plain' };
     });
@@ -252,13 +259,16 @@ function taskName(node: JobView['nodes'][number], build: number): string {
     return build > 1 ? 'Fix what the review found' : 'Build';
   }
   if (node.role === 'review') {
-    return round > 1 ? `Code review, round ${round}` : 'Code review';
+    return round > 1 ? `Code review, try ${round}` : 'Code review';
   }
   if (/^Knowledge:/i.test(node.title)) {
     return 'Update the knowledge';
   }
   if (/^Check the acceptance items/i.test(node.title)) {
     return 'Confirm the checks';
+  }
+  if (/^Fix a failure/i.test(node.title)) {
+    return 'Fix the failing tests';
   }
   if (/^Settle a clash/i.test(node.title)) {
     return 'Settle a merge clash';

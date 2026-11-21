@@ -328,3 +328,36 @@ each screen shows what needs you, what is happening and what is done; the rest i
 - **The Roadmap's cards** no longer carry the branch name and Delete: both are on the milestone's page.
 - **"Run the product" is one line** (what to run, Start) until it runs or a run fails.
 - Settings was left as it is, at the owner's word.
+
+## Sent back by review or tests (after 0.8.1)
+
+Seen on a real project: more than half of the builds needed a second try, and the screen only moved the step marker back to Build.
+
+- The engine keeps what each reviewer said with its verdict (`reviews.said`, migration 21).
+- A slice's view lists each time it was sent back (`sentBack`): which try it ended, by its review or its tests, who asked, their words, and whether it is being fixed, fixed, or left.
+- The status line says the try in every phase: "Build · try 2 of 3, fixing what the review asked for".
+- The step strip marks the step that sent it back, and shows "Try 2 of 3" beside the steps.
+- The timeline says "The review asked for changes" with the reviewers' names, instead of a second "Moved to Build".
+- The slice's Overview shows a "Sent back" card while it is worked on; its History keeps it after it is done.
+- The word is "try" everywhere, as in the chat's job strip.
+- Relay's version is shown small at the foot of the rail in the full view.
+
+## A failure is never a line and a Retry (after 0.8.1)
+
+The owner's rule: they should never have to work out how or why something failed, or what to do about it.
+
+- **Relay tries first.** When the tests fail on work about to be merged (a slice combined with earlier work, or a whole milestone), an agent is given the output and the folder, told the cause may be the code or the folder itself, and asked to fix it. The tests are run again. Two tries, then the owner is asked.
+- **The owner is told what was found.** A failure carries what the agent tried, in its own words with the cause first, and the end of the output of what failed (`failure` on a slice's view and a milestone's record; `checks.tail`, `milestones.detail_json`).
+- **Buttons name what they do.** "Fix it with Lead" opens a chat that already has what failed, the folder, the output and what was tried, and it is tried again by itself when Lead has finished. "Try again" says what it runs. "Retry" on its own is gone.
+- **What only the owner can settle has its own button.** Switch back to the branch, commit first (or keep my changes aside), allow the tests, build it again.
+
+## One panel that opens and closes (after 0.8.1)
+
+The owner chose, from a mock-up of three: the bordered panel with rows inside (A), with a quiet uppercase heading as its header (B), and no count at the end of the header.
+
+- `Panel` (webview/app/shell/Panel.tsx) is the one component: chevron on the left, status mark, title, then a milestone's bar. Closed, it says what is inside in a few words.
+- Used by Home's groups (Needs you, Active, Up next, Done), the Roadmap's milestones and the Agents list's groups. Done is a panel, closed at first; the "Show done" button is gone.
+- Needs you and Active start open, Up next and Done closed. "Needs you" opens by itself when something new needs the owner. A panel holding what is open beside the list is always open.
+- What is open or closed is remembered (`usePanels`), in the page's own storage where it is kept.
+- Detail folded away inside a page (a check's evidence, the plan as written, the output, a reviewer's words, git's details) shares one look, chevron on the left.
+- Still its own: the Roadmap's "To do" and "Complete" are plain labels, with "Show complete" as a button.

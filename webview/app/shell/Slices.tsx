@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar } from '../inside';
 import { JobGit } from '../next/GitPanel';
+import { Markdown } from '../Markdown';
+import { Chevron, Panel } from './Panel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
@@ -27,6 +29,84 @@ export interface SliceActions {
   /** The owner's own review of a slice that waits for it: approve the outcome (it is merged), or ask for changes in their words. */
   approve(specPath: string): void;
   requestChanges(specPath: string, text: string): void;
+  /** "Fix it with Lead": a failed slice is handed to the agent in charge with everything known about it, then tried again by itself. */
+  fix?(specPath: string): void;
+  /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
+  settle?(specPath: string, action: 'switch' | 'allow'): void;
+  /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
+  setAside?(specPath: string): void;
+}
+
+/**
+ * A failure, for a slice or a milestone: never a line and a Retry alone. What failed, what Relay had an agent try
+ * first (in the agent's words, the cause first), the output folded away, and buttons that name what they do: the
+ * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
+ * what trying again runs.
+ */
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, more }: { reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Other buttons, after its own. */ more?: ReactNode }) {
+  const owner = failure?.owner ?? null;
+  const yours = owner === 'commit' && onCommit;
+  return (
+    <section className={`rl-box${yours ? '' : ' rl-box-bad'} rl-failure`}>
+      <div className="rl-row">
+        <span className={`rl-badge rl-sm ${yours ? 'rl-b-needs' : 'rl-b-bad'}`}>{yours ? 'Commit first' : 'Failed'}</span>
+      </div>
+      <h3>{sentence(reason)}</h3>
+      {children}
+      {failure?.tried.length ? (
+        <div className="rl-tried">
+          <div className="rl-h">
+            <span>What Relay tried first</span>
+          </div>
+          {failure.tried.map((tried, index) => (
+            <div key={index} className="rl-tried-row">
+              <b>{tried.agent}</b>
+              <Markdown text={tried.said} />
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {failure?.output ? (
+        <details className="rl-said">
+          <summary>
+            <b>The output</b>
+            <span className="rl-muted">the end of what failed</span>
+          </summary>
+          <pre className="rl-out">{failure.output}</pre>
+        </details>
+      ) : null}
+      <div className="rl-row">
+        {owner === 'switch' && onSettle && failure?.branch ? (
+          <Button variant="primary" title={`Switches your project to ${failure.branch}, then merges it again`} onClick={() => onSettle('switch')}>
+            Switch back to {failure.branch}
+          </Button>
+        ) : yours ? (
+          <Button variant="primary" title={onCommit.title} onClick={onCommit.run}>
+            {onCommit.label}
+          </Button>
+        ) : owner === 'allow' && onSettle ? (
+          <Button variant="primary" title="Allows Relay to run this project's tests from now on, then tries again" onClick={() => onSettle('allow')}>
+            Allow the tests and try again
+          </Button>
+        ) : owner === 'rebuild' ? (
+          <Button variant="primary" onClick={onAgain}>
+            Build it again
+          </Button>
+        ) : onFix ? (
+          <Button variant="primary" title="Opens a chat with Lead that already has what failed, the output and what was tried. When Lead has finished, it is tried again by itself" onClick={onFix}>
+            Fix it with Lead
+          </Button>
+        ) : null}
+        {owner !== 'rebuild' ? (
+          <Button variant={owner || onFix ? 'secondary' : 'primary'} title={failure?.again} onClick={onAgain}>
+            Try again
+          </Button>
+        ) : null}
+        {more}
+      </div>
+      {failure?.again && owner !== 'rebuild' ? <p className="rl-muted">{failure.again}</p> : null}
+    </section>
+  );
 }
 
 /**
@@ -144,27 +224,45 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
   );
 }
 
-function Group({ title, ring, count }: { title: string; ring: 'needs' | 'work' | 'next' | 'done'; count: number }) {
-  return (
-    <div className="rl-sec">
-      <span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />
-      <span className="rl-grow">{title}</span>
-      <span className="rl-c">{count}</span>
-    </div>
-  );
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What a closed group of slices holds, in a few words: "1 building · 1 testing". */
+function tally(entries: SliceEntry[], more: string[] = []): string {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const word = standingOf(entry).word.toLowerCase();
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  return [...[...counts].map(([word, n]) => `${n} ${word}`), ...more].join(' · ') || 'none';
 }
 
+/** The groups of Home, by the name each is remembered under. Up next and Done start closed. */
+export const HOME_CLOSED = ['home:next', 'home:done'];
+
 /**
- * Home: Run the product, then what needs the owner, what is being worked on, what can be
- * started and, when asked for, what is done. Other things that need the owner (a question in a chat, a
+ * Home: Run the product, then what needs the owner, what is being worked on, what can be started and what is
+ * done, each a panel that opens and closes (see Panel). Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, showDone, onShowDone, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; showDone: boolean; onShowDone(show: boolean): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
   const done = inGroup(entries, 'done');
+  const [own, setOwn] = useState<ReadonlySet<string>>(() => new Set(HOME_CLOSED));
+  const shut = closed ?? own;
+  const toggle = (id: string) => (onToggle ? onToggle(id) : setOwn((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id])));
+  // (what is open beside the list is always in it: a done slice that is picked shows the done ones)
+  const isOpen = (id: string, list: SliceEntry[]) => !shut.has(id) || (!need && list.some((entry) => entry.slice.specPath === selected));
   const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
+  const problems = others.filter((row) => row.status === 'prob').length;
+  const group = (id: string, title: string, ring: 'needs' | 'work' | 'next' | 'done', list: SliceEntry[], hint: string, none: string, more?: ReactNode) => (
+    <Panel title={title} mark={<span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => toggle(id)} hint={hint}>
+      {list.map(item)}
+      {more}
+      {!list.length && !more ? <p className="rl-none">{none}</p> : null}
+    </Panel>
+  );
   return (
     <>
       <div className="rl-lh">
@@ -177,31 +275,28 @@ export function SliceList({ entries, selected, onPick, showDone, onShowDone, top
       </div>
       {top}
       {empty}
-      <Group title="Needs you" ring="needs" count={needs.length + others.length} />
-      {needs.map(item)}
-      {/* (each is one plain item: what it says in full, and what can be done about it, open in the middle) */}
-      {others.map((row) => (
-        <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
-          <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
-          <b>{row.title}</b>
-          <span className="rl-ago" />
-          {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
-        </button>
-      ))}
-      {!needs.length && !others.length ? <p className="rl-none">Nothing needs you.</p> : null}
-      <Group title="Active" ring="work" count={active.length} />
-      {active.map(item)}
-      {!active.length ? <p className="rl-none">Nothing is being built.</p> : null}
-      {next.length ? <Group title="Up next" ring="next" count={next.length} /> : null}
-      {next.map(item)}
-      {showDone ? <Group title="Done" ring="done" count={done.length} /> : null}
-      {showDone ? done.map(item) : null}
-      <span className="rl-grow" />
-      {done.length ? (
-        <button type="button" className="rl-btn" onClick={() => onShowDone(!showDone)}>
-          {showDone ? 'Hide done' : `Show done · ${done.length}`}
-        </button>
-      ) : null}
+      {group(
+        'home:needs',
+        'Needs you',
+        'needs',
+        needs,
+        tally(needs, [...(others.length - problems ? [`${others.length - problems} to decide`] : []), ...(problems ? [plural(problems, 'problem')] : [])]),
+        'Nothing needs you.',
+        // (each is one plain item: what it says in full, and what can be done about it, open in the middle)
+        others.length
+          ? others.map((row) => (
+              <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
+                <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
+                <b>{row.title}</b>
+                <span className="rl-ago" />
+                {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
+              </button>
+            ))
+          : undefined,
+      )}
+      {group('home:active', 'Active', 'work', active, tally(active), 'Nothing is being built.')}
+      {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready to build`, '') : null}
+      {done.length ? group('home:done', 'Done', 'done', done, `last one ${agoOf(Math.max(...done.map((entry) => entry.at ?? 0)), now)}`, '') : null}
     </>
   );
 }
@@ -344,28 +439,30 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     return (
       <>
         <h2 className="rl-s">Waiting on you</h2>
-        <section className="rl-box rl-box-bad">
-          <div className="rl-row">
-            <span className="rl-badge rl-b-bad rl-sm">Failed</span>
-          </div>
-          <h3>{sentence(slice.record?.reason ?? 'it could not be finished')}</h3>
+        <FailureCard
+          reason={slice.record?.reason ?? 'it could not be finished'}
+          failure={slice.record?.failure}
+          onAgain={() => act.retry(slice.specPath)}
+          onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
+          onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
+          onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept in git\'s stash, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
+          more={
+            <>
+              {chatButton}
+              <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
+                Its receipt
+              </Button>
+            </>
+          }
+        >
           {unmet.length ? (
             <p className="rl-muted">
               {unmet.length === 1 ? 'One of its checks is not met' : `${unmet.length} of its checks are not met`}: {unmet.slice(0, 3).map((check) => `"${check.text}"`).join(', ')}
               {unmet.length > 3 ? ` and ${unmet.length - 3} more` : ''}.
             </p>
           ) : null}
-          <p className="rl-muted">{slice.record?.retry === 'merge' ? 'Its work is approved and kept. Retry merges the same work again; nothing is built again.' : 'Retry builds it again, with what went wrong told to its builder.'}</p>
-          <div className="rl-row">
-            <Button variant="primary" onClick={() => act.retry(slice.specPath)}>
-              Retry
-            </Button>
-            {chatButton}
-            <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
-              Its receipt
-            </Button>
-          </div>
-        </section>
+          {slice.record?.retry === 'merge' ? <p className="rl-muted">Its work is approved and kept.</p> : null}
+        </FailureCard>
       </>
     );
   }
@@ -478,6 +575,8 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
           <span className="rl-linkish">See the checks</span>
         </button>
       ) : null}
+      {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
+      {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (only what was out of the ordinary on the way here: more than one try, a clash, a retry) */}
       {way ? (
         <div className="rl-mini">
@@ -488,6 +587,62 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
         </div>
       ) : null}
     </>
+  );
+}
+
+const said = (time: SentBack, phase: Phase): { text: string; tone: string } =>
+  time.state === 'fixed' ? { text: `Fixed in try ${time.n + 1}`, tone: ' rl-b-done' } : time.state === 'left' ? { text: 'Not fixed', tone: ' rl-b-bad' } : phase === 'build' ? { text: 'Being fixed', tone: '' } : { text: 'Fixed, being checked again', tone: '' };
+
+const namesOf = (time: SentBack) => {
+  const names = [...new Set(time.by.map((reviewer) => reviewer.agent))];
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? 'The review');
+};
+
+/**
+ * Each time a slice went back to its builder instead of forward, newest first: which try it ended, who sent it back,
+ * what each reviewer asked for in its own words, and whether that is fixed. Nothing when it never was.
+ */
+export function SentBackList({ entry, now }: { entry: SliceEntry; now?: number }) {
+  const times = [...(entry.slice.record?.sentBack ?? [])].reverse();
+  if (!times.length) {
+    return null;
+  }
+  return (
+    <div className="rl-stack">
+      <div className="rl-h rl-h-row">
+        <span>Sent back</span>
+        <b>{times.length === 1 ? 'once' : `${times.length} times`}</b>
+      </div>
+      {times.map((time) => {
+        const state = said(time, entry.phase);
+        return (
+          <section key={`${time.at}-${time.n}`} className="rl-box rl-sent">
+            <div className="rl-row">
+              <span className="rl-badge rl-sm">Try {time.n}</span>
+              <b>{time.why === 'tests' ? 'The tests failed' : `${namesOf(time)} asked for changes`}</b>
+              <span className="rl-grow" />
+              <span className={`rl-badge rl-sm${state.tone}`}>{state.text}</span>
+              {now ? <span className="rl-ago">{agoOf(time.at, now)}</span> : null}
+            </div>
+            {time.why === 'tests' ? (
+              <p className="rl-muted">
+                {time.command ? <><code>{time.command}</code> did not pass. </> : null}Its builder was given the end of the output and asked to fix it.
+              </p>
+            ) : (
+              time.by.map((reviewer, index) => (
+                <details key={`${reviewer.agent}-${index}`} className="rl-said" open={time.state === 'fixing' && time.by.length === 1}>
+                  <summary>
+                    <b>{reviewer.agent}</b>
+                    <span className="rl-muted">{reviewer.said ? 'what it asked for' : 'what it asked for was not kept'}</span>
+                  </summary>
+                  {reviewer.said ? <Markdown text={reviewer.said} /> : <p className="rl-muted">It was reviewed before Relay kept what reviewers say. Its words are in its chat in this job.</p>}
+                </details>
+              ))
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -504,18 +659,30 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
   const path = pathFor(reviewed);
   const at = path.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
   const reached = reachedAt(history);
+  // (sent back and not yet through again: the step that sent it back says so, and which try this is stands beside the steps)
+  const back = slice.record?.sentBack?.at(-1);
+  const sender: Phase | undefined = back?.state === 'fixing' ? (back.why === 'tests' ? 'test' : 'review') : undefined;
+  const tries = slice.record?.tries;
+  const again = tries && tries.n > 1 && (phase === 'build' || phase === 'test' || phase === 'review');
   return (
     <ol className="rl-steps" aria-label="Where it is">
       {path.map((name, index) => {
-        const state = phase === 'done' || index < at ? 'past' : index !== at ? 'ahead' : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
+        const sentBack = name === sender && index > at && phase !== 'failed';
+        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
         const when = name === 'plan' ? undefined : reached[name];
         return (
-          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}`}>
-            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : null}
+          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
+            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : sentBack ? <Icon name="debug-step-back" /> : null}
             {PHASE_NAME[name]}
+            {sentBack ? <span className="rl-step-note">sent it back</span> : null}
           </li>
         );
       })}
+      {again ? (
+        <li className="rl-step rl-step-try" title={`It was sent back ${tries.n === 2 ? 'once' : `${tries.n - 1} times`}. It gets ${tries.of} tries before Relay stops and asks.`}>
+          Try {tries.n} of {tries.of}
+        </li>
+      ) : null}
     </ol>
   );
 }
@@ -702,12 +869,12 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
           return (
             <section key={card.id} className={`rl-evc rl-evc-${built ? card.standing.tone : 'quiet'}`}>
               <button type="button" className="rl-evc-head rl-evc-toggle" aria-expanded={open} title={open ? 'Hide what shows it' : 'Show what shows it'} onClick={() => setToggled((current) => new Set(current.has(card.id) ? [...current].filter((id) => id !== card.id) : [...current, card.id]))}>
+                <Chevron open={open} />
                 <Dot of={!built ? 'no' : card.standing.tone === 'done' ? 'ok' : card.standing.tone === 'bad' ? 'bd' : card.standing.tone === 'work' ? 'wk' : 'no'} />
                 <span className="rl-evc-text">
                   <Inline text={card.text} />
                 </span>
                 {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
-                <span className={`codicon codicon-chevron-${open ? 'down' : 'right'} rl-evc-chev`} aria-hidden="true" />
               </button>
               {open ? (
                 <>
@@ -759,7 +926,7 @@ function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
             <dt>Checks</dt>
             <dd>{revision.total ? `${revision.met} of ${revision.total} met when it was put up` : 'Its plan listed no checks'}</dd>
             <dt>Code review</dt>
-            <dd>Approved by the reviewers</dd>
+            <dd>Approved by the reviewers{revision.current && (entry.slice.record?.tries?.n ?? 1) > 1 ? ` on try ${entry.slice.record?.tries?.n}, after sending it back` : ''}</dd>
             <dt>Your review</dt>
             <dd>{revision.outcome === 'approved' ? `You approved it${revision.outcomeAt ? ` ${agoOf(revision.outcomeAt, now)}` : ''}` : revision.outcome === 'changes' ? `You asked for changes: "${revision.outcomeText ?? ''}"` : revision.current && entry.phase === 'yours' ? 'Waiting for you' : 'Not asked for: it was merged by itself'}</dd>
           </dl>
@@ -818,6 +985,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
             <b>{slice.revisions?.length || ''}</b>
           </div>
           <RevisionsTab entry={entry} now={now} />
+          <SentBackList entry={entry} now={now} />
           <div className="rl-h">
             <span>Git</span>
           </div>

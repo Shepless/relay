@@ -7,7 +7,7 @@ import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
-import { sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
+import { failureSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 import { productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
@@ -235,8 +235,13 @@ export const runtimeRequests = {
   /** The engine's record of each milestone that has been started: its branch, and how merging it into the project went. */
   'milestones.list': {
     params: z.object({ project: z.string().min(1) }),
-    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), path: z.string().nullable() })),
+    result: z.array(z.object({ key: z.string(), title: z.string(), branch: z.string(), baseBranch: z.string().nullable(), state: z.enum(['open', 'awaiting', 'merging', 'done', 'failed']), reason: z.string().nullable(), mergeCommit: z.string().nullable(), mergedAt: z.number().nullable(), failure: failureSchema.nullable().optional(), path: z.string().nullable() })),
   },
+  /**
+   * The owner settles a failure that was theirs to settle, from its own card: switches the project back to the branch
+   * a milestone is merged into, or allows the project's tests. It is then tried again by itself. Says why it could not be, or null.
+   */
+  'failure.settle': { params: z.object({ project: z.string().min(1), key: z.string().optional(), specPath: z.string().optional(), action: z.enum(['switch', 'allow']) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
   'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
   /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */

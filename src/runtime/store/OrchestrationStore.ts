@@ -45,9 +45,9 @@ const MESSAGE_COLUMNS = `sequence, id, run_id AS runId, sender AS "from", recipi
 const GATE_COLUMNS = `id, task_id AS taskId, question, options_json AS optionsJson, state, resolution,
   resolved_by AS resolvedBy, created_at AS createdAt, resolved_at AS resolvedAt`;
 const CHECK_COLUMNS = `id, run_id AS runId, command, tree_stamp AS treeStamp, state, exit_code AS exitCode,
-  pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt`;
+  pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt, tail`;
 const REVIEW_COLUMNS = `id, run_id AS runId, dispatch_id AS dispatchId, reviewer_agent AS reviewerAgent, shard, round,
-  verdict, tree_stamp AS treeStamp, reason, created_at AS createdAt`;
+  verdict, tree_stamp AS treeStamp, reason, said, created_at AS createdAt`;
 const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
   config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
 const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
@@ -55,7 +55,7 @@ const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS comma
 
 type Json = Record<string, unknown>;
 /** How adding a job's work to the project went (see `Runtime.land`). */
-export type RunLanding = { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string };
+export type RunLanding = { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** What an agent tried before the owner was asked, when its tests failed on the combined work. */ tried?: { agent: string; said: string }[] };
 type TaskRow = Omit<Task, 'dependsOn' | 'result'> & { dependsOnJson: string; resultJson: string | null };
 type MessageRow = Omit<Message, 'payload' | 'read'> & { payloadJson: string | null; read: number };
 type GateRow = Omit<Gate, 'options'> & { optionsJson: string };
@@ -445,7 +445,7 @@ export class OrchestrationStore {
     return this.core.all<Check>(`SELECT ${CHECK_COLUMNS} FROM checks WHERE run_id = ? ORDER BY started_at, rowid`, runId);
   }
 
-  finishCheck(id: string, to: Exclude<CheckState, 'running'>, detail: { exitCode?: number; passCount?: number; failCount?: number } = {}): Outcome<Check> {
+  finishCheck(id: string, to: Exclude<CheckState, 'running'>, detail: { exitCode?: number; passCount?: number; failCount?: number; /** The end of its output, kept when it did not pass. */ tail?: string } = {}): Outcome<Check> {
     return this.core.move({
       table: 'checks',
       id,
@@ -457,6 +457,7 @@ export class OrchestrationStore {
         exit_code: detail.exitCode ?? null,
         pass_count: detail.passCount ?? null,
         fail_count: detail.failCount ?? null,
+        tail: detail.tail ? detail.tail.slice(-4000) : null,
       },
       event: (check) => ({ id: check.id, runId: check.runId }),
     });
@@ -474,12 +475,14 @@ export class OrchestrationStore {
     verdict: ReviewVerdict;
     treeStamp: string;
     reason?: string | null;
+    /** What the reviewer reported with its verdict. */
+    said?: string | null;
   }): Review {
     return this.core.transaction(() => {
       const id = input.id ?? this.core.ids.next();
       this.core.run(
-        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, said, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.runId,
         input.dispatchId ?? null,
@@ -489,6 +492,7 @@ export class OrchestrationStore {
         input.verdict,
         input.treeStamp,
         input.reason ?? null,
+        input.said ? input.said.slice(0, 8000) : null,
         this.core.clock.now(),
       );
       this.core.emit({ table: 'reviews', op: 'insert', id, runId: input.runId });

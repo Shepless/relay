@@ -4,6 +4,7 @@ import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
+import { Panel } from '../shell/Panel';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
@@ -35,13 +36,18 @@ export interface RoadmapActions {
   /** The owner's own review of a finished milestone that waits for it: approve it (it is merged), or ask for changes in their words. */
   approveMilestone?(id: string): void;
   milestoneChanges?(id: string, title: string, text: string): void;
+  /** "Fix it with Lead": a milestone that could not be merged is handed to the agent in charge, then merged again by itself. */
+  fixMilestone?(id: string): void;
+  /** The owner settles what was theirs to settle (switch back to its branch, allow the tests); then it is merged again. */
+  settleMilestone?(id: string, action: 'switch' | 'allow'): void;
 }
 
 /** The one thing to do about a slice from its row, when there is one: retry a failed one, build a ready one, agree a spec. */
 export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build'> & Pick<RoadmapActions, 'retry'>, open: () => void): { label: string; run(): void } | null {
   const step = stepOf(slice);
   if (step === 'failed') {
-    return { label: 'Retry', run: () => act.retry(slice.specPath) };
+    // (why it failed, what was tried and what can be done are on its page: a bare Retry says none of it)
+    return { label: 'See why', run: open };
   }
   // (approved by the reviewers and waiting for the owner: reviewed on its page, from its evidence)
   if (step === 'awaiting') {
@@ -109,20 +115,12 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
       </div>
       {/* What is left to do first; what is complete is folded away until asked for, as done slices are on Home */}
       {complete.length ? (
-        <div className="rl-sec">
-          <span className="rl-ring rl-ring-next" aria-hidden="true" />
-          <span className="rl-grow">To do</span>
-          <span className="rl-c">{todo.length}</span>
-        </div>
+        <div className="rl-label">To do</div>
       ) : null}
       {todo.map(card)}
       {complete.length && !todo.length ? <p className="rl-none">Every milestone is complete.</p> : null}
       {complete.length && showComplete ? (
-        <div className="rl-sec">
-          <span className="rl-ring rl-ring-done" aria-hidden="true" />
-          <span className="rl-grow">Complete</span>
-          <span className="rl-c">{complete.length}</span>
-        </div>
+        <div className="rl-label">Complete</div>
       ) : null}
       {showComplete ? complete.map(card) : null}
       {complete.length ? (
@@ -148,52 +146,37 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
   const working = milestone.slices.filter((slice) => ['building', 'checking', 'reviewing', 'merging'].includes(stepOf(slice))).length + (record?.state === 'merging' ? 1 : 0);
   const waiting = milestone.slices.filter((slice) => stepOf(slice) === 'failed' || stepOf(slice) === 'awaiting').length + (record?.state === 'failed' || record?.state === 'awaiting' ? 1 : 0);
   return (
-    <section className={`rm-milestone${selected === milestone.id ? ' rm-current' : ''}`} aria-label={milestone.title}>
-      <header className="rm-ms-head">
-        <div className="rm-ms-title">
-          {onToggle ? (
-            <button type="button" className="rm-toggle" aria-expanded={open} aria-label={open ? `Close ${milestone.title}` : `Open ${milestone.title}: its slices`} title={open ? 'Hide its slices' : 'Show its slices'} onClick={onToggle}>
-              <span className={`codicon codicon-chevron-${open ? 'down' : 'right'}`} aria-hidden="true" />
-            </button>
-          ) : null}
-          {onMilestone ? (
-            <button type="button" className="rm-ms-open" aria-current={selected === milestone.id ? 'true' : undefined} title="Open this milestone" onClick={() => onMilestone(milestone)}>
-              {milestone.title}
-            </button>
-          ) : (
-            <b>{milestone.title}</b>
-          )}
-          {/* (its branch and Delete are on its own page: the list says what it is and how far) */}
-        </div>
-        {total ? (
-          <div className="rm-progress">
-            <span className="rm-bar" role="img" aria-label={`${done} of ${total} slices done`}>
-              <i style={{ width: `${Math.round((done / total) * 100)}%` }} />
-            </span>
-            <span className="rm-count">
-              {done} of {total} done
-            </span>
-          </div>
-        ) : null}
-        {working || waiting ? (
-          <div className="rm-nowrow">
-            {working ? (
-              <span className="rm-now rm-now-work" title={record?.state === 'merging' ? 'The milestone is being merged' : `${working} of its slices ${working === 1 ? 'is' : 'are'} being worked on now`}>
-                <Mark of="work" />
-                {record?.state === 'merging' ? 'merging' : `${working} in progress`}
-              </span>
-            ) : null}
-            {waiting ? (
-              <span className="rm-now rm-now-needs" title="Something in it waits for you">
-                <Mark of="needs" />
-                {waiting === 1 ? 'needs you' : `${waiting} need you`}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </header>
-      {open ? (
-        <>
+    <Panel
+      title={milestone.title}
+      // (the same mark as a group on Home: something in it waits for the owner, is being worked on, is finished, or is still to come)
+      mark={<span className={`rl-ring rl-ring-${waiting ? 'needs' : working ? 'work' : isComplete(milestone) ? 'done' : 'next'}`} aria-hidden="true" />}
+      open={open}
+      onToggle={onToggle}
+      onTitle={onMilestone ? () => onMilestone(milestone) : undefined}
+      current={selected === milestone.id}
+      // (how far it is, as a bar: the numbers are a hover away, and on its own page)
+      bar={
+        total ? (
+          <span className="rm-bar" role="img" aria-label={`${done} of ${total} slices done`} title={`${done} of ${total} slices done`}>
+            <i style={{ width: `${Math.round((done / total) * 100)}%` }} />
+          </span>
+        ) : null
+      }
+      // What is going on in it, said while its slices are folded away
+      hint={
+        working || waiting ? (
+          <>
+            {working ? <span className="rm-now-work" title={record?.state === 'merging' ? 'The milestone is being merged' : `${working} of its slices ${working === 1 ? 'is' : 'are'} being worked on now`}>{record?.state === 'merging' ? 'merging' : `${working} in progress`}</span> : null}
+            {working && waiting ? ' · ' : null}
+            {waiting ? <span className="rm-now-needs" title="Something in it waits for you">{waiting === 1 ? 'needs you' : `${waiting} need you`}</span> : null}
+          </>
+        ) : record?.state === 'done' ? (
+          'merged'
+        ) : !total ? (
+          'not planned yet'
+        ) : null
+      }
+    >
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
         // How it stands as one coloured word, the same word and colour as on Home
@@ -237,10 +220,25 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
             <Button variant="primary" title="Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself" onClick={more.commitFirst}>
               Commit and carry on
             </Button>
-          ) : (
-            <Button variant="primary" onClick={() => more.retryMilestone(milestone.id)}>
-              Retry
+          ) : record.failure?.owner === 'switch' && more.settleMilestone && record.failure.branch ? (
+            <Button variant="primary" onClick={() => more.settleMilestone?.(milestone.id, 'switch')}>
+              Switch back to {record.failure.branch}
             </Button>
+          ) : record.failure?.owner === 'allow' && more.settleMilestone ? (
+            <Button variant="primary" onClick={() => more.settleMilestone?.(milestone.id, 'allow')}>
+              Allow the tests and try again
+            </Button>
+          ) : (
+            <>
+              {more.fixMilestone ? (
+                <Button variant="primary" title="Opens a chat with Lead that already has what failed, the output and what was tried. When Lead has finished, it is merged again by itself" onClick={() => more.fixMilestone?.(milestone.id)}>
+                  Fix it with Lead
+                </Button>
+              ) : null}
+              <Button variant={more.fixMilestone ? 'secondary' : 'primary'} title={record.failure?.again} onClick={() => more.retryMilestone(milestone.id)}>
+                Try again
+              </Button>
+            </>
           )}
         </div>
       ) : record?.state === 'awaiting' ? (
@@ -281,8 +279,6 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
           When all {total} are done and the tests pass, this milestone is merged into <code>{into}</code> by itself.
         </div>
       ) : null}
-        </>
-      ) : null}
-    </section>
+    </Panel>
   );
 }

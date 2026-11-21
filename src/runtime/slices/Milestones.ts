@@ -1,4 +1,4 @@
-import type { OutcomeReview } from '../../shared/contracts/slices';
+import type { Failure, OutcomeReview } from '../../shared/contracts/slices';
 import type { Worktree } from '../../shared/contracts/worktrees';
 import type { CheckOutcome } from '../checks/Checks';
 import type { GitActivity } from '../git/GitActivity';
@@ -40,7 +40,7 @@ export interface MilestoneRecord {
 }
 
 const COLUMNS = `id, project, key, title, branch, base_branch AS baseBranch, worktree_id AS worktreeId, state, reason, merge_commit AS mergeCommit,
-  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt`;
+  merged_at AS mergedAt, created_at AS createdAt, updated_at AS updatedAt, detail_json AS detailJson`;
 
 const norm = (specPath: string) => specPath.replace(/\\/g, '/');
 
@@ -63,7 +63,15 @@ export interface MilestonesDeps {
   retiring?(project: string, key: string): Promise<void>;
   /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
   settle(input: { title: string; worktreeId: string; runId: string; files: string[] }): Promise<boolean>;
+  /**
+   * Has an agent find out why the tests fail on the whole milestone, in its worktree, and fix it (see Runtime.repair).
+   * What the agent reported, or null when no agent could be asked.
+   */
+  repair?(input: { title: string; worktreeId: string; runId: string; command: string; output: string }): Promise<{ agent: string; said: string } | null>;
 }
+
+/** How many times an agent is asked to fix failing tests on a whole milestone before the owner is. */
+const FIX_TRIES = 2;
 
 /**
  * Milestones, as branches: `main → milestone/<name> → slice/<name>`. A milestone's branch and a worktree of
@@ -306,12 +314,25 @@ export class Milestones {
     }
     // Tested as it will go in (the tests are run for the job of one of its slices, which the user has already allowed)
     if (runId) {
-      const checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
+      // The tests fail: an agent finds out why and fixes it here, in the milestone's own folder, and they are run
+      // again. The owner is asked only when that did not work, and is then told what was found and tried
+      const tried: { agent: string; said: string }[] = [];
+      let checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
+      for (let n = 0; checked.kind === 'ran' && checked.check.state !== 'passed' && n < FIX_TRIES && this.deps.repair; n++) {
+        log.info('milestone.repairing', { key: record.key, try: n + 1 });
+        const fixed = await this.deps.repair({ title: record.title, worktreeId: worktree.id, runId, command: checked.check.command, output: checked.tail }).catch(() => null);
+        if (!fixed) {
+          break;
+        }
+        tried.push(fixed);
+        await worktrees.commit(worktree.id, `Fix the tests on the whole milestone: ${record.title}`);
+        checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
+      }
       if (checked.kind === 'refused') {
         return this.set(record, 'failed', 'the tests were not allowed to run on the whole milestone');
       }
       if (checked.kind === 'ran' && checked.check.state !== 'passed') {
-        return this.set(record, 'failed', `the tests fail on the whole milestone (${checked.check.command})`);
+        return this.set(record, 'failed', `the tests fail on the whole milestone (${checked.check.command})`, { output: checked.tail.slice(-4000), tried });
       }
     }
     const blocking = (detail: string) => /^in the way: (.+?)\. /.exec(detail);
@@ -342,9 +363,54 @@ export class Milestones {
     log.info('milestone.merged', { key: record.key, merged: merged.value.merged });
   }
 
-  private set(record: MilestoneRecord, state: MilestoneState, reason: string | null): void {
+  /**
+   * What a milestone's failure carries for the owner: who can settle it, the output of what failed, what an agent
+   * tried, and what trying again runs. Null when it has not failed.
+   */
+  failureOf(record: MilestoneRecord): Failure | null {
+    if (record.state !== 'failed') {
+      return null;
+    }
+    const reason = record.reason ?? '';
+    let detail: { output?: string; tried?: Failure['tried'] } = {};
+    try {
+      detail = JSON.parse((record as MilestoneRecord & { detailJson?: string | null }).detailJson ?? '{}') as typeof detail;
+    } catch {
+      detail = {};
+    }
+    const into = record.baseBranch ?? 'your branch';
+    const owner = /checked out; this milestone is merged into/.test(reason) ? ('switch' as const) : /^commit first\b/.test(reason) ? ('commit' as const) : /^the tests were not allowed/.test(reason) ? ('allow' as const) : null;
+    return {
+      owner,
+      branch: owner === 'switch' ? record.baseBranch : null,
+      again: `Trying again brings the milestone up to date with ${into}, runs the tests on all of it, and merges it. Nothing is built again.`,
+      output: detail.output ?? null,
+      tried: detail.tried ?? [],
+    };
+  }
+
+  /**
+   * The owner settles what was theirs to settle, from the failure's own card, and the merge is tried again by
+   * itself: the project is switched back to the branch the milestone is merged into. Says why it could not be, or null.
+   */
+  async switchBack(project: string, key: string): Promise<string | null> {
+    const record = this.get(project, key);
+    const repoRoot = await this.deps.worktrees()?.repoRootOf(project);
+    if (!record || record.state !== 'failed' || !record.baseBranch || !repoRoot) {
+      return 'This milestone is not waiting on a branch to be switched back.';
+    }
+    const switched = await this.deps.git.run(repoRoot, ['switch', record.baseBranch]);
+    if (switched.code !== 0) {
+      // (as git said it: uncommitted changes that the switch would overwrite, most often)
+      return `Git would not switch to ${record.baseBranch}: ${(switched.stderr || switched.stdout).trim().split('\n').slice(0, 3).join(' ')}`;
+    }
+    await this.retry(project, key);
+    return null;
+  }
+
+  private set(record: MilestoneRecord, state: MilestoneState, reason: string | null, /** What its failure leaves to read: the output, and what an agent tried. */ detail?: { output: string; tried: Failure['tried'] }): void {
     const { core } = this.deps;
-    core.run('UPDATE milestones SET state = ?, reason = ?, updated_at = ? WHERE id = ?', state, reason, core.clock.now(), record.id);
+    core.run('UPDATE milestones SET state = ?, reason = ?, detail_json = ?, updated_at = ? WHERE id = ?', state, reason, detail ? JSON.stringify(detail) : null, core.clock.now(), record.id);
     core.emit({ table: 'milestones', op: 'update', id: record.id });
     this.deps.log.info('milestone.state', { key: record.key, to: state, ...(reason ? { reason } : {}) });
   }

@@ -98,15 +98,17 @@ suite('The roadmap: one slice, one status line', () => {
   test('each slice is one row: its mark, its one status line, and at most one button', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
     // (what it is and how far: its branch and Delete are on its own page, not on every card of the list)
-    assert.match(html, /<b>Foundation<\/b><\/div>/);
+    assert.match(html, /<section class="rl-panel" aria-label="Foundation" data-open="true"><div class="rl-ph"><span class="rl-ring rl-ring-\w+" aria-hidden="true"><\/span><span class="rl-ph-title">Foundation<\/span>/);
     assert.doesNotMatch(html, /milestone\/v1<\/code>|>Delete</);
-    assert.match(html, /1 of 6 done/);
+    // (how far it is is a bar: the header carries no count, the numbers are on hover and on its own page)
+    assert.match(html, /<span class="rm-bar" role="img" aria-label="1 of 6 slices done" title="1 of 6 slices done">/);
+    assert.doesNotMatch(html, /1 of 6 done</);
     const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="rl-chip rl-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
     assert.deepEqual(rows, [
       // (how it stands is one coloured word, the same word and colour as on Home, then what there is to add)
       ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
       ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
-      ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'Retry'],
+      ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'See why'],
       ['planned', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
       ['planned', 'Arcs', 'Planned · not agreed (needs)', 'Read and agree'],
       ['planned', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
@@ -124,14 +126,14 @@ suite('The roadmap: one slice, one status line', () => {
     const all = [done('m1', 'Scientific', waiting), milestone(), done('m3', 'Parallel test'), done('m4', 'History tape', merged)];
     // Complete: every slice done, and merged when it is one Relay merges. One that waits for the owner is still to do
     assert.deepEqual(all.map(isComplete), [false, false, true, true]);
-    const names = (html: string) => [...html.matchAll(/<section class="rm-milestone[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
+    const names = (html: string) => [...html.matchAll(/<section class="rl-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
     const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
     assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
-    assert.match(list(), /To do<\/span><span class="rl-c">2<\/span>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
+    assert.match(list(), /<div class="rl-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
     assert.doesNotMatch(list(), />Complete<\/span>/);
     // A complete milestone that is open beside the list is in it
     assert.deepEqual(names(list('m4')), ['Scientific', 'Foundation', 'Parallel test', 'History tape']);
-    assert.match(list('m4'), />Complete<\/span><span class="rl-c">2<\/span>.*>Hide complete<\/button>/);
+    assert.match(list('m4'), /<div class="rl-label">Complete<\/div>.*>Hide complete<\/button>/);
     // With nothing complete there are no headings at all
     assert.doesNotMatch(renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />), /To do<|Show complete/);
   });
@@ -142,7 +144,14 @@ suite('The roadmap: one slice, one status line', () => {
     assert.match(html, /Every slice is done, but it is not merged into <code>main<\/code> yet\. Commit first: your uncommitted changes to notes\.txt are in the way\./);
     assert.match(html, /Commit and carry on/);
     const clash = renderToStaticMarkup(<RoadmapList plan={plan(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } }))} actions={planActions} more={more} onSlice={noop} />);
-    assert.match(clash, /It clashes with main in a\.txt\..*>Retry</);
+    // Never a bare Retry: without the host's newer actions it reads "Try again"; with them, Lead can be given it,
+    // and what only the owner can do has its own button
+    assert.match(clash, /It clashes with main in a\.txt\..*>Try again</);
+    assert.doesNotMatch(clash, />Retry</);
+    const failing = (failure: Record<string, unknown>) => renderToStaticMarkup(<RoadmapList plan={plan(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'the tests fail on the whole milestone (npm test)', mergeCommit: null, mergedAt: null, failure: { owner: null, branch: null, again: 'Trying again runs the tests on all of it.', output: null, tried: [], ...failure } as never } }))} actions={planActions} more={{ ...more, fixMilestone: () => did.push('fix'), settleMilestone: () => did.push('settle') }} onSlice={noop} />);
+    assert.match(failing({}), />Fix it with Lead<\/button><button[^>]*title="Trying again runs the tests on all of it\."[^>]*>Try again</);
+    assert.match(failing({ owner: 'switch', branch: 'main' }), />Switch back to main<\/button>/);
+    assert.match(failing({ owner: 'allow' }), />Allow the tests and try again<\/button>/);
     assert.match(renderToStaticMarkup(<RoadmapList plan={plan(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } }))} actions={planActions} more={more} onSlice={noop} />), /Merged into <code>main<\/code> as <code>abc1234<\/code>\./);
     // Home: the same, as rows
   });

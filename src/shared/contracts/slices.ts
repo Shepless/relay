@@ -31,6 +31,45 @@ export const sliceRecordSchema = z.object({
 });
 export type SliceRecord = z.infer<typeof sliceRecordSchema>;
 
+/**
+ * What a failure carries for the owner, beyond its one line: who can settle it, what an agent already tried, the
+ * output of what failed, and what trying again would run. A failure is never shown as a line and a Retry alone.
+ */
+export const failureSchema = z.object({
+  /**
+   * What only the owner can do about it, when it is theirs to settle: switch back to a branch, commit their own
+   * changes, allow the tests, or have it built again. Null when an agent can look into it.
+   */
+  owner: z.enum(['switch', 'commit', 'allow', 'rebuild']).nullable(),
+  /** The branch to switch back to, for 'switch'. */
+  branch: z.string().nullable(),
+  /** What trying again runs, in a sentence. */
+  again: z.string(),
+  /** The end of the output of what failed, when something was run. */
+  output: z.string().nullable(),
+  /** What Relay had an agent try before the owner was asked, each in the agent's own words (the cause first). */
+  tried: z.array(z.object({ agent: z.string(), said: z.string() })),
+});
+export type Failure = z.infer<typeof failureSchema>;
+
+/**
+ * One time a slice went back to its builder instead of forward: its tests failed, or a reviewer asked for changes.
+ * A slice's tries are these, plus the one that got through.
+ */
+export const sentBackSchema = z.object({
+  /** The try this ended (1 for the first build). */
+  n: z.number(),
+  at: z.number(),
+  why: z.enum(['review', 'tests']),
+  /** The reviewers that asked for changes, each with what it said (null when its words were not kept). Empty for the tests. */
+  by: z.array(z.object({ agent: z.string(), said: z.string().nullable() })),
+  /** The tests' command, when they are what sent it back. */
+  command: z.string().nullable(),
+  /** Being fixed now, fixed since (a later try got further), or left as it was (the build ended without it). */
+  state: z.enum(['fixing', 'fixed', 'left']),
+});
+export type SentBack = z.infer<typeof sentBackSchema>;
+
 /** A slice as a screen shows it: its record, with the one line that says where it is now. */
 export const sliceViewSchema = sliceRecordSchema.extend({
   /** What is happening inside its state ("tests passed, being reviewed"), without the state's own word. Empty when there is nothing to add. */
@@ -39,6 +78,10 @@ export const sliceViewSchema = sliceRecordSchema.extend({
   tries: z.object({ n: z.number(), of: z.number() }).nullable(),
   /** What Retry would do: merge what is already approved again, or build it again. Null when it has not failed. */
   retry: z.enum(['merge', 'build']).nullable(),
+  /** Each time its tests or its code review sent it back to its builder, oldest first. */
+  sentBack: z.array(sentBackSchema).optional(),
+  /** What its failure carries, when it has failed. */
+  failure: failureSchema.nullable().optional(),
 });
 export type SliceView = z.infer<typeof sliceViewSchema>;
 

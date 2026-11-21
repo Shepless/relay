@@ -28,7 +28,7 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId, file, src, line, pdfWorker } = checked.value;
+    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId, file, src, line, pdfWorker, version } = checked.value;
     // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The
     // same failure is noted once, not on every repeat.
     const noted = new Set<string>();
@@ -47,7 +47,7 @@ if (container) {
       {route === 'viewer' && file && src ? (
         <Viewer bridge={bridge} file={file} src={src} line={line} sessionId={sessionId} pdfWorker={pdfWorker} />
       ) : route === 'cockpit' ? (
-        <RelayRoot bridge={bridge} popped={popped === true} />
+        <RelayRoot bridge={bridge} popped={popped === true} version={version} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
       ) : route === 'map' ? (
