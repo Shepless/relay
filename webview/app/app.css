@@ -103,17 +103,7 @@ select {
   font-size: var(--t-title);
   font-weight: 600;
 }
-.chat-state {
-  font-size: var(--t-small);
-  color: var(--muted);
-}
-.chat-state-needs_user {
-  color: var(--vscode-editorWarning-foreground);
-  font-weight: 600;
-}
-.chat-state-failed {
-  color: var(--vscode-errorForeground);
-}
+
 .transcript {
   flex: 1;
   overflow-y: auto;
@@ -465,12 +455,7 @@ button.file-ref:hover {
   align-items: center;
   gap: var(--s-2);
 }
-.composer-options {
-  flex: 1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-1);
-}
+
 .composer-held,
 .composer-resume {
   display: flex;
@@ -658,19 +643,7 @@ button.file-ref:hover {
 .board {
   padding: var(--s-2);
 }
-.board-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-  padding-bottom: var(--s-2);
-}
-.board-columns {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
-}
-.board-column h2,
+
 .run h2 {
   font-size: var(--t-small);
   text-transform: uppercase;
@@ -678,59 +651,9 @@ button.file-ref:hover {
   color: var(--muted);
   margin: var(--s-2) 0 var(--s-1);
 }
-.board-needs_you h2 {
-  color: var(--vscode-editorWarning-foreground);
-}
+
 .count {
   font-weight: 400;
-}
-.board-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: var(--s-2);
-}
-.board-run,
-.board-card {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  text-align: left;
-  border: 1px solid var(--line);
-  padding: var(--s-1) var(--s-2);
-}
-.board-run {
-  border-style: dashed;
-}
-.board-run:hover,
-.board-card:hover {
-  background: var(--vscode-list-hoverBackground);
-}
-.board-run-title,
-.board-agent {
-  font-weight: 600;
-}
-.board-run-counts,
-.board-state,
-.board-task,
-.board-result,
-.board-queued {
-  font-size: var(--t-small);
-  color: var(--muted);
-}
-.board-card-worker {
-  margin-left: var(--s-3);
-  width: calc(100% - var(--s-3));
-}
-.board-card-head {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s-2);
-}
-.board-needs {
-  font-size: var(--t-small);
-  color: var(--vscode-editorWarning-foreground);
 }
 
 /* Run view and settings */
@@ -776,11 +699,8 @@ button.file-ref:hover {
   font-family: var(--code-font);
   font-size: var(--code-size);
 }
-.task-failed .state,
-.check-failed .state,
-.check-errored .state,
-.review-changes_needed .state,
-.review-failed .state {
+
+.check-failed .state {
   color: var(--vscode-errorForeground);
 }
 .attempt {
@@ -1254,21 +1174,7 @@ body.vscode-high-contrast {
 .dz-quiet > .codicon {
   color: var(--done);
 }
-.dz-recent {
-  display: block;
-  margin: 6px 0;
-  font-size: 12px;
-}
-.dz-team {
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-.dz-strip {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  flex-wrap: wrap;
-}
+
 .q-chip {
   display: inline-flex;
   align-items: center;
@@ -1477,21 +1383,11 @@ button.work-title:hover {
   align-items: stretch;
   font-size: 12px;
 }
-.loop-body > .rb-link {
-  align-self: flex-start;
-}
+
 .loop-line {
   display: flex;
   gap: 6px;
   align-items: baseline;
-}
-
-/* An agent's card in a chat */
-.chat-node {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: var(--s-1) var(--s-2);
-  background: var(--card);
 }
 
 /* Changes and History */
@@ -2084,33 +1980,7 @@ button.tree-ref:hover {
   gap: var(--s-2);
   padding-bottom: var(--s-4);
 }
-/* Who is speaking: the agent's face and name over what it did */
-.byline {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  margin-top: var(--s-1);
-}
-.byline .agent-face {
-  width: 22px;
-  height: 22px;
-}
-.byline .agent-face .codicon {
-  font-size: 13px;
-}
-/* Everything an agent says and does sits on a rail under its name */
-.byline ~ .steps,
-.byline ~ .message,
-.byline ~ .summary,
-.byline ~ .reasoning,
-.byline ~ .edits,
-.byline ~ .question,
-.byline ~ .notice,
-.byline ~ .chat-node,
-.byline ~ .loop,
-.byline ~ .turn-end {
-  margin-left: 30px;
-}
+
 /* The user's own message */
 .opening-user,
 .opening:not(.opening-system) {
@@ -2231,44 +2101,12 @@ button.tree-ref:hover {
 .handover .agent-face .codicon {
   font-size: 13px;
 }
-.handover-who {
-  white-space: nowrap;
-}
-.handover-subject {
-  flex: 1;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+
+
 .handover > summary > .codicon {
   color: var(--muted);
 }
-.handover-body {
-  padding: var(--s-2) var(--s-3);
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-}
-.chat-node.handoff {
-  border-color: color-mix(in srgb, var(--handing) 45%, transparent);
-  border-left: 3px solid var(--handing);
-}
-.handoff-label {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  font-size: var(--t-small);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--handing);
-  margin-bottom: 2px;
-}
-.handoff-label .codicon {
-  font-size: 12px;
-}
+
 .summary {
   border-left-color: var(--working);
   background: color-mix(in srgb, var(--working) 4%, transparent);
@@ -2277,23 +2115,7 @@ button.tree-ref:hover {
   border-left: none;
   padding-left: 0;
 }
-/* What is happening right now, at the foot of the chat */
-.now-line {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s-2);
-  padding: var(--s-1) 0 var(--s-3);
-  font-size: 12px;
-  color: var(--muted);
-}
-.now-line .relay-mark {
-  position: relative;
-  top: 3px;
-}
-/* The message box's choices */
-.composer-options {
-  align-items: center;
-}
+
 .opt {
   display: inline-flex;
   align-items: center;
@@ -2312,42 +2134,7 @@ button.tree-ref:hover {
   background: transparent;
   max-width: 150px;
 }
-.opt-more {
-  position: relative;
-  font-size: 12px;
-}
-.opt-more > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-  padding: 2px 6px;
-  border-radius: var(--radius);
-  color: var(--muted);
-  cursor: pointer;
-  list-style: none;
-}
-.opt-more > summary::-webkit-details-marker {
-  display: none;
-}
-.opt-more > summary:hover {
-  color: var(--vscode-foreground);
-  background: var(--card-hover);
-}
-.opt-more-panel {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 0;
-  z-index: 10;
-  min-width: 240px;
-  padding: var(--s-2);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-}
+
 .opt-row {
   display: flex;
   align-items: center;
@@ -2780,9 +2567,7 @@ button.tree-ref:hover {
 .map-node.locked {
   opacity: 0.55;
 }
-.roadmap-node .bar {
-  width: 100%;
-}
+
 .plan-map-milestone {
   display: flex;
   align-items: center;
@@ -3146,11 +2931,7 @@ button.tree-ref:hover {
   align-items: baseline;
   column-gap: 8px;
 }
-.next-text > .rb-link {
-  font-weight: 600;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
+
 .next-where {
   color: var(--vscode-descriptionForeground);
   font-size: 0.92em;
@@ -3762,9 +3543,7 @@ button.composer-file {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-file .rb-icon {
-  padding: 0 2px;
-}
+
 .composer-note {
   color: var(--vscode-editorWarning-foreground, var(--waiting));
   font-size: 12px;
@@ -4152,70 +3931,6 @@ button.composer-file {
   background: var(--failed);
 }
 
-/* ---- The redesign: the one side panel ---- */
-.side-panel {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: min(440px, 100%);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  border-left: 1px solid var(--line-strong);
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
-  transform: translateX(105%);
-  transition: transform 0.18s ease;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.side-panel.open {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .side-panel {
-    transition: none;
-  }
-}
-.sp-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--line);
-}
-.sp-titles {
-  flex: 1;
-  min-width: 0;
-}
-.sp-kind {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
-.sp-head h3 {
-  margin: 2px 0 0;
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-.sp-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--line);
-}
-.side-panel > .problem,
-.side-panel > .said {
-  margin: 8px 14px 0;
-}
-.sp-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 14px 20px;
-  display: grid;
-  gap: 14px;
-  align-content: start;
-}
 .sp-section h5 {
   margin: 0 0 6px;
   font-size: 11px;
@@ -4245,15 +3960,7 @@ button.composer-file {
   font-size: 11px;
 }
 
-/* ---- The redesign: the shell (Home, Plan, Library) ---- */
-.relay-next {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  min-height: 0;
-  overflow: hidden;
-}
+
 .rn-head {
   display: flex;
   align-items: center;
@@ -4312,10 +4019,7 @@ button.composer-file {
   display: inline-grid;
   place-items: center;
 }
-.relay-next > .problem,
-.relay-next > .said {
-  margin: 8px 10px 0;
-}
+
 .rn-body {
   flex: 1;
   min-height: 0;
@@ -4381,33 +4085,6 @@ button.composer-file {
   color: var(--vscode-foreground);
 }
 
-/* ---- The redesign: Home ---- */
-.home-next {
-  display: grid;
-  gap: 16px;
-}
-@media (min-width: 900px) {
-  .home-next {
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    align-items: start;
-  }
-}
-.lane-next {
-  display: grid;
-  gap: 6px;
-  align-content: start;
-}
-.lane-next h3 {
-  margin: 0 0 2px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-}
-.lane-n {
-  color: var(--vscode-disabledForeground, var(--muted));
-  font-weight: 500;
-}
 .lane-empty {
   margin: 0;
   color: var(--muted);
@@ -4461,12 +4138,7 @@ button.composer-file {
   flex-wrap: wrap;
   gap: 6px;
 }
-.home-quiet {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-}
+
 .sp-note {
   color: var(--muted);
   font-size: 12px;
@@ -4649,8 +4321,7 @@ button.composer-file {
   justify-items: start;
   color: var(--muted);
 }
-.pb-note,
-.pb-ask {
+.pb-note {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4658,243 +4329,13 @@ button.composer-file {
   font-size: 12px;
   color: var(--muted);
 }
-.pb-ask {
-  margin-bottom: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--waiting);
-  border-radius: var(--radius);
-  color: var(--vscode-foreground);
-}
-.pb-overview {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 8px 10px;
-  display: grid;
-  /* one label column for every milestone: as wide as the longest id, up to 40%, so short ids (v1) and long ones (foundation-and-scrapbook) both line up */
-  grid-template-columns: fit-content(40%) minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 10px;
-}
-.pb-overview-head {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.pb-dots {
-  display: contents;
-}
-.pb-ms {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-  padding: 0;
-}
-.pb-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: center;
-}
-.pb-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  background: var(--line-strong);
-}
-.pb-dot.dot-done {
-  background: var(--done);
-}
-.pb-dot.dot-work {
-  background: var(--working);
-}
-.pb-dot.dot-needs {
-  background: var(--waiting);
-}
-.pb-dot.dot-prob {
-  background: var(--failed);
-}
-.pb-milestone {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.pb-ms-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-}
-.pb-ms-toggle {
-  flex: 1;
-  min-width: 200px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 0;
-  background: none;
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-  padding: 2px 0;
-}
-.pb-ms-title {
-  font-weight: 600;
-}
-.pb-ms-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.pb-columns {
-  display: grid;
-  gap: 8px;
-  padding: 0 8px 8px;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  align-items: start;
-}
-.pb-col {
-  display: grid;
-  gap: 6px;
-  align-content: start;
-  padding: 6px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
-  min-height: 48px;
-}
-.pb-col h4 {
-  margin: 0;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
-.pb-card {
-  display: grid;
-  gap: 5px;
-  text-align: left;
-  padding: 7px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--vscode-editor-background);
-  color: inherit;
-  cursor: pointer;
-}
-.pb-card:hover {
-  border-color: var(--line-strong);
-}
-.pb-card.locked {
-  opacity: 0.6;
-}
-.pb-card-title {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.pb-card-note {
-  font-size: 11px;
-  color: var(--muted);
-}
+
 .pb-spec {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 8px 12px;
   max-height: 50vh;
   overflow-y: auto;
-}
-
-/* ---- The redesign: the Library ---- */
-.library-next {
-  display: grid;
-  gap: 8px;
-}
-.lib-add {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.lib-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--vscode-input-border, var(--line-strong));
-  background: var(--vscode-input-background);
-  border-radius: var(--radius);
-  padding: 4px 8px;
-}
-.lib-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  color: var(--vscode-input-foreground, inherit);
-  font: inherit;
-}
-.lib-kinds {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.lib-kinds button {
-  border: 1px solid var(--line);
-  background: none;
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.lib-kinds button[aria-pressed="true"] {
-  border-color: var(--working);
-  color: var(--vscode-foreground);
-}
-.lib-list {
-  display: grid;
-  gap: 5px;
-}
-.lib-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 2px 9px;
-  align-items: center;
-  text-align: left;
-  padding: 7px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--vscode-editor-background);
-  color: inherit;
-  cursor: pointer;
-}
-.lib-row:hover {
-  border-color: var(--line-strong);
-}
-.lib-title {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.lib-kind {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-}
-.lib-meta {
-  grid-column: 2 / 4;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
 
 /* ---- The redesign: the command bar ---- */
@@ -5069,29 +4510,6 @@ button.composer-file {
   margin-top: 6px;
 }
 
-/* The Library: picking past chats to delete */
-.lib-pick {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  margin-bottom: 8px;
-}
-.lib-said {
-  margin-bottom: 8px;
-}
-.lib-row.picking {
-  grid-template-columns: auto auto minmax(0, 1fr);
-}
-.lib-row.picking .lib-meta {
-  grid-column: 3 / 4;
-}
-.lib-row.picking.busy {
-  opacity: 0.6;
-  cursor: default;
-}
-
-
 /*
  * ── Buttons: one look everywhere (webview/app/Button.tsx) ─────────────────────
  * primary: the one main thing (filled indigo) · secondary: any other action (outlined) · danger: red ·
@@ -5114,130 +4532,14 @@ button.composer-file {
 .rb .codicon {
   font-size: 14px;
 }
-.rb-sm {
-  min-height: 22px;
-  padding: 3px 9px;
-  font-size: var(--t-small);
-}
-.rb-sm .codicon {
-  font-size: 13px;
-}
-.rb-md {
-  min-height: 28px;
-  padding: 5px 12px;
-  font-size: 12px;
-}
+
 .rb:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.rb:focus-visible,
-.rb-icon:focus-visible {
+.rb:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-.rb-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
-}
-.rb-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-}
-.rb-secondary {
-  background: var(--card);
-  border-color: var(--line-strong);
-  color: var(--vscode-foreground);
-}
-.rb-secondary:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--vscode-foreground);
-}
-.rb-danger {
-  background: color-mix(in srgb, var(--failed) 10%, transparent);
-  border-color: color-mix(in srgb, var(--failed) 45%, transparent);
-  color: var(--failed);
-}
-.rb-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--failed) 20%, transparent);
-  border-color: var(--failed);
-}
-.rb-soft {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  color: var(--vscode-foreground);
-}
-.rb-soft .codicon {
-  color: var(--accent);
-}
-.rb-soft:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
-}
-.rb-ghost {
-  background: none;
-  color: var(--vscode-foreground);
-}
-.rb-ghost:hover:not(:disabled) {
-  background: var(--vscode-toolbar-hoverBackground);
-}
-.rb-link {
-  padding: 0 2px;
-  border: 0;
-  background: none;
-  color: var(--vscode-textLink-foreground);
-  font-weight: inherit;
-  line-height: inherit;
-  white-space: normal;
-  text-align: left;
-}
-.rb-link:hover:not(:disabled) {
-  text-decoration: underline;
-  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
-}
-.rb-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: none;
-  color: var(--vscode-icon-foreground, var(--vscode-foreground));
-  cursor: pointer;
-  transition: background-color 0.12s, filter 0.12s;
-}
-.rb-icon.rb-sm {
-  width: 22px;
-  height: 22px;
-  min-height: 0;
-}
-.rb-icon.rb-md {
-  width: 28px;
-  height: 28px;
-  min-height: 0;
-}
-.rb-icon:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.rb-icon-plain:hover:not(:disabled) {
-  background: var(--vscode-toolbar-hoverBackground);
-}
-.rb-icon-accent {
-  color: var(--accent);
-}
-.rb-icon-accent:hover:not(:disabled) {
-  background: var(--accent-soft);
-}
-/* (red, so closing Relay's side panel is never taken for VS Code's own close of the whole side bar) */
-.rb-icon-danger {
-  background: var(--failed);
-  color: #fff;
-}
-.rb-icon-danger:hover:not(:disabled) {
-  filter: brightness(1.15);
 }
 
 /* The team map: who hands work to whom */
@@ -5418,46 +4720,6 @@ button.composer-file {
 .git-tested {
   display: inline;
   font-size: var(--t-small);
-}
-
-/* Home: "Your project" */
-.pc-body {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--card);
-  padding: 10px 12px;
-  display: grid;
-  gap: 10px;
-}
-.pc-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.pc-stats div {
-  display: grid;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 6px 8px;
-}
-.pc-stats b {
-  font-size: 16px;
-}
-.pc-stats span {
-  font-size: 11px;
-  color: var(--muted);
-}
-.pc-body > button {
-  justify-self: start;
-}
-.pc-last {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  font-size: var(--t-small);
-  color: var(--muted);
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
 }
 
 /* ---- The roadmap: one row per slice, one status line ---- */
@@ -5654,8 +4916,6 @@ button.composer-file {
   border-color: var(--failed);
 }
 
-
-
 /* A slice's end in its chat: one line */
 .slice-result {
   display: grid;
@@ -5672,88 +4932,6 @@ button.composer-file {
 }
 .sr-text {
   overflow-wrap: anywhere;
-}
-
-/* Home: "Run the product" */
-.run-control {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--card);
-  padding: 10px 12px;
-  display: grid;
-  gap: 8px;
-}
-.run-control h3 {
-  margin: 0;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-}
-.rc-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-.rc-pick {
-  display: grid;
-  gap: 4px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.rc-pick > span {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-}
-.rc-pick select {
-  width: 100%;
-  min-height: 28px;
-  min-width: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground, var(--vscode-foreground));
-  font: inherit;
-  padding: 3px 6px;
-}
-.rc-line {
-  margin: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: var(--t-small);
-  overflow-wrap: anywhere;
-}
-.rc-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--line-strong);
-  transform: translateY(-1px);
-}
-.rc-running .rc-dot {
-  background: var(--done);
-}
-.rc-starting .rc-dot {
-  background: var(--working);
-}
-.rc-failed .rc-dot {
-  background: var(--failed);
-}
-.rc-failed {
-  color: var(--failed);
-}
-.rc-links {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.rc-links:empty {
-  display: none;
 }
 
 /*
@@ -5800,9 +4978,7 @@ button.composer-file {
   color: var(--muted);
   margin: 0;
 }
-.rl-soft {
-  color: var(--rl-soft);
-}
+
 .rl-mid {
   margin: auto;
   max-width: 46ch;
@@ -5900,15 +5076,8 @@ button.composer-file {
   display: grid;
   place-items: center;
 }
-.rl-rb.rl-new {
-  background: var(--accent);
-  color: var(--accent-fg);
-  margin-bottom: 6px;
-}
-.rl-rb.rl-new:hover {
-  background: var(--accent-hover);
-  color: var(--accent-fg);
-}
+
+
 @media (max-width: 520px) {
   /* (beside the code and thin: the sections are their icons, each named by its tooltip) */
   .rl-rail-row .rl-rb-l {
@@ -5956,30 +5125,6 @@ button.composer-file {
   font-weight: 600;
   flex: 1;
 }
-.rl-group {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.rl-sec {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--rl-panel);
-  font-weight: 600;
-  margin-top: 4px;
-}
-.rl-sec .rl-c {
-  color: var(--muted);
-  font-weight: 500;
-}
-
-
-
-
 
 .rl-item {
   display: grid;
@@ -6070,8 +5215,7 @@ body.vscode-high-contrast .rl-ico {
 .rl-btn:hover {
   border-color: var(--rl-accent-line);
 }
-.rl-list .in-row,
-.rl-list .run-control {
+.rl-list .in-row {
   flex: none;
 }
 
@@ -6089,17 +5233,7 @@ body.vscode-high-contrast .rl-ico {
 .rl-narrow .rl-centre {
   padding: 12px 14px;
 }
-.rl-centre.rl-centre-chat {
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-.rl-centre-chat > .rl-link {
-  margin: 10px 14px 0;
-}
-.rl-centre-chat > .k-box {
-  margin: 10px 14px 0;
-}
+
 .rl-chat {
   display: flex;
   flex-direction: column;
@@ -6111,25 +5245,13 @@ body.vscode-high-contrast .rl-ico {
   border-bottom: 1px solid var(--line);
   min-height: 38px;
 }
-.rl-chat-body {
-  flex: 1;
-  min-height: 0;
-}
+
 .rl-top {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.rl-title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 600;
-}
-
-
-
-
 
 .rl-link {
   border: 0;
@@ -6169,9 +5291,6 @@ body.vscode-high-contrast .rl-link {
   font-size: 14px;
 }
 
-
-
-
 .rl-bar {
   display: flex;
   align-items: center;
@@ -6203,13 +5322,6 @@ h2.rl-s {
   border-radius: 9px;
 }
 
-
-
-.rl-two {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
 .rl-mini {
   background: var(--rl-panel);
   border: 1px solid var(--line);
@@ -6221,8 +5333,6 @@ h2.rl-s {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-
-
 
 .rl-narrowcol {
   max-width: 620px;
@@ -6242,11 +5352,6 @@ h2.rl-s {
   font-size: 11.5px;
   color: var(--muted);
 }
-.rl-when {
-  color: var(--muted);
-}
-
-
 
 .rl-st {
   width: 18px;
@@ -6391,15 +5496,11 @@ h2.rl-s {
   margin: 0;
   flex: 1;
 }
-.rl-subject,
-.rl-settings {
+.rl-subject {
   max-width: 860px;
   min-width: 0;
 }
-.rl-settings {
-  border-top: 1px solid var(--line);
-  padding-top: 6px;
-}
+
 .rl-centre .roadmap-list {
   max-width: 900px;
 }
@@ -6515,8 +5616,6 @@ body.vscode-high-contrast .rl-linkish {
   background: var(--rl-panel);
 }
 
-
-
 /* What an agent asks, above the message box: the question, then its answers in a row of their own */
 .now-strip.now-question {
   flex-direction: column;
@@ -6552,47 +5651,12 @@ body.vscode-high-contrast .rl-linkish {
   overflow-wrap: anywhere;
 }
 
-/* A thing that needs the owner: the files it is about, and the chat it was asked in, to read before answering */
-.rl-file {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--rl-panel);
-  overflow-wrap: anywhere;
-}
-.rl-file:hover {
-  border-color: var(--rl-accent-line);
-}
-.rl-need-chat {
-  flex: 1 0 460px;
-  min-height: 460px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-.rl-need-chat > .chat {
-  flex: 1;
-  min-height: 0;
-  height: auto;
-  max-width: none;
-  margin: 0;
-  width: 100%;
-}
 .k-label .rl-link {
   text-transform: none;
   letter-spacing: 0;
   font-size: 12px;
 }
-/* (the question and its answers are at the top of the page: not drawn again in the chat under it) */
-.rl-need-chat .now-strip.now-question,
-.rl-need-chat .question.question-open {
-  display: none;
-}
+
 
 .rm-delete {
   margin-left: auto;
@@ -6624,31 +5688,14 @@ body.vscode-high-contrast .rl-linkish {
 .rl.rl-nolist {
   grid-template-columns: 72px minmax(0, 1fr) 320px;
 }
-.rl-back {
-  align-self: flex-start;
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--accent);
-  font-weight: 500;
-  flex: none;
-}
-body.vscode-dark .rl-back,
-body.vscode-high-contrast .rl-back {
-  color: #a9a9ff;
-}
-.rl-back:hover {
-  text-decoration: underline;
-}
+
 /* (a chat, a file, a map: it fills the middle itself, under the way back) */
 .rl-centre.rl-centre-fill {
   padding: 0;
   gap: 0;
   overflow: hidden;
 }
-.rl-centre-fill > .rl-back {
-  margin: 10px 16px;
-}
+
 .rl-centre-fill > .k-box {
   margin: 0 16px 10px;
 }
@@ -6716,41 +5763,6 @@ body.vscode-high-contrast .rl-back {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-/* The row at the top of the middle: Back on the left, the buttons of what is shown on the right */
-.rl-bar-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  position: sticky;
-  top: -18px;
-  z-index: 2;
-  margin: -18px -24px 0;
-  padding: 10px 24px;
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
-  border-bottom: 1px solid var(--line);
-}
-.rl-bar-row:not(:has(button)) {
-  display: none;
-}
-.rl-narrow .rl-bar-row {
-  top: -12px;
-  margin: -12px -14px 0;
-  padding: 8px 14px;
-}
-.rl-centre-fill > .rl-bar-row {
-  position: static;
-  margin: 0;
-  padding: 8px 16px;
-}
-.rl-centre-fill > .rl-bar-row .rl-back,
-.rl-bar-row .rl-back {
-  margin: 0;
-}
-.rl-bar-actions {
-  display: flex;
-  min-width: 0;
-}
 .editor-actions.editor-actions-top {
   position: static;
   padding: 0;
@@ -6802,13 +5814,6 @@ body.vscode-high-contrast .rl-back {
   color: var(--muted);
   font-weight: 500;
 }
-
-
-
-
-
-
-
 
 .rl-is-done .rl-ico {
   background: color-mix(in srgb, var(--done) 22%, transparent);
@@ -7262,13 +6267,6 @@ body.vscode-high-contrast .gg-l1 {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.rl-commit-file code {
-  overflow-wrap: anywhere;
-}
-.rl-commit-file .rl-muted {
-  white-space: nowrap;
-  font-size: 11.5px;
-}
 
 /* Evidence: one row per thing recorded, with the code it was recorded on */
 .rl-ev {
@@ -7285,16 +6283,8 @@ body.vscode-high-contrast .gg-l1 {
 .rl-ev.rl-ev-old {
   opacity: 0.62;
 }
-.rl-ev-main {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.rl-ev-main .rl-k {
-  font-size: 11.5px;
-  color: var(--muted);
-}
+
+
 .rl-ev-files {
   display: flex;
   flex-wrap: wrap;
@@ -7310,23 +6300,7 @@ body.vscode-high-contrast .gg-l1 {
 .rl-ev-file:hover {
   border-color: var(--rl-accent-line);
 }
-.k-label.rl-ev-check {
-  align-items: center;
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 12.5px;
-  color: var(--vscode-foreground);
-  margin-top: 10px;
-}
-.k-label.rl-ev-check > .rl-st {
-  flex: none;
-}
 
-/* Evidence, one card per check: how it stands, then what shows it */
-.rl-ev-sum {
-  margin: 0;
-  font-size: 13px;
-}
 .rl-ev-tests {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -7595,9 +6569,6 @@ body.vscode-high-contrast .gg-l1 {
   margin: 0;
 }
 
-
-
-
 /* A failure: what Relay tried first, and the output of what failed, folded away */
 .rl-failure > p {
   margin: 0;
@@ -7651,36 +6622,4 @@ body.vscode-high-contrast .gg-l1 {
   font-size: 12px;
   padding-top: 2px;
 }
-
-/* Run the product, while nothing runs: one line (what to run, and Start) */
-.run-control.rc-one {
-  padding-block: 8px;
-}
-.run-control.rc-one .rc-row {
-  align-items: center;
-}
-.run-control.rc-one .rc-pick {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.run-control.rc-one .rc-pick > span {
-  white-space: nowrap;
-  font-size: var(--t-small);
-  color: var(--muted);
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 500;
-}
-.run-control.rc-one .rc-pick > select {
-  min-width: 0;
-}
-
-
-
-
-
-
-
 
