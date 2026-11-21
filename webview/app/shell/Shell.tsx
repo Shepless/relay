@@ -193,6 +193,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const [reading, setReading] = useState(false);
   // Where the buttons of what is in the middle go (Save, Delete…): the row at its top, beside Back
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
   // Git: the commit picked in the picture of the branches, and the commits it shows
   const [commit, setCommit] = useState<string | undefined>();
   const [graph, setGraph] = useState<GitCommit[]>([]);
@@ -618,19 +619,15 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   );
   const bar = <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commands} />;
   // One way back, at the top of the middle: to what was shown before; narrow, with nothing before it, to the list
-  const back = (label: string) => (
-    <button type="button" className="rl-back" onClick={() => setPlace(go.back)}>
-      ← {label}
-    </button>
-  );
+  const back = (label: string) => <IconButton icon="arrow-left" label={label} onClick={() => setPlace(go.back)} />;
   const centre = (
-    <InsideRelay.Provider value={{ actions: actionsSlot, openAgent: (name) => open({ kind: 'agentEdit', name }) }}>
-      {/* (one row: the way back on the left, the buttons of what is shown on the right. With neither, it takes no room) */}
-      <div className="rl-bar-row">
+    <InsideRelay.Provider value={{ actions: actionsSlot, title: titleSlot, openAgent: (name) => open({ kind: 'agentEdit', name }) }}>
+      {/* (the page bar: the way back, the name of what is open, and its buttons, put there by the page itself. It stays put while the page scrolls; with nothing in it, it takes no room) */}
+      <header className="k-pagebar">
         {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}
-        <span className="k-grow" />
-        <div className="rl-bar-actions" ref={setActionsSlot} />
-      </div>
+        <div className="k-pagebar-title" ref={setTitleSlot} />
+        <div className="k-pagebar-do" ref={setActionsSlot} />
+      </header>
       {asking}
       {middle}
     </InsideRelay.Provider>

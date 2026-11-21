@@ -252,11 +252,11 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its three tabs', () => {
     const html = page('02', 'overview', history, job);
-    assert.match(html, /^<div class="rl-top"><span class="k-chip k-chip-lg k-chip-accent">Merging<\/span><span class="rl-soft">Foundation <code class="rl-muted">milestone\/v1<\/code><\/span><span class="k-grow"><\/span><button[^>]*>Open its chat<\/button><\/div>/);
-    assert.match(html, /<span class="rl-ico rl-big">02<\/span><div><h1>Job queue<\/h1><p>Merging · settling a clash in index\.ts, then the tests again<\/p>/);
+    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><span class="k-menu"><button type="button" class="k-btn k-btn-quiet k-btn-icon" aria-label="More"[^>]*>.*?<\/span><button[^>]*>Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-lg k-chip-accent">Merging<\/span><span class="k-hint">Slice 02 of Foundation <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>/);
+    assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
     assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Plan &amp; Evidence:false', 'History:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
-    assert.match(html, /<\/h1><p>.*?<\/p><\/div><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
+    assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
     assert.match(html, /Merging into <code>milestone\/v1<\/code>: settling a clash in index\.ts, then the tests again/);
     assert.doesNotMatch(html, /Waiting on you/);
@@ -303,7 +303,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(page('06'), /Sent back|rl-step-try|sent it back/);
     assert.match(page('07', 'history'), /<span>Sent back<\/span><b>once<\/b>/);
     const done = page('01');
-    assert.match(done, /<span class="k-chip k-chip-lg k-chip-accent k-chip-done">Done<\/span><code class="rl-muted">3f2a91c<\/code>/);
+    assert.match(done, /<span class="k-chip k-chip-lg k-chip-accent k-chip-done">Done<\/span>.*?<code class="k-code">3f2a91c<\/code>/);
     assert.match(done, /Done\. Merged into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>\..*>Open its receipt<\/button>/);
     // (nothing out of the ordinary happened on its way: nothing is said of it)
     assert.doesNotMatch(done, /On the way here|Work complete/);
@@ -367,7 +367,7 @@ suite('The plan: outcome, checks and tasks', () => {
     // There is one tab for the plan and what shows it: no Evidence tab beside it
     assert.match(html, /aria-selected="true">Plan &amp; Evidence<\/button>/);
     assert.doesNotMatch(html, />Evidence<\/button>/);
-    assert.match(html, /<span>Tasks<\/span><b>1 \/ 2<\/b>.*Add the queue service.*Show the drawer.*>Open the file<\/button>.*<summary>The plan as written<\/summary>/);
+    assert.match(html, /<span>Tasks<\/span><b>1 \/ 2<\/b>.*Add the queue service.*Show the drawer.*<summary>The plan as written<\/summary>/);
     assert.doesNotMatch(html, /Agree the plan/, 'it is being built: its plan was agreed');
     // Before any review nothing is ruled: the checks say whether they are agreed
     const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'plan', 'needs');
@@ -380,7 +380,7 @@ suite('The plan: outcome, checks and tasks', () => {
 
   test('its outcome is under its title; Overview counts its plan\'s tasks and its checks; a failed slice names the checks not met', () => {
     const html = at(planned({}), 'overview');
-    assert.match(html, /<h1>Timeline<\/h1><p>Shots are ordered on a timeline and stitched into one video\.<\/p>/);
+    assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
     assert.match(html, /<span class="k-grow">1 of 3 checks met<\/span><span class="rl-linkish">See the checks<\/span>/);
     assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'overview'), /3 checks, not ruled on yet: that happens when it is reviewed/);
     const failed = at(planned({ record: { ...(slices[2].record as object) } as never }), 'overview', 'needs');
@@ -531,7 +531,7 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
   test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {
     const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} onSlice={noop} now={NOW} />);
     const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
-    assert.match(open, /<span class="k-chip k-chip-lg k-chip-accent">In progress<\/span><code class="rl-muted">milestone\/v1<\/code>.*>Delete<\/button>.*<h1>Foundation<\/h1><p>The scrapbook and the queue\.<\/p>/);
+    assert.match(open, /<h1 class="k-page-title">Foundation<\/h1>.*>Delete<\/button>.*<span class="k-chip k-chip-lg k-chip-accent">In progress<\/span>.*<code class="k-code">milestone\/v1<\/code>.*<p class="k-lede">The scrapbook and the queue\.<\/p>/);
     assert.match(open, /Slices done<\/div><div class="rl-bar"><span>1 \/ 8<\/span>/);
     assert.match(open, /When all 8 are done and the tests pass, it is merged into <code>main<\/code> by itself\./);
     assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
@@ -606,7 +606,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
     const lead = { name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'Gemini 4 Carbon', effort: null, access: null, readOnly: false, fallbacks: [], handoffs: ['Coder', 'Critic'], knowledge: [] } as never;
-    assert.match(renderToStaticMarkup(<AgentPage agent={lead} onEdit={noop} onMap={noop} />), /<h1>Lead<\/h1><p>Plans the work<\/p>.*Antigravity · Gemini 4 Carbon.*>Edit this agent<\/button>.*>Show on the team map<\/button>/);
+    assert.match(renderToStaticMarkup(<AgentPage agent={lead} onEdit={noop} onMap={noop} />), /<h1 class="k-page-title">Lead<\/h1>.*<p class="k-lede">Plans the work<\/p>.*Antigravity · Gemini 4 Carbon.*>Edit this agent<\/button>.*>Show on the team map<\/button>/);
     assert.match(renderToStaticMarkup(<AgentSide agent={lead} working={['Work in s1']} />), /<span>Working on<\/span><b>1<\/b>.*Work in s1.*<span>Hands work to<\/span><b>2<\/b>.*Coder.*Critic.*<span>Knows<\/span>.*No topic of its own\./);
     assert.match(renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />), /<span>Given to<\/span><b>1<\/b>.*Coder.*12 times.*3 files.*This project.*No paths named\./);
   });

@@ -337,6 +337,11 @@ button.k-row {
   background: var(--k-quiet-soft);
   color: var(--k-muted);
 }
+/* (Relay's own colour: a plain fact that is not a state, such as a revision's number. A state's colour wins over it.) */
+.k-chip-accent {
+  background: var(--k-sel);
+  color: var(--k-fg);
+}
 .k-chip-lg {
   padding: var(--k-s-1) var(--k-s-3);
   font-size: var(--k-t-sm);
@@ -356,10 +361,6 @@ button.k-row {
 .k-chip-bad {
   background: var(--k-bad-soft);
   color: var(--k-bad);
-}
-.k-chip-accent {
-  background: var(--k-sel);
-  color: var(--k-fg);
 }
 
 /* Mark: how something stands, as a small round sign. Spinner: work under way. */
@@ -889,4 +890,87 @@ button.k-file:hover {
 .k-chip .k-spin {
   width: 8px;
   height: 8px;
+}
+
+/* Menu: what is behind More. */
+.k-menu {
+  position: relative;
+  display: inline-flex;
+}
+.k-menu-list {
+  position: absolute;
+  top: calc(100% + var(--k-s-1));
+  right: 0;
+  z-index: 5;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--k-s-1);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+}
+.k-menu-item {
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-radius: var(--k-r-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-menu-item:hover {
+  background: var(--k-sel);
+}
+.k-menu-danger {
+  color: var(--k-bad);
+}
+/* (in Relay's middle pane the bar spans it and sticks; its two ends are filled by the page that is open) */
+.k-pagebar-title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.k-pagebar-do {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-pagebar-do > .editor-actions {
+  display: contents;
+}
+.k-pagebar:not(:has(h1, button)) {
+  display: none;
+}
+.rl-centre > .k-pagebar {
+  top: -18px;
+  margin: -18px -24px 0;
+  padding-inline: 24px;
+}
+.rl-narrow .rl-centre > .k-pagebar {
+  top: -12px;
+  margin: -12px -14px 0;
+  padding-inline: 14px;
+}
+.rl-centre.rl-centre-fill > .k-pagebar,
+.rl-centre.rl-centre-chat > .k-pagebar {
+  position: static;
+  margin: 0;
+  padding-inline: var(--k-s-4);
+}
+/* (a page's name where there is no bar: a tab of its own) */
+.k-page-title {
+  margin: 0;
+  font-size: var(--k-t-xl);
+  font-weight: 700;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.k-menu-list[hidden] {
+  display: none;
 }

@@ -3,7 +3,8 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
-import { ActionBar } from '../inside';
+import { ActionBar, PageTitle } from '../inside';
+import { About, Menu } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel } from '../kit/Panel';
@@ -732,7 +733,6 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
             Agree the plan
           </Button>
         ) : null}
-        <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button>
       </ActionBar>
       {/* (to be agreed: all of it is there to read, without a click) */}
       <details className="k-fold" open={toAgree}>
@@ -943,30 +943,28 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   return (
     <>
-      <div className="rl-top">
-        {/* (asked something by its own job: it says that, not where its record stopped) */}
-        <span className={`k-chip k-chip-lg k-chip-accent${entry.question && phase !== 'done' ? ' k-chip-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>
-        {slice.record?.mergeCommit ? <code className="rl-muted">{slice.record.mergeCommit}</code> : null}
-        <span className="rl-soft">
-          {milestone.title} {milestone.record ? <code className="rl-muted">{milestone.record.branch}</code> : null}
-        </span>
-        <span className="k-grow" />
+      <PageTitle>{slice.title}</PageTitle>
+      {/* (in the bar: what is rare or cannot be undone under More, then its chat; a tab's own main button comes after) */}
+      <ActionBar>
+        <Menu
+          items={[
+            slice.hasSpec && { label: 'Open its plan file', run: () => act.openFile(slice.specPath) },
+            (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
+          ]}
+        />
         {chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null}
-        {phase === 'plan' || phase === 'failed' || phase === 'done' ? (
-          <Button variant="link" title="Removes its plan and its line in its milestone, after asking once" onClick={() => act.remove(slice.specPath)}>
-            Delete
-          </Button>
-        ) : null}
-      </div>
-      <div className="rl-head">
-        <Num big bad={phase === 'failed'}>
-          {entry.n}
-        </Num>
-        <div>
-          <h1>{slice.title}</h1>
-          <p>{slice.outcome || lineOf(slice)}</p>
-        </div>
-      </div>
+      </ActionBar>
+      <About
+        // (asked something by its own job: it says that, not where its record stopped)
+        chip={<span className={`k-chip k-chip-lg k-chip-accent${entry.question && phase !== 'done' ? ' k-chip-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>}
+        where={
+          <>
+            Slice {entry.n} of {milestone.title} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
+          </>
+        }
+      >
+        {slice.outcome || lineOf(slice)}
+      </About>
       <Steps entry={entry} history={history} now={now} />
       <div className="k-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (

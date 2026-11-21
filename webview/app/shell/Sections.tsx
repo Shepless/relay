@@ -19,19 +19,16 @@ import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
 import { Panel } from '../kit/Panel';
+import { About, Menu } from '../kit';
+import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
 /** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
-export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; icon?: ReactNode; lead?: ReactNode }) {
+export function SubjectPage({ subject, lead }: { subject: PanelSubject; lead?: ReactNode }) {
   return (
     <>
-      <div className="rl-head">
-        {icon}
-        <div className="k-grow">
-          <h1>{subject.title}</h1>
-          <p>{subject.kind}</p>
-        </div>
-      </div>
+      <PageTitle>{subject.title}</PageTitle>
+      <About>{subject.kind}</About>
       {subject.actions.length ? (
         <div className="k-line">
           {subject.actions.map((action, index) => (
@@ -125,15 +122,8 @@ const ACCESS = { read: 'Read only', ask: 'Asks before it changes anything', auto
 export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit(): void; onMap(): void }) {
   return (
     <>
-      <div className="rl-head">
-        <Num big round>
-          {agent.name.charAt(0)}
-        </Num>
-        <div>
-          <h1>{agent.name}</h1>
-          <p>{agent.description ?? 'An agent of this team.'}</p>
-        </div>
-      </div>
+      <PageTitle>{agent.name}</PageTitle>
+      <About>{agent.description ?? 'An agent of this team.'}</About>
       <dl className="k-facts">
         <dt>Runs on</dt>
         <dd>{[agent.runsOn, agent.model, agent.effort].filter(Boolean).join(' · ')}</dd>
@@ -254,13 +244,8 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
 export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: KnowledgeTopic; onOpen(): void; onCheck(): void; onResearch(): void }) {
   return (
     <>
-      <div className="rl-head">
-        <Num big>{topic.title.charAt(0)}</Num>
-        <div>
-          <h1>{topic.title}</h1>
-          <p>{topicLine(topic)}</p>
-        </div>
-      </div>
+      <PageTitle>{topic.title}</PageTitle>
+      <About>{topicLine(topic)}</About>
       <dl className="k-facts">
         {topic.description ? (
           <>
@@ -307,9 +292,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>
-      <div className="rl-top">
-        <h1 className="rl-title">Settings</h1>
-      </div>
+      <PageTitle>Settings</PageTitle>
       <div className="k-tabs" role="tablist">
         {SETTINGS_TABS.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -604,23 +587,13 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   return (
     <>
-      <div className="rl-top">
-        <span className={`k-chip k-chip-lg k-chip-accent${record?.state === 'failed' ? (commitFirst ? ' k-chip-needs' : ' k-chip-bad') : record?.state === 'done' ? ' k-chip-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>
-        {record ? <code className="rl-muted">{record.branch}</code> : null}
-        <span className="k-grow" />
-        {more.deleteMilestone && record?.state !== 'merging' ? (
-          <Button variant="link" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
-            Delete
-          </Button>
-        ) : null}
-      </div>
-      <div className="rl-head">
-        <Num big>{milestone.id.slice(0, 3).toUpperCase()}</Num>
-        <div>
-          <h1>{milestone.title}</h1>
-          <p>{milestone.summary[0] ?? milestone.hint}</p>
-        </div>
-      </div>
+      <PageTitle>{milestone.title}</PageTitle>
+      <ActionBar>
+        <Menu items={[more.deleteMilestone && record?.state !== 'merging' && { label: 'Delete', danger: true, title: 'Removes it from the roadmap with its slice plans, after asking once', run: () => more.deleteMilestone?.(milestone.id) }]} />
+      </ActionBar>
+      <About chip={<span className={`k-chip k-chip-lg k-chip-accent${record?.state === 'failed' ? (commitFirst ? ' k-chip-needs' : ' k-chip-bad') : record?.state === 'done' ? ' k-chip-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
+        {milestone.summary[0] ?? milestone.hint}
+      </About>
       {entries.length ? (
         <div>
           <div className="k-label">Slices done</div>
@@ -765,9 +738,7 @@ export function LogView({ bridge }: { bridge: Bridge }) {
   }, { tables: ['product_runs'], everyMs: 2000 }).value;
   return (
     <>
-      <div className="rl-top">
-        <h1 className="rl-title">The log of the running product</h1>
-      </div>
+      <PageTitle>The log of the running product</PageTitle>
       <pre className="rl-log">{log ?? 'Reading it…'}</pre>
     </>
   );
@@ -780,12 +751,8 @@ export function LogView({ bridge }: { bridge: Bridge }) {
 export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
   return (
     <>
-      <div className="rl-head">
-        <div className="k-grow">
-          <h1>Git</h1>
-          <p>{git?.branch ? `Your branch is ${git.branch}. Relay never commits your own work, and never pushes.` : 'Relay never commits your own work, and never pushes.'}</p>
-        </div>
-      </div>
+      <PageTitle>Git</PageTitle>
+      <About>{git?.branch ? `Your branch is ${git.branch}. Relay never commits your own work, and never pushes.` : 'Relay never commits your own work, and never pushes.'}</About>
       {!git ? (
         <p className="rl-muted">Loading…</p>
       ) : !git.repoRoot ? (

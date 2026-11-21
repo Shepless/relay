@@ -6,7 +6,19 @@ import { createPortal } from 'react-dom';
  * and not in a tab of its own: where its buttons go (the row at the top of the middle pane, beside Back),
  * and how it opens another thing in place.
  */
-export const InsideRelay = createContext<{ actions: HTMLElement | null; openAgent?(name: string): void } | undefined>(undefined);
+export const InsideRelay = createContext<{ actions: HTMLElement | null; /** Where a page's name goes: the bar at the top of the middle pane. */ title?: HTMLElement | null; openAgent?(name: string): void } | undefined>(undefined);
+
+/**
+ * The name of what is open. Inside Relay it is in the bar at the top of the middle pane, which stays put while the
+ * page scrolls, on one line; in a tab of its own, or with no bar, it is the page's own heading.
+ */
+export function PageTitle({ children }: { children: string }) {
+  const inside = useContext(InsideRelay);
+  if (!inside || inside.title === undefined) {
+    return <h1 className="k-page-title">{children}</h1>;
+  }
+  return inside.title ? createPortal(<h1 title={children}>{children}</h1>, inside.title) : null;
+}
 
 /** A screen's own buttons (Save, Delete…): at its foot in a tab of its own; inside Relay, in the row at the top of the middle pane. */
 export function ActionBar({ children }: { children: ReactNode }) {

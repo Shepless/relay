@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 /**
  * Relay's kit: the one set of pieces every screen is built from. Each has one look, set in kit.css from one set
@@ -305,5 +305,42 @@ export function About({ chip, where, children }: { chip?: ReactNode; where?: Rea
       ) : null}
       {children ? <p className="k-lede">{children}</p> : null}
     </div>
+  );
+}
+
+/**
+ * More: what is rare or cannot be undone, behind one sign at the left of a page's buttons. Nothing when there is
+ * nothing to put in it.
+ */
+export function Menu({ items, label = 'More' }: { items: ({ label: string; danger?: boolean; title?: string; run(): void } | false | null | undefined)[]; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const list = items.filter((item): item is { label: string; danger?: boolean; title?: string; run(): void } => !!item);
+  if (!list.length) {
+    return null;
+  }
+  return (
+    <span className="k-menu" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setOpen(false))}>
+      <IconButton icon="ellipsis" label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+      {/* (always there, shown when opened: what it holds can be found by anything that reads the page) */}
+      {
+        <span className="k-menu-list" role="menu" hidden={!open}>
+          {list.map((item) => (
+            <button
+              type="button"
+              key={item.label}
+              role="menuitem"
+              className={`k-menu-item${item.danger ? ' k-menu-danger' : ''}`}
+              title={item.title}
+              onClick={() => {
+                setOpen(false);
+                item.run();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </span>
+      }
+    </span>
   );
 }
