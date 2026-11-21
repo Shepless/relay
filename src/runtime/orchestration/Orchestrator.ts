@@ -57,6 +57,8 @@ export class Orchestrator {
    * Tasks a runtime procedure (the review loop) is waiting on. What happens to such a task is handed
    * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
    */
+  /** Workers told once that they ended a turn without reporting (see turnEnded): the second time, their step has failed. */
+  private readonly nudged = new Set<string>();
   private readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
   /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
@@ -757,6 +759,21 @@ export class Orchestrator {
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${turn.stopReason ?? 'unknown reason'}) before it reported. The task is recorded as failed.`, payload: { ...about, reason: turn.stopReason ?? 'turn_failed' } });
       } else if (!this.isWaiting(session.id, dispatch) && observed) {
+        // The first time, it is told so and asked to carry on: an agent that left a command running in the background
+        // and ended its turn to wait for it is never woken by that command here, and one that simply stopped short
+        // is given the one chance to finish. Its task stays its own meanwhile
+        if (!this.nudged.has(dispatch.id) && !this.deps.sessions.closing) {
+          this.nudged.add(dispatch.id);
+          const sent = this.deps.sessions.send(session.id, {
+            source: 'system',
+            from: 'Relay',
+            text: `[not_finished] You ended your turn without reporting\nrun: ${run.id}\ntask: ${task.id}\ndispatch: ${dispatch.id}\n\nYour task "${task.title}" is still yours, and nothing here wakes you later: a command you left running in the background will not start your next turn. Carry on now from where you were. If you were waiting on a command, look at what it gave (or run it again and wait for it in this turn). When you are done, or if you cannot finish, call report_done once with the task and dispatch above${task.role === 'review' ? ', and your verdict' : ''}.`,
+          });
+          if (sent.ok) {
+            this.deps.log.info('dispatch.nudged', { dispatchId: dispatch.id, taskId: task.id });
+            return this.deliverPending(session.id);
+          }
+        }
         // A procedure's worker that ends without reporting has failed its step: the procedure is told, the dispatch closed
         store.setDispatchState(dispatch.id, 'failed', { lastError: 'no_report' });
         store.setTaskState(task.id, 'failed', { result: { reason: 'no_report', dispatchId: dispatch.id } });

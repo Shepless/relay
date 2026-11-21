@@ -570,8 +570,16 @@ export class ReviewLoop {
           this.gate(loopId, run, builderTask as string, `The reviewers gave no verdict that could be counted, ${unanswered} times.`);
           return this.finish(loopId, 'changes_needed', 'no_verdict');
         }
-        // (from the tests: if the files moved under the review, the tests that passed were on other files)
-        phase = 'check';
+        if (stamp === undefined || after === stamp) {
+          // The files are as they were reviewed: a reviewer whose approval was counted has done its work and is not
+          // asked again. Only the one that gave no verdict that counts is; the tests, which passed on these files, stand
+          waitingReviews = verdicts.map(({ reviewer, key, event }) => ({ reviewer, taskId: event.kind === 'reported' && event.verdict === 'approved' && recorded.has(event.dispatchId) ? reviews.find((review) => review.key === key)?.taskId : undefined }));
+          asked = waitingReviews;
+          phase = 'review';
+        } else {
+          // (from the tests: the files moved under the review, so the tests that passed were on other files)
+          phase = 'check';
+        }
         round -= 1;
         save({ round: round + 1, unanswered });
         continue;

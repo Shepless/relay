@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
 import type { Check, Review } from '../../shared/contracts/orchestration';
@@ -892,6 +893,47 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.milestones.finished({ ...(runtime.milestones.get(repo, 'v1') as object), key: 'v2' } as never), false);
     world.milestones = [{ key: 'v1', title: 'Version one', slices: [old, spec, unticked], ticked: [old] }];
     assert.equal(runtime.milestones.finished(runtime.milestones.get(repo, 'v1') as never), false);
+  });
+
+  test('a reviewer that ends its turn without reporting is told so once, and carries on: its review is not lost', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 4 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    // It leaves something running and ends its turn; told that nothing will wake it, it finishes and reports
+    world.agents.Looker = { onDispatch: [{ say: 'Checking that a browser is there.' }], onMail: [{ echoPrompt: true }, report({ verdict: 'approved' })] };
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { reviewers: [{ agent: 'Critic' }, { agent: 'Looker' }] });
+    await ended(loopId);
+    await settle(lead);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    // One review each, both completed: nobody was asked a second time
+    assert.deepEqual(runtime.orchestration.listTasks(runId).filter((task) => task.role === 'review').map((task) => task.state), ['completed', 'completed']);
+    const looker = runtime.journal.listSessions().find((session) => session.agentName === 'Looker') as Session;
+    assert.match(runtime.journal.listItems(looker.id).map((item) => String(item.payload.text ?? '')).join('\n'), /\[not_finished\] You ended your turn without reporting\nrun: \S+\ntask: \S+\ndispatch: \S+\n\nYour task "Review: Add the parser \(round 1\)" is still yours, and nothing here wakes you later.*call report_done once with the task and dispatch above, and your verdict\./s);
+    assert.equal(world.logged.filter((line) => line.event === 'dispatch.nudged').length, 1);
+  });
+
+  test('a reviewer that ends without a verdict is asked again by itself: one that already approved the same files is not', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    // Looker's first go ends with no report (its turn ended while it was still setting up); asked again, it approves
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-first-')), 'asked');
+    world.agents.Looker = { onDispatch: [{ first: marker, say: 'Checking that a browser is there.' }, { later: marker, ...report({ verdict: 'approved' }) }] };
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead, { reviewers: [{ agent: 'Critic' }, { agent: 'Looker' }] });
+    await ended(loopId);
+    await settle(lead);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    const reviews = runtime.orchestration.listTasks(runId).filter((task) => task.role === 'review');
+    const by = (agent: string) => reviews.filter((task) => runtime.orchestration.listDispatches(task.id).some((dispatch) => dispatch.agentName === agent)).map((task) => task.state);
+    // Critic reviewed once; Looker twice (the first with no verdict)
+    assert.deepEqual([by('Critic'), by('Looker')], [['completed'], ['failed', 'completed']]);
+    // The tests, which passed on these files, were not run a second time
+    assert.equal(runtime.orchestration.listChecks(runId).length, 1);
+    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict]).sort(), [['Critic', 'approved'], ['Looker', 'approved'], ['Looker', 'failed']]);
   });
 
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
