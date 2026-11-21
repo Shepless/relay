@@ -238,7 +238,7 @@ export class ReviewLoop {
       for (const { reviewer, started: task } of started) {
         const event: TaskEvent = task.ok ? await task.value.ended : { kind: 'ended', reason: 'not_started' };
         const verdict = event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict ? event.verdict : 'failed';
-        store.recordReview({ runId: run.id, dispatchId: event.kind === 'reported' ? event.dispatchId : null, reviewerAgent: reviewer.agent, shard: 'spec', round: 1, verdict, treeStamp: input.specStamp, reason: reviewer.reason });
+        store.recordReview({ runId: run.id, dispatchId: event.kind === 'reported' ? event.dispatchId : null, reviewerAgent: reviewer.agent, shard: 'spec', round: 1, verdict, treeStamp: input.specStamp, reason: reviewer.reason, said: event.kind === 'reported' ? event.summary : null });
         if (verdict !== 'approved') {
           findings.push(`From ${reviewer.agent}: ${event.kind === 'reported' ? event.summary : `no verdict (${event.reason})`}`);
         }
@@ -530,6 +530,7 @@ export class ReviewLoop {
           // (the state that was reviewed: the one the check ran on)
           treeStamp: reported ? (stamp ?? after) : '',
           reason: reviewer.reason,
+          said: event.kind === 'reported' ? event.summary : null,
         });
         if (broke) {
           findings.push(`${reviewer.agent} is read only and changed files during its review, so its verdict was not counted.`);

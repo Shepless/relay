@@ -184,7 +184,7 @@ export function shown(place: Place): View | undefined {
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
-export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
+export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string }) {
   const [place, setPlace] = useState<Place>(START);
   const [showDone, setShowDone] = useState(false);
   const [commanding, setCommanding] = useState(false);
@@ -661,6 +661,11 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
         <span className="rl-grow" />
         <RailButton icon="collapse" label="Collapse" onClick={() => setFull(false)} />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
+        {version ? (
+          <span className="rl-ver" title={`Relay ${version}`}>
+            v{version}
+          </span>
+        ) : null}
       </nav>
       {hasList ? (
         <section className="rl-list" aria-label={place.section}>

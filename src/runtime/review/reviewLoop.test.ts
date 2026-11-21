@@ -868,6 +868,27 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([again?.state, again?.round], ['approved', 1]);
   });
 
+  test('a slice its review sends back says so: who asked and what for is kept, its history names them and the try that began, and it reads as fixed once approved', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-first-')), 'asked');
+    world.agents.Critic.onDispatch = [{ first: marker, ...report({ verdict: 'changes_needed', summary: 'Rename it to parse.' }) }, { later: marker, ...report({ verdict: 'approved' }) }];
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId } = start(lead, { specPath: spec });
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
+    assert.equal(loopOf(loopId)?.round, 2);
+    const view = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord);
+    assert.deepEqual(view.sentBack?.map((time) => [time.n, time.why, time.by, time.state]), [[1, 'review', [{ agent: 'Critic', said: 'Rename it to parse.' }], 'fixed']]);
+    assert.deepEqual(view.tries, { n: 2, of: 3 });
+    // Its history: the move back to Build says who sent it back and which try began, not just "building" a second time
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).filter((event) => event.state === 'building').map((event) => event.text), ['', 'sent back by its review (Critic): try 2 of 3']);
+  });
+
   test('a slice held by a late check, with the changes then made on the same job: it is merged, and no longer says it is held', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
     world.permissions = 'auto';

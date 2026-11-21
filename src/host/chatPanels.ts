@@ -983,7 +983,8 @@ function html(webview: vscode.Webview, media: vscode.Uri, icons: vscode.Uri, boo
     `script-src 'nonce-${nonce}'${viewer ? ` ${webview.cspSource}` : ''}`,
     ...(viewer ? [`media-src ${webview.cspSource}`, `connect-src ${webview.cspSource}`, `worker-src ${webview.cspSource} blob:`] : []),
   ].join('; ');
-  const escaped = JSON.stringify(boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const version = String((vscode.extensions.getExtension('shepless.relay')?.packageJSON as { version?: string } | undefined)?.version ?? '');
+  const escaped = JSON.stringify(version ? { ...boot, version } : boot).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

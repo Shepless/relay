@@ -513,4 +513,11 @@ ALTER TABLE slice_revisions ADD COLUMN outcome_text TEXT;
 ALTER TABLE milestones ADD COLUMN approved_at INTEGER;
 `,
   },
+  {
+    // What a reviewer said with its verdict, kept so a slice sent back by its review can show what was asked for.
+    version: 21,
+    sql: `
+ALTER TABLE reviews ADD COLUMN said TEXT;
+`,
+  },
 ];

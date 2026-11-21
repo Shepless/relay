@@ -328,3 +328,16 @@ each screen shows what needs you, what is happening and what is done; the rest i
 - **The Roadmap's cards** no longer carry the branch name and Delete: both are on the milestone's page.
 - **"Run the product" is one line** (what to run, Start) until it runs or a run fails.
 - Settings was left as it is, at the owner's word.
+
+## Sent back by review or tests (after 0.8.1)
+
+Seen on a real project: more than half of the builds needed a second try, and the screen only moved the step marker back to Build.
+
+- The engine keeps what each reviewer said with its verdict (`reviews.said`, migration 21).
+- A slice's view lists each time it was sent back (`sentBack`): which try it ended, by its review or its tests, who asked, their words, and whether it is being fixed, fixed, or left.
+- The status line says the try in every phase: "Build · try 2 of 3, fixing what the review asked for".
+- The step strip marks the step that sent it back, and shows "Try 2 of 3" beside the steps.
+- The timeline says "The review asked for changes" with the reviewers' names, instead of a second "Moved to Build".
+- The slice's Overview shows a "Sent back" card while it is worked on; its History keeps it after it is done.
+- The word is "try" everywhere, as in the chat's job strip.
+- Relay's version is shown small at the foot of the rail in the full view.

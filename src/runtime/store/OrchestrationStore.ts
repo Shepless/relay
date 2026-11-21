@@ -47,7 +47,7 @@ const GATE_COLUMNS = `id, task_id AS taskId, question, options_json AS optionsJs
 const CHECK_COLUMNS = `id, run_id AS runId, command, tree_stamp AS treeStamp, state, exit_code AS exitCode,
   pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt`;
 const REVIEW_COLUMNS = `id, run_id AS runId, dispatch_id AS dispatchId, reviewer_agent AS reviewerAgent, shard, round,
-  verdict, tree_stamp AS treeStamp, reason, created_at AS createdAt`;
+  verdict, tree_stamp AS treeStamp, reason, said, created_at AS createdAt`;
 const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
   config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
 const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
@@ -474,12 +474,14 @@ export class OrchestrationStore {
     verdict: ReviewVerdict;
     treeStamp: string;
     reason?: string | null;
+    /** What the reviewer reported with its verdict. */
+    said?: string | null;
   }): Review {
     return this.core.transaction(() => {
       const id = input.id ?? this.core.ids.next();
       this.core.run(
-        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, said, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.runId,
         input.dispatchId ?? null,
@@ -489,6 +491,7 @@ export class OrchestrationStore {
         input.verdict,
         input.treeStamp,
         input.reason ?? null,
+        input.said ? input.said.slice(0, 8000) : null,
         this.core.clock.now(),
       );
       this.core.emit({ table: 'reviews', op: 'insert', id, runId: input.runId });

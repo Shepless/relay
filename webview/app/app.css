@@ -5843,6 +5843,12 @@ button.composer-file {
   min-height: 0;
   overflow-y: auto;
 }
+.rl-ver {
+  font-size: 10px;
+  color: var(--muted);
+  padding-top: 4px;
+  user-select: text;
+}
 .rl-rail.rl-rail-row {
   flex-direction: row;
   border-right: 0;
@@ -7746,6 +7752,47 @@ body.vscode-high-contrast .gg-l1 {
   color: var(--failed);
   background: var(--rl-prob-bg);
   border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+}
+.rl-step-back {
+  color: var(--vscode-foreground);
+  border-style: dashed;
+}
+.rl-step-note {
+  font-weight: 400;
+  color: var(--muted);
+}
+.rl-step-try {
+  border-color: transparent;
+  background: var(--rl-sel);
+  color: var(--vscode-foreground);
+}
+
+/* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
+.rl-sent > p {
+  margin: 0;
+}
+.rl-said {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.rl-said > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rl-said > summary::before {
+  content: '▸';
+  color: var(--muted);
+}
+.rl-said[open] > summary::before {
+  content: '▾';
+}
+.rl-said > summary::-webkit-details-marker {
+  display: none;
+}
+.rl-said[open] > summary {
+  margin-bottom: 6px;
 }
 
 /* A check is one line until it is opened */

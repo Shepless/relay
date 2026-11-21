@@ -26,7 +26,7 @@ const slices = [
   slice('04-prompts.md', 'Prompts', 'Plan · agreed, ready to build'),
   slice('05-arcs.md', 'Arcs', 'Plan · to agree', { status: 'draft' }),
   slice('06-voices.md', 'Voices', 'Plan · waits for Prompts', { blockedOn: ['Prompts'] }),
-  slice('07-timeline.md', 'Timeline', 'Build · try 2 of 3', { record: record('building', { detail: 'try 2 of 3', tries: { n: 2, of: 3 }, updatedAt: NOW - 5 * MIN }) as never }),
+  slice('07-timeline.md', 'Timeline', 'Build · try 2 of 3, fixing what the review asked for', { record: record('building', { detail: 'try 2 of 3, fixing what the review asked for', tries: { n: 2, of: 3 }, sentBack: [{ n: 1, at: NOW - 6 * MIN, why: 'review', by: [{ agent: 'Reviewer', said: 'Rename **it** to parse.' }, { agent: 'UIDesigner', said: null }], command: null, state: 'fixing' }], updatedAt: NOW - 5 * MIN }) as never }),
   slice('08-stitcher.md', 'Stitcher', 'Plan · to agree', { status: 'draft', blockedOn: ['Timeline'] }),
 ];
 const milestone = (extra: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'v1', title: 'Foundation', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: slices.length, done: 1, canPlan: false, ready: ['.relay/milestones/v1/04-prompts.md'], serial: false, next: null, planning: null, slices, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'open', reason: null, mergeCommit: null, mergedAt: null }, ...extra });
@@ -82,6 +82,11 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
     ]);
     assert.deepEqual(timelineOf([event(1, 'state', 'building', 'built again', 1), event(2, 'clash', null, 'a clash in a.ts could not be settled', 0)]).map((item) => [item.title, item.tone]), [['Clash not settled', 'bad'], ['Build started again', 'plain']]);
     assert.deepEqual(timelineOf([]), []);
+    // Back in Build from its review or its tests: said as what happened, with who sent it back and the try that began
+    assert.deepEqual(
+      timelineOf([event(1, 'state', 'building', 'sent back by its review (Reviewer, UIDesigner): try 2 of 3', 2), event(2, 'state', 'building', 'sent back by its tests: try 3 of 3', 1), event(3, 'state', 'building', 'sent back: try 2 of 3', 0)]).map((item) => [item.title, item.detail]),
+      [['Sent back to be built again', 'Try 2 of 3 started.'], ['The tests failed', 'Try 3 of 3 started.'], ['The review asked for changes', 'Reviewer and UIDesigner sent it back. Try 2 of 3 started.']],
+    );
     // Work on a slice after it was merged is said to be a follow-up, with what it is for
     assert.deepEqual(timelineOf([event(9, 'state', 'building', 'a follow-up after it was merged: Clear button font size', 1)]).map((item) => [item.title, item.detail]), [['A follow-up was started', 'After it was merged: Clear button font size.']]);
     assert.deepEqual(reachedAt(history), { build: NOW - 40 * MIN, test: NOW - 20 * MIN, review: NOW - 15 * MIN, merging: NOW - 4 * MIN, failed: NOW - 6 * MIN, done: NOW - 2 * MIN });
@@ -98,7 +103,7 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
     const named = (role: string, title: string, kind = 'agent') => ({ ...(node('x', kind as never, 'A', title, 'Did', 'done') as object), role });
     assert.deepEqual(
       tasksOf({ runId: 'r', title: 't', edges: [], nodes: [named('build', 'M4 05: Ans key, Copy and Paste on screen'), named('other', 'node --test calculator/', 'tests'), named('review', 'Review: M4 05: Ans key (round 1)'), named('build', 'M4 05: Ans key, Copy and Paste on screen'), named('review', 'Review: M4 05: Ans key (round 2)'), named('other', 'Knowledge: quick check of Basic Mathematics'), named('check', 'M4 04: Browser audit of the tape panel'), named('other', 'Settle a clash: the milestone M4')] } as unknown as JobView).map((task) => task.title),
-      ['Build', 'Run the tests', 'Code review', 'Fix what the review found', 'Code review, round 2', 'Update the knowledge', 'Browser audit of the tape panel', 'Settle a merge clash'],
+      ['Build', 'Run the tests', 'Code review', 'Fix what the review found', 'Code review, try 2', 'Update the knowledge', 'Browser audit of the tape panel', 'Settle a merge clash'],
     );
     assert.equal(tasksOf(job)[0].full, 'Build the queue');
     assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
@@ -213,7 +218,7 @@ suite('The full layout: the Slices list and the slice page', () => {
       ['03', 'Scrapbook grid', 'bad', 'Failed', 'The tests still fail after 3 tries (npm test)', '12m ago', true],
       ['05', 'Arcs', 'needs', 'Planned · not agreed', '', '', false],
       ['02', 'Job queue', 'work', 'Merging', 'Settling a clash in index.ts, then the tests again', '1m ago', false],
-      ['07', 'Timeline', 'work', 'Building', 'Try 2 of 3', '5m ago', false],
+      ['07', 'Timeline', 'work', 'Building', 'Try 2 of 3, fixing what the review asked for', '5m ago', false],
       ['04', 'Prompts', 'agreed', 'Planned · agreed', 'Ready to build', '', false],
     ]);
     // Something that needs you and is not a slice is one plain item; its buttons are on its own page, in the middle
@@ -270,7 +275,16 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(ready, /Build it/);
     assert.doesNotMatch(ready, /Waiting on you/);
     assert.match(page('06'), /Waits for Prompts\..*Nothing is waiting on you\./);
-    assert.match(page('07'), /Being built, try 2 of 3\..*Next, by itself: the tests, then the code review\./);
+    const back = page('07');
+    assert.match(back, /Being built, try 2 of 3, fixing what the review asked for\..*Next, by itself: the tests, then the code review\./);
+    // Sent back by its review: the step that sent it back says so, which try this is stands beside the steps, and
+    // who asked for what is listed under it, each reviewer's own words under its name
+    assert.match(back, /<li class="rl-step rl-step-back" title="[^"]*It sent the slice back to be fixed[^"]*">.*Code Review<span class="rl-step-note">sent it back<\/span><\/li>.*<li class="rl-step rl-step-try" title="It was sent back once\. It gets 3 tries before Relay stops and asks\.">Try 2 of 3<\/li>/);
+    assert.match(back, /<span>Sent back<\/span><b>once<\/b>.*<span class="rl-badge rl-sm">Try 1<\/span><b>Reviewer and UIDesigner asked for changes<\/b>.*<span class="rl-badge rl-sm">Being fixed<\/span>/);
+    assert.match(back, /<summary><b>Reviewer<\/b><span class="rl-muted">what it asked for<\/span><\/summary>.*Rename <strong>it<\/strong> to parse\..*<summary><b>UIDesigner<\/b><span class="rl-muted">what it asked for was not kept<\/span><\/summary>/);
+    // (a slice that was never sent back shows none of it)
+    assert.doesNotMatch(page('06'), /Sent back|rl-step-try|sent it back/);
+    assert.match(page('07', 'history'), /<span>Sent back<\/span><b>once<\/b>/);
     const done = page('01');
     assert.match(done, /<span class="rl-badge rl-b-done">Done<\/span><code class="rl-muted">3f2a91c<\/code>/);
     assert.match(done, /Done\. Merged into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>\..*>Open its receipt<\/button>/);

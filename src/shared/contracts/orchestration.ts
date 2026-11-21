@@ -158,6 +158,8 @@ export const reviewSchema = z.object({
   treeStamp: z.string(),
   /** Why this reviewer was asked: named by the caller, or required by a path rule. */
   reason: z.string().nullable(),
+  /** What the reviewer reported with its verdict: what it asks for, when it asks for changes. Null on reviews made before this was kept. */
+  said: z.string().nullable().optional(),
   createdAt: z.number(),
 });
 export type Review = z.infer<typeof reviewSchema>;

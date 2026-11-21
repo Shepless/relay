@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import type { SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar } from '../inside';
 import { JobGit } from '../next/GitPanel';
+import { Markdown } from '../Markdown';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
@@ -478,6 +479,8 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
           <span className="rl-linkish">See the checks</span>
         </button>
       ) : null}
+      {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
+      {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (only what was out of the ordinary on the way here: more than one try, a clash, a retry) */}
       {way ? (
         <div className="rl-mini">
@@ -488,6 +491,62 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
         </div>
       ) : null}
     </>
+  );
+}
+
+const said = (time: SentBack, phase: Phase): { text: string; tone: string } =>
+  time.state === 'fixed' ? { text: `Fixed in try ${time.n + 1}`, tone: ' rl-b-done' } : time.state === 'left' ? { text: 'Not fixed', tone: ' rl-b-bad' } : phase === 'build' ? { text: 'Being fixed', tone: '' } : { text: 'Fixed, being checked again', tone: '' };
+
+const namesOf = (time: SentBack) => {
+  const names = [...new Set(time.by.map((reviewer) => reviewer.agent))];
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? 'The review');
+};
+
+/**
+ * Each time a slice went back to its builder instead of forward, newest first: which try it ended, who sent it back,
+ * what each reviewer asked for in its own words, and whether that is fixed. Nothing when it never was.
+ */
+export function SentBackList({ entry, now }: { entry: SliceEntry; now?: number }) {
+  const times = [...(entry.slice.record?.sentBack ?? [])].reverse();
+  if (!times.length) {
+    return null;
+  }
+  return (
+    <div className="rl-stack">
+      <div className="rl-h rl-h-row">
+        <span>Sent back</span>
+        <b>{times.length === 1 ? 'once' : `${times.length} times`}</b>
+      </div>
+      {times.map((time) => {
+        const state = said(time, entry.phase);
+        return (
+          <section key={`${time.at}-${time.n}`} className="rl-box rl-sent">
+            <div className="rl-row">
+              <span className="rl-badge rl-sm">Try {time.n}</span>
+              <b>{time.why === 'tests' ? 'The tests failed' : `${namesOf(time)} asked for changes`}</b>
+              <span className="rl-grow" />
+              <span className={`rl-badge rl-sm${state.tone}`}>{state.text}</span>
+              {now ? <span className="rl-ago">{agoOf(time.at, now)}</span> : null}
+            </div>
+            {time.why === 'tests' ? (
+              <p className="rl-muted">
+                {time.command ? <><code>{time.command}</code> did not pass. </> : null}Its builder was given the end of the output and asked to fix it.
+              </p>
+            ) : (
+              time.by.map((reviewer, index) => (
+                <details key={`${reviewer.agent}-${index}`} className="rl-said" open={time.state === 'fixing' && time.by.length === 1}>
+                  <summary>
+                    <b>{reviewer.agent}</b>
+                    <span className="rl-muted">{reviewer.said ? 'what it asked for' : 'what it asked for was not kept'}</span>
+                  </summary>
+                  {reviewer.said ? <Markdown text={reviewer.said} /> : <p className="rl-muted">It was reviewed before Relay kept what reviewers say. Its words are in its chat in this job.</p>}
+                </details>
+              ))
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -504,18 +563,30 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
   const path = pathFor(reviewed);
   const at = path.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
   const reached = reachedAt(history);
+  // (sent back and not yet through again: the step that sent it back says so, and which try this is stands beside the steps)
+  const back = slice.record?.sentBack?.at(-1);
+  const sender: Phase | undefined = back?.state === 'fixing' ? (back.why === 'tests' ? 'test' : 'review') : undefined;
+  const tries = slice.record?.tries;
+  const again = tries && tries.n > 1 && (phase === 'build' || phase === 'test' || phase === 'review');
   return (
     <ol className="rl-steps" aria-label="Where it is">
       {path.map((name, index) => {
-        const state = phase === 'done' || index < at ? 'past' : index !== at ? 'ahead' : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
+        const sentBack = name === sender && index > at && phase !== 'failed';
+        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
         const when = name === 'plan' ? undefined : reached[name];
         return (
-          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}`}>
-            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : null}
+          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
+            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : sentBack ? <Icon name="debug-step-back" /> : null}
             {PHASE_NAME[name]}
+            {sentBack ? <span className="rl-step-note">sent it back</span> : null}
           </li>
         );
       })}
+      {again ? (
+        <li className="rl-step rl-step-try" title={`It was sent back ${tries.n === 2 ? 'once' : `${tries.n - 1} times`}. It gets ${tries.of} tries before Relay stops and asks.`}>
+          Try {tries.n} of {tries.of}
+        </li>
+      ) : null}
     </ol>
   );
 }
@@ -759,7 +830,7 @@ function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
             <dt>Checks</dt>
             <dd>{revision.total ? `${revision.met} of ${revision.total} met when it was put up` : 'Its plan listed no checks'}</dd>
             <dt>Code review</dt>
-            <dd>Approved by the reviewers</dd>
+            <dd>Approved by the reviewers{revision.current && (entry.slice.record?.tries?.n ?? 1) > 1 ? ` on try ${entry.slice.record?.tries?.n}, after sending it back` : ''}</dd>
             <dt>Your review</dt>
             <dd>{revision.outcome === 'approved' ? `You approved it${revision.outcomeAt ? ` ${agoOf(revision.outcomeAt, now)}` : ''}` : revision.outcome === 'changes' ? `You asked for changes: "${revision.outcomeText ?? ''}"` : revision.current && entry.phase === 'yours' ? 'Waiting for you' : 'Not asked for: it was merged by itself'}</dd>
           </dl>
@@ -818,6 +889,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
             <b>{slice.revisions?.length || ''}</b>
           </div>
           <RevisionsTab entry={entry} now={now} />
+          <SentBackList entry={entry} now={now} />
           <div className="rl-h">
             <span>Git</span>
           </div>

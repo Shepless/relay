@@ -1,5 +1,5 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { OutcomeReview, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { OutcomeReview, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore, RunLanding } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -406,21 +406,23 @@ export class SliceRecords {
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
     const phase = (loop?.config.progress as { phase?: string } | undefined)?.phase;
     const check = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
+    const sentBack = record.runId ? this.sentBack(record.runId) : [];
+    // (a later try says so in every phase, with what it is for: it has not simply gone back a few steps)
+    const again = loop && loop.round > 1 ? `try ${loop.round} of ${loop.maxRounds}` : '';
+    const fixing = sentBack.at(-1)?.state === 'fixing' ? (sentBack.at(-1)?.why === 'tests' ? ', fixing the failing tests' : ', fixing what the review asked for') : '';
     const detail =
       record.state === 'building'
         ? loop
-          ? loop.round > 1
-            ? `try ${loop.round} of ${loop.maxRounds}`
+          ? again
+            ? `${again}${fixing}`
             : ''
           : 'starting'
         : record.state === 'checking'
-          ? 'tests running'
+          ? `tests running${again ? `, ${again}` : ''}`
           : record.state === 'reviewing'
             ? phase === 'accept'
               ? 'approved, ruling on its checks'
-              : check?.state === 'passed'
-                ? 'tests passed, the reviewers are reading the code'
-                : 'the reviewers are reading the code'
+              : `${check?.state === 'passed' ? 'tests passed, ' : ''}the reviewers are reading the code${again ? ` again, ${again}` : ''}`
           : record.state === 'awaiting'
             ? `R${this.revisionOf(record)?.n ?? 1} waits for you`
             : record.state === 'merging'
@@ -437,12 +439,49 @@ export class SliceRecords {
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
     // (said after what it is doing, so anything that reads how its line begins still reads the same)
-    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null };
+    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack };
+  }
+
+  /**
+   * Each time a job's work went back to its builder: its tests failed, or a reviewer asked for changes. Read from
+   * the checks and reviews themselves, so it is the same after a restart, and for work done before this was shown.
+   */
+  private sentBack(runId: string): SentBack[] {
+    const { store } = this.deps;
+    const loops = store.listLoops(runId).filter((loop) => loop.kind === 'review_loop');
+    const reviews = store.listReviews(runId).filter((review) => review.verdict === 'changes_needed' && review.shard !== 'spec');
+    const checks = store.listChecks(runId).filter((check) => check.state === 'failed' || check.state === 'errored');
+    return loops.flatMap((loop, index) => {
+      const until = loops[index + 1]?.createdAt ?? Infinity;
+      const mine = <T,>(rows: T[], at: (row: T) => number) => rows.filter((row) => at(row) >= loop.createdAt && at(row) < until);
+      const rounds = new Map<number, typeof reviews>();
+      for (const review of mine(reviews, (row) => row.createdAt)) {
+        rounds.set(review.round, [...(rounds.get(review.round) ?? []), review]);
+      }
+      const times = [
+        ...[...rounds.values()].map((asked) => ({ at: asked[0].createdAt, why: 'review' as const, by: asked.map((review) => ({ agent: review.reviewerAgent, said: review.said ?? null })), command: null })),
+        ...mine(checks, (row) => row.endedAt ?? row.startedAt).map((check) => ({ at: check.endedAt ?? check.startedAt, why: 'tests' as const, by: [], command: check.command })),
+      ].sort((a, b) => a.at - b.at);
+      // (the last one is what its builder is fixing while the build goes on; one that ended the build was left as it was)
+      return times.map((time, at) => ({ ...time, n: at + 1, state: at < times.length - 1 || loop.state === 'approved' ? ('fixed' as const) : loop.state === 'running' ? ('fixing' as const) : ('left' as const) }));
+    });
   }
 
   private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string): void {
     const { core } = this.deps;
     core.run('INSERT INTO slice_events (slice_id, run_id, at, kind, state, text) VALUES (?, ?, ?, ?, ?, ?)', record.id, record.runId, core.clock.now(), kind, state, text);
+  }
+
+  /** What to say of a move back to Build from its tests or its review: who sent it back, and which try begins. */
+  private sentBackText(record: SliceRecord, state: SliceState): string {
+    if (state !== 'building' || (record.state !== 'checking' && record.state !== 'reviewing') || !record.runId) {
+      return '';
+    }
+    const loop = this.loopOf(record.runId);
+    const last = this.sentBack(record.runId).at(-1);
+    const tries = loop ? `try ${loop.round} of ${loop.maxRounds}` : 'another try';
+    // (sent back for a reason that is on record; otherwise the work changed under its review and is gone through again)
+    return last?.state === 'fixing' ? `sent back by ${last.why === 'tests' ? 'its tests' : `its review (${last.by.map((reviewer) => reviewer.agent).join(', ')})`}: ${tries}` : `sent back: ${tries}`;
   }
 
   private retryOf(record: SliceRecord): 'merge' | 'build' {
@@ -511,7 +550,7 @@ export class SliceRecords {
       }
       const now = this.get(record.project, record.specPath) as SliceRecord;
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
-      this.note(record, 'state', state, reason ?? merged);
+      this.note(record, 'state', state, reason ?? (merged || this.sentBackText(record, state)));
     }
     // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
     if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {
