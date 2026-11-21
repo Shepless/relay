@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.9.0 (2026-11-21)
+
+**A slice that is sent back says so, a failure explains itself, and every list opens and closes the same way.**
+
+- **Sent back by review.** When a reviewer or the tests send a slice back to its builder, Relay now says so
+  everywhere: the status line ("Build · try 2 of 3, fixing what the review asked for"), the step that sent it
+  back, a "Try 2 of 3" tag beside the steps, and the timeline ("The review asked for changes"). A "Sent back"
+  card on the slice shows who asked and each reviewer's own words, and stays in its History once it is done.
+  Reviews made before this version did not keep the reviewers' words.
+- **A failure is never just "Retry".** When the tests fail on work about to be merged (a slice combined with
+  earlier work, or a whole milestone), an agent is given the output and asked to find and fix the cause, in
+  the code or in the folder itself, and the tests are run again. Only when that does not work are you asked,
+  and the card then shows what was tried, in the agent's words, with the end of the output.
+- **Buttons that say what they do.** "Fix it with Lead" opens a chat that already has what failed, the output
+  and what was tried, and Relay tries again by itself when Lead has finished. "Try again" says what it runs.
+  What only you can settle has its own button: switch back to the branch, commit first, keep your changes
+  aside, allow the tests, or build it again. On the Roadmap, a failed slice's button is "See why".
+- **One panel.** Home's groups (Needs you, Active, Up next, Done), the Roadmap's milestones and the Agents
+  groups are the same panel: a quiet heading with the chevron on the left, and the items as rows inside.
+  Closed, a panel says what is in it ("1 testing · 1 building"). Done is a panel, closed at first, in place of
+  the "Show done" button; Up next starts closed too. "Needs you" opens by itself when something new arrives.
+  Headers no longer carry counts; a milestone keeps its progress bar.
+- **Folded detail** inside a page (a check's evidence, the plan as written, the output, a reviewer's words)
+  has one look, with the chevron on the left.
+- **Relay's version** is shown at the foot of the rail in the full view.
+
 ## 0.8.1 (2026-11-21)
 
 - No change to the extension itself. Relay's own project files (`.relay/`) were removed from its repository:
