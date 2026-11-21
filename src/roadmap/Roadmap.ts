@@ -192,9 +192,11 @@ export function parseMilestoneRoadmap(text: string, filePath: string): Milestone
     rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
     const depends: string[] = [];
     const lanes: string[] = [];
-    // "(depends: a | lanes: b)" as documented; an agent may leave the brackets off
-    const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:.*)$/.exec(rest);
-    if (tail && /\b(?:depends|lanes)\s*:/.test(tail[1])) {
+    // "(depends: a | lanes: b)" as documented. An agent may leave the brackets off, or write each in its own
+    // group ("(lanes: b) depends: a"): every such group at the end of the line is read, the last one first
+    for (;;) {
+      const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:[^()]*)$/.exec(rest);
+      if (!tail || !/\b(?:depends|lanes)\s*:/.test(tail[1])) { break; }
       rest = rest.slice(0, tail.index).trim();
       for (const part of tail[1].split('|')) {
         const kv = /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/.exec(part);
@@ -330,6 +332,12 @@ export interface RoadmapOptions {
   receipts?: readonly RunReceipt[];
   /** Whether a commit is on main (`gitIsAncestorOfMain`). */
   isAncestorOfMain?: (sha: string) => boolean;
+  /**
+   * The slices Relay's own record says are done, by spec path: merged, into their milestone's branch. Done
+   * means merged, so such a slice is done here too, and the slices that waited for it are free to start,
+   * though its work is not in the project's own branch until its milestone is merged.
+   */
+  merged?: ReadonlySet<string>;
 }
 
 const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
@@ -440,6 +448,7 @@ export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: Sli
   const active = opts.activeSpecs;
   const slug = nodePath.posix.basename(specPath, '.md');
   if (active && (active.has(specPath) || active.has(entry.specFile) || active.has(slug))) { return { status: 'building', receipt }; }
+  if (opts.merged?.has(specPath)) { return { status: 'shipped', receipt }; }
   const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
   const verified = receiptVerified(receipt, spec);
   if (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }

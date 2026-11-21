@@ -28,7 +28,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
   };
   const load = (root: string) => {
     const active = runtime.activeSpecs();
-    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()) }) };
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged: new Set(runtime.sliceRecords.list(root).filter((record) => record.state === 'done').map((record) => record.specPath)) }) };
   };
 
   // (set further down, once what settles a finished slice is defined)

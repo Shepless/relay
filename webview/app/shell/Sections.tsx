@@ -398,11 +398,13 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
   const record = milestone.record;
   const done = entries.filter((entry) => entry.phase === 'done').length;
   const into = record?.baseBranch ?? 'your branch';
   const commitFirst = /^commit first\b/i.test(record?.reason ?? '');
+  // (what can be started now, here as well as on its row in the list)
+  const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   return (
     <>
       <div className="rl-top">
@@ -499,6 +501,19 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
           </div>
         </section>
       )}
+      {ready.length ? (
+        <section className="rl-box">
+          <h3>{ready.length === 1 ? 'One slice can be built now' : `${ready.length} slices can be built now`}</h3>
+          <p className="rl-muted">Its plan is agreed and nothing it waits for is still to come. Each is built on its own branch, tested, reviewed and merged into this milestone by itself.</p>
+          <div className="rl-answers">
+            {ready.map((entry, index) => (
+              <Button key={entry.slice.specPath} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => actions.build(entry.slice.specPath, false)}>
+                Build {entry.n} {entry.slice.title}
+              </Button>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {entries.length ? (
         <>
           <h2 className="rl-s">Its slices</h2>

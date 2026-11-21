@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as nodePath from 'node:path';
 
 import {
-  deriveSliceStatus, findSlice, formatRoadmapStatus, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
+  deriveSliceStatus, findSlice, formatRoadmapStatus, rollUpMilestone, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps, parseMilestoneRoadmap, parseProjectRoadmap,
   outsideRelayReason, parseSliceSpec, readSliceSpec, receiptVerified, shouldTickSlice, specBodyHash, tickSliceChecklistItem, withoutMilestone, withoutSliceLine,
 } from '../roadmap/Roadmap';
 import { agreeSpec, stampAgreed } from '../roadmap/SpecAgree';
@@ -253,6 +253,36 @@ suite('Roadmap', () => {
     assert.strictEqual(goal.outcome, 'Add the tape\'s rules as a pure module. Nothing on screen changes.');
     assert.strictEqual(parseSliceSpec('# Tape\n\n> a note\n\nKeeps a tape of results.\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, 'Keeps a tape of results.');
     assert.strictEqual(parseSliceSpec('# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n', '/x').outcome, undefined);
+  });
+
+  test('a slice line with lanes and depends written as separate groups is read whole; a slice merged into its milestone frees what waited for it', () => {
+    const lines = [
+      '- [ ] `01-tape.md` Tape model (lanes: calculator/tape.js, calculator/tape.test.js)',
+      '- [ ] `04-panel.md` Tape panel (lanes: calculator/index.html, calculator/app.js) depends: `01-tape.md`, `03-ans.md`',
+      '- [ ] `05-tools.md` Result tools (depends: `04-panel.md`) (lanes: calculator/app.js)',
+      '- [ ] `06-notes.md` Notes (see the brief) (depends: none | lanes: docs/**)',
+    ];
+    const parsed = parseMilestoneRoadmap(lines.join('\n'), '/x/roadmap.md');
+    assert.deepStrictEqual(parsed.slices.map((s) => [s.title, s.depends, s.lanes]), [
+      ['Tape model', [], ['calculator/tape.js', 'calculator/tape.test.js']],
+      ['Tape panel', ['01-tape.md', '03-ans.md'], ['calculator/index.html', 'calculator/app.js']],
+      ['Result tools', ['04-panel.md'], ['calculator/app.js']],
+      ['Notes (see the brief)', [], ['docs/**']],
+    ]);
+    assert.deepStrictEqual(parsed.errors, []);
+    // Done means merged: a slice Relay's record says is merged counts as done, so its dependants may start
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'relay-roadmap-merged-'));
+    const dir = nodePath.join(root, '.relay', 'milestones', 'm4');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(nodePath.join(dir, 'roadmap.md'), '- [ ] `01-tape.md` Tape\n- [ ] `02-panel.md` Panel (depends: `01-tape.md`)\n');
+    for (const name of ['01-tape.md', '02-panel.md']) { fs.writeFileSync(nodePath.join(dir, name), `# ${name}\n\n## Acceptance\n\n- [ ] It works\n`); }
+    const roadmap = parseMilestoneRoadmap(fs.readFileSync(nodePath.join(dir, 'roadmap.md'), 'utf8'), nodePath.join(dir, 'roadmap.md'));
+    const before = rollUpMilestone(root, roadmap);
+    assert.deepStrictEqual(before.slices.map((s) => [s.status, s.unblocked]), [['draft', true], ['draft', false]]);
+    const after = rollUpMilestone(root, parseMilestoneRoadmap(fs.readFileSync(nodePath.join(dir, 'roadmap.md'), 'utf8'), nodePath.join(dir, 'roadmap.md')), { merged: new Set(['.relay/milestones/m4/01-tape.md']) });
+    assert.deepStrictEqual(after.slices.map((s) => [s.status, s.unblocked]), [['shipped', true], ['draft', true]]);
+    assert.deepStrictEqual([after.shippedOrVerifiedCount, after.unblockedSlices], [1, ['02-panel.md']]);
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   test('deleting: a slice leaves its milestone\'s list, a milestone leaves the roadmap with everything under it', () => {
