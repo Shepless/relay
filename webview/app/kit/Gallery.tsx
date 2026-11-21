@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Bar, Box, Button, Chip, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, PageHead, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -84,7 +84,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page heading', 'Bar', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -377,12 +377,65 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
-      <Piece name="Page heading" what="What is open in the middle: how it stands, where it belongs, what can be done, then its name and one line on it. One size of title on every page.">
-        <Case says="A milestone">
-          <PageHead chip={<Chip big tone={last.state === 'done' ? 'done' : 'work'}>{last.state === 'done' ? 'Merged' : 'In progress'}</Chip>} where={last.branch} actions={<Button kind="danger" size="sm">Delete</Button>} tile={<Tile big>{last.key.slice(0, 3).toUpperCase()}</Tile>} title={last.title} sub={`${last.slices.length} slices, merged into ${last.base_branch ?? 'your branch'}.`} />
+      <Piece name="Page bar" what="The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Left: Back, where it belongs, its name on one line, how it stands. Right: what can be done, which changes with the page; the main thing is last, and what is rare or cannot be undone is under More. Try scrolling the examples.">
+        <Case says="A slice whose plan is to agree">
+          <div className="kg-frame">
+            <PageBar
+              onBack={noop}
+              crumb={last.title}
+              tile={<Tile>{pick(1).n}</Tile>}
+              title={pick(1).title}
+              chip={<Chip tone="needs">Plan · to agree</Chip>}
+              actions={
+                <>
+                  <Button icon="ellipsis" kind="quiet" aria-label="More">More</Button>
+                  <Button>Open the file</Button>
+                  <Button kind="primary">Agree the plan</Button>
+                </>
+              }
+              tabs={<Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Plan & Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />}
+            />
+            <div className="kg-scroll">
+              <p className="k-lede">What this slice is for, in a sentence, is the first thing under the bar. It scrolls away with the rest; the name, how it stands and the buttons stay.</p>
+              <Label>Where it is</Label>
+              <Line>
+                <Chip tone="needs">Plan</Chip>
+                <Chip>Build</Chip>
+                <Chip>Test</Chip>
+                <Chip>Code Review</Chip>
+                <Chip>Merging</Chip>
+                <Chip>Done</Chip>
+              </Line>
+              <Box tone="needs" title="Are these the right checks?">
+                <p>Agreeing does not start anything: you start the build from the Roadmap.</p>
+              </Box>
+              <Box title="Outcome">
+                <p>Scroll: the bar above does not move.</p>
+              </Box>
+              <Box title="Checks">
+                <p>More of the page.</p>
+              </Box>
+              <Box title="Tasks">
+                <p>And more.</p>
+              </Box>
+            </div>
+          </div>
         </Case>
-        <Case says="A section (Usage, Git, Settings use the same)">
-          <PageHead title="Usage" sub="The AI tools Relay runs agents on, and how much of each allowance is used." actions={<Button>Add an AI tool</Button>} />
+        <Case says="A section: no Back, its own actions">
+          <div className="kg-frame kg-frame-short">
+            <PageBar title="Usage" actions={<><Button icon="add">Add an AI tool</Button><Button kind="primary" icon="refresh">Read usage again</Button></>} />
+            <div className="kg-scroll">
+              <p className="k-lede">The AI tools Relay runs agents on, and how much of each allowance is used.</p>
+            </div>
+          </div>
+        </Case>
+        <Case says="A milestone that is merged: nothing left to do but look">
+          <div className="kg-frame kg-frame-short">
+            <PageBar onBack={noop} crumb="Roadmap" tile={<Tile>{last.key.slice(0, 3).toUpperCase()}</Tile>} title={last.title} chip={<Chip tone="done">Merged</Chip>} actions={<Button icon="ellipsis" kind="quiet" aria-label="More">More</Button>} />
+            <div className="kg-scroll">
+              <p className="k-lede">{last.slices.length} slices, merged into {last.base_branch ?? 'your branch'}.</p>
+            </div>
+          </div>
         </Case>
       </Piece>
 

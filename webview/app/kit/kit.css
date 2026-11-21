@@ -624,38 +624,6 @@ button.k-row {
   margin: 0;
 }
 
-/* Page heading: what is open, how it stands, and what can be done with it. */
-.k-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--k-s-2);
-}
-.k-page-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--k-s-2);
-}
-.k-page-top > .k-grow {
-  flex: 1;
-}
-.k-page-name {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--k-s-3);
-}
-.k-page-name h1 {
-  margin: 0;
-  font-size: var(--k-t-xl);
-  font-weight: 700;
-  line-height: 1.2;
-  text-wrap: balance;
-}
-.k-page-name p {
-  margin: var(--k-s-1) 0 0;
-  color: var(--k-muted);
-  font-size: var(--k-t-md);
-}
 /* (the heading of a list in the left column) */
 .k-list-head {
   display: flex;
@@ -862,4 +830,71 @@ button.k-file:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Page bar: the top of whatever is open in the middle. It stays put while the page scrolls under it. Left: the way
+   back, what it is and how it stands. Right: what can be done, the one main thing last. Its tabs stay with it. */
+.k-pagebar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editor-background);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-pagebar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+  min-height: 48px;
+  padding: var(--k-s-2) var(--k-s-4);
+  background: var(--k-head);
+}
+.k-pagebar-what {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.k-pagebar-crumb {
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-pagebar-title {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-pagebar-title h1 {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-pagebar-do {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-pagebar-tabs {
+  padding: 0 var(--k-s-4) var(--k-s-2);
+  background: var(--k-head);
+}
+/* (what is said of it once, at the top of what scrolls: its outcome in a sentence) */
+.k-lede {
+  margin: 0;
+  font-size: var(--k-t-md);
+  color: var(--k-muted);
+  max-width: 76ch;
 }

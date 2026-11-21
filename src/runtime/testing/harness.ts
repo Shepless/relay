@@ -149,7 +149,8 @@ export class TestWorld {
     for (const runtime of this.opened) {
       runtime.close();
     }
-    fs.rmSync(this.dir, { recursive: true, force: true });
+    // (a process a test started may still be writing as it goes: the folder is tried again, not left to fail the test after it)
+    fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

@@ -202,29 +202,6 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-/** What is open in the middle: how it stands, what can be done with it, what names it, its title and a line on it. */
-export function PageHead({ chip, where, actions, tile, title, sub }: { chip?: ReactNode; /** Where it belongs (its milestone, its branch). */ where?: ReactNode; actions?: ReactNode; tile?: ReactNode; title: string; sub?: string }) {
-  return (
-    <header className="k-page">
-      {chip || where || actions ? (
-        <div className="k-page-top">
-          {chip}
-          {where ? <span className="k-hint">{where}</span> : null}
-          <span className="k-grow" />
-          {actions}
-        </div>
-      ) : null}
-      <div className="k-page-name">
-        {tile}
-        <div>
-          <h1>{title}</h1>
-          {sub ? <p>{sub}</p> : null}
-        </div>
-      </div>
-    </header>
-  );
-}
-
 /** The heading of a list in the left column, with its one button. */
 export function ListHead({ title, action }: { title: string; action?: ReactNode }) {
   return (
@@ -307,5 +284,35 @@ export function FileRow({ path, added, removed, from, onClick }: { path: string;
     </button>
   ) : (
     <div className="k-file">{inside}</div>
+  );
+}
+
+/**
+ * The top of whatever is open in the middle, the same on every page, and it stays put while the page scrolls.
+ * Left: the way back (when there is one), then what it is: where it belongs in small letters, its tile, its name
+ * on one line and how it stands. Right: what can be done with it, which changes with the page. The one main
+ * thing is last, at the far right; what is rare or cannot be undone is under "More". Its tabs stay with it.
+ */
+export function PageBar({ onBack, crumb, tile, title, chip, actions, tabs }: { onBack?(): void; /** Where it belongs: its milestone, its section. */ crumb?: string; tile?: ReactNode; title: string; chip?: ReactNode; /** Buttons, the main one last. */ actions?: ReactNode; tabs?: ReactNode }) {
+  return (
+    <header className="k-pagebar">
+      <div className="k-pagebar-row">
+        {onBack ? (
+          <Button kind="quiet" icon="arrow-left" onClick={onBack} aria-label="Back" title="Back to where you were">
+            Back
+          </Button>
+        ) : null}
+        {tile}
+        <div className="k-pagebar-what">
+          {crumb ? <span className="k-pagebar-crumb">{crumb}</span> : null}
+          <div className="k-pagebar-title">
+            <h1 title={title}>{title}</h1>
+            {chip}
+          </div>
+        </div>
+        {actions ? <div className="k-pagebar-do">{actions}</div> : null}
+      </div>
+      {tabs ? <div className="k-pagebar-tabs">{tabs}</div> : null}
+    </header>
   );
 }

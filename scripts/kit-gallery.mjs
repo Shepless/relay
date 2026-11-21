@@ -52,6 +52,9 @@ body{background:var(--kg-page);color:var(--vscode-foreground);font-family:var(--
 .kg-case{display:flex;flex-direction:column;gap:8px;flex:1 1 420px;min-width:0}
 .kg-case.kg-narrow{flex:0 1 330px}
 .kg-cap{font-size:11px;color:var(--vscode-descriptionForeground)}
+.kg-frame{height:330px;overflow-y:auto;border:1px solid var(--vscode-widget-border);border-radius:9px;background:var(--vscode-editor-background)}
+.kg-frame-short{height:auto}
+.kg-scroll{display:flex;flex-direction:column;gap:12px;padding:16px}
 @media (max-width:760px){.kg-piece{grid-template-columns:minmax(0,1fr)}.kg-case.kg-narrow{flex-basis:100%}}
 </style>
 ${renderToStaticMarkup(React.createElement(Gallery, { data }))}
