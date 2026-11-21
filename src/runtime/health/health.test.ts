@@ -82,8 +82,21 @@ suite('Relay watching itself', function () {
     assert.deepEqual(kinds(found), ['lost_process', 'repeated_warning', 'screen_broke']);
     assert.deepEqual(found.find((finding) => finding.kind === 'repeated_warning')?.ids, ['acp.resume_failed']);
     assert.deepEqual(found.find((finding) => finding.kind === 'screen_broke')?.count, 2);
-    // Warnings and notes are told once; what is still true is found again
-    assert.deepEqual(kinds(health.check(1000 + 2 * MINUTE)), ['lost_process']);
+    // Warnings, notes and a lost process are told once: its record is closed, so it is not reported at every check
+    assert.deepEqual(kinds(health.check(1000 + 2 * MINUTE)), []);
+  });
+
+  test('a command that put its work in the background and ended is not a lost process while what it started is still there', () => {
+    const record = runtime.orchestration.recordProcess({ pid: 4242, startedAt: 1, commandHash: 'h', sessionId: null });
+    assert.ok(record.ok);
+    let group = true;
+    const health = new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, activity: runtime.activity, isLive: () => false, pidAlive: () => false, groupAlive: () => group, startedAt: 0 }));
+    // Its own pid is gone (the shell ended), but the server it started is running: nothing is wrong
+    assert.deepEqual(health.check(1000).filter((finding) => finding.kind === 'lost_process'), []);
+    // That is gone too: reported, once
+    group = false;
+    assert.equal(health.check(2000).filter((finding) => finding.kind === 'lost_process').length, 1);
+    assert.equal(health.check(3000).filter((finding) => finding.kind === 'lost_process').length, 0);
   });
 
   test('the runtime counts its own warnings for the check', async () => {

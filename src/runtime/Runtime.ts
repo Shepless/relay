@@ -200,7 +200,8 @@ export class Runtime {
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
-    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, startedAt }));
+    const inspector = deps.inspector ?? new NodeProcessInspector();
+    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, groupAlive: (pid) => inspector.groupAlive(pid), startedAt }));
     // (every warning Relay logs is counted, so one that keeps coming back is noticed)
     const watched = this.health.watch(deps.log ?? silentLog);
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
@@ -215,7 +216,7 @@ export class Runtime {
     const log = watched;
     const clock = this.core.clock;
     const spawner = deps.spawner ?? new NodeProcessSpawner();
-    this.processes = new ProcessRegistry(this.orchestration, deps.inspector ?? new NodeProcessInspector(), clock, log, {
+    this.processes = new ProcessRegistry(this.orchestration, inspector, clock, log, {
       termGraceMs: deps.timing?.termGraceMs ?? 3000,
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
       pollMs: deps.timing?.pollMs ?? 50,
