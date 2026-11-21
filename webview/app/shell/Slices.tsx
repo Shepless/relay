@@ -3,6 +3,7 @@ import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
+import { ActionBar } from '../inside';
 import { JobGit } from '../next/GitPanel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
@@ -468,14 +469,15 @@ function PlanTab({ bridge, entry, act, job }: { bridge: Bridge; entry: SliceEntr
           </div>
         </>
       ) : null}
-      <div className="rl-row">
+      {/* (its buttons are in the row at the top of the middle pane, on the right of Back) */}
+      <ActionBar>
         {toAgree ? (
           <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
             Agree the plan
           </Button>
         ) : null}
         <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button>
-      </div>
+      </ActionBar>
       {/* (to be agreed: all of it is there to read, without a click) */}
       <details className="rl-fold" open={toAgree}>
         <summary>The plan as written</summary>
