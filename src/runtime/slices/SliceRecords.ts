@@ -481,7 +481,9 @@ export class SliceRecords {
       return { state: !phase || phase === 'build' ? 'building' : phase === 'check' ? 'checking' : 'reviewing', reason: null };
     }
     if (loop.state !== 'approved') {
-      return failed(whyNotApproved(loop, store.listChecks(runId).at(-1)));
+      // (a builder that reported it could not do it: its own first words say why)
+      const said = loop.endedReason === 'builder_failed' ? (store.listTasks(runId).filter((task) => task.role === 'build').at(-1)?.result as { summary?: string } | undefined)?.summary : undefined;
+      return failed(whyNotApproved(loop, store.listChecks(runId).at(-1), said));
     }
     const landing = store.landingOf(runId);
     if (landing && landing.state !== 'adding') {
@@ -527,7 +529,7 @@ export class SliceRecords {
 }
 
 /** Why a slice's build and review did not end approved, in a line. */
-function whyNotApproved(loop: Loop, check: Check | undefined): string {
+function whyNotApproved(loop: Loop, check: Check | undefined, builderSaid?: string): string {
   const tries = `${loop.round} ${loop.round === 1 ? 'try' : 'tries'}`;
   switch (loop.endedReason) {
     case 'rounds':
@@ -538,8 +540,11 @@ function whyNotApproved(loop: Loop, check: Check | undefined): string {
       return 'the tests were not allowed to run';
     case 'no_verdict':
       return 'a reviewer gave no verdict';
-    case 'builder_failed':
-      return 'its builder could not finish it';
+    case 'builder_failed': {
+      // (its first sentence, without the line breaks and code marks of a report)
+      const first = (builderSaid ?? '').replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';
+      return first ? `its builder could not finish it: ${first.length > 200 ? `${first.slice(0, 199).trimEnd()}…` : first.replace(/[.]$/, '')}` : 'its builder could not finish it';
+    }
     case 'builder_not_started':
       return 'its builder could not be started';
     case 'internal_error':

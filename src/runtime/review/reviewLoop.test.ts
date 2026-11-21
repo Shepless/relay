@@ -855,6 +855,23 @@ suite('Review loop, checks and receipts', function () {
     assert.match(read('a.txt'), /^built by /);
   });
 
+  test('a builder that reports it could not do it: its own words go to the agent in charge and onto the slice, not just "failed"', async () => {
+    world.permissions = 'auto';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    world.agents.Coder.onDispatch = [report({ outcome: 'failed', summary: 'Stopped before changing anything: three earlier tests assert the `MC` button is disabled.\n- a.test.js:140\n- b.test.js:133' })];
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    await settle(lead);
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.endedReason], ['failed', 'builder_failed']);
+    const mail = runtime.orchestration.inbox(lead.id).at(-1)?.body ?? '';
+    assert.match(mail, /The builder reported that it could not do it\. What it said:\nStopped before changing anything: three earlier tests assert the `MC` button is disabled\.\n- a\.test\.js:140\n- b\.test\.js:133\n\nThis is the cause: read it before trying again/);
+    await waitFor('the slice to say why', () => runtime.sliceRecords.get(repo, spec)?.state === 'failed');
+    assert.equal(runtime.sliceRecords.get(repo, spec)?.reason, 'its builder could not finish it: Stopped before changing anything: three earlier tests assert the MC button is disabled');
+  });
+
   test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });

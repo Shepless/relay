@@ -385,7 +385,8 @@ export class ReviewLoop {
         save();
         const built = await ended;
         if (built.kind !== 'reported' || built.outcome !== 'succeeded') {
-          return this.finish(loopId, 'failed', built.kind === 'reported' ? 'builder_failed' : `builder_${built.reason}`);
+          // (a builder that reports it could not do it says why: the agent in charge is given its words, not just "failed")
+          return this.finish(loopId, 'failed', built.kind === 'reported' ? 'builder_failed' : `builder_${built.reason}`, built.kind === 'reported' ? built.summary : undefined);
         }
         builderSession = built.sessionId;
         phase = 'check';
@@ -597,7 +598,7 @@ export class ReviewLoop {
     }
   }
 
-  private async finish(loopId: string, state: 'approved' | 'changes_needed' | 'failed', reason: string | null): Promise<void> {
+  private async finish(loopId: string, state: 'approved' | 'changes_needed' | 'failed', reason: string | null, /** What the builder reported, when it reported that it could not do it. */ builderSaid?: string): Promise<void> {
     const { store, journal, receipts, orchestrator } = this.deps;
     if (this.closing) {
       return;
@@ -635,6 +636,7 @@ export class ReviewLoop {
       subject: `Review loop ${reason === 'not_reviewed' ? 'built and tested, not reviewed' : state === 'approved' ? 'approved' : state === 'failed' ? 'failed' : 'ended with changes needed'}: ${loop.title}`,
       body: [
         reason === 'not_reviewed' ? 'Built and tested, not reviewed: this chat is set to quick.' : `Verdict: ${data.verdict.verdict}${reason ? ` (ended because: ${reason})` : ''}`,
+        builderSaid?.trim() ? `The builder reported that it could not do it. What it said:\n${builderSaid.trim()}\n\nThis is the cause: read it before trying again. A second try with the same task ends the same way.` : '',
         `Rounds: ${loop.round} of ${loop.maxRounds}`,
         `Project check on the final tree: ${data.verdict.checkPassed === undefined ? 'none ran' : data.verdict.checkPassed ? 'passed' : 'failed'}`,
         data.verdict.rows.length ? `Reviewers:\n${data.verdict.rows.map((row) => `- ${row.reviewer}${row.shard ? ` (${row.shard})` : ''}: ${row.verdict}${row.verdict !== 'none' && !row.current ? ' (on an earlier state of the files)' : ''}`).join('\n')}` : '',
