@@ -180,21 +180,21 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
       />
       <ActionBar>
-        <Button variant="primary" size="md" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
+        <Button variant="primary" size="lg" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
           Save
         </Button>
         {topic.scope === 'project' ? (
           <>
-            <Button size="md" disabled={busy} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => refresh('quick')}>
+            <Button size="lg" disabled={busy} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => refresh('quick')}>
               <Icon name="zap" /> Quick check
             </Button>
-            <Button size="md" disabled={busy} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => refresh('deep')}>
+            <Button size="lg" disabled={busy} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => refresh('deep')}>
               <Icon name="telescope" /> Research in depth
             </Button>
           </>
         ) : null}
         <span className="spacer" />
-        <Button size="md" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
+        <Button size="lg" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
           <Icon name="trash" /> Delete this topic
         </Button>
       </ActionBar>

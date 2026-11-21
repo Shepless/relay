@@ -98,12 +98,12 @@ suite('The roadmap: one slice, one status line', () => {
   test('each slice is one row: its mark, its one status line, and at most one button', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
     // (what it is and how far: its branch and Delete are on its own page, not on every card of the list)
-    assert.match(html, /<section class="k-panel" aria-label="Foundation" data-open="true"><div class="k-ph"><span class="rl-ring rl-ring-\w+" aria-hidden="true"><\/span><span class="k-ph-title">Foundation<\/span>/);
+    assert.match(html, /<section class="k-panel" aria-label="Foundation" data-open="true"><div class="k-ph"><span class="k-mark k-mark-\w+" aria-hidden="true"><\/span><span class="k-ph-title">Foundation<\/span>/);
     assert.doesNotMatch(html, /milestone\/v1<\/code>|>Delete</);
     // (how far it is is a bar: the header carries no count, the numbers are on hover and on its own page)
     assert.match(html, /<span class="rm-bar" role="img" aria-label="1 of 6 slices done" title="1 of 6 slices done">/);
     assert.doesNotMatch(html, /1 of 6 done</);
-    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="rl-chip rl-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
+    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="k-chip k-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
     assert.deepEqual(rows, [
       // (how it stands is one coloured word, the same word and colour as on Home, then what there is to add)
       ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
@@ -129,11 +129,11 @@ suite('The roadmap: one slice, one status line', () => {
     const names = (html: string) => [...html.matchAll(/<section class="k-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
     const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
     assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
-    assert.match(list(), /<div class="rl-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
+    assert.match(list(), /<div class="k-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
     assert.doesNotMatch(list(), />Complete<\/span>/);
     // A complete milestone that is open beside the list is in it
     assert.deepEqual(names(list('m4')), ['Scientific', 'Foundation', 'Parallel test', 'History tape']);
-    assert.match(list('m4'), /<div class="rl-label">Complete<\/div>.*>Hide complete<\/button>/);
+    assert.match(list('m4'), /<div class="k-label">Complete<\/div>.*>Hide complete<\/button>/);
     // With nothing complete there are no headings at all
     assert.doesNotMatch(renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />), /To do<|Show complete/);
   });
@@ -301,14 +301,14 @@ suite('The redesign: the subscriptions drawer', () => {
 
 suite("Relay's buttons", () => {
   test('one button with its variants and sizes; icon-only buttons always say what they do', () => {
-    assert.equal(renderToStaticMarkup(<Button>Edit</Button>), '<button type="button" class="rb rb-secondary rb-sm">Edit</button>');
+    assert.equal(renderToStaticMarkup(<Button>Edit</Button>), '<button type="button" class="k-btn">Edit</button>');
     assert.equal(
       renderToStaticMarkup(
-        <Button variant="primary" size="md" icon="play">
+        <Button variant="primary" size="lg" icon="play">
           Build
         </Button>,
       ),
-      '<button type="button" class="rb rb-primary rb-md"><span class="codicon codicon-play" aria-hidden="true"></span>Build</button>',
+      '<button type="button" class="k-btn k-btn-primary k-btn-lg"><span class="codicon codicon-play" aria-hidden="true"></span>Build</button>',
     );
     assert.equal(
       renderToStaticMarkup(
@@ -316,7 +316,7 @@ suite("Relay's buttons", () => {
           Open
         </Button>,
       ),
-      '<button type="button" class="rb rb-link job-line">Open</button>',
+      '<button type="button" class="k-btn k-btn-quiet job-line">Open</button>',
       'a link has no size',
     );
     assert.match(
@@ -325,8 +325,8 @@ suite("Relay's buttons", () => {
           Delete
         </Button>,
       ),
-      /class="rb rb-danger rb-sm" disabled=""/,
+      /class="k-btn k-btn-danger" disabled=""/,
     );
-    assert.equal(renderToStaticMarkup(<IconButton icon="close" label="Close this panel" tone="danger" />), '<button type="button" class="rb-icon rb-icon-danger rb-sm" aria-label="Close this panel" title="Close this panel"><span class="codicon codicon-close" aria-hidden="true"></span></button>');
+    assert.equal(renderToStaticMarkup(<IconButton icon="close" label="Close this panel" tone="danger" />), '<button type="button" class="k-btn k-btn-quiet k-btn-icon k-btn-icon-danger" aria-label="Close this panel" title="Close this panel"><span class="codicon codicon-close" aria-hidden="true"></span></button>');
   });
 });

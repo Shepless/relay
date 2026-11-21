@@ -385,7 +385,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       {!speaking ? (
         <div className="composer composer-resume">
           <span>Read only. Messaging {session.agentName} while it works can change what it does.</span>
-          <Button size="md" onClick={() => setSpeaking(true)}>
+          <Button size="lg" onClick={() => setSpeaking(true)}>
             Message {session.agentName}
           </Button>
         </div>
@@ -573,7 +573,7 @@ export function NowStrip({ agent, busy, working, needing, question, tries, onAns
         {question.options.length ? (
           <span className="now-answers">
             {question.options.map((option, index) => (
-              <Button key={option.id} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => onAnswer(question.id, option.id)}>
+              <Button key={option.id} variant={index === 0 ? 'primary' : 'secondary'} size="lg" onClick={() => onAnswer(question.id, option.id)}>
                 {option.label}
               </Button>
             ))}
@@ -744,7 +744,7 @@ export function StartForm(props: {
             <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
           )}
           <span className="spacer" />
-          <Button variant="primary" size="md" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
+          <Button variant="primary" size="lg" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
             {props.starting ? 'Starting…' : props.text.trim() || props.attach?.attachedAny ? 'Start' : 'Start without a message'}
           </Button>
         </div>

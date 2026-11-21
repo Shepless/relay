@@ -47,15 +47,15 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
   const owner = failure?.owner ?? null;
   const yours = owner === 'commit' && onCommit;
   return (
-    <section className={`rl-box${yours ? '' : ' rl-box-bad'} rl-failure`}>
-      <div className="rl-row">
-        <span className={`rl-badge rl-sm ${yours ? 'rl-b-needs' : 'rl-b-bad'}`}>{yours ? 'Commit first' : 'Failed'}</span>
+    <section className={`k-box${yours ? '' : ' k-box-bad'} rl-failure`}>
+      <div className="k-line">
+        <span className={`k-chip k-chip-accent ${yours ? 'k-chip-needs' : 'k-chip-bad'}`}>{yours ? 'Commit first' : 'Failed'}</span>
       </div>
       <h3>{sentence(reason)}</h3>
       {children}
       {failure?.tried.length ? (
         <div className="rl-tried">
-          <div className="rl-h">
+          <div className="k-label">
             <span>What Relay tried first</span>
           </div>
           {failure.tried.map((tried, index) => (
@@ -67,7 +67,7 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
         </div>
       ) : null}
       {failure?.output ? (
-        <details className="rl-said">
+        <details className="k-fold">
           <summary>
             <b>The output</b>
             <span className="rl-muted">the end of what failed</span>
@@ -75,7 +75,7 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
           <pre className="rl-out">{failure.output}</pre>
         </details>
       ) : null}
-      <div className="rl-row">
+      <div className="k-line">
         {owner === 'switch' && onSettle && failure?.branch ? (
           <Button variant="primary" title={`Switches your project to ${failure.branch}, then merges it again`} onClick={() => onSettle('switch')}>
             Switch back to {failure.branch}
@@ -117,16 +117,16 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
   const [asking, setAsking] = useState(false);
   const [text, setText] = useState('');
   return (
-    <section className="rl-box rl-review">
-      <div className="rl-row">
-        <span className="rl-badge rl-b-needs rl-sm">Ready for your review</span>
+    <section className="k-box rl-review">
+      <div className="k-line">
+        <span className="k-chip k-chip-needs">Ready for your review</span>
       </div>
       <h3>{title}</h3>
       {children}
       {asking ? (
         <>
           <textarea className="rl-review-text" aria-label="What should change" placeholder="What should change? Say it in your own words." rows={4} value={text} autoFocus onChange={(event) => setText(event.target.value)} />
-          <div className="rl-row">
+          <div className="k-line">
             <Button variant="primary" disabled={!text.trim()} onClick={() => (onChanges(text.trim()), setAsking(false), setText(''))}>
               Send to {sendTo}
             </Button>
@@ -134,7 +134,7 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
           </div>
         </>
       ) : (
-        <div className="rl-row">
+        <div className="k-line">
           <Button variant="primary" onClick={onApprove}>
             {approve}
           </Button>
@@ -194,7 +194,7 @@ export function Num({ children, bad, big, round }: { children: ReactNode; bad?: 
   return <span className={`rl-ico${bad ? ' rl-bad' : ''}${big ? ' rl-big' : ''}${round ? ' rl-round' : ''}`}>{children}</span>;
 }
 
-export const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' rl-b-bad' : phase === 'done' ? ' rl-b-done' : needs ? ' rl-b-needs' : '');
+export const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' k-chip-bad' : phase === 'done' ? ' k-chip-done' : needs ? ' k-chip-needs' : '');
 
 /** The receipt of a slice: one per slice, beside the project's other reports. */
 export function receiptOf(specPath: string): string {
@@ -214,8 +214,8 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
         {standing.tone === 'done' ? <span className="rl-item-n">{entry.n} </span> : null}
         {entry.slice.title}
       </b>
-      <span className={`rl-chip rl-chip-${standing.tone}`}>
-        {standing.tone === 'work' ? <span className="rl-spin" aria-hidden="true" /> : null}
+      <span className={`k-chip k-chip-${standing.tone}`}>
+        {standing.tone === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
         {standing.word}
       </span>
       <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>{entry.question && entry.phase !== 'done' ? entry.question.title : detailOf(entry)}</span>
@@ -257,10 +257,10 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
   const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
   const problems = others.filter((row) => row.status === 'prob').length;
   const group = (id: string, title: string, ring: 'needs' | 'work' | 'next' | 'done', list: SliceEntry[], hint: string, none: string, more?: ReactNode) => (
-    <Panel title={title} mark={<span className={`rl-ring rl-ring-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => toggle(id)} hint={hint}>
+    <Panel title={title} mark={<span className={`k-mark k-mark-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => toggle(id)} hint={hint}>
       {list.map(item)}
       {more}
-      {!list.length && !more ? <p className="rl-none">{none}</p> : null}
+      {!list.length && !more ? <p className="k-empty">{none}</p> : null}
     </Panel>
   );
   return (
@@ -316,8 +316,8 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
   return (
     <>
       <div className="rl-top">
-        <span className={`rl-badge ${bad ? 'rl-b-bad' : 'rl-b-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>
-        <span className="rl-grow" />
+        <span className={`k-chip k-chip-lg k-chip-accent ${bad ? 'k-chip-bad' : 'k-chip-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>
+        <span className="k-grow" />
         {row.open ? <Button onClick={row.open}>Open its chat</Button> : null}
       </div>
       <div className="rl-head">
@@ -328,11 +328,11 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
           <h1>{row.title}</h1>
         </div>
       </div>
-      <section className={`rl-box${bad ? ' rl-box-bad' : ''}`}>
+      <section className={`k-box${bad ? ' k-box-bad' : ''}`}>
         {asked || row.meta ? <p className="rl-need-text">{asked || row.meta}</p> : null}
         <div className="rl-answers">
           {row.actions.map((action, index) => (
-            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={action.run}>
+            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="lg" onClick={action.run}>
               {action.label}
             </Button>
           ))}
@@ -388,15 +388,15 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
   return (
     <>
       <h2 className="rl-s">Waiting on you</h2>
-      <section className="rl-box rl-review">
-        <div className="rl-row">
-          <span className="rl-badge rl-b-needs rl-sm">Waits for your answer</span>
+      <section className="k-box rl-review">
+        <div className="k-line">
+          <span className="k-chip k-chip-needs">Waits for your answer</span>
         </div>
         <h3>{question.title}</h3>
         {asked || question.meta ? <p className="rl-need-text">{asked || question.meta}</p> : null}
         <div className="rl-answers">
           {question.actions.map((action, index) => (
-            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={action.run}>
+            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="lg" onClick={action.run}>
               {action.label}
             </Button>
           ))}
@@ -471,16 +471,16 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
       return (
         <>
           <h2 className="rl-s">Waiting on you</h2>
-          <section className="rl-box">
-            <div className="rl-row">
-              <span className="rl-badge rl-b-needs rl-sm">Plan to agree</span>
+          <section className="k-box">
+            <div className="k-line">
+              <span className="k-chip k-chip-needs">Plan to agree</span>
             </div>
             <h3>Are these the right checks?</h3>
             <p className="rl-muted">
               {slice.acceptance.total ? `${slice.acceptance.total} check${slice.acceptance.total === 1 ? '' : 's'}, written before any code.` : 'Its plan lists no checks yet.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
               Agreeing does not start anything: you start the build from the Roadmap.
             </p>
-            <div className="rl-row">
+            <div className="k-line">
               <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
                 Agree the plan
               </Button>
@@ -492,18 +492,18 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     }
     if (entry.group === 'next') {
       return (
-        <section className="rl-box">
+        <section className="k-box">
           <h3>Ready to build</h3>
           <p className="rl-muted">Its plan is agreed and nothing it needs is still to come. Start it with Build, on its row in the Roadmap. From there it is built on its own branch, tested, reviewed and merged by itself.</p>
-          <div className="rl-row">
+          <div className="k-line">
             <Button onClick={() => onTab('plan')}>Read the plan</Button>
           </div>
         </section>
       );
     }
     return (
-      <section className="rl-box">
-        <div className="rl-row">
+      <section className="k-box">
+        <div className="k-line">
           <Dot of="no" />
           <b>{!slice.hasSpec ? 'Its plan is not written yet.' : slice.blockedOn.length ? `Waits for ${slice.blockedOn.join(', ')}.` : 'Waits its turn.'}</b>
         </div>
@@ -513,8 +513,8 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   }
   if (phase === 'done') {
     return (
-      <section className="rl-box">
-        <div className="rl-row">
+      <section className="k-box">
+        <div className="k-line">
           <Dot of="ok" />
           <b>
             Done.{' '}
@@ -528,7 +528,7 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
           </b>
         </div>
         {slice.record ? (
-          <div className="rl-row">
+          <div className="k-line">
             <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
               Open its receipt
             </Button>
@@ -542,7 +542,7 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     return (
       <>
         <h2 className="rl-s">Waiting on you</h2>
-        <section className="rl-box">
+        <section className="k-box">
           <h3>Approved, and not merged</h3>
           <p className="rl-muted">Merging by itself is turned off in Relay's settings, so approved work waits. Turn it on and this is merged at once.</p>
         </section>
@@ -551,9 +551,9 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   }
   const detail = slice.record?.detail ?? '';
   return (
-    <section className="rl-box">
-      <div className="rl-row">
-        <span className="rl-spin" aria-hidden="true" />
+    <section className="k-box">
+      <div className="k-line">
+        <span className="k-spin" aria-hidden="true" />
         <b>{phase === 'merging' ? <>Merging into <code>{into}</code>{detail ? `: ${detail}` : ''}</> : phase === 'test' ? sentence(detail || 'tests running') : phase === 'review' ? sentence(detail || 'the reviewers are reading the code') : sentence(detail && detail !== 'starting' ? `Being built, ${detail}` : 'Being built')}</b>
       </div>
       <span className="rl-muted">Nothing is waiting on you. {phase === 'build' ? 'Next, by itself: the tests, then the code review.' : phase === 'test' ? 'Next, by itself: the reviewers read the code.' : phase === 'review' ? 'Next, by itself: merged the moment it is approved.' : 'Brought up to date and tested first.'}</span>
@@ -571,7 +571,7 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
       {checks.total && phase !== 'plan' ? (
         <button type="button" className="rl-checksline" onClick={() => onTab('plan')}>
           <Dot of={checks.ruled ? (checks.met === checks.total ? 'ok' : 'no') : 'no'} />
-          <span className="rl-grow">{checks.ruled ? `${checks.met} of ${checks.total} checks met` : `${checks.total} check${checks.total === 1 ? '' : 's'}, not ruled on yet: that happens when it is reviewed`}</span>
+          <span className="k-grow">{checks.ruled ? `${checks.met} of ${checks.total} checks met` : `${checks.total} check${checks.total === 1 ? '' : 's'}, not ruled on yet: that happens when it is reviewed`}</span>
           <span className="rl-linkish">See the checks</span>
         </button>
       ) : null}
@@ -580,7 +580,7 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
       {/* (only what was out of the ordinary on the way here: more than one try, a clash, a retry) */}
       {way ? (
         <div className="rl-mini">
-          <div className="rl-h">
+          <div className="k-label">
             <span>On the way here</span>
           </div>
           {way}
@@ -591,7 +591,7 @@ function Overview({ bridge, entry, act, onTab, history }: { bridge: Bridge; entr
 }
 
 const said = (time: SentBack, phase: Phase): { text: string; tone: string } =>
-  time.state === 'fixed' ? { text: `Fixed in try ${time.n + 1}`, tone: ' rl-b-done' } : time.state === 'left' ? { text: 'Not fixed', tone: ' rl-b-bad' } : phase === 'build' ? { text: 'Being fixed', tone: '' } : { text: 'Fixed, being checked again', tone: '' };
+  time.state === 'fixed' ? { text: `Fixed in try ${time.n + 1}`, tone: ' k-chip-done' } : time.state === 'left' ? { text: 'Not fixed', tone: ' k-chip-bad' } : phase === 'build' ? { text: 'Being fixed', tone: '' } : { text: 'Fixed, being checked again', tone: '' };
 
 const namesOf = (time: SentBack) => {
   const names = [...new Set(time.by.map((reviewer) => reviewer.agent))];
@@ -608,20 +608,20 @@ export function SentBackList({ entry, now }: { entry: SliceEntry; now?: number }
     return null;
   }
   return (
-    <div className="rl-stack">
-      <div className="rl-h rl-h-row">
+    <div className="k-stack">
+      <div className="k-label">
         <span>Sent back</span>
         <b>{times.length === 1 ? 'once' : `${times.length} times`}</b>
       </div>
       {times.map((time) => {
         const state = said(time, entry.phase);
         return (
-          <section key={`${time.at}-${time.n}`} className="rl-box rl-sent">
-            <div className="rl-row">
-              <span className="rl-badge rl-sm">Try {time.n}</span>
+          <section key={`${time.at}-${time.n}`} className="k-box rl-sent">
+            <div className="k-line">
+              <span className="k-chip k-chip-accent">Try {time.n}</span>
               <b>{time.why === 'tests' ? 'The tests failed' : `${namesOf(time)} asked for changes`}</b>
-              <span className="rl-grow" />
-              <span className={`rl-badge rl-sm${state.tone}`}>{state.text}</span>
+              <span className="k-grow" />
+              <span className={`k-chip k-chip-accent${state.tone}`}>{state.text}</span>
               {now ? <span className="rl-ago">{agoOf(time.at, now)}</span> : null}
             </div>
             {time.why === 'tests' ? (
@@ -630,7 +630,7 @@ export function SentBackList({ entry, now }: { entry: SliceEntry; now?: number }
               </p>
             ) : (
               time.by.map((reviewer, index) => (
-                <details key={`${reviewer.agent}-${index}`} className="rl-said" open={time.state === 'fixing' && time.by.length === 1}>
+                <details key={`${reviewer.agent}-${index}`} className="k-fold" open={time.state === 'fixing' && time.by.length === 1}>
                   <summary>
                     <b>{reviewer.agent}</b>
                     <span className="rl-muted">{reviewer.said ? 'what it asked for' : 'what it asked for was not kept'}</span>
@@ -672,7 +672,7 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
         const when = name === 'plan' ? undefined : reached[name];
         return (
           <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
-            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="rl-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : sentBack ? <Icon name="debug-step-back" /> : null}
+            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="k-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : sentBack ? <Icon name="debug-step-back" /> : null}
             {PHASE_NAME[name]}
             {sentBack ? <span className="rl-step-note">sent it back</span> : null}
           </li>
@@ -700,7 +700,7 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
       {/* (waiting for the owner's review: what is asked of them, above the evidence they judge it from) */}
       {phase === 'yours' ? <SliceReview entry={entry} act={act} /> : null}
       <div className="rl-mini">
-        <div className="rl-h">
+        <div className="k-label">
           <span>Outcome</span>
         </div>
         <span className="rl-outcome">{slice.outcome ?? 'Its plan does not say, in a sentence, what it is for.'}</span>
@@ -709,13 +709,13 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
       <Checks entry={entry} act={act} now={now} />
       {tasks.length ? (
         <>
-          <div className="rl-h rl-h-row">
+          <div className="k-label">
             <span>Tasks</span>
             <b>
               {tasks.filter((task) => task.state === 'done').length} / {tasks.length}
             </b>
           </div>
-          <div className="rl-stack">
+          <div className="k-stack">
             {tasks.map((task) => (
               <div key={task.key} className="rl-task rl-task-row">
                 <span>{task.title}</span>
@@ -735,7 +735,7 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
         <Button onClick={() => act.openFile(slice.specPath)}>Open the file</Button>
       </ActionBar>
       {/* (to be agreed: all of it is there to read, without a click) */}
-      <details className="rl-fold" open={toAgree}>
+      <details className="k-fold" open={toAgree}>
         <summary>The plan as written</summary>
         <div className="rl-mini rl-spec">
           <SpecText bridge={bridge} specPath={slice.specPath} />
@@ -808,7 +808,7 @@ function EvidenceLine({ item, act, now }: { item: Evidence; act: SliceActions; n
 /** Evidence from code that has since changed: kept, folded away, and not counted. */
 function Older({ items, act, now }: { items: Evidence[]; act: SliceActions; now: number }) {
   return items.length ? (
-    <details className="rl-fold rl-ev-older">
+    <details className="k-fold rl-ev-older">
       <summary>
         {items.length} from older code: kept, not counted
       </summary>
@@ -844,11 +844,11 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
   const met = cards.filter((card) => card.standing.tone === 'done').length;
   return (
     <>
-      <div className="rl-h rl-h-row">
+      <div className="k-label">
         <span>Checks</span>
         <b className={built && met === cards.length ? 'rl-ok-text' : ''}>{built ? `${met} of ${cards.length} met` : slice.status === 'draft' ? 'not agreed yet' : slice.status === 'drifted' ? 'changed since they were agreed' : 'agreed'}</b>
       </div>
-      <div className="rl-stack">
+      <div className="k-stack">
         {evidence.length ? (
           <div className={`rl-ev-tests${lastRun ? (lastRun.result === 'passed' ? ' rl-ev-pass' : ' rl-ev-fail') : ''}`}>
             <Dot of={lastRun ? (lastRun.result === 'passed' ? 'ok' : 'bd') : 'no'} />
@@ -874,7 +874,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
                 <span className="rl-evc-text">
                   <Inline text={card.text} />
                 </span>
-                {built ? <span className={`rl-chip rl-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
+                {built ? <span className={`k-chip k-chip-${card.standing.tone}`}>{card.standing.word}</span> : null}
               </button>
               {open ? (
                 <>
@@ -895,7 +895,7 @@ function Checks({ entry, act, now }: { entry: SliceEntry; act: SliceActions; now
         })}
         {!cards.length ? <p className="rl-muted">Its plan lists no checks. They go under "## Acceptance" in its file.</p> : null}
         {!evidence.length && slice.record && (phase === 'done' || phase === 'failed') ? (
-          <div className="rl-row">
+          <div className="k-line">
             <span className="rl-muted">What showed each check was not kept for this slice: it is from before Relay kept evidence.</span>
             <Button onClick={() => act.openFile(receiptOf(slice.specPath))}>Open its receipt</Button>
           </div>
@@ -912,17 +912,17 @@ function RevisionsTab({ entry, now }: { entry: SliceEntry; now: number }) {
     return <p className="rl-muted">No revision yet.</p>;
   }
   return (
-    <div className="rl-stack">
+    <div className="k-stack">
       {revisions.map((revision) => (
-        <section key={revision.n} className="rl-box">
-          <div className="rl-row">
-            <span className="rl-badge rl-sm">R{revision.n}</span>
+        <section key={revision.n} className="k-box">
+          <div className="k-line">
+            <span className="k-chip k-chip-accent">R{revision.n}</span>
             {revision.current ? <b>Current</b> : <span className="rl-muted">Replaced by R{revision.n + 1}</span>}
-            <span className="rl-grow" />
+            <span className="k-grow" />
             {revision.commit ? <code>{revision.commit}</code> : null}
             <span className="rl-ago">{agoOf(revision.at, now)}</span>
           </div>
-          <dl className="rl-kv">
+          <dl className="k-facts">
             <dt>Checks</dt>
             <dd>{revision.total ? `${revision.met} of ${revision.total} met when it was put up` : 'Its plan listed no checks'}</dd>
             <dt>Code review</dt>
@@ -945,12 +945,12 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
     <>
       <div className="rl-top">
         {/* (asked something by its own job: it says that, not where its record stopped) */}
-        <span className={`rl-badge${entry.question && phase !== 'done' ? ' rl-b-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>
+        <span className={`k-chip k-chip-lg k-chip-accent${entry.question && phase !== 'done' ? ' k-chip-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>
         {slice.record?.mergeCommit ? <code className="rl-muted">{slice.record.mergeCommit}</code> : null}
         <span className="rl-soft">
           {milestone.title} {milestone.record ? <code className="rl-muted">{milestone.record.branch}</code> : null}
         </span>
-        <span className="rl-grow" />
+        <span className="k-grow" />
         {chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null}
         {phase === 'plan' || phase === 'failed' || phase === 'done' ? (
           <Button variant="link" title="Removes its plan and its line in its milestone, after asking once" onClick={() => act.remove(slice.specPath)}>
@@ -968,9 +968,9 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
         </div>
       </div>
       <Steps entry={entry} history={history} now={now} />
-      <div className="rl-tabs" role="tablist">
+      <div className="k-tabs" role="tablist">
         {SLICE_TABS.map(([id, label]) => (
-          <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
+          <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
             {label}
           </button>
         ))}
@@ -979,17 +979,17 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
       {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} now={now} /> : null}
       {/* (History: its revisions, then where its work is in git) */}
       {tab === 'history' ? (
-        <div className="rl-stack">
-          <div className="rl-h">
+        <div className="k-stack">
+          <div className="k-label">
             <span>Revisions</span>
             <b>{slice.revisions?.length || ''}</b>
           </div>
           <RevisionsTab entry={entry} now={now} />
           <SentBackList entry={entry} now={now} />
-          <div className="rl-h">
+          <div className="k-label">
             <span>Git</span>
           </div>
-          <dl className="rl-kv">
+          <dl className="k-facts">
             <dt>Merges into</dt>
             <dd>{milestone.record ? <><code>{milestone.record.branch}</code>, then <code>{milestone.record.baseBranch ?? 'your branch'}</code> with the milestone</> : "Its milestone's branch, made when its first slice starts"}</dd>
             <dt>Merged</dt>
@@ -1010,7 +1010,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
   return (
     <>
       <section>
-        <div className="rl-h">
+        <div className="k-label">
           <span>Agents</span>
           <b>{agents.length || ''}</b>
         </div>
@@ -1018,16 +1018,16 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
           <button type="button" key={agent.name} className="rl-ag" title={agent.sessionId ? `Open ${agent.name}'s chat in this job` : `Open ${agent.name}`} onClick={() => onAgent(agent.name, agent.sessionId)}>
             <Num round>{agent.name.charAt(0)}</Num>
             <b>{agent.name}</b>
-            {agent.working ? <span className="rl-spin" aria-label="At work" /> : <span />}
+            {agent.working ? <span className="k-spin" aria-label="At work" /> : <span />}
             <span className="rl-sub">{agent.line}</span>
           </button>
         ))}
-        {!agents.length ? <p className="rl-none">{entry.phase === 'plan' ? 'None yet: it has not been started.' : 'Its job is no longer kept.'}</p> : null}
+        {!agents.length ? <p className="k-empty">{entry.phase === 'plan' ? 'None yet: it has not been started.' : 'Its job is no longer kept.'}</p> : null}
       </section>
       {/* (the steps under the title say how far it is; tasks are listed only when its plan has its own) */}
       {(entry.slice.tasks ?? []).length ? (
         <section>
-          <div className="rl-h">
+          <div className="k-label">
             <span>Tasks</span>
             <b>{tasks.length ? `${tasks.filter((task) => task.state === 'done').length} / ${tasks.length}` : ''}</b>
           </div>
@@ -1040,11 +1040,11 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
               <Dot of={task.state === 'done' ? 'ok' : task.state === 'work' ? 'wk' : task.state === 'failed' ? 'bd' : 'no'} />
             </div>
           ))}
-          {!tasks.length ? <p className="rl-none">Nothing has been handed out yet.</p> : null}
+          {!tasks.length ? <p className="k-empty">Nothing has been handed out yet.</p> : null}
         </section>
     ) : null}
       <section>
-        <div className="rl-h">
+        <div className="k-label">
           <span>Timeline</span>
         </div>
         {timeline.map((item, index) => (
@@ -1055,7 +1055,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
             {item.detail ? <span className="rl-d">{item.detail}</span> : null}
           </div>
         ))}
-        {!timeline.length ? <p className="rl-none">{entry.phase === 'plan' ? 'Nothing has happened yet.' : 'What happened before Relay kept a history is not recorded.'}</p> : null}
+        {!timeline.length ? <p className="k-empty">{entry.phase === 'plan' ? 'Nothing has happened yet.' : 'What happened before Relay kept a history is not recorded.'}</p> : null}
       </section>
     </>
   );

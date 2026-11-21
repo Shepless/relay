@@ -187,14 +187,14 @@ export function Composer(props: {
             <span>
               {props.agent ?? 'This agent'} is resting while {props.waitingOn.join(' and ')} work{props.waitingOn.length === 1 ? 's' : ''}. It starts again by itself when the report arrives.
             </span>
-            <Button size="md" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
+            <Button size="lg" title="Starts it now, so you can talk to it while it waits" onClick={props.onResume}>
               Start it now
             </Button>
           </>
         ) : (
           <>
             <span>This chat's agent is not running.</span>
-            <Button variant="primary" size="md" onClick={props.onResume}>
+            <Button variant="primary" size="lg" onClick={props.onResume}>
               Resume
             </Button>
           </>
@@ -211,7 +211,7 @@ export function Composer(props: {
           <span>
             {status.queued} queued message{status.queued === 1 ? ' is' : 's are'} waiting.
           </span>
-          <Button size="md" onClick={props.onContinue}>
+          <Button size="lg" onClick={props.onContinue}>
             Continue
           </Button>
         </div>
@@ -274,16 +274,16 @@ export function Composer(props: {
           </details>
         ) : <span />}
         {status.busy ? (
-          <Button size="md" onClick={props.onStop} title="Stop the running turn (Esc)">
+          <Button size="lg" onClick={props.onStop} title="Stop the running turn (Esc)">
             Stop
           </Button>
         ) : null}
         {status.busy && props.onInterrupt ? (
-          <Button size="md" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
+          <Button size="lg" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
             Interrupt
           </Button>
         ) : null}
-        <Button variant="primary" size="md" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
+        <Button variant="primary" size="lg" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
           {status.busy ? 'Send next' : 'Send'}
         </Button>
       </div>

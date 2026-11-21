@@ -749,7 +749,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const where = whereOf(file);
       const changed = sessionId ? await changedIn(sessionId, file) : false;
       const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
-      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="rb rb-secondary rb-md" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
+      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="k-btn k-btn-lg" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
       panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'self' about:">
 <link rel="stylesheet" href="${codicons}">

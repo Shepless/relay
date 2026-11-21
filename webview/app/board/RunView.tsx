@@ -95,7 +95,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
         <h1>{run.objective}</h1>
         <span className={`run-state run-state-${run.state}`}>{JOB_STATE[run.state] ?? run.state}</span>
         {run.state === 'active' ? (
-          <Button size="md" onClick={() => void bridge.request('run.stop', { runId }).then((answer) => say(answer, 'The job was stopped.'))}>
+          <Button size="lg" onClick={() => void bridge.request('run.stop', { runId }).then((answer) => say(answer, 'The job was stopped.'))}>
             Stop the job
           </Button>
         ) : null}
@@ -116,7 +116,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           <div className="question-title">{gate.question}</div>
           <div className="question-actions">
             {gate.options.map((option) => (
-              <Button size="md" key={option} onClick={() => void bridge.request('gate.resolve', { gateId: gate.id, resolution: option }).then((answer) => say(answer, `Decided: ${option}`))}>
+              <Button size="lg" key={option} onClick={() => void bridge.request('gate.resolve', { gateId: gate.id, resolution: option }).then((answer) => say(answer, `Decided: ${option}`))}>
                 {option}
               </Button>
             ))}
@@ -151,13 +151,13 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
           )}
           {data.worktree.state === 'ready' ? (
             <div className="question-actions">
-              <Button variant="primary" size="md" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => (setVersion((n) => n + 1), say(answer, answer.ok && answer.value.merged === false ? 'There was nothing new to add.' : 'Added to your project.')))}>
+              <Button variant="primary" size="lg" disabled={!files?.length} onClick={() => void bridge.request('worktree.merge', { worktreeId: data.worktree!.id, message: run.objective }).then((answer) => (setVersion((n) => n + 1), say(answer, answer.ok && answer.value.merged === false ? 'There was nothing new to add.' : 'Added to your project.')))}>
                 Add to my project
               </Button>
               {confirmDiscard ? (
                 <>
                   <span className="hint">This throws the job's changes away.</span>
-                  <Button size="md" onClick={() => void bridge.request('worktree.remove', { worktreeId: data.worktree!.id, discard: true }).then((answer) => (setConfirmDiscard(false), say(answer, 'Discarded.')))}>
+                  <Button size="lg" onClick={() => void bridge.request('worktree.remove', { worktreeId: data.worktree!.id, discard: true }).then((answer) => (setConfirmDiscard(false), say(answer, 'Discarded.')))}>
                     Yes, discard
                   </Button>
                   <Button variant="link" onClick={() => setConfirmDiscard(false)}>
@@ -165,7 +165,7 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
                   </Button>
                 </>
               ) : (
-                <Button size="md" onClick={() =>
+                <Button size="lg" onClick={() =>
                     void bridge.request('worktree.remove', { worktreeId: data.worktree!.id }).then((answer) => {
                       // Refused because it holds unmerged work: ask before throwing work away
                       if (answer.ok) {

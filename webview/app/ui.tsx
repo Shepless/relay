@@ -261,7 +261,7 @@ export function TitleEdit({ title, fallback, onSave }: { title: string | undefin
       <span
         role="button"
         tabIndex={0}
-        className="rb-icon rb-icon-plain rb-sm title-pencil"
+        className="k-btn k-btn-quiet k-btn-icon title-pencil"
         title="Name this chat"
         aria-label="Name this chat"
         onClick={(event) => {

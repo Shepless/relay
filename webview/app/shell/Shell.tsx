@@ -441,7 +441,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
             onMilestone={(milestone) => pick({ kind: 'milestone', id: milestone.id })}
           />
         ) : (
-          <p className="rl-none">Loading…</p>
+          <p className="k-empty">Loading…</p>
         )}
       </>
     ) : place.section === 'chats' ? (
@@ -586,9 +586,9 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)
   const fills = view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
   const asking = plan.asking ? (
-    <div className="rl-box" role="alert">
+    <div className="k-box" role="alert">
       <span>{plan.asking.why === 'drifted' ? 'This plan changed after it was agreed. Agents build exactly what an agreed plan says.' : 'This plan is not agreed yet. Agents build exactly what an agreed plan says.'}</span>
-      <div className="rl-row">
+      <div className="k-line">
         {/* (agreeing is not building: the plan is read and agreed on its page, and built from the Roadmap after) */}
         <Button
           variant="primary"
@@ -628,7 +628,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       {/* (one row: the way back on the left, the buttons of what is shown on the right. With neither, it takes no room) */}
       <div className="rl-bar-row">
         {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}
-        <span className="rl-grow" />
+        <span className="k-grow" />
         <div className="rl-bar-actions" ref={setActionsSlot} />
       </div>
       {asking}
@@ -642,7 +642,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       <div className="rl rl-narrow">
         <div className="rl-nhead">
           <b>Relay</b>
-          <span className="rl-grow" />
+          <span className="k-grow" />
           <Button variant="primary" onClick={() => open({ kind: 'chat', id: 'new' })}>
             New chat
           </Button>
@@ -674,7 +674,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     <div className={`rl${hasList ? (beside ? '' : ' rl-noright') : beside ? ' rl-nolist' : ' rl-wide'}`}>
       <nav className="rl-rail" aria-label="Relay sections">
         {sectionButtons}
-        <span className="rl-grow" />
+        <span className="k-grow" />
         <RailButton icon="collapse" label="Collapse" onClick={() => setFull(false)} />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         {version ? (
@@ -701,10 +701,10 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
 
 function NoRoadmap({ planning, onPlan, onChat }: { planning: string | null; onPlan(): void; onChat(sessionId: string): void }) {
   return (
-    <div className="rl-box">
+    <div className="k-box">
       <b>This project has no roadmap yet.</b>
       <span className="rl-muted">Lead asks what you want it to do next, then writes the milestones and their slices.</span>
-      <div className="rl-row">
+      <div className="k-line">
         {planning ? (
           <Button onClick={() => onChat(planning)}>Being planned: open the chat</Button>
         ) : (

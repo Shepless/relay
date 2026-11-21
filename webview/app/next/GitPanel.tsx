@@ -315,7 +315,7 @@ export function JobGitSections({ job, now, show, folded }: { job: GitJob; now: n
         )}
       </PanelSection>
       {folded ? (
-        <details className="sp-fold">
+        <details className="k-fold">
           <summary>Git details</summary>
           {copy}
           {rest}

@@ -95,7 +95,7 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Panel" what="A group that opens and closes: Home's groups, a milestone, a group of agents. Chevron on the left, a quiet heading, rows inside, no count. Closed, it says what is in it.">
         <Case says="Home, as it would be" narrow>
           <Stack>
-            <ListHead title="Home" action={<Button kind="primary">New chat</Button>} />
+            <ListHead title="Home" action={<Button variant="primary">New chat</Button>} />
             <Panel title="Needs you" mark={<Mark of="needs" />} open onToggle={noop}>
               {sliceRow(pick(all.length - 1), 'awaiting', 'R1 waits for you', true)}
               {sliceRow(pick(all.length - 2), 'failed', 'The tests fail once it is combined with what was merged before it')}
@@ -211,10 +211,10 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Field name="Run" inline>
                 <Select value={last.key} options={data.milestones.map((milestone) => ({ value: milestone.key, label: milestone.title }))} onChange={noop} label="What to run" />
               </Field>
-              <Button kind="primary">Start</Button>
+              <Button variant="primary">Start</Button>
             </Line>
             <Line>
-              <Button kind="quiet" icon="output">Show the log</Button>
+              <Button variant="quiet" icon="output">Show the log</Button>
             </Line>
           </Box>
         </Case>
@@ -222,7 +222,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           <Box tone="needs" title="Does it do what you asked?">
             <p>{pick(all.length - 1).title} is built, tested and reviewed. Approving merges it into {last.branch}.</p>
             <Line>
-              <Button kind="primary">Approve R1</Button>
+              <Button variant="primary">Approve R1</Button>
               <Button>Ask for changes</Button>
             </Line>
           </Box>
@@ -236,7 +236,7 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Hint>{data.checks[0]?.command ?? 'npm test'}: Error: Cannot find module @rollup/rollup-darwin-arm64</Hint>
             </Fold>
             <Line>
-              <Button kind="primary">Fix it with Lead</Button>
+              <Button variant="primary">Fix it with Lead</Button>
               <Button>Try again</Button>
             </Line>
             <Hint>Trying again brings the milestone up to date, runs the tests on all of it, and merges it.</Hint>
@@ -247,10 +247,10 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Button" what="One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.">
         <Case says="The kinds">
           <Line>
-            <Button kind="primary">Approve</Button>
+            <Button variant="primary">Approve</Button>
             <Button>Open its chat</Button>
-            <Button kind="danger">Delete</Button>
-            <Button kind="quiet">Show the log</Button>
+            <Button variant="danger">Delete</Button>
+            <Button variant="quiet">Show the log</Button>
             <Button to>Its receipt</Button>
             <Button disabled>Not now</Button>
           </Line>
@@ -261,7 +261,7 @@ export function Gallery({ data }: { data: GalleryData }) {
             <Button icon="add">Add an AI tool</Button>
             <Button size="sm">Build</Button>
             <Button size="sm" to>See why</Button>
-            <Button kind="primary" size="lg">Approve as written</Button>
+            <Button variant="primary" size="lg">Approve as written</Button>
             <Button size="lg">I want to change it first</Button>
           </Line>
         </Case>
@@ -380,7 +380,7 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Page bar" what="The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Three things only: Back, the name on one line, and what can be done. At most two buttons have words, the main one last; anything else is under More. How it stands, where it belongs and the tabs open the page under it. Try scrolling the first example.">
         <Case says="A slice whose plan is to agree">
           <div className="kg-frame">
-            <PageBar onBack={noop} title={pick(1).title} onMore={noop} actions={<><Button>Open the file</Button><Button kind="primary">Agree the plan</Button></>} />
+            <PageBar onBack={noop} title={pick(1).title} onMore={noop} actions={<><Button>Open the file</Button><Button variant="primary">Agree the plan</Button></>} />
             <div className="kg-scroll">
               <About chip={<Chip tone="needs">Plan · to agree</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
                 What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.
@@ -413,7 +413,7 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
         <Case says="A section: no Back, its own actions">
           <div className="kg-frame kg-frame-short">
-            <PageBar title="Usage" actions={<><Button icon="add">Add an AI tool</Button><Button kind="primary" icon="refresh">Read usage again</Button></>} />
+            <PageBar title="Usage" actions={<><Button icon="add">Add an AI tool</Button><Button variant="primary" icon="refresh">Read usage again</Button></>} />
             <div className="kg-scroll">
               <About>The AI tools Relay runs agents on, and how much of each allowance is used.</About>
             </div>

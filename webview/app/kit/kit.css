@@ -174,7 +174,7 @@
 .k-ph .k-bar {
   flex: 0 0 40px;
 }
-.k-ph .rl-ring {
+.k-ph .k-mark {
   width: 11px;
   height: 11px;
 }
@@ -873,4 +873,20 @@ button.k-file:hover {
   font-size: var(--k-t-md);
   color: var(--k-muted);
   max-width: 76ch;
+}
+.k-btn-icon-danger:hover {
+  color: var(--k-bad);
+  background: var(--k-bad-soft);
+}
+.k-btn-icon-accent {
+  color: var(--accent);
+}
+/* (a plan that is agreed and ready: Relay's own colour, as what is selected) */
+.k-chip-agreed {
+  background: var(--k-sel);
+  color: var(--k-fg);
+}
+.k-chip .k-spin {
+  width: 8px;
+  height: 8px;
 }

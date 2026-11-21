@@ -115,12 +115,12 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
       </div>
       {/* What is left to do first; what is complete is folded away until asked for, as done slices are on Home */}
       {complete.length ? (
-        <div className="rl-label">To do</div>
+        <div className="k-label">To do</div>
       ) : null}
       {todo.map(card)}
-      {complete.length && !todo.length ? <p className="rl-none">Every milestone is complete.</p> : null}
+      {complete.length && !todo.length ? <p className="k-empty">Every milestone is complete.</p> : null}
       {complete.length && showComplete ? (
-        <div className="rl-label">Complete</div>
+        <div className="k-label">Complete</div>
       ) : null}
       {showComplete ? complete.map(card) : null}
       {complete.length ? (
@@ -149,7 +149,7 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
     <Panel
       title={milestone.title}
       // (the same mark as a group on Home: something in it waits for the owner, is being worked on, is finished, or is still to come)
-      mark={<span className={`rl-ring rl-ring-${waiting ? 'needs' : working ? 'work' : isComplete(milestone) ? 'done' : 'next'}`} aria-hidden="true" />}
+      mark={<span className={`k-mark k-mark-${waiting ? 'needs' : working ? 'work' : isComplete(milestone) ? 'done' : 'next'}`} aria-hidden="true" />}
       open={open}
       onToggle={onToggle}
       onTitle={onMilestone ? () => onMilestone(milestone) : undefined}
@@ -189,7 +189,7 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
             <button type="button" className="rm-slice-main" onClick={() => onSlice(slice)} title="Open this slice">
               <span className="rm-slice-title">{slice.title}</span>
               <span className="rm-slice-line">
-                <span className={`rl-chip rl-chip-${standing.tone}`}>{standing.word}</span>
+                <span className={`k-chip k-chip-${standing.tone}`}>{standing.word}</span>
                 {detail ? <span>{detail}</span> : null}
               </span>
             </button>

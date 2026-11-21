@@ -440,11 +440,11 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
       {isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 
       <ActionBar>
-        <Button variant="primary" size="md" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
+        <Button variant="primary" size="lg" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
           Save
         </Button>
         {!isNew && edit?.exists ? (
-          <Button size="md" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
+          <Button size="lg" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
             <Icon name="edit" /> Edit the file
           </Button>
         ) : null}
@@ -453,15 +453,15 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
           confirm === 'reset' ? (
             <>
               <span className="hint">This throws away your changes to {name}.</span>
-              <Button variant="danger" size="md" onClick={() => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1))}>
+              <Button variant="danger" size="lg" onClick={() => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1))}>
                 Yes, reset
               </Button>
-              <Button size="md" onClick={() => setConfirm(undefined)}>
+              <Button size="lg" onClick={() => setConfirm(undefined)}>
                 Keep my changes
               </Button>
             </>
           ) : (
-            <Button size="md" onClick={() => setConfirm('reset')}>
+            <Button size="lg" onClick={() => setConfirm('reset')}>
               <Icon name="discard" /> Reset to default
             </Button>
           )
@@ -470,7 +470,7 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
           confirm === 'remove' ? (
             <>
               <span className="hint">{scope === 'project_change' ? `This removes this project's changes to ${name}.` : `This deletes ${name}.`}</span>
-              <Button variant="danger" size="md" onClick={() =>
+              <Button variant="danger" size="lg" onClick={() =>
                   void bridge.host('host.team.remove', { name, scope }).then((answer) => {
                     if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted. You can close this tab.`)) {
                       if (scope === 'project_change') {
@@ -483,12 +483,12 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
                 }>
                 Yes, {scope === 'project_change' ? 'remove them' : 'delete it'}
               </Button>
-              <Button size="md" onClick={() => setConfirm(undefined)}>
+              <Button size="lg" onClick={() => setConfirm(undefined)}>
                 Cancel
               </Button>
             </>
           ) : (
-            <Button size="md" onClick={() => setConfirm('remove')}>
+            <Button size="lg" onClick={() => setConfirm('remove')}>
               <Icon name="trash" /> {scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent'}
             </Button>
           )

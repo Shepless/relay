@@ -291,7 +291,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
             <div className="question-title">This agent's AI tool needs you to sign in before it can work.</div>
             <div className="question-actions">
               {methods.map((method) => (
-                <Button variant="primary" size="md" key={method.id} title={method.description} onClick={() => actions.signIn?.(method.id)}>
+                <Button variant="primary" size="lg" key={method.id} title={method.description} onClick={() => actions.signIn?.(method.id)}>
                   {method.name}
                 </Button>
               ))}
@@ -432,7 +432,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
         <div className="question-actions">
           {/* (one main answer, the first; a row of equally loud buttons reads as no recommendation at all) */}
           {options.map((option, index) => (
-            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="lg" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
             </Button>
           ))}
@@ -452,7 +452,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
                   }
                 }}
               />
-              <Button variant="primary" size="md" disabled={!typed.trim()} onClick={send}>
+              <Button variant="primary" size="lg" disabled={!typed.trim()} onClick={send}>
                 Answer
               </Button>
             </>

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 /**
  * Relay's kit: the one set of pieces every screen is built from. Each has one look, set in kit.css from one set
@@ -6,6 +6,8 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
  * here; it does not style its own. The gallery (Gallery.tsx) shows every piece in every state.
  */
 export { Panel, Chevron, usePanels } from './Panel';
+export { Button, IconButton } from './Button';
+import { IconButton } from './Button';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
 export type Tone = 'needs' | 'work' | 'done' | 'bad' | 'quiet' | 'accent';
@@ -231,22 +233,6 @@ export function Stack({ children }: { children: ReactNode }) {
   return <div className="k-stack">{children}</div>;
 }
 
-/**
- * The one button. Primary for the one thing a page is for; plain for the rest; danger for what cannot be undone;
- * quiet for what is minor. A button that goes somewhere (`to`) is quiet with an arrow after it: there is no link
- * that looks like text.
- */
-export function Button({ kind = 'plain', size, icon, to, children, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'> & { kind?: 'primary' | 'plain' | 'danger' | 'quiet'; /** Small inside a row, large for an answer to a question. */ size?: 'sm' | 'lg'; /** A codicon's name, before its words. */ icon?: string; /** It opens something else: quiet, with an arrow. */ to?: boolean; children: ReactNode }) {
-  const as = to ? 'quiet' : kind;
-  return (
-    <button type="button" className={`k-btn${as === 'plain' ? '' : ` k-btn-${as}`}${size ? ` k-btn-${size}` : ''}`} {...rest}>
-      {icon ? <span className={`codicon codicon-${icon}`} aria-hidden="true" /> : null}
-      {children}
-      {to ? <span className="codicon codicon-arrow-right" aria-hidden="true" /> : null}
-    </button>
-  );
-}
-
 /** A short thing a machine wrote: a commit, a branch, a command. */
 export function Code({ children }: { children: ReactNode }) {
   return <code className="k-code">{children}</code>;
@@ -284,15 +270,6 @@ export function FileRow({ path, added, removed, from, onClick }: { path: string;
     </button>
   ) : (
     <div className="k-file">{inside}</div>
-  );
-}
-
-/** A button that is only a sign (Back, More): quiet, square, with its meaning for anything that reads the page aloud and on hover. */
-export function IconButton({ icon, label, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'children'> & { icon: string; label: string }) {
-  return (
-    <button type="button" className="k-btn k-btn-quiet k-btn-icon" aria-label={label} title={label} {...rest}>
-      <span className={`codicon codicon-${icon}`} aria-hidden="true" />
-    </button>
   );
 }
 
