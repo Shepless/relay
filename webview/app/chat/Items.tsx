@@ -685,6 +685,10 @@ function statusOfPoint(head: string, below: string): 'done' | 'prob' | 'needs' |
   if ([...text.matchAll(problem)].some((match) => !denied(match))) {
     return 'prob';
   }
+  // Left to the user, however the line starts ("nobody verified it; that is yours to do"): it needs them
+  if (/\b(yours to (do|check|verify|decide)|(is|are|left) (for|up to) you\b|nobody (has )?(verified|checked|tested)|not (yet )?(verified|checked) (by|in)|needs? (you|your)\b|you (still )?(need|have) to|waiting (on|for) you)\b/i.test(text)) {
+    return 'needs';
+  }
   // Left out on purpose is neither done nor a problem: it has a mark of its own
   const skipped = /\b(skipped|not (run|needed|applicable)|n\/a)\b/gi;
   return [...text.matchAll(skipped)].some((match) => !denied(match)) ? 'skip' : 'done';

@@ -1017,7 +1017,7 @@ suite('Review loop, checks and receipts', function () {
     assert.match(started.tests, /Relay knows no test command for this project, so it will NOT run tests\. Do not tell the user it will\./);
     assert.equal(started.next.includes('project check'), false);
     // The user reads it in the chat
-    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'no_check').map((item) => String(item.payload.text)), ['Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one in the Plan tab ("Set the test command"), and later builds are tested.']);
+    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'no_check').map((item) => String(item.payload.text)), ['Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one on the Roadmap in Relay ("Set the test command"), and later builds are tested.']);
     await ended(started.loopId);
     await settle(lead);
     // The builder was told to run what it needs and say what it ran; nobody was told Relay runs the tests

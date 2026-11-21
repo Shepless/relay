@@ -824,7 +824,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
     review: (specPath: string) =>
       ask(
-        `Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from the Plan tab; if they ask for changes, list the changes for me. Do not build anything yet.`,
+        `Have the slice spec at ${specPath} signed off before it is built. Use spec_signoff_start with the right reviewers for it (an architect and a reviewer where the team has them). When they answer, tell me what they said. If they approve, Relay marks the spec as agreed and I can build it from Relay's Roadmap; if they ask for changes, list the changes for me. Do not build anything yet.`,
         `Review the spec: ${(rootOf() && findSlice(load(rootOf() as string).roadmap, specPath)?.slice.title) || specPath}`,
       ),
     /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
@@ -845,7 +845,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         [
           `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
           `Read ${file} first. Write .relay/roadmap.md: a title and its milestones, each with an id, a title, a status and one line on what it is for, following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself.`,
-          'Do not plan the milestones into slices and do not build anything. When it is written, list the milestones for me, so I can check them in the Plan tab and plan the first one from there.',
+          'Do not plan the milestones into slices and do not build anything. When it is written, list the milestones for me, so I can check them on the Roadmap in Relay and plan the first one from there.',
         ].join('\n\n'),
         'Make the roadmap',
         '',

@@ -873,14 +873,14 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
         const answer = await vscode.window.showInformationMessage(
           built.needsAgreement === 'drifted' ? 'This spec was changed after it was agreed. Agents build exactly what it says: agree it as it stands now, then it is built.' : 'This spec has not been agreed yet. Agents build exactly what it says: agree it, then it is built.',
           'Agree and build',
-          'Open the Plan tab',
+          'Open Relay',
         );
         if (answer === 'Agree and build') {
           const again = await plan.build(specPath, true);
           if (again.problem) {
             void vscode.window.showWarningMessage(again.problem);
           }
-        } else if (answer === 'Open the Plan tab') {
+        } else if (answer === 'Open Relay') {
           await vscode.commands.executeCommand('relay.cockpit.focus');
         }
       } else if (built.problem) {

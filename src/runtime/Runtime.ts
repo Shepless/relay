@@ -1338,6 +1338,9 @@ export class Runtime {
         continue;
       }
       this.ownLanded.add(runId);
+      // The same files, changed in the project's own folder and not committed (an earlier knowledge update, say),
+      // would be in the way. They are Relay's own too: committed first, on their own, as they are
+      await this.worktrees.commitOwn(worktree.repoRoot, changed.value.map((file) => file.path), "Relay: its own files, as they were before a job's update").catch(() => []);
       const result = await this.land(runId, { ownFiles: true }).catch(() => undefined);
       this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.value.length });
     }

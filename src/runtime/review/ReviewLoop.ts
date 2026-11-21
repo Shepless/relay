@@ -180,7 +180,7 @@ export class ReviewLoop {
     // Said at once, and in the chat, when Relay has no way to run this project's tests: never left to be assumed
     const check = resolveProjectCheck(this.projectOf(run), input.check).command;
     if (!check) {
-      this.deps.journal.upsertItem({ sessionId: caller, itemId: `no-check:${loop.id}`, kind: 'notice', payload: { noticeKind: 'no_check', text: 'Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one in the Plan tab ("Set the test command"), and later builds are tested.' } });
+      this.deps.journal.upsertItem({ sessionId: caller, itemId: `no-check:${loop.id}`, kind: 'notice', payload: { noticeKind: 'no_check', text: 'Relay knows no command that runs this project\'s tests, so it will not test this build itself. Set one on the Roadmap in Relay ("Set the test command"), and later builds are tested.' } });
     }
     const driving = this.drive(loop.id, run, input)
       .catch(() => this.finish(loop.id, 'failed', 'internal_error'))

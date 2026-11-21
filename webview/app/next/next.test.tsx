@@ -35,6 +35,9 @@ suite('The redesign: the chat', () => {
     // Skipped on purpose is its own mark, not a failure; skipped because something failed is still a problem
     const skipped = '**Requested → Done**\n- **Checks**: skipped, because the change is documentation under `.relay/` only. The 202 existing tests still passed.\n- **Lint**: not run\n- **Deploy**: skipped because the build failed\n- **Tests**: nothing skipped, all passed';
     assert.deepEqual(checklistOf(skipped).map((row) => row.status), ['skip', 'skip', 'prob', 'done']);
+    // A line that leaves something to the user needs them, whatever it starts with; one that only mentions them does not
+    const left = '**Requested → Done**\n- **Browser check (acceptance item 27):** nobody verified the `n` key in the browser from `file://`; that is yours to do once the build is in the project.\n- **Deploy:** needs your sign-off first\n- **Build slice M4/03:** approved in round 1; passed 225 of 225.\n- **Docs:** written for you and the team';
+    assert.deepEqual(checklistOf(left).map((row) => row.status), ['needs', 'needs', 'done', 'done']);
     assert.match(renderToStaticMarkup(<Mark of="skip" />), /^<span class="mk mk-skip" role="img" aria-label="Skipped" title="Skipped"><span class="codicon codicon-circle-slash"/);
     // Good news is not a failure; sub-points stay with their point; nothing left open is not "needs you"
     const real = [
