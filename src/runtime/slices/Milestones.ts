@@ -162,6 +162,9 @@ export class Milestones {
     } else {
       core.run('INSERT INTO milestones (id, project, key, title, branch, base_branch, worktree_id, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, milestone.key, milestone.title, made.value.branch, baseBranch, made.value.id, 'open', now, now);
     }
+    if (existing) {
+      this.tried.delete(existing.id);
+    }
     this.deps.log.info('milestone.opened', { key: milestone.key, worktreeId: made.value.id });
     return ok({ record: this.get(project, milestone.key) as MilestoneRecord, worktree: made.value });
   }
@@ -334,6 +337,8 @@ export class Milestones {
     await this.deps.retiring?.(record.project, record.key).catch(() => undefined);
     await worktrees.remove(worktree.id, { byItself: true, discard: true }).catch(() => undefined);
     this.set(record, 'done', null);
+    // (given more slices later, it is opened again and merged again when they are done)
+    this.tried.delete(record.id);
     log.info('milestone.merged', { key: record.key, merged: merged.value.merged });
   }
 

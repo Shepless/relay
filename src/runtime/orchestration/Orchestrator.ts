@@ -807,7 +807,9 @@ export class Orchestrator {
     }
     // Its question went up to the owner: the agent in charge answered "hold, I have asked them", and that card is
     // still open in its chat. The worker ending its turn to wait is right; it has not walked away from its task
-    return asked.length > 0 && journal.listItems(run.coordinatorSessionId).some((item) => item.kind === 'question' && item.payload.state === 'open');
+    // (a question of this go at the task, and a card put to the owner after it: not any old question, nor any old card)
+    const mine = asked.filter((question) => question.createdAt >= dispatch.createdAt).at(-1);
+    return !!mine && journal.listItems(run.coordinatorSessionId).some((item) => item.kind === 'question' && item.payload.state === 'open' && item.createdAt >= mine.createdAt);
   }
 
   // Delivery

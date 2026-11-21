@@ -441,7 +441,7 @@ export class Runtime {
       sliceTaken: ({ caller, specPath, runId }) => {
         const project = this.journal.getSession(caller)?.cwd;
         const record = project ? this.sliceRecords.get(project, specPath) : undefined;
-        const underWay = record && ['building', 'checking', 'reviewing', 'merging'].includes(record.state);
+        const underWay = record && ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(record.state);
         // (its own job carrying on, a fix round or a build started for it by Relay, is not a second build)
         return underWay && record.runId && record.runId !== runId ? `this slice is already being built (run ${record.runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` : undefined;
       },
@@ -1274,7 +1274,8 @@ export class Runtime {
       return 'This slice is not waiting for your review.';
     }
     const config = last.config as { builder?: string; reviewers?: { agent: string; shard?: string }[]; lanes?: string[] };
-    if (!config.builder || !config.reviewers?.length) {
+    // (a chat set to quick has no reviewers, by design: who built it is all that is needed)
+    if (!config.builder) {
       return 'Relay does not know who built this slice, so it cannot hand the changes to them.';
     }
     const asked = this.sliceRecords.changesAsked(project, specPath, text);
@@ -1286,7 +1287,7 @@ export class Runtime {
       title: `${last.title.replace(/ \(changes you asked for\)$/, '')} (changes you asked for)`,
       spec: [`The owner reviewed the outcome of this slice (revision R${asked.n}) and asks for changes. The work as it was approved is in this folder: change it, do not start again.`, `What the owner asks for, in their words:\n${text}`, 'Everything the slice\'s plan asks for still holds: every one of its checks must still be met when you are done.'].join('\n\n'),
       builder: config.builder,
-      reviewers: config.reviewers.filter((reviewer) => !reviewer.shard || reviewer.shard !== 'second opinion').map((reviewer) => ({ agent: reviewer.agent, ...(reviewer.shard ? { shard: reviewer.shard } : {}) })),
+      reviewers: (config.reviewers ?? []).filter((reviewer) => !reviewer.shard || reviewer.shard !== 'second opinion').map((reviewer) => ({ agent: reviewer.agent, ...(reviewer.shard ? { shard: reviewer.shard } : {}) })),
       lanes: config.lanes,
       specPath: record.specPath,
     });
@@ -1459,7 +1460,8 @@ export class Runtime {
   /**
    * What Relay itself wrote under .relay/ in a project it builds slices in (a slice ticked off in the roadmap,
    * a topic's list of contents, a report), committed by itself. Left uncommitted, these read as changes of the
-   * owner's and stand in the way of the next merge. Only while nothing is being merged, and only under .relay/.
+   * owner's and stand in the way of the next merge. Only those files, only while nothing is being merged and no
+   * chat is at work in the folder: anything else under .relay/ is the owner's to commit.
    */
   private async keepOwnFiles(): Promise<void> {
     if (!this.worktrees || this.sessions.closing || this.orchestrator.landing.size) {
@@ -1475,8 +1477,18 @@ export class Runtime {
       if (!status || status.code !== 0 || !status.stdout) {
         continue;
       }
+      // Not while a chat is at work in this folder: what it is writing is half written
+      if (this.journal.listSessions().some((session) => session.cwd === project && (session.state === 'working' || session.state === 'starting'))) {
+        continue;
+      }
+      // Only the files Relay itself writes there: a roadmap (its slices ticked off), a topic's contents list and notes,
+      // and its reports. A plan, a rule or an agent's file that the owner or a chat is editing is theirs to commit
+      const own = (file: string) => /^\.relay\/(roadmap\.md|milestones\/[^/]+\/roadmap\.md|knowledge\/[^/]+\/(README|notes)\.md|reports\/.+)$/.test(file.replace(/\\/g, '/'));
       // (a rename's second path is its old name: both are given to git, which takes the pair)
-      const files = status.stdout.split('\0').filter(Boolean).map((entry) => (/^.. /.test(entry) ? entry.slice(3) : entry));
+      const files = status.stdout.split('\0').filter(Boolean).map((entry) => (/^.. /.test(entry) ? entry.slice(3) : entry)).filter(own);
+      if (!files.length) {
+        continue;
+      }
       const kept = await this.worktrees.commitOwn(project, files, "Relay: its own files (the roadmap, knowledge, reports)").catch(() => []);
       if (kept.length) {
         this.core.log.info('own_files.kept', { files: kept.length });

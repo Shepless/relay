@@ -436,7 +436,8 @@ export class SliceRecords {
               : '';
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
-    return { ...record, detail: followUp ? `a follow-up after it was merged as ${record.mergeCommit}${detail && detail !== 'starting' ? ` · ${detail}` : ''}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null };
+    // (said after what it is doing, so anything that reads how its line begins still reads the same)
+    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null };
   }
 
   private note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string): void {

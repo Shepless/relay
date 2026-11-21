@@ -164,6 +164,10 @@ export class ReviewLoop {
     const named: RequiredReviewer[] = input.reviewers.map((reviewer) => ({ agent: reviewer.agent, shard: reviewer.shard ?? '', reason: 'named by the coordinator' }));
     const reviewers: RequiredReviewer[] =
       careful === 'fast' ? [] : careful === 'thorough' && new Set(named.map((reviewer) => reviewer.agent)).size === 1 && !named.some((reviewer) => reviewer.shard === SECOND_OPINION) ? [...named, { agent: named[0].agent, shard: SECOND_OPINION, reason: 'this chat is set to thoughtful: a second opinion from another model family' }] : named;
+    // (built again on the same job: why its last approved work was not merged is no longer what is true of it)
+    if (input.runId && store.landedAt(run.id) === null && store.landingOf(run.id) && store.landingOf(run.id)?.state !== 'adding') {
+      store.setLanding(run.id, null);
+    }
     const loop = store.createLoop({
       runId: run.id,
       callerSessionId: caller,
@@ -535,7 +539,10 @@ export class ReviewLoop {
           findings.push(`${reviewer.agent} did not give a verdict (${event.reason}).`);
         }
       }
-      const result = loopVerdict({ reviews: store.listReviews(run.id), checks: store.listChecks(run.id), required, stamp: after, checkRequired: config().checkRequired });
+      // (this build-and-review's own reviews: an earlier one on the same job, before the owner asked for changes, had
+      // its own rounds and verdicts, which say nothing of this one)
+      const began = (store.getLoop(loopId) as Loop).createdAt;
+      const result = loopVerdict({ reviews: store.listReviews(run.id).filter((review) => review.createdAt >= began), checks: store.listChecks(run.id), required, stamp: after, checkRequired: config().checkRequired });
       // Not approved: what the reviewers said of each check is ruled on now, so each check shows where it stands while
       // the slice is still being worked on (an approved build's checks are ruled on once, as it is finished)
       if (result.verdict !== 'approved' && accepting && this.deps.onRuled) {
@@ -576,6 +583,18 @@ export class ReviewLoop {
           waitingReviews = verdicts.map(({ reviewer, key, event }) => ({ reviewer, taskId: event.kind === 'reported' && event.verdict === 'approved' && recorded.has(event.dispatchId) ? reviews.find((review) => review.key === key)?.taskId : undefined }));
           asked = waitingReviews;
           phase = 'review';
+          // (every one of them approved, and still it is not approved: there is nobody to ask again, so it is gone
+          // through whole once more, and counted, so it cannot go round for ever)
+          if (waitingReviews.every((review) => review.taskId)) {
+            waitingReviews = undefined;
+            asked = undefined;
+            phase = 'check';
+            unanswered += 1;
+            if (unanswered >= maxRounds) {
+              this.gate(loopId, run, builderTask as string, `The reviewers approved, but the review could not be counted, ${unanswered} times.`);
+              return this.finish(loopId, 'changes_needed', 'no_verdict');
+            }
+          }
         } else {
           // (from the tests: the files moved under the review, so the tests that passed were on other files)
           phase = 'check';

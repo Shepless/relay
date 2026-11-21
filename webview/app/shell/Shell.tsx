@@ -589,7 +589,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
     </div>
   ) : null;
   const said = feedback.said ?? plan.said ?? setup.said;
-  const toast = <Toast said={said} onClose={feedback.clear} />;
+  // (each place that can say something; the toast shows the first it has not already let go)
+  const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
   const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
   const commands = commandsOf({ entries, chats, go: (to) => setPlace(to), full: narrow ? () => setFull(true) : () => setFull(false), narrow });
   const sectionButtons = (
@@ -706,25 +707,33 @@ export const toastMs = (said: { text: string; bad: boolean }) => Math.min(20_000
  * It goes by itself once there has been time to read it (a problem stays longer), waits while the pointer is on
  * it, and can be closed at once.
  */
-function Toast({ said, onClose }: { said: { text: string; bad: boolean } | undefined; onClose(): void }) {
-  // (the one that went by itself: the same words said again later are a new toast)
-  const [gone, setGone] = useState<object | undefined>();
+function Toast({ said: first, others, onClose }: { said: { text: string; bad: boolean } | undefined; /** Everything that is being said, in order: one already let go gives way to the next. */ others?: ({ text: string; bad: boolean } | undefined)[]; onClose(): void }) {
+  // (those that went by themselves: the same words said again later are a new toast. What it was said about is
+  // cleared too, so whatever is said next, from anywhere, is the one shown)
+  const [gone] = useState(() => new WeakSet<object>());
+  const [, redraw] = useState(0);
+  const said = [first, ...(others ?? [])].find((candidate) => candidate && !gone.has(candidate));
   const [held, setHeld] = useState(false);
+  const close = (which: object) => {
+    gone.add(which);
+    onClose();
+    redraw((count) => count + 1);
+  };
   useEffect(() => {
-    if (!said || held) {
+    if (!said || held || gone.has(said)) {
       return;
     }
-    const timer = setTimeout(() => setGone(said), toastMs(said));
+    const timer = setTimeout(() => close(said), toastMs(said));
     return () => clearTimeout(timer);
   }, [said, held]);
-  if (!said || gone === said) {
+  if (!said || gone.has(said)) {
     return null;
   }
   return (
     <div className={`rl-toast ${said.bad ? 'rl-toast-bad' : 'rl-toast-ok'}`} role={said.bad ? 'alert' : 'status'} onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
       <span className={`codicon codicon-${said.bad ? 'warning' : 'pass-filled'} rl-toast-icon`} aria-hidden="true" />
       <b className="rl-toast-text">{said.text}</b>
-      <IconButton icon="close" label="Close" onClick={() => (setGone(said), onClose())} />
+      <IconButton icon="close" label="Close" onClick={() => close(said)} />
     </div>
   );
 }

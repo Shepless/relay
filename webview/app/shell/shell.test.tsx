@@ -137,6 +137,22 @@ suite('A slice whose job asks the owner something', () => {
     assert.match(html, /Waiting on you<\/h2>.*?<h3>Lead asks<\/h3><p class="rl-need-text">The plan contradicts itself\. Which way\?<\/p><div class="rl-answers"><button[^>]*>Edit the test<\/button><button[^>]*>Stop<\/button><\/div>.*?Its build stopped on this question\. Answering it is all there is to do/);
     assert.doesNotMatch(html, />Retry<\/button>/);
   });
+
+  test('a question goes to the slice whose job asked it; a chat that was cut off is not a question; a chat two open slices share gives it to neither', () => {
+    const row = (key: string, chat: Record<string, unknown>) => ({ key, status: 'needs' as const, title: 'Lead asks', actions: [], chat: { sessionId: 'lead', questionId: 'q', ...chat } });
+    const one = slice('11-a.md', 'First', 'Failed · x', { record: record('failed', { runId: 'run-a' }) as never, chatId: 'shared' });
+    const two = slice('12-b.md', 'Second', 'Build', { record: record('building', { runId: 'run-b' }) as never, chatId: 'shared' });
+    const both = entriesOf(plan(milestone({ slices: [one, two] })));
+    // Asked in the second slice's job: it is the second slice's, though the first (failed) is listed before it in the same chat
+    const byJob = withQuestions(both, [row('need:q', { chatId: 'shared', runId: 'run-b', asks: true })]);
+    assert.deepEqual(byJob.entries.map((candidate) => candidate.question?.key ?? null), [null, 'need:q']);
+    // Naming no job, in a chat two open slices share: nobody can say whose it is, so it stays by itself
+    const shared = withQuestions(both, [row('need:q', { chatId: 'shared', runId: null, asks: true })]);
+    assert.deepEqual([shared.entries.map((candidate) => candidate.question?.key ?? null), shared.rest.map((left) => left.key)], [[null, null], ['need:q']]);
+    // A chat that was cut off is a problem of the chat's, with "Carry on": not a question the slice waits on
+    const cut = withQuestions(both, [row('need:cut', { chatId: 'shared', runId: 'run-b', asks: false })]);
+    assert.deepEqual([cut.entries.some((candidate) => candidate.question), cut.rest.length], [false, 1]);
+  });
 });
 
 suite('Your Review: the owner\'s own review of an outcome', () => {
@@ -533,7 +549,7 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
     ]);
-    assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1' });
+    assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1', runId: null, asks: true });
     rows[1].actions[0].run();
     rows[1].open?.();
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);

@@ -53,11 +53,24 @@ export interface SliceEntry {
  * Each slice with the question its own chat is asking the owner, when there is one: such a slice needs them
  * (to answer), and says that, not "Failed" or "Build". The questions left over belong to no slice.
  */
-export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
+export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string; runId?: string | null; asks?: boolean } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
   const taken = new Set<string>();
+  const chatOf = (entry: SliceEntry) => entry.slice.chatId ?? entry.slice.sessionId;
+  const open = entries.filter((entry) => entry.phase !== 'done');
   const next = entries.map((entry) => {
-    const chat = entry.slice.chatId ?? entry.slice.sessionId;
-    const row = entry.phase !== 'done' && chat ? rows.find((candidate) => candidate.chat?.chatId === chat && !taken.has(candidate.key)) : undefined;
+    const chat = chatOf(entry);
+    const runId = entry.slice.record?.runId;
+    // A question (not a chat that was cut off or failed) asked in this slice's own job; or, when the question names
+    // no job, in its chat, as long as no other slice that is still open shares that chat
+    const row =
+      entry.phase !== 'done'
+        ? rows.find(
+            (candidate) =>
+              candidate.chat?.asks !== false &&
+              !taken.has(candidate.key) &&
+              (candidate.chat?.runId ? candidate.chat.runId === runId : !!chat && candidate.chat?.chatId === chat && open.filter((other) => chatOf(other) === chat).length === 1),
+          )
+        : undefined;
     if (!row) {
       return entry;
     }

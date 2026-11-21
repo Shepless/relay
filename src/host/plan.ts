@@ -663,7 +663,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return 'That slice is no longer in the roadmap.';
       }
       const state = runtime.sliceRecords.get(root, specPath)?.state;
-      if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'merging') {
+      if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging') {
         return 'It is being worked on. Stop its chat first, then delete it.';
       }
       const answer = await vscode.window.showWarningMessage(`Delete the slice "${found.slice.title}"?`, { modal: true, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}` }, 'Delete');
@@ -695,7 +695,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (!root || !milestone) {
         return 'That milestone is no longer in the roadmap.';
       }
-      const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? ''));
+      const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? ''));
       if (busy) {
         return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
       }
