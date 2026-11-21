@@ -364,6 +364,27 @@ suite('Orchestration', function () {
     ]);
   });
 
+  test('a worker whose question went up to the owner is told to hold, ends its turn, and is still on its task: it has not walked away', async () => {
+    world.agents.Coder.onDispatch = [{ relay: { tool: 'ask', args: { question: 'The spec contradicts itself. Which way?' } } }];
+    world.agents.Coder.onMail = [{ say: 'holding' }];
+    runtime = await world.start();
+    const lead = await open('Lead');
+    const { runId, taskId } = runWithTask(lead);
+    value(runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Coder' }));
+    await waitFor('the question', () => runtime.orchestration.inbox(lead.id).some((message) => message.type === 'question'));
+    await runtime.orchestrator.quiet();
+    const [question] = runtime.orchestration.inbox(lead.id);
+    const [dispatch] = dispatchesOf(runId);
+    // The agent in charge asks the owner, and tells the worker to hold until they answer
+    value(runtime.orchestrator.askUser(lead.id, { question: 'The plan contradicts itself. Which way?', options: ['Edit the test', 'Stop'] }));
+    value(runtime.orchestrator.reply(lead.id, { messageId: question.id, body: 'Hold as you are: I have asked the owner.' }));
+    await waitFor('the worker to have read that', () => said(worker(dispatch.id)).some((text) => text === 'holding'));
+    await runtime.sessions.settled(dispatch.sessionId as string);
+    await runtime.orchestrator.quiet();
+    assert.deepEqual([runtime.orchestration.getTask(taskId)?.state, runtime.orchestration.getDispatch(dispatch.id)?.state], ['dispatched', 'ready']);
+    assert.equal(runtime.orchestration.inbox(lead.id).some((message) => message.type === 'escalation'), false, 'nobody is told it ended without reporting');
+  });
+
   test('a worker asks, ends its turn, and is woken by the answer; a coordinator\'s gate goes to the user as a card', async () => {
     world.agents.Coder.onDispatch = [{ relay: { tool: 'ask', args: { question: 'Tabs or spaces?' } } }];
     world.agents.Coder.onMail = [{ say: 'got: $prompt' }, report('succeeded', 'used the answer')];

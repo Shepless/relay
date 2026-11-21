@@ -45,6 +45,26 @@ export interface SliceEntry {
   at: number | null;
   /** The owner reviews each slice's outcome before it is merged. */
   reviewed?: boolean;
+  /** Something an agent of its job asks the owner: the slice waits for that answer, whatever else its record says. */
+  question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void }[]; open?(): void; chat?: { sessionId: string; questionId: string | null } };
+}
+
+/**
+ * Each slice with the question its own chat is asking the owner, when there is one: such a slice needs them
+ * (to answer), and says that, not "Failed" or "Build". The questions left over belong to no slice.
+ */
+export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
+  const taken = new Set<string>();
+  const next = entries.map((entry) => {
+    const chat = entry.slice.chatId ?? entry.slice.sessionId;
+    const row = entry.phase !== 'done' && chat ? rows.find((candidate) => candidate.chat?.chatId === chat && !taken.has(candidate.key)) : undefined;
+    if (!row) {
+      return entry;
+    }
+    taken.add(row.key);
+    return { ...entry, group: 'needs' as const, question: row };
+  });
+  return { entries: next, rest: rows.filter((row) => !taken.has(row.key)) };
 }
 
 /** A slice's number: the digits its spec file starts with, or its place in its milestone. */
@@ -314,8 +334,12 @@ export function detailOf(entry: Pick<SliceEntry, 'slice' | 'group'>): string {
   return /^(to agree|agreed, ready to build|ready to build)$/i.test(rest) ? (entry.group === 'next' ? 'Ready to build' : '') : rest ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}` : '';
 }
 
-export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): SliceStanding {
+export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'question'>): SliceStanding {
   const { slice, phase } = entry;
+  // (an agent of its job asks the owner something: that is what it waits for, whatever its record says)
+  if (entry.question && phase !== 'done') {
+    return { word: 'Waits for your answer', tone: 'needs' };
+  }
   switch (phase) {
     case 'done':
       return { word: 'Done', tone: 'done' };

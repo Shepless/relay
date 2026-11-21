@@ -28,7 +28,7 @@ import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, SubjectPage, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
-import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry } from './model';
+import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
@@ -231,10 +231,10 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
 
   const pick = (view: View) => setPlace((current) => go.pick(current, view));
   const open = (view: View) => setPlace((current) => go.open(current, view));
-  const entries = entriesOf(plan.plan);
+  const planned = entriesOf(plan.plan);
   const agents = team?.agents ?? [];
   const topics = knowledge?.topics ?? [];
-  const chats = chatRows(sessions ?? [], entries, dashboard);
+  const chats = chatRows(sessions ?? [], planned, dashboard);
 
   // ⌘K or Ctrl+K anywhere in Relay opens the command bar
   useEffect(() => {
@@ -309,11 +309,14 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   };
 
   // What needs the owner that is not a slice: a milestone that could not be merged, and what agents ask
-  const sliceRuns = new Set(entries.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
+  const sliceRuns = new Set(planned.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
   const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? [])
     .filter((milestone) => milestone.record?.state === 'failed' || milestone.record?.state === 'awaiting')
     .map((milestone) => milestoneRow(milestone, roadmap, () => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestone.id }))));
-  const others: InboxRow[] = [...milestoneRows, ...chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act)];
+  // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
+  // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
+  const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act));
+  const others: InboxRow[] = [...milestoneRows, ...rest];
   const old = oldChats(chats, now);
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {

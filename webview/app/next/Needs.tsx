@@ -18,7 +18,7 @@ export interface InboxRow {
   /** Waits on something else first. */
   locked?: boolean;
   /** A question: the chat it was asked in and its id there, so it can be shown whole (the list has a short form). */
-  chat?: { sessionId: string; questionId: string | null };
+  chat?: { sessionId: string; questionId: string | null; /** The chat the question belongs to (the owner's own chat with the agent in charge). */ chatId?: string };
 }
 
 /** What those rows can do. Each is one request to the host or the engine. */
@@ -55,7 +55,7 @@ export function chatNeeds(input: { dashboard?: Dashboard; copies: { worktree: Wo
             ? need.options.map((option) => ({ label: option.label, run: () => act.decide(need, option.id) }))
             : [{ label: 'Carry on', run: () => act.carryOn(need) }],
       open: () => act.openChat(need.chatId),
-      chat: { sessionId: need.sessionId, questionId: need.questionId },
+      chat: { sessionId: need.sessionId, questionId: need.questionId, chatId: need.chatId },
     });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];

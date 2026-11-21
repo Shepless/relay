@@ -793,9 +793,11 @@ suite('Review loop, checks and receipts', function () {
     fs.writeFileSync(path.join(repo, '.relay/roadmap.md'), '- [x] 01-parser\n');
     fs.writeFileSync(path.join(repo, 'mine.txt'), 'the owner is half way through this\n');
     await runtime.landOwnFiles();
-    assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '');
-    assert.match(git('log', '--format=%s', '-1'), /^Relay: its own files \(the roadmap, knowledge, reports\)$/m);
-    assert.match(git('show', '--stat', '--format=', 'HEAD'), /\.relay\/knowledge\/sums\/README\.md[\s\S]*\.relay\/roadmap\.md/);
+    // (the slice's receipt is written and committed by Relay about now too: that is its own commit, before or after)
+    await waitFor('nothing of Relay\'s to be left uncommitted', () => git('status', '--porcelain', '--', '.relay').trim() === '', 20000);
+    const kept = git('log', '--format=%H %s', '-4').split('\n').find((line) => /Relay: its own files \(the roadmap, knowledge, reports\)$/.test(line))?.split(' ')[0];
+    assert.ok(kept, 'committed by the pass that keeps Relay\'s own files');
+    assert.match(git('show', '--stat', '--format=', kept as string), /\.relay\/knowledge\/sums\/README\.md[\s\S]*\.relay\/roadmap\.md/);
     assert.equal(git('status', '--porcelain').trim(), '?? mine.txt');
   });
 

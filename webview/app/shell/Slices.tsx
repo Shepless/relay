@@ -138,7 +138,7 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
         {standing.tone === 'work' ? <span className="rl-spin" aria-hidden="true" /> : null}
         {standing.word}
       </span>
-      <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>{detailOf(entry)}</span>
+      <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>{entry.question && entry.phase !== 'done' ? entry.question.title : detailOf(entry)}</span>
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
     </button>
   );
@@ -268,12 +268,70 @@ export function useSlice(bridge: Bridge, entry: SliceEntry | undefined): { histo
   return { history: history ?? [], job: job ?? undefined };
 }
 
-function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
+/** A question as it was asked, whole: the lists are given a short form of it. Read from the chat it was asked in. */
+function useAsked(bridge: Bridge, chat: { sessionId: string; questionId: string | null } | undefined): string | null {
+  return (
+    useQuery(
+      bridge,
+      async () => {
+        if (!chat?.questionId) {
+          return null;
+        }
+        const answer = await bridge.request('session.transcript', { sessionId: chat.sessionId });
+        const item = answer.ok ? answer.value.items.find((candidate) => candidate.kind === 'question' && candidate.payload.questionId === chat.questionId) : undefined;
+        return typeof item?.payload.title === 'string' ? item.payload.title : null;
+      },
+      { key: [chat?.sessionId, chat?.questionId] },
+    ).value ?? null
+  );
+}
+
+/** A slice whose job asks the owner something: the question, whole, and its answers. Nothing else is asked of them until it is answered. */
+function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry }) {
+  const question = entry.question as NonNullable<SliceEntry['question']>;
+  const asked = useAsked(bridge, question.chat);
+  return (
+    <>
+      <h2 className="rl-s">Waiting on you</h2>
+      <section className="rl-box rl-review">
+        <div className="rl-row">
+          <span className="rl-badge rl-b-needs rl-sm">Waits for your answer</span>
+        </div>
+        <h3>{question.title}</h3>
+        {asked || question.meta ? <p className="rl-need-text">{asked || question.meta}</p> : null}
+        <div className="rl-answers">
+          {question.actions.map((action, index) => (
+            <Button key={action.label} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={action.run}>
+              {action.label}
+            </Button>
+          ))}
+        </div>
+        <p className="rl-muted">
+          {entry.phase === 'failed' ? 'Its build stopped on this question. Answering it is all there is to do: the agent in charge carries the build on with your answer.' : 'Its build waits on this question, and carries on with your answer.'}
+          {question.open ? (
+            <>
+              {' '}
+              <Button variant="link" onClick={question.open}>
+                Open its chat
+              </Button>
+            </>
+          ) : null}
+        </p>
+      </section>
+    </>
+  );
+}
+
+function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
   const { slice, phase, milestone } = entry;
   const chat = slice.chatId ?? slice.sessionId;
   const into = slice.record?.mergedInto ?? milestone.record?.branch ?? "its milestone's branch";
   const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
   const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
+  // (asked something by its own job: that comes before anything its record says, even "failed")
+  if (entry.question && phase !== 'done') {
+    return <SliceQuestion bridge={bridge} entry={entry} />;
+  }
   if (phase === 'yours') {
     return (
       <>
@@ -406,7 +464,7 @@ function Waiting({ entry, act, onTab }: { entry: SliceEntry; act: SliceActions; 
   );
 }
 
-function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[]; job: JobView | undefined }) {
+function Overview({ bridge, entry, act, onTab, history, job }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void; history: SliceEvent[]; job: JobView | undefined }) {
   const { slice, milestone, phase } = entry;
   const tasks = tasksFor(slice, job);
   const checks = checksOf(slice);
@@ -428,7 +486,7 @@ function Overview({ entry, act, onTab, history, job }: { entry: SliceEntry; act:
           </div>
         </div>
       </div>
-      <Waiting entry={entry} act={act} onTab={onTab} />
+      <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} />
       {checks.total && phase !== 'plan' ? (
         <button type="button" className="rl-checksline" onClick={() => onTab('plan')}>
           <Dot of={checks.ruled ? (checks.met === checks.total ? 'ok' : 'no') : 'no'} />
@@ -734,7 +792,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
   return (
     <>
       <div className="rl-top">
-        <span className={`rl-badge${badgeOf(phase, entry.group === 'needs')}`}>{PHASE_NAME[phase]}</span>
+        {/* (asked something by its own job: it says that, not where its record stopped) */}
+        <span className={`rl-badge${entry.question && phase !== 'done' ? ' rl-b-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>
         {slice.record?.mergeCommit ? <code className="rl-muted">{slice.record.mergeCommit}</code> : null}
         <span className="rl-soft">
           {milestone.title} {milestone.record ? <code className="rl-muted">{milestone.record.branch}</code> : null}
@@ -764,7 +823,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} history={history} job={job} /> : null}
       {tab === 'phases' ? <Phases entry={entry} history={history} now={now} /> : null}
       {tab === 'plan' ? <PlanTab bridge={bridge} entry={entry} act={act} job={job} now={now} /> : null}
       {tab === 'revisions' ? <RevisionsTab entry={entry} now={now} /> : null}

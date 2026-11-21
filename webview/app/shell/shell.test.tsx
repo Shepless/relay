@@ -11,8 +11,8 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
 import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
-import { Inline, NeedPage, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
-import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, worksOn } from './model';
+import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
+import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -103,6 +103,26 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
     assert.equal(tasksOf(job)[0].full, 'Build the queue');
     assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
     assert.deepEqual([tasksOf(undefined), agentsOf(undefined)], [[], []]);
+  });
+});
+
+suite('A slice whose job asks the owner something', () => {
+  test('the question is the slice\'s: it waits for the answer and says so, even when its record says failed; the question is not listed a second time', () => {
+    const calls: string[] = [];
+    const row = (key: string, chatId: string) => ({ key, status: 'needs' as const, title: 'Lead asks', meta: 'The plan contradicts itself. Which way?', actions: [{ label: 'Edit the test', run: () => void calls.push('answered') }, { label: 'Stop', run: noop }], open: noop, chat: { sessionId: 'lead', questionId: 'q1', chatId } });
+    const { entries: tied, rest } = withQuestions(entries, [row('need:a', 'chat-3'), row('need:b', 'a-free-chat'), row('need:c', 'chat-1')]);
+    // 03 (failed) has it; a question of a free chat, and one in the chat of a slice that is done, stay by themselves
+    assert.deepEqual(rest.map((left) => left.key), ['need:b', 'need:c']);
+    const failed = tied.find((candidate) => candidate.n === '03') as SliceEntry;
+    assert.deepEqual([failed.phase, failed.group, failed.question?.key, standingOf(failed)], ['failed', 'needs', 'need:a', { word: 'Waits for your answer', tone: 'needs' }]);
+    assert.equal(tied.filter((candidate) => candidate.question).length, 1);
+    // In the list it reads as a question, not a failure; on its page the question is what is asked, with its answers, and no Retry
+    const item = renderToStaticMarkup(<SliceItem entry={failed} onPick={noop} now={NOW} />);
+    assert.match(item, /rl-is-needs.*<span class="rl-chip rl-chip-needs">Waits for your answer<\/span><span class="rl-sub">Lead asks<\/span>/);
+    const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={failed} tab="overview" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
+    assert.match(html, /<span class="rl-badge rl-b-needs">Waits for your answer<\/span>/);
+    assert.match(html, /Waiting on you<\/h2>.*?<h3>Lead asks<\/h3><p class="rl-need-text">The plan contradicts itself\. Which way\?<\/p><div class="rl-answers"><button[^>]*>Edit the test<\/button><button[^>]*>Stop<\/button><\/div>.*?Its build stopped on this question\. Answering it is all there is to do/);
+    assert.doesNotMatch(html, />Retry<\/button>/);
   });
 });
 
@@ -500,7 +520,7 @@ suite('The full layout: chats, agents and knowledge', () => {
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
     ]);
-    assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1' });
+    assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1' });
     rows[1].actions[0].run();
     rows[1].open?.();
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
