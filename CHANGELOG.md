@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 (2026-11-21)
+
+- No change to the extension itself. Relay's own project files (`.relay/`) were removed from its repository:
+  Relay is not used to build Relay until it has been used on other projects first.
+
 ## 0.8.0 (2026-11-21)
 
 **Relay fills the window, and work is roadmap → slices → merged.**
