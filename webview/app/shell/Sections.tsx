@@ -415,9 +415,9 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="rl-stack">
             {(
               [
-                ['never', 'Never', "A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself."],
-                ['slice', 'Each slice', 'Each slice waits for you once the reviewers approve it. You approve its outcome from the evidence, or ask for changes. You are not asked to read code.'],
-                ['milestone', 'Once per milestone', 'Slices are merged into their milestone by themselves. The finished milestone waits for you before it is merged into your branch.'],
+                ['never', 'Auto', "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself."],
+                ['slice', 'Each slice and each milestone', 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, or ask for changes. The finished milestone then waits for you again before it is merged into your branch. You are not asked to read code.'],
+                ['milestone', 'Each milestone', 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.'],
               ] as const
             ).map(([value, title, detail]) => (
               <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>

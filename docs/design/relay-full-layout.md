@@ -297,8 +297,9 @@ What the owner's first full milestone in the dev window changed:
 
 ## Stage D as built (2026-11-21)
 
-- **A setting, "When do you approve?"** (Settings; `relay.review.outcome`): Never (the default, and what Relay
-  did before), Each slice, or Once per milestone.
+- **A setting, "When do you approve?"** (Settings; `relay.review.outcome`): Auto (the default, and what Relay
+  did before), Each slice and each milestone, or Each milestone. (Changed the day it was built, at the owner's
+  word: "each slice" alone left the finished milestone merging by itself, which is not what approving means.)
 - **Each slice:** when the reviewers approve a slice it is put up as a revision (R1) and waits in a new phase,
   **Your Review**, between Code Review and Merging. It is under "Needs you" as "Ready for your review". Its page
   asks one thing, "Does it do what you asked?", above its outcome, its checks and their evidence, with two

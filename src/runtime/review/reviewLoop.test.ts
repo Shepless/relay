@@ -835,6 +835,11 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(said, ['you asked for changes to R1: The button is too small.', 'you approved the outcome of R2']);
     // Nothing waits any more: a second approval finds nothing
     assert.deepEqual(value((await runtime.request('slice.approve', { project: repo, specPath: spec })) as Outcome<{ revision: number | null }>), { revision: null });
+    // Its milestone is finished now, and waits for the owner too: reviewing each slice means each milestone as well
+    await waitFor('the milestone to wait for the owner', () => runtime.milestones.get(repo, 'v1')?.state === 'awaiting', 20000);
+    assert.equal(read('a.txt'), 'original\n', 'nothing has reached the owner\'s branch');
+    assert.deepEqual(value((await runtime.request('milestone.approve', { project: repo, key: 'v1' })) as Outcome<{ approved: boolean }>), { approved: true });
+    await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 20000);
   });
 
   test('your review, each milestone: slices merge into it by themselves; the finished milestone waits for the owner, and their approval merges it', async () => {

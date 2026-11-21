@@ -223,9 +223,9 @@
             "milestone"
           ],
           "enumDescriptions": [
-            "A slice is merged by itself once Relay's reviewers approve it.",
-            "Each slice waits for you once the reviewers approve it: you approve its outcome, or ask for changes.",
-            "Slices are merged into their milestone by themselves; the finished milestone waits for you before it is merged into your branch."
+            "Auto: a slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself.",
+            "Each slice and each milestone: each slice waits for you once the reviewers approve it, and the finished milestone waits for you again before it is merged into your branch.",
+            "Each milestone: slices are merged into their milestone by themselves; the finished milestone waits for you before it is merged into your branch."
           ],
           "default": "never",
           "description": "When you review an outcome yourself before it is merged. You judge whether it does what you asked, from the evidence; you are never asked to read code."

@@ -114,7 +114,10 @@ export const sliceRevisionSchema = z.object({
 });
 export type SliceRevision = z.infer<typeof sliceRevisionSchema>;
 
-/** When the owner reviews an outcome before it is merged: never (the default), each slice, or each milestone once all its slices are done. */
+/**
+ * When the owner reviews an outcome before it is merged: 'never' (auto, the default); 'slice' (each slice, and each
+ * milestone once all its slices are done); 'milestone' (each milestone only).
+ */
 export const OUTCOME_REVIEWS = ['never', 'slice', 'milestone'] as const;
 export type OutcomeReview = (typeof OUTCOME_REVIEWS)[number];
 

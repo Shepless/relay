@@ -185,8 +185,8 @@ export class Milestones {
         }
         continue;
       }
-      // The owner asked to review each milestone before it is merged: it waits for them, once
-      const asked = this.deps.outcomeReview?.(record.project) === 'milestone' && !this.approvedAt(record);
+      // The owner asked to review each milestone before it is merged (with or without each slice as well): it waits for them, once
+      const asked = (this.deps.outcomeReview?.(record.project) ?? 'never') !== 'never' && !this.approvedAt(record);
       if (asked) {
         if (record.state !== 'awaiting') {
           this.set(record, 'awaiting', null);
