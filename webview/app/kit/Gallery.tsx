@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { About, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -377,35 +377,15 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
-      <Piece name="Page bar" what="The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Left: Back, where it belongs, its name on one line, how it stands. Right: what can be done, which changes with the page; the main thing is last, and what is rare or cannot be undone is under More. Try scrolling the examples.">
+      <Piece name="Page bar" what="The top of whatever is open in the middle, the same on every page. It stays put while the page scrolls. Three things only: Back, the name on one line, and what can be done. At most two buttons have words, the main one last; anything else is under More. How it stands, where it belongs and the tabs open the page under it. Try scrolling the first example.">
         <Case says="A slice whose plan is to agree">
           <div className="kg-frame">
-            <PageBar
-              onBack={noop}
-              crumb={last.title}
-              tile={<Tile>{pick(1).n}</Tile>}
-              title={pick(1).title}
-              chip={<Chip tone="needs">Plan · to agree</Chip>}
-              actions={
-                <>
-                  <Button icon="ellipsis" kind="quiet" aria-label="More">More</Button>
-                  <Button>Open the file</Button>
-                  <Button kind="primary">Agree the plan</Button>
-                </>
-              }
-              tabs={<Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Plan & Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />}
-            />
+            <PageBar onBack={noop} title={pick(1).title} onMore={noop} actions={<><Button>Open the file</Button><Button kind="primary">Agree the plan</Button></>} />
             <div className="kg-scroll">
-              <p className="k-lede">What this slice is for, in a sentence, is the first thing under the bar. It scrolls away with the rest; the name, how it stands and the buttons stay.</p>
-              <Label>Where it is</Label>
-              <Line>
-                <Chip tone="needs">Plan</Chip>
-                <Chip>Build</Chip>
-                <Chip>Test</Chip>
-                <Chip>Code Review</Chip>
-                <Chip>Merging</Chip>
-                <Chip>Done</Chip>
-              </Line>
+              <About chip={<Chip tone="needs">Plan · to agree</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
+                What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.
+              </About>
+              <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Plan & Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />
               <Box tone="needs" title="Are these the right checks?">
                 <p>Agreeing does not start anything: you start the build from the Roadmap.</p>
               </Box>
@@ -421,19 +401,31 @@ export function Gallery({ data }: { data: GalleryData }) {
             </div>
           </div>
         </Case>
+        <Case says="A slice being built: nothing to do, so no buttons">
+          <div className="kg-frame kg-frame-short">
+            <PageBar onBack={noop} title={pick(2).title} onMore={noop} />
+            <div className="kg-scroll">
+              <About chip={<Chip tone="work" spin>Building</Chip>} where={`Slice ${pick(2).n} of ${last.title} · try 2 of 3`}>
+                Nothing is waiting on you.
+              </About>
+            </div>
+          </div>
+        </Case>
         <Case says="A section: no Back, its own actions">
           <div className="kg-frame kg-frame-short">
             <PageBar title="Usage" actions={<><Button icon="add">Add an AI tool</Button><Button kind="primary" icon="refresh">Read usage again</Button></>} />
             <div className="kg-scroll">
-              <p className="k-lede">The AI tools Relay runs agents on, and how much of each allowance is used.</p>
+              <About>The AI tools Relay runs agents on, and how much of each allowance is used.</About>
             </div>
           </div>
         </Case>
-        <Case says="A milestone that is merged: nothing left to do but look">
+        <Case says="A milestone that is merged">
           <div className="kg-frame kg-frame-short">
-            <PageBar onBack={noop} crumb="Roadmap" tile={<Tile>{last.key.slice(0, 3).toUpperCase()}</Tile>} title={last.title} chip={<Chip tone="done">Merged</Chip>} actions={<Button icon="ellipsis" kind="quiet" aria-label="More">More</Button>} />
+            <PageBar onBack={noop} title={last.title} onMore={noop} />
             <div className="kg-scroll">
-              <p className="k-lede">{last.slices.length} slices, merged into {last.base_branch ?? 'your branch'}.</p>
+              <About chip={<Chip tone="done">Merged</Chip>} where={last.branch}>
+                {last.slices.length} slices, merged into {last.base_branch ?? 'your branch'}.
+              </About>
             </div>
           </div>
         </Case>

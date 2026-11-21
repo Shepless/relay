@@ -832,46 +832,22 @@ button.k-file:hover {
   white-space: nowrap;
 }
 
-/* Page bar: the top of whatever is open in the middle. It stays put while the page scrolls under it. Left: the way
-   back, what it is and how it stands. Right: what can be done, the one main thing last. Its tabs stay with it. */
+/* Page bar: the top of whatever is open in the middle. It stays put while the page scrolls under it. Three things
+   only: the way back, the name on one line, and what can be done (two buttons with words at most). */
 .k-pagebar {
   position: sticky;
   top: 0;
   z-index: 3;
   display: flex;
-  flex-direction: column;
-  background: var(--vscode-editor-background);
-  border-bottom: 1px solid var(--k-line);
-}
-.k-pagebar-row {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-3);
-  min-height: 48px;
-  padding: var(--k-s-2) var(--k-s-4);
-  background: var(--k-head);
-}
-.k-pagebar-what {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.k-pagebar-crumb {
-  font-size: var(--k-t-xs);
-  color: var(--k-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.k-pagebar-title {
-  display: flex;
   align-items: center;
   gap: var(--k-s-2);
-  min-width: 0;
+  min-height: 46px;
+  padding: var(--k-s-2) var(--k-s-4);
+  background: linear-gradient(var(--k-head), var(--k-head)), var(--vscode-editor-background);
+  border-bottom: 1px solid var(--k-line);
 }
-.k-pagebar-title h1 {
+.k-pagebar h1 {
+  flex: 1 1 0;
   margin: 0;
   min-width: 0;
   font-size: var(--k-t-lg);
@@ -881,17 +857,17 @@ button.k-file:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.k-pagebar-do {
+.k-btn-icon {
+  width: 30px;
+  padding: 0;
   flex: none;
+}
+/* About: the first thing under the bar. How it stands and where it belongs, then what it is for. */
+.k-about {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--k-s-2);
 }
-.k-pagebar-tabs {
-  padding: 0 var(--k-s-4) var(--k-s-2);
-  background: var(--k-head);
-}
-/* (what is said of it once, at the top of what scrolls: its outcome in a sentence) */
 .k-lede {
   margin: 0;
   font-size: var(--k-t-md);

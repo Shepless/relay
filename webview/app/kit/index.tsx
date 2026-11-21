@@ -287,32 +287,46 @@ export function FileRow({ path, added, removed, from, onClick }: { path: string;
   );
 }
 
+/** A button that is only a sign (Back, More): quiet, square, with its meaning for anything that reads the page aloud and on hover. */
+export function IconButton({ icon, label, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'children'> & { icon: string; label: string }) {
+  return (
+    <button type="button" className="k-btn k-btn-quiet k-btn-icon" aria-label={label} title={label} {...rest}>
+      <span className={`codicon codicon-${icon}`} aria-hidden="true" />
+    </button>
+  );
+}
+
 /**
  * The top of whatever is open in the middle, the same on every page, and it stays put while the page scrolls.
- * Left: the way back (when there is one), then what it is: where it belongs in small letters, its tile, its name
- * on one line and how it stands. Right: what can be done with it, which changes with the page. The one main
- * thing is last, at the far right; what is rare or cannot be undone is under "More". Its tabs stay with it.
+ * It holds three things and no more: the way back (when there is one), the name on one line, and what can be
+ * done, which changes with the page. At most two buttons have words, the main one last; anything else is under
+ * More. How it stands, where it belongs and its tabs are not here: they open the page under it (see About).
  */
-export function PageBar({ onBack, crumb, tile, title, chip, actions, tabs }: { onBack?(): void; /** Where it belongs: its milestone, its section. */ crumb?: string; tile?: ReactNode; title: string; chip?: ReactNode; /** Buttons, the main one last. */ actions?: ReactNode; tabs?: ReactNode }) {
+export function PageBar({ onBack, title, actions, onMore }: { onBack?(): void; title: string; /** At most two buttons, the main one last. */ actions?: ReactNode; /** What is rare or cannot be undone (Delete) is behind this. */ onMore?(): void }) {
   return (
     <header className="k-pagebar">
-      <div className="k-pagebar-row">
-        {onBack ? (
-          <Button kind="quiet" icon="arrow-left" onClick={onBack} aria-label="Back" title="Back to where you were">
-            Back
-          </Button>
-        ) : null}
-        {tile}
-        <div className="k-pagebar-what">
-          {crumb ? <span className="k-pagebar-crumb">{crumb}</span> : null}
-          <div className="k-pagebar-title">
-            <h1 title={title}>{title}</h1>
-            {chip}
-          </div>
-        </div>
-        {actions ? <div className="k-pagebar-do">{actions}</div> : null}
-      </div>
-      {tabs ? <div className="k-pagebar-tabs">{tabs}</div> : null}
+      {onBack ? <IconButton icon="arrow-left" label="Back" onClick={onBack} /> : null}
+      <h1 title={title}>{title}</h1>
+      {onMore ? <IconButton icon="ellipsis" label="More" onClick={onMore} /> : null}
+      {actions}
     </header>
+  );
+}
+
+/**
+ * The first thing on a page, under its bar: how it stands and where it belongs on one quiet line, then what it
+ * is for in a sentence. It scrolls away with the rest.
+ */
+export function About({ chip, where, children }: { chip?: ReactNode; where?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="k-about">
+      {chip || where ? (
+        <div className="k-line">
+          {chip}
+          {where ? <span className="k-hint">{where}</span> : null}
+        </div>
+      ) : null}
+      {children ? <p className="k-lede">{children}</p> : null}
+    </div>
   );
 }
