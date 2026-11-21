@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MAIN_TARGET, type ProductView } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
-import { Button } from '../Button';
+import { Box, Button, Field, Hint, Label, Line, Mark, Spinner } from '../kit';
 import type { useFeedback } from '../feedback';
 import { useQuery } from '../query';
 
@@ -69,33 +69,33 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
   }
   if (!view.recipe) {
     return (
-      <section className="run-control" aria-label="Run the product">
-        <h3>Run the product</h3>
-        <p className="rc-line">{view.problem ?? 'Relay does not know how to start this project yet. Lead can work it out once; after that, Start and Stop are here.'}</p>
-        <div className="rc-row">
+      <Box tight>
+        <Label>Run the product</Label>
+        <Hint>{view.problem ?? 'Relay does not know how to start this project yet. Lead can work it out once; after that, Start and Stop are here.'}</Hint>
+        <Line>
           <Button variant="primary" onClick={actions.setup}>
             Have Lead work it out
           </Button>
-        </div>
-      </section>
+        </Line>
+      </Box>
     );
   }
   // One line until there is something to say: what to run, and Start. Its state, its address and its log are
   // shown while it runs, and after a run that failed
   const quiet = !running && view.run?.state !== 'failed';
+  const state = view.run?.state ?? 'stopped';
   return (
-    <section className={`run-control${quiet ? ' rc-one' : ''}`} aria-label="Run the product">
-      <div className="rc-row">
-        <label className="rc-pick">
-          <span>{quiet ? "Run" : "Run the product"}</span>
-          <select value={target} disabled={!!running} onChange={(event) => setPicked(event.target.value)}>
+    <Box tight>
+      <Line>
+        <Field name="Run" inline>
+          <select className="k-input" aria-label="What to run" value={target} disabled={!!running} onChange={(event) => setPicked(event.target.value)}>
             {offered.map((entry) => (
               <option key={entry.key} value={entry.key}>
                 {entry.title}
               </option>
             ))}
           </select>
-        </label>
+        </Field>
         {running ? (
           <Button onClick={actions.stop}>Stop</Button>
         ) : (
@@ -103,25 +103,27 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
             Start
           </Button>
         )}
-      </div>
+      </Line>
       {quiet ? null : (
-        <p className={`rc-line rc-${view.run?.state ?? 'stopped'}`}>
-          <i className="rc-dot" aria-hidden="true" />
-          <span>{runLine(view)}</span>
-        </p>
+        <Line>
+          {state === 'starting' ? <Spinner /> : <Mark of={state === 'running' ? 'done' : state === 'failed' ? 'bad' : 'next'} />}
+          <span className="k-hint k-grow">{runLine(view)}</span>
+        </Line>
       )}
-      <div className="rc-links" hidden={quiet}>
-        {running?.state === 'running' && running.url ? (
-          <Button variant="link" onClick={actions.open}>
-            Open it
-          </Button>
-        ) : null}
-        {view.run && view.run.state !== 'starting' ? (
-          <Button variant="link" onClick={actions.log}>
-            Show the log
-          </Button>
-        ) : null}
-      </div>
-    </section>
+      {quiet ? null : (
+        <Line>
+          {running?.state === 'running' && running.url ? (
+            <Button to size="sm" onClick={actions.open}>
+              Open it
+            </Button>
+          ) : null}
+          {view.run && view.run.state !== 'starting' ? (
+            <Button variant="quiet" size="sm" icon="output" onClick={actions.log}>
+              Show the log
+            </Button>
+          ) : null}
+        </Line>
+      )}
+    </Box>
   );
 }

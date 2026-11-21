@@ -19,7 +19,7 @@ import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Menu } from '../kit';
+import { About, Code, Delta, FileRow, Label, Line, Menu } from '../kit';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
@@ -773,6 +773,17 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits 
   );
 }
 
+/** A path as git writes a move ("a/{old => new}/b", or "old => new"): where the file is now, and where it was. */
+export function movedFrom(path: string): { path: string; from?: string } {
+  const braced = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(path);
+  const tidy = (text: string) => text.replace(/\/\/+/g, '/');
+  if (braced) {
+    return { path: tidy(`${braced[1]}${braced[3]}${braced[4]}`), from: tidy(`${braced[1]}${braced[2]}${braced[4]}`) };
+  }
+  const plain = /^(.+) => (.+)$/.exec(path);
+  return plain ? { path: plain[2], from: plain[1] } : { path };
+}
+
 /**
  * Beside the picture of the branches: what the commit that was clicked changed, file by file, and the
  * slice or milestone it belongs to, one click away.
@@ -801,35 +812,34 @@ export function CommitSide({ bridge, hash, owner, now }: { bridge: Bridge; hash:
   return (
     <>
       <section>
-        <div className="k-label">
-          <span>{detail.merge ? 'A merge' : 'A commit'}</span>
-          <b>{agoOf(detail.at, now)}</b>
-        </div>
+        <Label end={agoOf(detail.at, now)}>{detail.merge ? 'A merge' : 'A commit'}</Label>
         <b className="rl-commit-subject">{detail.subject}</b>
-        <code className="rl-muted">{detail.hash.slice(0, 7)}</code>
+        <Line>
+          <Code>{detail.hash.slice(0, 7)}</Code>
+        </Line>
         {detail.body ? <p className="rl-commit-body">{detail.body}</p> : null}
         {owner ? (
-          <button type="button" className="rl-btn" onClick={owner.open}>
-            {owner.label}
-          </button>
+          <Line>
+            <Button to onClick={owner.open}>
+              {owner.label}
+            </Button>
+          </Line>
         ) : null}
       </section>
       <section>
-        <div className="k-label">
-          <span>{detail.merge ? 'What it brought in' : 'What it changed'}</span>
-          <b>{detail.files.length ? `${detail.files.length} file${detail.files.length === 1 ? '' : 's'}` : ''}</b>
-        </div>
+        {/* (lines added and taken away are green and red, here as everywhere) */}
+        <Label end={detail.files.length ? <Delta added={added} removed={removed} /> : undefined}>
+          {detail.merge ? 'What it brought in' : 'What it changed'}
+          {detail.files.length ? ` · ${detail.files.length} file${detail.files.length === 1 ? '' : 's'}` : ''}
+        </Label>
         {detail.files.length ? (
-          <p className="k-empty">
-            <span className="rl-ok-text">+{added}</span> <span className="rl-bad-text">−{removed}</span> lines
-          </p>
+          <Panel title="Files" open>
+            {detail.files.slice(0, 60).map((file) => {
+              const where = movedFrom(file.path);
+              return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? 0} removed={file.removed ?? 0} />;
+            })}
+          </Panel>
         ) : null}
-        {detail.files.slice(0, 60).map((file) => (
-          <div key={file.path} className="rl-task rl-commit-file">
-            <code>{file.path}</code>
-            <span className="rl-muted">{file.added === null ? 'not text' : `+${file.added} −${file.removed}`}</span>
-          </div>
-        ))}
         {detail.files.length > 60 ? <p className="k-empty">and {detail.files.length - 60} more</p> : null}
         {!detail.files.length ? <p className="k-empty">No file was changed by it.</p> : null}
       </section>

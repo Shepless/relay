@@ -9,7 +9,8 @@ import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
-import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, UsageTable, untilOf } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, UsageTable, movedFrom, untilOf } from './Sections';
+import { FileRow } from '../kit';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
@@ -204,6 +205,17 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.deepEqual(calls, ['approve:v1', 'open']);
     const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} />);
     assert.match(html, /Waiting on you<\/h2><section class="k-box rl-review">.*?<h3>Does the milestone do what you asked\?<\/h3>.*?Approving merges the milestone into <code>main<\/code> by itself.*?<button[^>]*>Approve the milestone<\/button><button[^>]*>Ask for changes<\/button>/);
+  });
+});
+
+suite('Git: a changed file', () => {
+  test('a moved file says where it is now and where it was; lines added and removed are always green and red', () => {
+    assert.deepEqual(movedFrom('.relay/{agents/Blender.agent.md => knowledge/blender/conventions.md}'), { path: '.relay/knowledge/blender/conventions.md', from: '.relay/agents/Blender.agent.md' });
+    assert.deepEqual(movedFrom('a/{old => new}/file.ts'), { path: 'a/new/file.ts', from: 'a/old/file.ts' });
+    assert.deepEqual(movedFrom('old.md => new.md'), { path: 'new.md', from: 'old.md' });
+    assert.deepEqual(movedFrom('src/a.ts'), { path: 'src/a.ts' });
+    const row = renderToStaticMarkup(<FileRow path=".relay/knowledge/backend/backend.md" added={47} removed={0} />);
+    assert.match(row, /<span class="k-file-name" title="\.relay\/knowledge\/backend\/backend\.md">backend\.md<\/span><span class="k-delta"[^>]*><span class="k-delta-add">\+47<\/span><span class="k-delta-del k-delta-none">−0<\/span><\/span><span class="k-file-dir">\.relay\/knowledge\/backend<\/span>/);
   });
 });
 

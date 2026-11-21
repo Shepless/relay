@@ -176,10 +176,10 @@ suite('Run the product', () => {
     const stopped = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: null }} actions={actions} />);
     assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
     // (one line while nothing runs: what to run, and Start)
-    assert.match(stopped, /<section class="run-control rc-one"[^>]*>.*<span>Run<\/span>.*>Start<\/button>/);
-    assert.doesNotMatch(stopped, /Not running|rc-line/);
+    assert.match(stopped, /<section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run<\/span><select class="k-input"[^>]*>.*>Start<\/button>/);
+    assert.doesNotMatch(stopped, /Not running|Show the log/);
     const running = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run('running') }} actions={actions} />);
-    assert.match(running, /<select disabled="">.*<option value="v1" selected="">/);
+    assert.match(running, /<select class="k-input" aria-label="What to run" disabled="">.*<option value="v1" selected="">/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
     assert.deepEqual(
       [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),

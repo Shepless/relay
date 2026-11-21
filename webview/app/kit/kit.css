@@ -465,6 +465,7 @@ button.k-row {
   min-width: 0;
 }
 .k-field-inline {
+  flex: 1 1 0;
   flex-direction: row;
   align-items: center;
   gap: var(--k-s-2);
