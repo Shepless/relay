@@ -473,7 +473,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null };
       }
       if (slice.status === 'building') {
-        return { problem: 'This slice is already being built.', needsAgreement: null };
+        return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.', needsAgreement: null };
       }
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
       if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {

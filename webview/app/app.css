@@ -6412,26 +6412,27 @@ h2.rl-s {
   box-shadow: inset 0 0 0 4px var(--accent);
 }
 .rl-toast {
-  position: sticky;
-  bottom: 10px;
-  align-self: center;
+  /* One place on every screen: the bottom right corner of Relay, over the side pane, whatever is open */
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  max-width: min(640px, 100%);
+  max-width: min(420px, calc(100vw - 32px));
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   border: 1px solid var(--rl-accent-line);
   border-radius: 9px;
   padding: 6px 8px 6px 12px;
   font-size: 12.5px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  z-index: 3;
+  z-index: 30;
 }
-.rl-centre-chat > .rl-toast {
-  position: absolute;
-  bottom: 84px;
-  left: 50%;
-  transform: translateX(-50%);
+/* (beside the code, Relay is one narrow column: at its top, clear of a chat's message box) */
+.rl-narrow .rl-toast {
+  top: 12px;
+  bottom: auto;
+  left: 16px;
 }
 .rl-toast > .problem,
 .rl-toast > .said {
@@ -6707,12 +6708,6 @@ body.vscode-high-contrast .rl-back {
 }
 .rl-centre-fill > .rl-box {
   margin: 0 16px 10px;
-}
-.rl-centre-fill > .rl-toast {
-  position: absolute;
-  bottom: 84px;
-  left: 50%;
-  transform: translateX(-50%);
 }
 .rl-centre-fill > .rl-chat,
 .rl-centre-fill > .rl-embed-fill {
