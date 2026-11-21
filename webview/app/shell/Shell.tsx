@@ -367,6 +367,8 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
       }
     });
   const inside = {
+    // (its job is beside it, on the right, when it is a slice's chat)
+    context: !!sideEntry,
     started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
     openChat: showChat,
     openJob: (runId: string) => open({ kind: 'job', runId }),
@@ -517,7 +519,7 @@ export function RelayRoot({ bridge }: { bridge: Bridge; popped?: boolean }) {
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
   const sideColumn = sideEntry ? (
-    <SliceSide entry={sideEntry} history={history} job={job} now={now} onAgent={(name) => open({ kind: 'agent', name })} />
+    <SliceSide entry={sideEntry} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
   ) : agentShown ? (
     <AgentSide agent={agentShown} working={worksOn(dashboard, agentShown.name)} />
   ) : topicShown ? (

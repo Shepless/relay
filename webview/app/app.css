@@ -6914,3 +6914,278 @@ body.vscode-high-contrast .rl-back {
 .rl-is-done:not([aria-current='true']) b {
   color: var(--rl-soft);
 }
+
+/*
+ * ── The chat inside Relay, in Relay's look ────────────────────────────────────────────────────────
+ * One language with the rest: cards, round tiles with an initial, coloured labels. What the owner said
+ * is a tinted card on the right; what an agent answered is under its tile; what agents said to each
+ * other, and the work they did, are single quiet lines that open when asked.
+ */
+.slice-result {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.sr-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sr-chip-done {
+  background: color-mix(in srgb, var(--done) 20%, transparent);
+  color: var(--done);
+}
+.sr-chip-failed {
+  background: color-mix(in srgb, var(--failed) 16%, transparent);
+  color: var(--failed);
+}
+.rl .chat {
+  max-width: 940px;
+  font-size: 13px;
+}
+.rl .chat-head {
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  min-height: 44px;
+}
+.rl .chat-head .chat-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.rl .chat-head .agent-face {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+}
+.rl .transcript {
+  padding: 18px 20px 12px;
+}
+.rl .turn {
+  gap: 12px;
+  padding-bottom: 18px;
+}
+/* What the owner said */
+.rl .opening-user {
+  max-width: min(76%, 64ch);
+  padding: 9px 13px;
+  border-radius: 12px 12px 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: var(--rl-sel);
+}
+.rl .opening-user .in-name {
+  color: var(--vscode-foreground);
+}
+.rl .opening-user .opening-text {
+  font-size: 13.5px;
+}
+/* What an agent, or Relay, sent in: one quiet line on the left, the whole of it one click away */
+.rl .opening-mail,
+.rl .opening-dispatch,
+.rl .opening-system {
+  align-self: stretch;
+  max-width: none;
+  position: relative;
+  padding: 0 0 0 32px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--rl-soft);
+}
+.rl .opening-mail::before,
+.rl .opening-dispatch::before,
+.rl .opening-system::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+.rl .opening-mail.alert::before {
+  box-shadow: none;
+  background: var(--failed);
+}
+.rl .opening-mail .in-name,
+.rl .opening-dispatch .in-name,
+.rl .opening-system .in-name {
+  color: var(--vscode-foreground);
+}
+.rl .opening-mail .opening-text,
+.rl .opening-dispatch .opening-text,
+.rl .opening-system .opening-text {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl .in-body {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  padding: 10px 12px;
+  margin-top: 6px;
+}
+/* What came back: the agent's tile, its name, then its answer */
+.rl .tl {
+  padding-left: 32px;
+  gap: 10px;
+}
+.rl .tl::before {
+  left: 10px;
+  top: 26px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--line);
+}
+.rl .tl-mark.say {
+  left: -32px;
+  top: -2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+  color: var(--accent);
+  box-shadow: none;
+  font-size: 10px;
+  font-weight: 700;
+}
+body.vscode-dark .rl .tl-mark.say,
+body.vscode-high-contrast .rl .tl-mark.say {
+  color: #c9c9ff;
+}
+.rl .tl-mark.say::before {
+  content: attr(data-i);
+}
+.rl .tl-mark.say::after {
+  display: none;
+}
+.rl .tl-say {
+  align-items: center;
+  min-height: 20px;
+}
+.rl .tl-name {
+  font-size: 13px;
+}
+.rl .tl-mark:not(.say) {
+  box-shadow: 0 0 0 3px var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+/* The work it did: one line that opens */
+.rl .steps > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rl-panel);
+  font-size: 12px;
+  color: var(--rl-soft);
+}
+.rl .steps > summary:hover {
+  border-color: var(--rl-line-strong);
+}
+/* Its summary, the files it changed, how it ended: cards */
+.rl .tl .summary {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+  padding: 10px 12px;
+}
+.rl .tl .edits {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
+.rl .slice-result {
+  border-radius: 10px;
+  background: var(--rl-panel);
+  align-items: center;
+}
+.rl .notice {
+  border-left: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.rl .question {
+  border-radius: 12px;
+  background: var(--rl-panel);
+  padding: 12px 14px;
+}
+.rl .question .question-title {
+  font-size: 14px;
+}
+.rl .question-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rl .turn-end {
+  font-size: 12px;
+  color: var(--muted);
+}
+/* The strips over the message box, and the message box: cards with room around them */
+.rl .pending-note {
+  margin: 0 20px 6px;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rl .now-strip {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.rl .now-strip.ask {
+  border-color: color-mix(in srgb, var(--waiting) 45%, transparent);
+}
+.rl details.pending {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.rl .composer {
+  margin: 0 16px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--rl-line-strong);
+  border-radius: 12px;
+  background: var(--rl-card);
+  gap: 6px;
+}
+.rl .composer:focus-within {
+  border-color: var(--rl-accent-line);
+}
+.rl .composer textarea {
+  border: 0;
+  background: none;
+  padding: 4px 2px;
+  outline: none;
+}
+.rl .composer textarea:focus-visible {
+  outline: none;
+}
+.rl .job-strip {
+  padding: 6px 20px;
+}
+/* In the narrow list, a slice's title keeps the whole row; its label and "how long ago" sit under it */
+.rl-list .rl-item-slice b {
+  grid-column: 2 / 4;
+}
+.rl-list .rl-item-slice .rl-chip {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+}
+.rl-list .rl-item-slice .rl-ago {
+  grid-column: 3;
+  grid-row: 2;
+  align-self: center;
+}
+.rl-list .rl-item-slice .rl-sub {
+  grid-column: 2 / 4;
+  grid-row: 3;
+}

@@ -557,7 +557,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
 }
 
 /** Beside a slice: the agents on it, what its job handed out, and what happened to it. */
-export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceEntry; history: SliceEvent[]; job: JobView | undefined; now: number; onAgent(name: string): void }) {
+export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceEntry; history: SliceEvent[]; job: JobView | undefined; now: number; /** An agent of the job is picked: its chat in this job, when it has one. */ onAgent(name: string, sessionId: string | null): void }) {
   const agents = agentsOf(job);
   const tasks = tasksFor(entry.slice, job);
   const timeline = timelineOf(history);
@@ -569,7 +569,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
           <b>{agents.length || ''}</b>
         </div>
         {agents.map((agent) => (
-          <button type="button" key={agent.name} className="rl-ag" onClick={() => onAgent(agent.name)}>
+          <button type="button" key={agent.name} className="rl-ag" title={agent.sessionId ? `Open ${agent.name}'s chat in this job` : `Open ${agent.name}`} onClick={() => onAgent(agent.name, agent.sessionId)}>
             <Num round>{agent.name.charAt(0)}</Num>
             <b>{agent.name}</b>
             {agent.working ? <span className="rl-spin" aria-label="At work" /> : <span />}

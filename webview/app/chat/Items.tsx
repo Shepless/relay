@@ -168,7 +168,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
         <div className="tl">
           {spoke && actions.agent ? (
             <div className="tl-row tl-say">
-              <span className="tl-mark say" aria-hidden="true" />
+              <span className="tl-mark say" aria-hidden="true" data-i={actions.agent.charAt(0).toUpperCase()} />
               <span className="tl-name">{actions.agent}</span>
               <Took block={block} />
             </div>
@@ -309,6 +309,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
             <span className="sr-text">
               <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
             </span>
+            <span className={`sr-chip ${failed ? 'sr-chip-failed' : 'sr-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
           </div>
         );
       }

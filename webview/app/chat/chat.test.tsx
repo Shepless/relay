@@ -139,7 +139,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(back, /<div class="opening opening-mail"><div class="in-head"><span class="in-name">Coder<\/span><span class="in-what">reported back<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Coder finished: Add the parser<\/div><details class="in-more"><summary>the full message<\/summary><div class="in-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
     assert.equal(back.includes('[worker_done]'), false);
     // Then the agent that received it speaks: a speech bubble, its name, and what it said, on the line
-    assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
+    assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true" data-i="[A-Z]"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
     assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="in-what">has a question<\/span>/);
     assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<div class="opening opening-mail alert">.*<span class="in-name">Relay<\/span><span class="in-what">needs your attention<\/span>/);
     // In the helper's own chat, the task it was given reads the same way, from whoever gave it

@@ -30,6 +30,8 @@ export interface ChatInside {
   started(sessionId: string): void;
   openChat(sessionId: string): void;
   openJob(runId: string): void;
+  /** Relay shows this chat's agents, tasks and timeline beside it: the chat does not show its job a second time. */
+  context?: boolean;
   openFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void;
 }
 
@@ -236,12 +238,13 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
     workers,
     // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
-    openChat: (id) => (embedded ? (inside ? inside.openChat(id) : void bridge.host('host.openChat', { sessionId: id })) : setPane(id)),
+    // (inside Relay another chat opens in its place, with Back; in a tab of its own, beside this one)
+    openChat: (id) => (inside ? inside.openChat(id) : embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
     agent: session.agentName,
     iconOf: (name) => icons.get(name),
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
-    openJob: (runId) => (embedded || !job ? openJobFull(runId) : setPane('job')),
+    openJob: (runId) => (inside || embedded || !job ? openJobFull(runId) : setPane('job')),
     preview: (path) => void bridge.host('host.preview', { sessionId, path }),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
@@ -292,13 +295,22 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
         {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
       </header>
-      {job && !embedded && !session.parentSessionId ? (
+      {job && !embedded && !session.parentSessionId && !inside?.context ? (
         <JobStrip
           view={job}
           tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
           chosen={(node) => (node.kind === 'lead' ? !open : node.kind === 'agent' && !!node.sessionId && node.sessionId === open) || (open === 'job' && node.kind === 'tests' && node.id === picked)}
           onPick={(node) => {
             setPicked(node.id);
+            if (inside) {
+              // (inside Relay what is picked opens in the chat's place, with Back)
+              if (node.kind !== 'lead' && node.sessionId && node.kind === 'agent') {
+                inside.openChat(node.sessionId);
+              } else if (node.kind !== 'lead') {
+                inside.openJob(job.runId);
+              }
+              return;
+            }
             // (the agent in charge is this chat itself: picking it shows this chat again)
             setPane(node.kind === 'lead' ? undefined : node.sessionId && node.kind === 'agent' && helpers.some((helper) => helper.sessionId === node.sessionId) ? node.sessionId : 'job');
           }}

@@ -90,7 +90,7 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
 
   test('tasks are what its job handed out, with who has each; agents are listed once with what they are doing', () => {
     assert.deepEqual(tasksOf(job).map((task) => [task.title, task.who, task.state]), [['Build the queue', 'Coder', 'done'], ['npm test', 'Relay', 'done'], ['Review the queue', 'Critic', 'work']]);
-    assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true }, { name: 'Coder', line: 'Built: Build the queue', working: false }, { name: 'Critic', line: 'Reading queue.service.ts', working: true }]);
+    assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
     assert.deepEqual([tasksOf(undefined), agentsOf(undefined)], [[], []]);
   });
 });

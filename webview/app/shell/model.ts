@@ -189,14 +189,14 @@ export function tasksOf(job: JobView | undefined): TaskRow[] {
 }
 
 /** The agents on a slice's job, each once, with what it is doing or last did. */
-export function agentsOf(job: JobView | undefined): { name: string; line: string; working: boolean }[] {
-  const seen = new Map<string, { name: string; line: string; working: boolean }>();
+export function agentsOf(job: JobView | undefined): { name: string; line: string; working: boolean; /** Its chat in this job, when it has one. */ sessionId: string | null }[] {
+  const seen = new Map<string, { name: string; line: string; working: boolean; sessionId: string | null }>();
   for (const node of job?.nodes ?? []) {
     if (node.kind === 'tests') {
       continue;
     }
     // (its latest piece of work says where it is)
-    seen.set(node.agent, { name: node.agent, line: node.tone === 'working' && node.activity ? node.activity : node.kind === 'lead' ? (node.tone === 'working' ? 'Running the job' : 'Ran the job') : `${node.word}${node.title ? `: ${node.title}` : ''}`, working: node.tone === 'working' });
+    seen.set(node.agent, { name: node.agent, line: node.tone === 'working' && node.activity ? node.activity : node.kind === 'lead' ? (node.tone === 'working' ? 'Running the job' : 'Ran the job') : `${node.word}${node.title ? `: ${node.title}` : ''}`, working: node.tone === 'working', sessionId: node.sessionId ?? seen.get(node.agent)?.sessionId ?? null });
   }
   return [...seen.values()];
 }
