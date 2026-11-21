@@ -9,7 +9,7 @@ import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
-import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, UsageTable, untilOf } from './Sections';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
@@ -103,6 +103,17 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
     assert.equal(tasksOf(job)[0].full, 'Build the queue');
     assert.deepEqual(agentsOf(job), [{ name: 'Lead', line: 'Running the job', working: true, sessionId: null }, { name: 'Coder', line: 'Built: Build the queue', working: false, sessionId: null }, { name: 'Critic', line: 'Reading queue.service.ts', working: true, sessionId: null }]);
     assert.deepEqual([tasksOf(undefined), agentsOf(undefined)], [[], []]);
+  });
+});
+
+suite('Settings: usage as bars', () => {
+  test('one card per AI tool, each limit with how much is used and when it starts again; amber from 75%, red from 90%', () => {
+    const html = renderToStaticMarkup(<UsageTable now={NOW} onRead={noop} limits={[{ runnerKind: 'claude', label: 'Weekly limit', usedPercent: 16.4, resetsAt: NOW + 200 * MIN }, { runnerKind: 'claude', label: 'Weekly Fable limit', usedPercent: 78, resetsAt: NOW + 6 * 24 * 60 * MIN }, { runnerKind: 'codex', label: '30-day limit', usedPercent: 93, resetsAt: null }]} />);
+    const meters = [...html.matchAll(/<div class="rl-meter( rl-meter-\w+)?"><span class="rl-meter-name">(.*?)<\/span><span class="rl-meter-n">(\d+%)<\/span>.*?<span class="rl-meter-when">(.*?)<\/span>/g)].map((m) => [m[2], m[3], (m[1] ?? '').trim(), m[4].split(' · ')[0]]);
+    assert.deepEqual(meters, [['Weekly limit', '16%', '', 'Starts again in 3h 20m'], ['Weekly Fable limit', '78%', 'rl-meter-warn', 'Starts again in 6 days'], ['30-day limit', '93%', 'rl-meter-bad', 'No reset time given']]);
+    assert.deepEqual([...html.matchAll(/<b class="rl-usage-tool">(\w+)<\/b>/g)].map((m) => m[1]), ['claude', 'codex']);
+    assert.deepEqual([untilOf(NOW - 1, NOW), untilOf(NOW + 5 * MIN, NOW), untilOf(NOW + 120 * MIN, NOW)], ['now', 'in 5m', 'in 2h']);
+    assert.match(renderToStaticMarkup(<UsageTable now={NOW} onRead={noop} limits={[]} />), /Nothing heard yet/);
   });
 });
 

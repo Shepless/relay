@@ -6,7 +6,6 @@ import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
-import { SettingsView } from '../board/SettingsView';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
@@ -295,120 +294,277 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const choose = (value: boolean) => (setOpenFull(value), void bridge.host('host.window.setOpenFull', { openFull: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
+  const [tab, setTab] = useState<SettingsTab>('general');
+  // What the tables are made from: read when its tab is opened, and again as things change
+  const data = useQuery(
+    bridge,
+    async () => {
+      const [answers, agents, packs, worktrees, usage] = await Promise.all([bridge.request('answers.list', {}), bridge.request('agents.list', {}), bridge.request('knowledge.list', {}), bridge.request('worktrees.list', {}), bridge.request('usage.get', {})]);
+      return { answers: answers.ok ? answers.value : [], agents: agents.ok ? agents.value : [], packs: packs.ok ? packs.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [], usage: usage.ok ? usage.value.limits : [] };
+    },
+    { tables: 'all' },
+  ).value;
+  const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>
       <div className="rl-top">
         <h1 className="rl-title">Settings</h1>
       </div>
-      <div className="rl-stack rl-narrowcol">
-        <div className="rl-h">
-          <span>Window</span>
-        </div>
-        <div role="radiogroup" aria-label="How Relay opens" className="rl-stack">
-          {(
-            [
-              [true, 'Open Relay filling the window', 'Collapse puts it beside your code.'],
-              [false, 'Open Relay beside your code', 'Open full view fills the window.'],
-            ] as const
-          ).map(([value, title, detail]) => (
-            <button type="button" key={title} className="rl-opt" role="radio" aria-checked={openFull === value} onClick={() => choose(value)}>
-              <span className="rl-radio" aria-hidden="true" />
-              <b>{title}</b>
-              <span className="rl-d">{detail}</span>
-            </button>
-          ))}
-        </div>
-        <div className="rl-h">
-          <span>Do you agree each plan?</span>
-        </div>
-        <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="rl-stack">
-          {(
-            [
-              ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
-              ['off', 'No', 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.'],
-            ] as const
-          ).map(([value, title, detail]) => (
-            <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
-              <span className="rl-radio" aria-hidden="true" />
-              <b>{title}</b>
-              <span className="rl-d">{detail}</span>
-            </button>
-          ))}
-        </div>
-        <div className="rl-h">
-          <span>When do you approve?</span>
-        </div>
-        <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="rl-stack">
-          {(
-            [
-              ['never', 'Never', "A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself."],
-              ['slice', 'Each slice', 'Each slice waits for you once the reviewers approve it. You approve its outcome from the evidence, or ask for changes. You are not asked to read code.'],
-              ['milestone', 'Once per milestone', 'Slices are merged into their milestone by themselves. The finished milestone waits for you before it is merged into your branch.'],
-            ] as const
-          ).map(([value, title, detail]) => (
-            <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>
-              <span className="rl-radio" aria-hidden="true" />
-              <b>{title}</b>
-              <span className="rl-d">{detail}</span>
-            </button>
-          ))}
-        </div>
-        {todo.length ? (
-          <>
-            <div className="rl-h">
-              <span>Left to set up in this project</span>
-              <b>{todo.length}</b>
-            </div>
-            {todo.map((item) => (
-              <div key={item.id} className="rl-box">
-                <b>{item.title}</b>
-                <span className="rl-muted">{item.detail}</span>
-                <div className="rl-row">
-                  {item.actions.slice(0, 2).map((action, index) => (
-                    <Button key={action.id} variant={index === 0 ? 'primary' : 'secondary'} onClick={() => onSetupFix(action.id)}>
-                      {action.label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+      <div className="rl-tabs" role="tablist">
+        {SETTINGS_TABS.map(([id, label]) => (
+          <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+            {label}
+            {id === 'general' && noted ? <span className="rl-tab-n">{noted}</span> : null}
+          </button>
+        ))}
+      </div>
+      {tab === 'general' ? (
+        <div className="rl-stack rl-narrowcol">
+          <div className="rl-h">
+            <span>Window</span>
+          </div>
+          <div role="radiogroup" aria-label="How Relay opens" className="rl-stack">
+            {(
+              [
+                [true, 'Open Relay filling the window', 'Collapse puts it beside your code.'],
+                [false, 'Open Relay beside your code', 'Open full view fills the window.'],
+              ] as const
+            ).map(([value, title, detail]) => (
+              <button type="button" key={title} className="rl-opt" role="radio" aria-checked={openFull === value} onClick={() => choose(value)}>
+                <span className="rl-radio" aria-hidden="true" />
+                <b>{title}</b>
+                <span className="rl-d">{detail}</span>
+              </button>
             ))}
-            {!setup?.hidden ? (
+          </div>
+          {todo.length ? (
+            <>
+              <div className="rl-h">
+                <span>Left to set up in this project</span>
+                <b>{todo.length}</b>
+              </div>
+              {todo.map((item) => (
+                <div key={item.id} className="rl-box">
+                  <b>{item.title}</b>
+                  <span className="rl-muted">{item.detail}</span>
+                  <div className="rl-row">
+                    {item.actions.slice(0, 2).map((action, index) => (
+                      <Button key={action.id} variant={index === 0 ? 'primary' : 'secondary'} onClick={() => onSetupFix(action.id)}>
+                        {action.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {!setup?.hidden ? (
+                <div className="rl-row">
+                  <Button variant="link" onClick={onSetupHide}>
+                    Not now: stop counting these
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {health?.now.length ? (
+            <>
+              <div className="rl-h">
+                <span>Relay noticed about itself</span>
+                <b>{health.now.length}</b>
+              </div>
+              {health.now.map((finding) => (
+                <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`rl-box${finding.severity === 'problem' ? ' rl-box-bad' : ''}`}>
+                  <b>{finding.what}</b>
+                  <span className="rl-muted">
+                    {finding.count > 1 ? `${finding.count} times · ` : ''}
+                    {finding.ids.join(', ')} · kept on this computer only
+                  </span>
+                </div>
+              ))}
               <div className="rl-row">
-                <Button variant="link" onClick={onSetupHide}>
-                  Not now: stop counting these
+                <Button onClick={onCopyHealth}>Copy report</Button>
+                <Button variant="link" onClick={onClearHealth}>
+                  Dismiss
                 </Button>
               </div>
-            ) : null}
-          </>
-        ) : null}
-        {health?.now.length ? (
-          <>
-            <div className="rl-h">
-              <span>Relay noticed about itself</span>
-              <b>{health.now.length}</b>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {tab === 'approvals' ? (
+        <div className="rl-stack rl-narrowcol">
+          <div className="rl-h">
+            <span>Do you agree each plan?</span>
+          </div>
+          <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="rl-stack">
+            {(
+              [
+                ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
+                ['off', 'No', 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.'],
+              ] as const
+            ).map(([value, title, detail]) => (
+              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
+                <span className="rl-radio" aria-hidden="true" />
+                <b>{title}</b>
+                <span className="rl-d">{detail}</span>
+              </button>
+            ))}
+          </div>
+          <div className="rl-h">
+            <span>When do you approve?</span>
+          </div>
+          <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="rl-stack">
+            {(
+              [
+                ['never', 'Never', "A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged by itself."],
+                ['slice', 'Each slice', 'Each slice waits for you once the reviewers approve it. You approve its outcome from the evidence, or ask for changes. You are not asked to read code.'],
+                ['milestone', 'Once per milestone', 'Slices are merged into their milestone by themselves. The finished milestone waits for you before it is merged into your branch.'],
+              ] as const
+            ).map(([value, title, detail]) => (
+              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>
+                <span className="rl-radio" aria-hidden="true" />
+                <b>{title}</b>
+                <span className="rl-d">{detail}</span>
+              </button>
+            ))}
+          </div>
+          <div className="rl-h">
+            <span>Things you have allowed</span>
+            <b>{data?.answers.length || ''}</b>
+          </div>
+          <p className="rl-muted">Allowed once for this workspace, so Relay does not ask each time. Remove one and it asks again next time.</p>
+          {data?.answers.length ? (
+            <div className="rl-rows">
+              {data.answers.map((answer) => (
+                <div key={answer.key} className="rl-rowline">
+                  <span className="rl-grow">{answer.label}</span>
+                  <span className="rl-chip rl-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
+                  <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
+                    Remove
+                  </Button>
+                </div>
+              ))}
             </div>
-            {health.now.map((finding) => (
-              <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`rl-box${finding.severity === 'problem' ? ' rl-box-bad' : ''}`}>
-                <b>{finding.what}</b>
-                <span className="rl-muted">
-                  {finding.count > 1 ? `${finding.count} times · ` : ''}
-                  {finding.ids.join(', ')} · kept on this computer only
+          ) : (
+            <p className="rl-none">Nothing yet.</p>
+          )}
+        </div>
+      ) : null}
+      {tab === 'usage' ? <UsageTable limits={data?.usage} now={Date.now()} onRead={() => void bridge.request('usage.refresh', {})} /> : null}
+      {tab === 'agents' ? (
+        <div className="rl-stack rl-narrowcol">
+          <p className="rl-muted">Who is on the team and what each runs on. An agent is added, changed or removed in Agents, on the left.</p>
+          <div className="rl-rows">
+            {(data?.agents ?? []).map((agent) => (
+              <div key={agent.name} className="rl-rowline rl-rowline-top">
+                <Num round>{agent.name.charAt(0).toUpperCase()}</Num>
+                <span className="rl-grow rl-rowtext">
+                  <b>{agent.name}</b>
+                  <span className="rl-muted">{agent.description || 'No description.'}</span>
                 </span>
+                <span className="rl-chip rl-chip-quiet">{agent.runnerKind}</span>
               </div>
             ))}
-            <div className="rl-row">
-              <Button onClick={onCopyHealth}>Copy report</Button>
-              <Button variant="link" onClick={onClearHealth}>
-                Dismiss
-              </Button>
+          </div>
+        </div>
+      ) : null}
+      {tab === 'knowledge' ? (
+        <div className="rl-stack rl-narrowcol">
+          <p className="rl-muted">What agents are given to read about this project, by topic. A topic is read, checked or changed in Knowledge, on the left.</p>
+          {data?.packs.length ? (
+            <div className="rl-rows">
+              {data.packs.map((pack) => (
+                <div key={pack.name} className="rl-rowline rl-rowline-top">
+                  <span className="rl-grow rl-rowtext">
+                    <b>{pack.name}</b>
+                    <span className="rl-muted">{pack.summary}</span>
+                  </span>
+                  <span className="rl-chip rl-chip-quiet" title={`${pack.characters.toLocaleString()} characters`}>{sizeOf(pack.characters)}</span>
+                </div>
+              ))}
             </div>
-          </>
-        ) : null}
-      </div>
-      <div className="rl-settings">
-        <SettingsView bridge={bridge} />
-      </div>
+          ) : (
+            <p className="rl-none">This project has no knowledge yet, or no chat has been started.</p>
+          )}
+        </div>
+      ) : null}
+      {tab === 'worktrees' ? (
+        <div className="rl-stack rl-narrowcol">
+          <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged; what is left over is on the Git page.</p>
+          {data?.worktrees.length ? (
+            <div className="rl-rows">
+              {data.worktrees.map((worktree) => (
+                <div key={worktree.id} className="rl-rowline rl-rowline-top">
+                  <span className="rl-grow rl-rowtext">
+                    <b>
+                      <code>{worktree.branch}</code>
+                    </b>
+                    <span className="rl-muted rl-path">{worktree.path}</span>
+                  </span>
+                  <span className={`rl-chip ${worktree.state === 'ready' ? 'rl-chip-work' : 'rl-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rl-none">None: nothing is being built.</p>
+          )}
+        </div>
+      ) : null}
     </>
+  );
+}
+
+type SettingsTab = 'general' | 'approvals' | 'usage' | 'agents' | 'knowledge' | 'worktrees';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['usage', 'Usage'], ['agents', 'Agents'], ['knowledge', 'Knowledge'], ['worktrees', 'Worktrees']];
+
+/** A size a person can weigh: "4.6k characters". */
+const sizeOf = (characters: number) => `${characters >= 1000 ? `${(characters / 1000).toFixed(1)}k` : characters} characters`;
+
+/** How long until a moment, in a few words: "in 3h 20m", "in 6 days", "now". */
+export function untilOf(at: number, now: number): string {
+  const minutes = Math.round((at - now) / 60_000);
+  if (minutes <= 0) {
+    return 'now';
+  }
+  if (minutes < 60) {
+    return `in ${minutes}m`;
+  }
+  if (minutes < 48 * 60) {
+    return `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+  }
+  return `in ${Math.round(minutes / (24 * 60))} days`;
+}
+
+/** Usage, one card per AI tool: each of its limits as a bar, how much is used, and when it starts again. */
+export function UsageTable({ limits, now, onRead }: { limits: { runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null }[] | undefined; now: number; onRead(): void }) {
+  const tools = [...new Set((limits ?? []).map((limit) => limit.runnerKind))];
+  return (
+    <div className="rl-stack rl-narrowcol">
+      <p className="rl-muted">How much of each AI tool's allowance is used, as the tool itself reports it. Amber from 75%, red from 90%. The Usage page, on the left, has more.</p>
+      {tools.map((tool) => (
+        <section key={tool} className="rl-box rl-usage">
+          <b className="rl-usage-tool">{tool}</b>
+          {(limits ?? [])
+            .filter((limit) => limit.runnerKind === tool)
+            .map((limit) => {
+              const used = Math.max(0, Math.min(100, Math.round(limit.usedPercent)));
+              return (
+                <div key={limit.label} className={`rl-meter${used >= 90 ? ' rl-meter-bad' : used >= 75 ? ' rl-meter-warn' : ''}`}>
+                  <span className="rl-meter-name">{limit.label}</span>
+                  <span className="rl-meter-n">{used}%</span>
+                  <span className="rl-track" role="img" aria-label={`${used}% used`}>
+                    <i style={{ width: `${used}%` }} />
+                  </span>
+                  <span className="rl-meter-when">{limit.resetsAt ? `Starts again ${untilOf(limit.resetsAt, now)} · ${new Date(limit.resetsAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'No reset time given'}</span>
+                </div>
+              );
+            })}
+        </section>
+      ))}
+      {!tools.length ? <p className="rl-none">Nothing heard yet. Usage appears after an agent has replied once.</p> : null}
+      <div className="rl-row">
+        <Button onClick={onRead}>Read usage again now</Button>
+      </div>
+    </div>
   );
 }
 
