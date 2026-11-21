@@ -9,7 +9,7 @@ import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { JobGitSections, byDay, gitSubject } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
-import { RoadmapList, markOf, stepOf } from './Roadmap';
+import { RoadmapList, isComplete, markOf, stepOf } from './Roadmap';
 import type { PlanActions } from '../cockpit/Plan';
 import { RunControl, runLine } from './RunControl';
 import type { ProductView } from '../../../src/shared/contracts/product';
@@ -113,6 +113,25 @@ suite('The roadmap: one slice, one status line', () => {
     assert.deepEqual([stepOf(slices[0]), markOf(slices[2]), markOf(slices[4]), markOf(slices[5])], ['done', 'prob', 'needs', 'idle']);
     // A slice ticked off before slices had records is done
     assert.equal(stepOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
+  });
+
+  test('the list is what is left to do; complete milestones are folded away until asked for, or until one of them is what is open', () => {
+    const done = (id: string, title: string, record: PlanMilestone['record'] = null) => milestone({ id, title, record, slices: [slice(`${id}-a`, 'Old', 'Done', { checked: true })] });
+    const merged = { branch: 'milestone/m4', baseBranch: 'main', state: 'done' as const, reason: null, mergeCommit: 'abc1234', mergedAt: 1 };
+    const waiting = { ...merged, state: 'awaiting' as const, mergeCommit: null, mergedAt: null };
+    const all = [done('m1', 'Scientific', waiting), milestone(), done('m3', 'Parallel test'), done('m4', 'History tape', merged)];
+    // Complete: every slice done, and merged when it is one Relay merges. One that waits for the owner is still to do
+    assert.deepEqual(all.map(isComplete), [false, false, true, true]);
+    const names = (html: string) => [...html.matchAll(/<section class="rm-milestone[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
+    const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
+    assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
+    assert.match(list(), /To do<\/span><span class="rl-c">2<\/span>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
+    assert.doesNotMatch(list(), />Complete<\/span>/);
+    // A complete milestone that is open beside the list is in it
+    assert.deepEqual(names(list('m4')), ['Scientific', 'Foundation', 'Parallel test', 'History tape']);
+    assert.match(list('m4'), />Complete<\/span><span class="rl-c">2<\/span>.*>Hide complete<\/button>/);
+    // With nothing complete there are no headings at all
+    assert.doesNotMatch(renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />), /To do<|Show complete/);
   });
 
   test('a finished milestone that cannot be merged says why, with the one step: commit first, or retry', () => {

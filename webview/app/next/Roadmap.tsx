@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
@@ -64,6 +65,7 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  * one status line and, at most, one button. Everything else about a slice is on its own page.
  */
 export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected, opened, onToggle }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string; /** As a list: each milestone is closed until asked for; these are the ones open. */ opened?: ReadonlySet<string>; onToggle?(id: string): void }) {
+  const [shown, setShown] = useState(false);
   if (!plan.hasRoadmap || !plan.milestones.length) {
     return (
       <div className="pb-empty">
@@ -78,6 +80,14 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
       </div>
     );
   }
+  const todo = plan.milestones.filter((milestone) => !isComplete(milestone));
+  const complete = plan.milestones.filter(isComplete);
+  // (what is open beside the list is always in it: a complete milestone that is picked shows the complete ones)
+  const pickedComplete = complete.some((milestone) => milestone.id === selected || milestone.slices.some((slice) => slice.specPath === selected));
+  const showComplete = shown || pickedComplete;
+  const card = (milestone: PlanMilestone) => (
+    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
+  );
   return (
     <div className="roadmap-list">
       {!plan.check ? (
@@ -97,11 +107,36 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
           {plan.milestones.length} milestone{plan.milestones.length === 1 ? '' : 's'}
         </span>
       </div>
-      {plan.milestones.map((milestone) => (
-        <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
-      ))}
+      {/* What is left to do first; what is complete is folded away until asked for, as done slices are on Home */}
+      {complete.length ? (
+        <div className="rl-sec">
+          <span className="rl-ring rl-ring-next" aria-hidden="true" />
+          <span className="rl-grow">To do</span>
+          <span className="rl-c">{todo.length}</span>
+        </div>
+      ) : null}
+      {todo.map(card)}
+      {complete.length && !todo.length ? <p className="rl-none">Every milestone is complete.</p> : null}
+      {complete.length && showComplete ? (
+        <div className="rl-sec">
+          <span className="rl-ring rl-ring-done" aria-hidden="true" />
+          <span className="rl-grow">Complete</span>
+          <span className="rl-c">{complete.length}</span>
+        </div>
+      ) : null}
+      {showComplete ? complete.map(card) : null}
+      {complete.length ? (
+        <button type="button" className="rl-btn" onClick={() => setShown(!showComplete)}>
+          {showComplete ? 'Hide complete' : `Show complete · ${complete.length}`}
+        </button>
+      ) : null}
     </div>
   );
+}
+
+/** A milestone with nothing left to do: every slice done, and merged where it is one Relay merges. One that waits to be merged, or for the owner, is still to do. */
+export function isComplete(milestone: PlanMilestone): boolean {
+  return milestone.slices.length > 0 && doneIn(milestone) === milestone.slices.length && (!milestone.record || milestone.record.state === 'done');
 }
 
 function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
