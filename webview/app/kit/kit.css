@@ -40,6 +40,8 @@
   --k-done-soft: color-mix(in srgb, var(--done) 18%, transparent);
   --k-bad-soft: color-mix(in srgb, var(--failed) 16%, transparent);
   --k-quiet-soft: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
+  --k-on-accent: var(--vscode-button-foreground, #ffffff);
+  --k-mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace);
 }
 
 /* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
@@ -117,6 +119,44 @@
 .k-ph-link:hover,
 .k-ph-link[aria-current='true'] {
   color: var(--k-fg);
+}
+/* (a thing's own name as a panel's title: it reads as a name, with how far it is under it) */
+.k-ph-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  padding: var(--k-s-2) 0;
+}
+.k-ph-name {
+  flex: none;
+  padding: 0;
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--k-fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.k-ph-name:hover {
+  text-decoration: underline;
+}
+.k-ph-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-ph-meta .k-ph-hint {
+  margin-left: 0;
+  line-height: inherit;
+}
+.k-ph-meta .rm-bar,
+.k-ph-meta .k-bar {
+  flex: 0 0 72px;
 }
 .k-ph-hint {
   flex: none;
@@ -675,4 +715,151 @@ button.k-row {
 .k-grow {
   flex: 1;
   min-width: 0;
+}
+
+/* Button: one shape, the height of a tab or a field. Primary (one a page), plain, danger, and quiet for what is
+   minor or goes somewhere. There is no link that looks like text. */
+.k-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--k-s-2);
+  min-height: 30px;
+  padding: 0 var(--k-s-3);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-sm);
+  background: var(--k-card);
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-btn:hover {
+  border-color: var(--k-accent-line);
+}
+.k-btn:focus-visible {
+  outline: 1px solid var(--k-accent-line);
+  outline-offset: 2px;
+}
+.k-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+  border-color: var(--k-line);
+}
+.k-btn .codicon {
+  font-size: var(--k-t-sm);
+}
+.k-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--k-on-accent);
+  font-weight: 600;
+}
+.k-btn-primary:hover {
+  filter: brightness(1.1);
+  border-color: var(--accent);
+}
+.k-btn-danger {
+  background: none;
+  border-color: color-mix(in srgb, var(--k-bad) 55%, transparent);
+  color: var(--k-bad);
+}
+.k-btn-danger:hover {
+  background: var(--k-bad-soft);
+  border-color: var(--k-bad);
+}
+.k-btn-quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--k-muted);
+  padding: 0 var(--k-s-2);
+}
+.k-btn-quiet:hover {
+  background: var(--k-quiet-soft);
+  border-color: transparent;
+  color: var(--k-fg);
+}
+.k-btn-sm {
+  min-height: 24px;
+  padding: 0 var(--k-s-2);
+  font-size: var(--k-t-sm);
+}
+.k-btn-lg {
+  min-height: 36px;
+  padding: 0 var(--k-s-4);
+}
+
+/* Code: a short thing a machine wrote (a commit, a branch), set apart in its own letters. */
+.k-code {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  padding: 1px var(--k-s-1);
+  border-radius: var(--k-r-sm);
+  background: var(--k-quiet-soft);
+  white-space: nowrap;
+}
+
+/* Delta: lines added and taken away. Always green and red, wherever it is shown. */
+.k-delta {
+  display: inline-flex;
+  gap: var(--k-s-2);
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-delta-add {
+  color: var(--k-done);
+}
+.k-delta-del {
+  color: var(--k-bad);
+}
+.k-delta-none {
+  opacity: 0.45;
+}
+
+/* File: one changed file. Its name first, its folder quietly after, what changed at the right; never a wrapped path. */
+.k-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px var(--k-s-2);
+  align-items: center;
+  width: 100%;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.k-file {
+  cursor: pointer;
+}
+button.k-file:hover {
+  background: var(--k-sel);
+}
+.k-file + .k-file {
+  border-top: 1px solid var(--k-line);
+}
+.k-file .codicon {
+  font-size: var(--k-t-md);
+  color: var(--k-muted);
+}
+.k-file-name {
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-file-dir {
+  grid-column: 2 / -1;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

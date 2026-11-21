@@ -10,8 +10,9 @@ export function Chevron({ open }: { open: boolean }) {
  * on the Roadmap, the groups of agents. A bordered box whose header is its top edge and whose items are rows
  * inside it, so it is always clear what belongs to what.
  *
- * The header is the same everywhere: the chevron, a status mark, the title as a quiet heading, then anything that
- * says how far it is (a milestone's bar). It carries no count. Closed, it says in a few words what is inside.
+ * The header is the same everywhere: the chevron, a status mark, then the title. A group's title is a quiet
+ * heading ("Needs you"); a thing's own name, which opens its page, reads as a name, two lines at most, with how
+ * far it is on a line under it (a milestone's bar). It carries no count. Closed, it says in a few words what is inside.
  * The whole header opens and closes it, unless its title opens a page of its own (`onTitle`): then the chevron does.
  */
 export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current, children }: { title: string; mark?: ReactNode; open: boolean; /** Left out, it is always open and has no chevron. */ onToggle?(): void; /** What is inside, in a few words, shown while it is closed. */ hint?: ReactNode; /** How far it is, after the title. */ bar?: ReactNode; /** The title opens a page of its own. */ onTitle?(): void; /** Its own page is the one open beside the list. */ current?: boolean; children?: ReactNode }) {
@@ -30,14 +31,25 @@ export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current
               mark
             )}
             {onTitle ? (
-              <button type="button" className="k-ph-title k-ph-link" aria-current={current ? 'true' : undefined} title={`Open ${title}`} onClick={onTitle}>
-                {title}
-              </button>
+              // (a thing's own name, which may be long: read as a name, two lines at most, with how far it is under it)
+              <div className="k-ph-main">
+                <button type="button" className="k-ph-title k-ph-link k-ph-name" aria-current={current ? 'true' : undefined} title={`Open ${title}`} onClick={onTitle}>
+                  {title}
+                </button>
+                {bar || says ? (
+                  <div className="k-ph-meta">
+                    {bar}
+                    {says}
+                  </div>
+                ) : null}
+              </div>
             ) : (
-              <span className="k-ph-title">{title}</span>
+              <>
+                <span className="k-ph-title">{title}</span>
+                {bar}
+                {says}
+              </>
             )}
-            {bar}
-            {says}
           </>
         ) : (
           <button type="button" className="k-ph-toggle k-ph-whole" aria-expanded={open} title={open ? 'Hide what is in it' : 'Show what is in it'} onClick={onToggle}>

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Bar, Box, Button, Chip, Choices, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, PageHead, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { Bar, Box, Button, Chip, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, PageHead, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -84,7 +84,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page heading', 'Bar', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page heading', 'Bar', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -95,7 +95,7 @@ export function Gallery({ data }: { data: GalleryData }) {
       <Piece name="Panel" what="A group that opens and closes: Home's groups, a milestone, a group of agents. Chevron on the left, a quiet heading, rows inside, no count. Closed, it says what is in it.">
         <Case says="Home, as it would be" narrow>
           <Stack>
-            <ListHead title="Home" action={<Button variant="primary">New chat</Button>} />
+            <ListHead title="Home" action={<Button kind="primary">New chat</Button>} />
             <Panel title="Needs you" mark={<Mark of="needs" />} open onToggle={noop}>
               {sliceRow(pick(all.length - 1), 'awaiting', 'R1 waits for you', true)}
               {sliceRow(pick(all.length - 2), 'failed', 'The tests fail once it is combined with what was merged before it')}
@@ -145,7 +145,7 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Row key={agent} lead={<Tile round>{agent.charAt(0)}</Tile>} title={agent} sub="Idle" onClick={noop} />
             ))}
             {data.knowledge.slice(0, 1).map((topic) => (
-              <Row key={topic} lead={<Tile>K</Tile>} title={topic} sub="Knowledge topic" end={<Button>Open</Button>} />
+              <Row key={topic} lead={<Tile>K</Tile>} title={topic} sub="Knowledge topic" end={<Button size="sm">Open</Button>} />
             ))}
           </Stack>
         </Case>
@@ -211,10 +211,10 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Field name="Run" inline>
                 <Select value={last.key} options={data.milestones.map((milestone) => ({ value: milestone.key, label: milestone.title }))} onChange={noop} label="What to run" />
               </Field>
-              <Button variant="primary">Start</Button>
+              <Button kind="primary">Start</Button>
             </Line>
             <Line>
-              <Button variant="link">Show the log</Button>
+              <Button kind="quiet" icon="output">Show the log</Button>
             </Line>
           </Box>
         </Case>
@@ -222,7 +222,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           <Box tone="needs" title="Does it do what you asked?">
             <p>{pick(all.length - 1).title} is built, tested and reviewed. Approving merges it into {last.branch}.</p>
             <Line>
-              <Button variant="primary">Approve R1</Button>
+              <Button kind="primary">Approve R1</Button>
               <Button>Ask for changes</Button>
             </Line>
           </Box>
@@ -236,7 +236,7 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Hint>{data.checks[0]?.command ?? 'npm test'}: Error: Cannot find module @rollup/rollup-darwin-arm64</Hint>
             </Fold>
             <Line>
-              <Button variant="primary">Fix it with Lead</Button>
+              <Button kind="primary">Fix it with Lead</Button>
               <Button>Try again</Button>
             </Line>
             <Hint>Trying again brings the milestone up to date, runs the tests on all of it, and merges it.</Hint>
@@ -244,23 +244,56 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
-      <Piece name="Button" what="One button, in five kinds. A page has one primary at most. A link is for going somewhere, never for doing something that changes things.">
+      <Piece name="Button" what="One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.">
         <Case says="The kinds">
           <Line>
-            <Button variant="primary">Approve</Button>
+            <Button kind="primary">Approve</Button>
             <Button>Open its chat</Button>
-            <Button variant="soft">Read the plan</Button>
-            <Button variant="danger">Delete</Button>
-            <Button variant="link">Its receipt</Button>
+            <Button kind="danger">Delete</Button>
+            <Button kind="quiet">Show the log</Button>
+            <Button to>Its receipt</Button>
             <Button disabled>Not now</Button>
           </Line>
         </Case>
-        <Case says="Larger, for an answer to a question">
+        <Case says="With an icon; small, inside a row; large, for an answer">
           <Line>
-            <Button variant="primary" size="md">
-              Approve as written
-            </Button>
-            <Button size="md">I want to change it first</Button>
+            <Button icon="refresh">Read usage again</Button>
+            <Button icon="add">Add an AI tool</Button>
+            <Button size="sm">Build</Button>
+            <Button size="sm" to>See why</Button>
+            <Button kind="primary" size="lg">Approve as written</Button>
+            <Button size="lg">I want to change it first</Button>
+          </Line>
+        </Case>
+      </Piece>
+
+      <Piece name="Git" what="A commit and what it changed, from the same pieces: a label, the commit's name in code letters, and one row per file. A file's name comes first and its folder quietly under it, so a path never wraps. Lines added and removed are always green and red.">
+        <Case says="A commit, beside the list" narrow>
+          <Panel title="A commit" open hint="">
+            <div className="k-file">
+              <span className="codicon codicon-git-commit" aria-hidden="true" />
+              <span className="k-file-name">Milestone: {last.title}</span>
+              <Code>{pick(all.length - 1).commit ?? '48788d8'}</Code>
+              <span className="k-file-dir">merged into {last.base_branch ?? 'your branch'} · 7m ago</span>
+            </div>
+          </Panel>
+          <Label end={<Delta added={271} removed={540} />}>What it changed · 8 files</Label>
+          <Panel title="Files" open>
+            <FileRow path=".relay/agents/Coder.agent.md" added={1} removed={1} onClick={noop} />
+            <FileRow path=".relay/agents/LTX-Trainer.agent.md" added={0} removed={44} onClick={noop} />
+            <FileRow path=".relay/knowledge/backend/backend.md" added={47} removed={39} onClick={noop} />
+            <FileRow path=".relay/knowledge/blender-scripts/conventions.md" from=".relay/agents/Blender-Expert.agent.md" added={7} removed={14} onClick={noop} />
+            <FileRow path=".relay/knowledge/ltx-2-5/dataset-design.md" added={88} removed={0} onClick={noop} />
+            <FileRow path=".relay/knowledge/ltx-2-5/03-run3-plan.md" added={0} removed={130} onClick={noop} />
+          </Panel>
+        </Case>
+        <Case says="Counts on their own, wherever they appear">
+          <Line>
+            <Delta added={47} removed={39} />
+            <Delta added={88} removed={0} />
+            <Delta added={0} removed={130} />
+            <Code>milestone/{last.key}</Code>
+            <Code>{pick(all.length - 1).commit ?? '48788d8'}</Code>
           </Line>
         </Case>
       </Piece>
@@ -304,7 +337,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           <Stack>
             <Label>Timeline</Label>
             <Label end={`${done.length} / ${all.length}`}>Slices done</Label>
-            <Label end={<Button variant="link">See the checks</Button>}>Checks</Label>
+            <Label end={<Button to size="sm">See the checks</Button>}>Checks</Label>
           </Stack>
         </Case>
       </Piece>
@@ -346,7 +379,7 @@ export function Gallery({ data }: { data: GalleryData }) {
 
       <Piece name="Page heading" what="What is open in the middle: how it stands, where it belongs, what can be done, then its name and one line on it. One size of title on every page.">
         <Case says="A milestone">
-          <PageHead chip={<Chip big tone={last.state === 'done' ? 'done' : 'work'}>{last.state === 'done' ? 'Merged' : 'In progress'}</Chip>} where={last.branch} actions={<Button variant="link">Delete</Button>} tile={<Tile big>{last.key.slice(0, 3).toUpperCase()}</Tile>} title={last.title} sub={`${last.slices.length} slices, merged into ${last.base_branch ?? 'your branch'}.`} />
+          <PageHead chip={<Chip big tone={last.state === 'done' ? 'done' : 'work'}>{last.state === 'done' ? 'Merged' : 'In progress'}</Chip>} where={last.branch} actions={<Button kind="danger" size="sm">Delete</Button>} tile={<Tile big>{last.key.slice(0, 3).toUpperCase()}</Tile>} title={last.title} sub={`${last.slices.length} slices, merged into ${last.base_branch ?? 'your branch'}.`} />
         </Case>
         <Case says="A section (Usage, Git, Settings use the same)">
           <PageHead title="Usage" sub="The AI tools Relay runs agents on, and how much of each allowance is used." actions={<Button>Add an AI tool</Button>} />
