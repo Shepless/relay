@@ -66,6 +66,8 @@ export class SliceRuns {
     const kickoff = [
       `Build the roadmap slice specified in ${input.specPath}.`,
       `Read the spec first. A run for it already exists (run: ${runId}); do not create another. Give the build to a builder and its review to the reviewers with review_loop_start (runId ${runId}); the run works in a git worktree of its own, so nothing here is disturbed.`,
+      // (what happens after the reviewers approve is Relay's: nothing asked for afterwards can hold a merge back)
+      'Name EVERY agent whose judgement the slice needs as a reviewer in that one review_loop_start: the reviewer, and for anything a user sees on screen the UI designer too. The moment those reviewers approve, Relay merges the slice by itself. So do not start an audit, a browser check or any other check of your own after it: what it found would come too late to stop the merge. If something must be checked, it is a reviewer of the loop.',
       ...(previous ? ['', ...previous.lines] : []),
     ].join('\n');
     this.deps.sessions.send(opened.value.id, { source: 'system', text: kickoff, from: 'Relay' });

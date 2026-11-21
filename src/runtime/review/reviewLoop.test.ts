@@ -650,6 +650,10 @@ suite('Review loop, checks and receipts', function () {
     const rebuilt = runtime.reviewLoop.start(other.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec });
     assert.equal(rebuilt.ok, true);
     // (left to finish, so nothing is still at work in the folder when the test is cleared away)
+    // It is a follow-up to what is already merged, and says so in its line and its history
+    const followUp = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord);
+    assert.match(sliceLine(followUp), /^(Build|Test|Code Review|Merging) · a follow-up after it was merged as [0-9a-f]{7,}/);
+    assert.equal(runtime.sliceRecords.history(repo, spec).at(-1)?.text.startsWith('a follow-up after it was merged: Add the parser') || runtime.sliceRecords.history(repo, spec).some((entry) => entry.text === 'a follow-up after it was merged: Add the parser'), true);
     await ended((value(rebuilt) as { loopId: string }).loopId);
     await settle(other);
   });

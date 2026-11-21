@@ -129,6 +129,9 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
       if (phase === 'done') {
         return { ...entry, title: 'Done', detail: sentence(event.text || 'merged'), tone: 'ok' };
       }
+      if (phase === 'build' && /^a follow-up\b/.test(event.text)) {
+        return { ...entry, title: 'A follow-up was started', detail: sentence(event.text.replace(/^a follow-up /, '')), tone: 'plain' };
+      }
       return { ...entry, title: phase === 'build' && event.text === 'built again' ? 'Build started again' : `Moved to ${PHASE_NAME[phase]}`, detail: sentence(PHASE_MEANS[phase]), tone: 'plain' };
     });
 }
