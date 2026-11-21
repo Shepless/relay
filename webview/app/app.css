@@ -7189,3 +7189,14 @@ body.vscode-high-contrast .rl .tl-mark.say {
   grid-column: 2 / 4;
   grid-row: 3;
 }
+/* (a summary drawn as a "Requested → Done" list is that list's own card: not a card inside a card) */
+.rl .tl .summary:has(.checklist) {
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.rl .checklist {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--rl-panel);
+}
