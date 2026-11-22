@@ -13,7 +13,7 @@ import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
-import { Icon, RelayMark, TitleEdit, ago, elapsed, useNow } from '../ui';
+import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
 import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptionView } from './Composer';
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
@@ -211,7 +211,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
   if (!sessionId) {
-    return <Start bridge={bridge} onStarted={(id) => (setSessionId(id), inside?.started(id))} onOpen={inside?.openChat} />;
+    return <Start bridge={bridge} onStarted={(id) => (setSessionId(id), inside?.started(id))} />;
   }
   if (missing) {
     return <p className="empty">This chat is no longer in this workspace's history.</p>;
@@ -700,11 +700,10 @@ const CAREFUL = 'relay:careful';
 export const SHOWN = 150;
 /** The latest `count` replies of a chat, in order. */
 export const latest = <T,>(blocks: T[], count: number): T[] => (blocks.length > count ? blocks.slice(blocks.length - count) : blocks);
-/** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. */
+/** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. (Chats already open are in the Chats list.) */
 export function StartForm(props: {
   agents: AgentInfo[];
   folders: { name: string; path: string }[];
-  recent: Session[];
   agent: string;
   folder: string;
   text: string;
@@ -716,12 +715,10 @@ export function StartForm(props: {
   onEffort?(effort: string): void;
   starting: boolean;
   problem: string | undefined;
-  now: number;
   onAgent(name: string): void;
   onFolder(path: string): void;
   onText(text: string): void;
   onStart(): void;
-  onOpen(sessionId: string): void;
   /** Files and pictures attached to the first message: what is attached, the button, and the box as somewhere to drop them. */
   attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void>; onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void; attachedAny?: boolean; busy?: boolean };
 }) {
@@ -738,7 +735,7 @@ export function StartForm(props: {
         {props.attach?.dragging ? <div className="composer-drop">Drop to attach</div> : null}
         {props.attach?.chips}
         <textarea
-          rows={4}
+          rows={8}
           autoFocus
           value={props.text}
           placeholder={chosen?.isDefault ? `Describe the work. ${chosen.name} plans it and brings in the right agents.` : chosen ? `Tell ${chosen.name} what you need.` : 'Describe the work.'}
@@ -794,14 +791,13 @@ export function StartForm(props: {
       <Feedback said={props.problem ? { text: props.problem, bad: true } : undefined} />
       {(
         [
-          ['Start with an agent', 'Each has its own job, instructions and model.', props.agents.filter((candidate) => !candidate.plain)],
-          ['Or chat with an AI tool directly', 'A plain chat on one of your subscriptions. You pick the model.', props.agents.filter((candidate) => candidate.plain)],
+          ['Start with an agent', props.agents.filter((candidate) => !candidate.plain)],
+          ['Or chat with an AI tool directly', props.agents.filter((candidate) => candidate.plain)],
         ] as const
-      ).map(([title, hint, group]) =>
+      ).map(([title, group]) =>
         group.length ? (
           <section key={title}>
             <h2>{title}</h2>
-            <p className="hint start-hint">{hint}</p>
             <div className="start-agents" role="radiogroup" aria-label={title}>
               {group.map((candidate) => (
                 <button type="button" key={candidate.name} role="radio" aria-checked={candidate.name === props.agent} className={`start-agent${candidate.name === props.agent ? ' selected' : ''}${candidate.plain ? ' plain' : ''}`} onClick={() => props.onAgent(candidate.name)}>
@@ -819,31 +815,14 @@ export function StartForm(props: {
           </section>
         ) : null,
       )}
-      {props.recent.length ? (
-        <section>
-          <h2>Or carry on with a recent chat</h2>
-          {props.recent.map((session) => (
-            <button type="button" key={session.id} className="hist-row" onClick={() => props.onOpen(session.id)}>
-              <Icon name="comment" />
-              <span className="hist-title">{chatTitle(session) ?? 'Untitled chat'}</span>
-              <span className="hint">
-                {session.agentName} · {CHAT_WORD[chatStanding(undefined, session)]}
-              </span>
-              <span className="spacer" />
-              <span className="node-time">{ago(session.updatedAt, props.now)}</span>
-            </button>
-          ))}
-        </section>
-      ) : null}
     </div>
   );
 }
 
 /** A new chat: say what you want and who starts; the chat opens with that as its first message. */
-function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessionId: string): void; onOpen?(sessionId: string): void }) {
+function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: string): void }) {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
-  const [recent, setRecent] = useState<Session[]>([]);
   const [agent, setAgent] = useState('');
   const [folder, setFolder] = useState('');
   const [text, setText] = useState('');
@@ -873,11 +852,6 @@ function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessio
     const offers = () => void bridge.host('host.team.get', {}).then((answer) => answer.ok && setCatalog(answer.value.catalog));
     offers();
     const off = bridge.on(['team', 'subs'], offers);
-    void bridge.request('sessions.list', {}).then((answer) => {
-      if (answer.ok) {
-        setRecent(answer.value.filter((session) => !session.parentSessionId).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5));
-      }
-    });
     return off;
   }, [bridge]);
 
@@ -910,13 +884,11 @@ function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessio
     <StartForm
       agents={agents}
       folders={folders}
-      recent={recent}
       agent={agent}
       folder={folder}
       text={text}
       starting={starting}
       problem={problem}
-      now={Date.now()}
       offers={catalog[agent]}
       model={model}
       effort={effort}
@@ -953,7 +925,6 @@ function Start({ bridge, onStarted, onOpen }: { bridge: Bridge; onStarted(sessio
       }}
       onText={setText}
       onStart={() => void start()}
-      onOpen={(id) => (onOpen ? onOpen(id) : void bridge.host('host.openChat', { sessionId: id }))}
     />
   );
 }
