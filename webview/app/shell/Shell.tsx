@@ -27,7 +27,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
+import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
@@ -534,7 +534,14 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       }
       case 'agent': {
         const agent = agents.find((candidate) => candidate.name === view.name);
-        return agent ? <AgentPage agent={agent} onEdit={() => open({ kind: 'agentEdit', name: agent.name })} onMap={() => open({ kind: 'teamMap', name: agent.name })} /> : <p className="rl-muted rl-mid">Loading…</p>;
+        // (an agent's page is one page: read until Edit is pressed, then the same page as a form)
+        return agent ? (
+          <div className="rl-embed">
+            <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" onMap={() => open({ kind: 'teamMap', name: agent.name })} />
+          </div>
+        ) : (
+          <p className="rl-muted rl-mid">Loading…</p>
+        );
       }
       case 'agentEdit':
         return (

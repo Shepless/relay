@@ -5549,3 +5549,13 @@ body.vscode-high-contrast .gg-l1 {
   gap: 8px;
   padding: 10px 12px;
 }
+
+/* An agent, read: an ordered list inside a fact (its fallbacks, in the order they are tried) */
+.agent-read-list {
+  margin: 0;
+  padding-left: 1.3em;
+}
+/* (its settings line up down the page: one column of names across all five panels) */
+.agent-editor .form-body > .k-facts {
+  grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
+}

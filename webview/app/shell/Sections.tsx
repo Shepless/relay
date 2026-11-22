@@ -127,33 +127,6 @@ export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, 
   );
 }
 
-const ACCESS = { read: 'Read only', ask: 'Asks before it changes anything', auto: 'Changes files without asking' } as const;
-
-/** One agent: what it does, what it runs on and what it may do. Editing it, and the team map, open here in its place. */
-export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit(): void; onMap(): void }) {
-  return (
-    <>
-      <PageTitle>{agent.name}</PageTitle>
-      <ActionBar>
-        <BarActions actions={[{ label: 'Show on the team map', run: onMap }, { label: 'Edit this agent', primary: true, run: onEdit }]} />
-      </ActionBar>
-      <About>{agent.description ?? 'An agent of this team.'}</About>
-      <dl className="k-facts">
-        <dt>Runs on</dt>
-        <dd>{[agent.runsOn, agent.model, agent.effort].filter(Boolean).join(' · ')}</dd>
-        <dt>May</dt>
-        <dd>{agent.access ? ACCESS[agent.access] : agent.readOnly ? ACCESS.read : "As Relay's own setting says"}</dd>
-        {agent.fallbacks.length ? (
-          <>
-            <dt>When its allowance runs low</dt>
-            <dd>{agent.fallbacks.join(', ')}</dd>
-          </>
-        ) : null}
-      </dl>
-    </>
-  );
-}
-
 const listed = (title: string, items: string[], none: string) => (
   <section>
     <div className="k-label">
