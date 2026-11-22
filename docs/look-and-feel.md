@@ -105,8 +105,11 @@ Under the bar: how it stands and where it belongs, its outcome in a sentence, th
 - **An agent's closing summary** is a box headed "What you asked for, and where it stands", each point with a
   status mark.
 - **A job** is one card: its mark, its name, who and how long, and how it went as a chip.
-- **Its top is the page bar:** the chat's name, More (Rename), Outline and "Mark as done". How it stands and its
-  agent are on one line under it.
+- **Its top is the page bar:** the chat's name with how it stands and its agent beside it, then More (Rename),
+  Outline and "Mark as done".
+- **A question the agent asks is shown once:** as the last thing in its reply, after its summary, with its
+  answers. It is not repeated above the message box.
+- **A chat opens at its end**, on the newest message.
 
 ## The pieces
 

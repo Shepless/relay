@@ -156,6 +156,9 @@ function Took({ block }: { block: TurnBlock }) {
  * One turn. What was sent in (by the user, by Relay, by another agent) is a message on the right.
  * What came back runs down one line on the left: the agent speaking, then each thing that happened.
  */
+/** A part of a reply that asks the user something. */
+const asks = (part: ReturnType<typeof flowOf>[number]) => part.kind === 'item' && part.item.kind === 'question';
+
 export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemActions }) {
   const ended = turnEndLabel(block.turn);
   const spoke = block.entries.some((item) => item.kind === 'assistant_message' || item.kind === 'tool_call' || item.kind === 'reasoning') || !!block.summary;
@@ -173,7 +176,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
               <Took block={block} />
             </div>
           ) : null}
-          {parts.map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
+          {parts.filter((part) => !asks(part)).map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
           {block.summary ? (
             <div className="summary">
               <Checklist summary={text(block.summary)} actions={actions} />
@@ -181,6 +184,8 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
             </div>
           ) : null}
           {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
+          {/* (what it asks the user is the last thing in its reply, after its summary: it is what there is to do next) */}
+          {parts.filter(asks).map((part) => (part.kind === 'item' ? <Entry key={part.item.itemId} item={part.item} actions={actions} /> : null))}
           {ended && block.turn?.state !== 'queued' ? <div className={`turn-end turn-end-${block.turn?.state}`}>{ended}</div> : null}
         </div>
       ) : null}

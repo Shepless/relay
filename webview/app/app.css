@@ -6492,3 +6492,7 @@ body.vscode-high-contrast .gg-l1 {
   gap: 12px;
   padding: 12px;
 }
+
+.chat-about:empty {
+  display: none;
+}

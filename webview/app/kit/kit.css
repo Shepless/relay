@@ -925,6 +925,13 @@ button.k-file:hover {
 .k-pagebar-title {
   flex: 1 1 0;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+/* (with something beside it, the name takes only the room it needs) */
+.k-pagebar-title > h1:not(:last-child) {
+  flex: 0 1 auto;
 }
 .k-pagebar-do {
   flex: none;

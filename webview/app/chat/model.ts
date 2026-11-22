@@ -103,3 +103,18 @@ export function turnEndLabel(turn: Turn | undefined): string | undefined {
 export function changeCounts(change: FileChange): string {
   return change.added === null || change.removed === null ? 'binary' : `+${change.added} −${change.removed}`;
 }
+
+/**
+ * The turns of a chat as they are shown, with a question that is still open moved to the end of the last one. A
+ * question is asked once, in the chat itself; while it waits it is the last thing there, whatever arrived after
+ * it (a helper reporting back, a note from Relay), so it is never left behind up the page.
+ */
+export function withOpenQuestionsLast(blocks: TurnBlock[]): TurnBlock[] {
+  const open = (item: Item) => item.kind === 'question' && item.payload.state === 'open';
+  const last = blocks.at(-1);
+  const moved = blocks.slice(0, -1).flatMap((block) => block.entries.filter(open));
+  if (!last || !moved.length) {
+    return blocks;
+  }
+  return [...blocks.slice(0, -1).map((block) => ({ ...block, entries: block.entries.filter((item) => !open(item)) })), { ...last, entries: [...last.entries, ...moved] }];
+}

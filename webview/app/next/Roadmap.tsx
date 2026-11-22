@@ -44,7 +44,7 @@ export interface RoadmapActions {
   settleMilestone?(id: string, action: 'switch' | 'allow'): void;
 }
 
-/** The one thing to do about a slice from its row, when there is one: retry a failed one, build a ready one, agree a spec. */
+/** The one thing to do about a slice from its row, when there is one: see why it failed, review it, or build a ready one. */
 export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build'> & Pick<RoadmapActions, 'retry'>, open: () => void): { label: string; run(): void } | null {
   const step = stepOf(slice);
   if (step === 'failed') {
@@ -58,9 +58,7 @@ export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pic
   if (step !== 'planned') {
     return null;
   }
-  if (slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted')) {
-    return { label: 'Read and agree', run: open };
-  }
+  // (a plan to agree is read and agreed on its page, opened by its row: it has no button of its own)
   return milestone.ready.includes(slice.specPath) ? { label: 'Build', run: () => act.build(slice.specPath, false) } : null;
 }
 

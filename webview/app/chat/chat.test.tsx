@@ -11,7 +11,7 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, chatStatus } from './model';
+import { buildTranscript, chatStatus, withOpenQuestionsLast } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -197,12 +197,11 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(html.includes('Preview old.html'), false);
   });
 
-  test('the strip above the message box is the one thing that matters now: what is asked of you, else who is working', () => {
+  test('the strip above the message box says who is working, or which helper waits for you; a question is never there', () => {
     const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: 'Review it', state: 'working', activity: 'Read a.ts', since: 0, reasons: [], result: null, dispatchId: 'd', startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
-    const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} question={undefined} tries="" onAnswer={() => undefined} onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
-    // A question comes first, with its answers as buttons
-    assert.match(strip({ busy: true, working: [helper('Coder')], question: { id: 'q', title: 'Run npm install?\nIt adds a package.', options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }] } }), /<div class="now-strip ask now-question" role="status"><span class="now-text"><b>Lead<\/b> asked: Run npm install\?<\/span><span class="now-answers"><button type="button" class="k-btn k-btn-primary k-btn-lg">Allow once<\/button><button type="button" class="k-btn k-btn-lg">Refuse<\/button><\/span><\/div>/);
-    assert.match(strip({ question: { id: 'q', title: 'Which name?', options: [] } }), /Answer it above\./);
+    const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} tries="" onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
+    // (a question the agent asks is not here: it is in the chat itself, the last thing in its reply)
+    assert.doesNotMatch(strip({ busy: true, working: [helper('Coder')] }), /asked:|now-question/);
     // A helper that is waiting for the user, then this agent working, then its helpers working
     assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
     assert.match(strip({ busy: true, working: [helper('Coder')] }), /<div class="now-strip" role="status">.*<b>Lead<\/b> is working<\/span><\/div>/);
@@ -271,6 +270,14 @@ suite('Chat rendering from journal fixtures', () => {
     const open = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'open' })])[0]} actions={actions} />);
     assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="k-label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
     assert.match(open, /<button type="button" class="k-btn k-btn-primary k-btn-lg">Allow<\/button><button type="button" class="k-btn k-btn-lg">Reject<\/button>/);
+    // What it asks is the last thing in its reply: after what it said and after its closing summary, whatever order they were written in
+    const last = renderToStaticMarkup(<TurnView block={buildTranscript([turn('t9', 1, 'user', 'ended')], [item('question', 't9', { ...question, state: 'open' }), item('assistant_message', 't9', { text: 'Here is what I found.' }), item('summary', 't9', { text: 'Requested → Done\n- look into it → done' })])[0]} actions={actions} />);
+    assert.ok(last.indexOf('Here is what I found.') < last.indexOf('What you asked for, and where it stands') && last.indexOf('What you asked for, and where it stands') < last.indexOf('class="question question-open"'), 'said, then the summary, then the question');
+    // A question still open when something else arrives after it is moved to the end of the chat; one that is answered stays where it was asked
+    const later = withOpenQuestionsLast(buildTranscript([turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'mail', 'ended')], [item('question', 't1', { ...question, state: 'open' }), item('assistant_message', 't2', { text: 'Noted.' })]));
+    assert.deepEqual(later.map((block) => block.entries.map((entry) => entry.kind)), [[], ['assistant_message', 'question']]);
+    const settled = withOpenQuestionsLast(buildTranscript([turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'mail', 'ended')], [item('question', 't1', { ...question, state: 'answered', answer: 'reject' }), item('assistant_message', 't2', { text: 'Noted.' })]));
+    assert.deepEqual(settled.map((block) => block.entries.map((entry) => entry.kind)), [['question'], ['assistant_message']]);
     const answered = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'answered', answer: 'reject' })])[0]} actions={actions} />);
     assert.match(answered, /<div class="question-result">Answered: Reject<\/div>/);
     assert.equal(count(answered, '<button'), 0);

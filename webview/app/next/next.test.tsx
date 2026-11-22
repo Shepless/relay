@@ -110,7 +110,8 @@ suite('The roadmap: one slice, one status line', () => {
       ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
       ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'See why'],
       ['planned', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
-      ['planned', 'Arcs', 'Planned · not agreed (needs)', 'Read and agree'],
+      // (a plan to agree is read and agreed on its page: its row has no button)
+      ['planned', 'Arcs', 'Planned · not agreed (needs)', null],
       ['planned', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
     ]);
     assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
