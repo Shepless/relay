@@ -15,11 +15,13 @@ export interface RunActions {
 }
 
 /** The project's product: its recipe, what can be run, and what is running, kept fresh. */
-function useProduct(bridge: Bridge): ProductView | undefined {
-  return useQuery(bridge, async () => {
+function useProduct(bridge: Bridge): { view: ProductView | undefined; reload(): Promise<void> } {
+  // (read again the moment its record changes: a product that starts in a blink must not be shown as stopped for seconds after)
+  const query = useQuery(bridge, async () => {
     const answer = await bridge.host('host.run.get', {});
     return answer.ok ? answer.value : undefined;
-  }, { tables: ['product_runs', 'milestones', 'worktrees'], everyMs: 5000 }).value;
+  }, { tables: ['product_runs', 'milestones', 'worktrees', 'slices'] });
+  return { view: query.value, reload: query.reload };
 }
 
 function runActions(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell']): RunActions {
@@ -63,17 +65,17 @@ export const runningOf = (view: ProductView | undefined, actions: RunActions, as
 
 /** The product's running state, kept in one place for the whole app (see `Running`). Called once, by the shell. */
 export function useRunning(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell'], more: Partial<RunActions> = {}): Running {
-  const view = useProduct(bridge);
+  const { view, reload } = useProduct(bridge);
   const [asked, setAsked] = useState<Asked>();
-  // (the engine has answered: its word is what is shown from here on)
-  useEffect(() => setAsked(undefined), [view?.run?.state, view?.run?.target, view?.run?.startedAt]);
   const base = runActions(bridge, tell);
+  // A click is shown at once, and stays shown until the start or stop has ended AND how the product now stands has
+  // been read: never dropped in between, where the button would fall back to what it said before the click
+  const settle = (answer: Parameters<typeof tell>[0]) => void reload().then(() => (setAsked(undefined), tell(answer)), () => (setAsked(undefined), tell(answer)));
   return {
     ...base,
     ...more,
-    // (the host answers when the start or stop has ended, or was declined: either way the click is no longer pending)
-    start: (target) => (setAsked({ what: 'start', target }), void bridge.host('host.run.start', { target }).then((answer) => (setAsked(undefined), tell(answer)))),
-    stop: () => (setAsked({ what: 'stop' }), void bridge.host('host.run.stop', {}).then((answer) => (setAsked(undefined), tell(answer)))),
+    start: (target) => (setAsked({ what: 'start', target }), void bridge.host('host.run.start', { target }).then(settle)),
+    stop: () => (setAsked({ what: 'stop' }), void bridge.host('host.run.stop', {}).then(settle)),
     view,
     now: nowOf(view, asked),
   };

@@ -21,12 +21,14 @@ export interface QueryOptions {
  * read, and no timer is left, after the screen is gone. `load` returns the value, or undefined to keep
  * what is shown.
  */
-export function useQuery<T>(bridge: Bridge, load: () => Promise<T | undefined>, options: QueryOptions = {}): { value: T | undefined; reload(): void } {
+export function useQuery<T>(bridge: Bridge, load: () => Promise<T | undefined>, options: QueryOptions = {}): { value: T | undefined; /** Reads again now; settled once what was read is what is shown. */ reload(): Promise<void> } {
   const [value, setValue] = useState<T | undefined>();
   const latest = useRef(load);
   latest.current = load;
   const asked = useRef(0);
-  const again = useRef<() => void>(() => undefined);
+  const again = useRef<() => Promise<void>>(() => Promise.resolve());
+  /** The read asked for last: an answer to an earlier one is dropped, so only this one says what is shown. */
+  const last = useRef<Promise<void>>(Promise.resolve());
   const topics = (options.topics ?? []).join(',');
   const tables = options.tables === 'all' ? 'all' : (options.tables ?? []).join(',');
   const everyMs = options.everyMs ?? 0;
@@ -34,35 +36,35 @@ export function useQuery<T>(bridge: Bridge, load: () => Promise<T | undefined>, 
     let gone = false;
     let frame = 0;
     let waiting = 0;
-    const read = () => {
+    const read = (): Promise<void> => {
       const mine = ++asked.current;
-      void latest.current().then(
+      return (last.current = latest.current().then(
         (next) => {
           if (!gone && mine === asked.current && next !== undefined) {
             setValue(next);
           }
         },
         () => undefined,
-      );
+      ));
     };
     const soon = () => {
       if (everyMs) {
         waiting ||= window.setTimeout(() => {
           waiting = 0;
-          read();
+          void read();
         }, everyMs);
       } else {
         frame ||= requestAnimationFrame(() => {
           frame = 0;
-          read();
+          void read();
         });
       }
     };
     again.current = read;
-    read();
+    void read();
     const offs: (() => void)[] = [];
     if (topics) {
-      offs.push(bridge.on(topics.split(',') as UpdateTopic[], read));
+      offs.push(bridge.on(topics.split(',') as UpdateTopic[], () => void read()));
     }
     if (tables) {
       const wanted = tables === 'all' ? undefined : new Set(tables.split(','));
@@ -75,5 +77,18 @@ export function useQuery<T>(bridge: Bridge, load: () => Promise<T | undefined>, 
       window.clearTimeout(waiting);
     };
   }, [bridge, topics, tables, everyMs, ...(options.key ?? [])]);
-  return { value, reload: () => again.current() };
+  return {
+    value,
+    // (a read that was overtaken by a newer one is not the end of it: wait for the one that counts)
+    reload: async () => {
+      let read = again.current();
+      for (;;) {
+        await read;
+        if (last.current === read) {
+          return;
+        }
+        read = last.current;
+      }
+    },
+  };
 }
