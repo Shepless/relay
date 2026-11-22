@@ -4,7 +4,7 @@ import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contract
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, Menu } from '../kit';
+import { About, BarActions, PaneBar } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel } from '../kit/Panel';
@@ -266,14 +266,16 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
   );
   return (
     <>
-      <div className="rl-lh">
-        <h2>Home</h2>
-        {onNewChat ? (
-          <Button variant="primary" onClick={onNewChat}>
-            New chat
-          </Button>
-        ) : null}
-      </div>
+      <PaneBar
+        title="Home"
+        action={
+          onNewChat ? (
+            <Button variant="primary" onClick={onNewChat}>
+              New chat
+            </Button>
+          ) : null
+        }
+      />
       {top}
       {empty}
       {group(
@@ -316,19 +318,11 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
   }, { key: [row.chat?.sessionId, row.chat?.questionId] }).value;
   return (
     <>
-      <div className="rl-top">
-        <span className={`k-chip k-chip-lg k-chip-accent ${bad ? 'k-chip-bad' : 'k-chip-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>
-        <span className="k-grow" />
-        {row.open ? <Button onClick={row.open}>Open its chat</Button> : null}
-      </div>
-      <div className="rl-head">
-        <Num big bad={bad}>
-          {bad ? '!' : '?'}
-        </Num>
-        <div>
-          <h1>{row.title}</h1>
-        </div>
-      </div>
+      <PageTitle>{row.title}</PageTitle>
+      <ActionBar>
+        <BarActions actions={[row.open ? { label: 'Open its chat', run: row.open } : null]} />
+      </ActionBar>
+      <About chip={<span className={`k-chip k-chip-lg k-chip-accent ${bad ? 'k-chip-bad' : 'k-chip-needs'}`}>{bad ? 'Problem' : 'Needs you'}</span>} />
       <section className={`k-box${bad ? ' k-box-bad' : ''}`}>
         {asked || row.meta ? <p className="rl-need-text">{asked || row.meta}</p> : null}
         <div className="rl-answers">
@@ -726,14 +720,6 @@ function PlanTab({ bridge, entry, act, job, now }: { bridge: Bridge; entry: Slic
           </div>
         </>
       ) : null}
-      {/* (its buttons are in the row at the top of the middle pane, on the right of Back) */}
-      <ActionBar>
-        {toAgree ? (
-          <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
-            Agree the plan
-          </Button>
-        ) : null}
-      </ActionBar>
       {/* (to be agreed: all of it is there to read, without a click) */}
       <details className="k-fold" open={toAgree}>
         <summary>The plan as written</summary>
@@ -944,15 +930,17 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, job, now }:
   return (
     <>
       <PageTitle>{slice.title}</PageTitle>
-      {/* (in the bar: what is rare or cannot be undone under More, then its chat; a tab's own main button comes after) */}
+      {/* (its buttons are all in the bar, on every tab: its chat, the plan to agree when there is one; what is rare or cannot be undone under More) */}
       <ActionBar>
-        <Menu
-          items={[
-            slice.hasSpec && { label: 'Open its plan file', run: () => act.openFile(slice.specPath) },
+        <BarActions
+          actions={[
+            chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
+            phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
+            slice.hasSpec && { label: 'Open its plan file', rare: true, run: () => act.openFile(slice.specPath) },
+            (phase === 'done' || phase === 'failed') && !!slice.record && { label: 'Its receipt', rare: true, run: () => act.openFile(receiptOf(slice.specPath)) },
             (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
           ]}
         />
-        {chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null}
       </ActionBar>
       <About
         // (asked something by its own job: it says that, not where its record stopped)

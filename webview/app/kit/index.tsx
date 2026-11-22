@@ -7,7 +7,7 @@ import { useState, type ReactNode } from 'react';
  */
 export { Panel, Chevron, usePanels } from './Panel';
 export { Button, IconButton } from './Button';
-import { IconButton } from './Button';
+import { Button, IconButton } from './Button';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
 export type Tone = 'needs' | 'work' | 'done' | 'bad' | 'quiet' | 'accent';
@@ -204,13 +204,74 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
   );
 }
 
-/** The heading of a list in the left column, with its one button. */
-export function ListHead({ title, action }: { title: string; action?: ReactNode }) {
+/**
+ * The bar at the top of a pane. All three panes have the same one: the same height and surface, the name on the
+ * left, what can be done on the right, and it stays put while what is under it scrolls. This is the left and the
+ * right pane's (the list's name with its one "new" button; what the context pane shows). The middle pane's is
+ * `PageBar`, filled by the page that is open.
+ */
+export function PaneBar({ title, action }: { title: string; action?: ReactNode }) {
   return (
-    <div className="k-list-head">
+    <header className="k-pagebar">
       <h2>{title}</h2>
       {action}
-    </div>
+    </header>
+  );
+}
+
+/** The heading of a list in the left column, with its one button: the left pane's bar. */
+export const ListHead = PaneBar;
+
+/** Something a page can do, for its bar. */
+export interface BarAction {
+  label: string;
+  run(): void;
+  /** The one main thing: filled, and last. */
+  primary?: boolean;
+  /** It cannot be undone. Never beside the main button: under More, unless it is all there is. */
+  danger?: boolean;
+  /** Rare: under More, however much room there is. */
+  rare?: boolean;
+  icon?: string;
+  title?: string;
+  disabled?: boolean;
+}
+
+/**
+ * How a page's actions are split between buttons and More. At most two have words, the main one last; what is
+ * rare or cannot be undone is under More. More is never the only thing in a bar, and never holds one harmless
+ * thing while there is room for it as a button.
+ */
+export function splitActions(actions: (BarAction | false | null | undefined)[]): { shown: BarAction[]; more: BarAction[] } {
+  const all = actions.filter((action): action is BarAction => !!action);
+  const plain = all.filter((action) => !action.rare && !action.danger);
+  const main = plain.filter((action) => action.primary).slice(0, 1);
+  const rest = plain.filter((action) => !main.includes(action));
+  // (the main thing last; one other before it, or two others when there is no main thing)
+  const shown = [...rest.slice(0, 2 - main.length), ...main];
+  const more = all.filter((action) => !shown.includes(action));
+  // More is never the only thing in a bar: with nothing else shown, the first thing that can be undone is a button
+  // (or the one thing there is, whatever it is)
+  if (!shown.length && more.length) {
+    const first = more.find((action) => !action.danger) ?? (more.length === 1 ? more[0] : undefined);
+    return first ? { shown: [first], more: more.filter((action) => action !== first) } : { shown, more };
+  }
+  // One thing left over and room for it: a button, unless it cannot be undone (that is never beside another button)
+  return more.length === 1 && shown.length < 2 && !more[0].danger ? { shown: [more[0], ...shown], more: [] } : { shown, more };
+}
+
+/** A page's actions, laid out for its bar by the one rule (see `splitActions`). */
+export function BarActions({ actions }: { actions: (BarAction | false | null | undefined)[] }) {
+  const { shown, more } = splitActions(actions);
+  return (
+    <>
+      <Menu items={more.map((action) => ({ label: action.label, danger: action.danger, title: action.title, run: action.run }))} />
+      {shown.map((action) => (
+        <Button key={action.label} variant={action.primary ? 'primary' : action.danger ? 'danger' : 'secondary'} icon={action.icon} title={action.title} disabled={action.disabled} onClick={action.run}>
+          {action.label}
+        </Button>
+      ))}
+    </>
   );
 }
 

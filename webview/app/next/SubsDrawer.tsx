@@ -1,6 +1,6 @@
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, Bar, Chip, Empty, Label, ListHead, Menu, Panel } from '../kit';
+import { About, Bar, BarActions, Chip, Empty, Label, ListHead, Panel } from '../kit';
 import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
@@ -83,15 +83,14 @@ export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now
     <>
       <PageTitle>{sub.name}</PageTitle>
       <ActionBar>
-        <Menu items={[{ label: 'Edit how it is started', run: actions.edit }, { label: 'Remove', danger: true, run: () => actions.remove(sub.name) }]} />
-        <Button icon="key" onClick={() => actions.signIn(sub.name)}>
-          Sign in
-        </Button>
-        {sub.usageSupported ? (
-          <Button variant="primary" icon="refresh" disabled={reading} onClick={() => actions.refresh(sub.kind)}>
-            {reading ? 'Reading…' : 'Read usage again'}
-          </Button>
-        ) : null}
+        <BarActions
+          actions={[
+            { label: 'Sign in', icon: 'key', run: () => actions.signIn(sub.name) },
+            sub.usageSupported && { label: reading ? 'Reading…' : 'Read usage again', icon: 'refresh', primary: true, disabled: reading, run: () => actions.refresh(sub.kind) },
+            { label: 'Edit how it is started', rare: true, run: actions.edit },
+            { label: 'Remove', danger: true, run: () => actions.remove(sub.name) },
+          ]}
+        />
       </ActionBar>
       <About chip={<Chip big tone={status === 'prob' ? 'bad' : status === 'needs' ? 'needs' : status === 'work' ? 'work' : status === 'done' ? 'done' : 'quiet'} spin={status === 'work'}>{status === 'prob' ? 'Used up' : status === 'needs' ? 'Nearly used up' : status === 'work' ? `${sub.working} working` : status === 'done' ? 'Ready' : 'Not read yet'}</Chip>} where={sub.limits.length ? `Read ${ago(read, now)}` : undefined}>
         {account || 'An AI tool Relay runs agents on.'}

@@ -272,7 +272,7 @@ suite('The redesign: the subscriptions drawer', () => {
   test('Subscriptions lists every AI tool as a panel, closest to its limit first: its header says how full it is, and open it shows every allowance', () => {
     const subs = [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })];
     const html = renderToStaticMarkup(<SubsList subs={subs} selected="Codex" onPick={noop} onAdd={noop} reading={false} />);
-    assert.match(html, /^<div class="k-list-head"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/div>/);
+    assert.match(html, /^<header class="k-pagebar"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/header>/);
     assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
     // Its name opens its own page; its bar is its fullest allowance, amber as it nears the limit
     assert.match(html, /<section class="k-panel" aria-label="Claude Code" data-open="true">.*<button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open Claude Code">Claude Code<\/button><div class="k-ph-meta"><span class="k-bar k-bar-needs" role="img" aria-label="Weekly: 88% used"/);

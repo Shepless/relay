@@ -40,18 +40,47 @@ Relay fills the window with four columns. "Collapse" puts it beside the code as 
 | The middle | The one thing that is open. It starts with the page bar. |
 | The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
 
-### The page bar
+### The bar at the top of each pane
 
-The top of the middle column is the same on every page, and it stays put while the page scrolls.
+The list, the middle and the right pane each start with the same bar: the same height, surface and title size. It
+stays put while what is under it scrolls, so the three line up and the buttons are always in reach.
 
-- **Left:** Back, as an arrow, when there is somewhere to go back to. Then the name of what is open, on one line.
-  The full name shows on hover.
-- **Right:** what can be done, which changes with the page. At most two buttons have words. The main one is last,
-  at the far right. Anything rare, and anything that cannot be undone, is under More.
-- **Not in the bar:** how it stands, where it belongs, a one-line description, tabs. These open the page under the
-  bar (the About piece, then Tabs) and scroll away with it.
+| Pane | Left of the bar | Right of the bar |
+| --- | --- | --- |
+| The list | The section's name | Its one "new" button: New chat, New agent, New topic, Add |
+| The middle | Back (an arrow) when there is somewhere to go back to, then the name of what is open, on one line | What can be done with it |
+| The right | What the pane shows: "Agents and timeline", "A commit" | Nothing |
 
-A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` (both in `webview/app/inside.tsx`).
+**A page's actions live in its bar, never in its body.** A button stays in the body only when it answers something
+shown right there: Approve and "Ask for changes" on a review, "Fix it with Lead" on a failure, the answers to a
+question, "Add it" on a suggestion.
+
+How the bar lays actions out is one rule, in `splitActions` (`webview/app/kit/index.tsx`), and no page decides it
+for itself:
+
+- At most two buttons have words. The main one is filled and last, at the far right.
+- What is rare, and what cannot be undone, is under More.
+- What cannot be undone is never beside another button.
+- More is never the only thing in a bar, and never holds one harmless thing while there is room for it as a button.
+
+| Page | In the bar | Under More |
+| --- | --- | --- |
+| Knowledge topic | Quick check, **Read and edit it** | Research it |
+| Agent | Show on the team map, **Edit this agent** | |
+| Slice, plan to agree | Open its chat, **Agree the plan** | Open its plan file, Delete |
+| Slice, being built | Open its plan file, Open its chat | |
+| Slice, done or failed | Open its chat | Open its plan file, Its receipt, Delete |
+| Milestone with a slice ready | **Build slice 04** | The other ready slices, Delete |
+| Milestone to plan | **Plan its slices** | Delete |
+| Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
+| Chat | Outline, **Mark as done** | Rename |
+| A question, Git, Settings | Open its chat, or nothing | |
+
+What is not in the bar: how the thing stands, where it belongs, a line on what it is for, and its tabs. These open
+the page under the bar (the About piece, then Tabs) and scroll away with it.
+
+A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
+right pane use `PaneBar`.
 
 ### A chat
 
@@ -86,7 +115,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `Label` | The one small heading over a run of things. |
 | `Fold` | Detail kept out of the way inside a page. Chevron on the left, as on a panel. |
 | `Table`, `Facts` | Things with the same few facts each; a name and its value down a page. |
-| `PageBar`, `About`, `ListHead` | The top of a page; what opens the page under it; the heading of a list. |
+| `PaneBar`, `PageBar`, `BarActions`, `About` | The bar at the top of a pane; the middle pane's; a page's actions laid out by the one rule; what opens the page under the bar. |
 | `Bar` | How far something is. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
 | `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |

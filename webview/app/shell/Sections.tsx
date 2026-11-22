@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
 import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
@@ -15,40 +15,12 @@ import type { RoadmapActions } from '../next/Roadmap';
 import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
-import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Code, Delta, FileRow, Label, Line, Menu } from '../kit';
+import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
-
-/** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
-export function SubjectPage({ subject, lead }: { subject: PanelSubject; lead?: ReactNode }) {
-  return (
-    <>
-      <PageTitle>{subject.title}</PageTitle>
-      <About>{subject.kind}</About>
-      {/* (its buttons are in the page bar: two with words at most, the main one last; what is left, or cannot be undone, under More) */}
-      {subject.actions.length ? (
-        <ActionBar>
-          <Menu items={[...subject.actions.slice(2), ...subject.actions.slice(0, 2).filter((action) => action.danger)].map((action) => ({ label: action.label, danger: action.danger, run: action.run }))} />
-          {subject.actions
-            .slice(0, 2)
-            .filter((action) => !action.danger)
-            .reverse()
-            .map((action, index, shown) => (
-              <Button key={action.label} variant={index === shown.length - 1 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
-                {action.label}
-              </Button>
-            ))}
-        </ActionBar>
-      ) : null}
-      {lead}
-      <div className="rl-subject">{subject.body}</div>
-    </>
-  );
-}
 
 /** How many chats are "Recent" in the Chats list. */
 export const RECENT_CHATS = 10;
@@ -86,12 +58,14 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
   );
   return (
     <>
-      <div className="rl-lh">
-        <h2>Chats</h2>
-        <Button variant="primary" onClick={onNew}>
-          New chat
-        </Button>
-      </div>
+      <PaneBar
+        title="Chats"
+        action={
+          <Button variant="primary" onClick={onNew}>
+            New chat
+          </Button>
+        }
+      />
       {/* (the last ten, then the rest folded away; the same panels as Home) */}
       {rows.length ? (
         <Panel title="Recent" mark={<span className={`k-mark k-mark-${recent.some((row) => row.state === 'needs') ? 'needs' : recent.some((row) => row.state === 'work') ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has('recent')} onToggle={() => toggle('recent')} hint={said(recent)}>
@@ -126,10 +100,7 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
   ];
   return (
     <>
-      <div className="rl-lh">
-        <h2>Agents</h2>
-        <Button onClick={onNew}>New agent</Button>
-      </div>
+      <PaneBar title="Agents" action={<Button onClick={onNew}>New agent</Button>} />
       {groups.map(([name, list]) =>
         list.length || name !== 'Needs you' ? (
           <Panel key={name} title={name} mark={<span className={`k-mark k-mark-${name === 'Needs you' ? 'needs' : name === 'Running' ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has(name)} onToggle={() => setShut((current) => new Set(current.has(name) ? [...current].filter((other) => other !== name) : [...current, name]))} hint={list.length ? list.slice(0, 3).map((agent) => agent.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '') : 'none'}>
@@ -160,6 +131,9 @@ export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit()
   return (
     <>
       <PageTitle>{agent.name}</PageTitle>
+      <ActionBar>
+        <BarActions actions={[{ label: 'Show on the team map', run: onMap }, { label: 'Edit this agent', primary: true, run: onEdit }]} />
+      </ActionBar>
       <About>{agent.description ?? 'An agent of this team.'}</About>
       <dl className="k-facts">
         <dt>Runs on</dt>
@@ -173,12 +147,6 @@ export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit()
           </>
         ) : null}
       </dl>
-      <div className="k-line">
-        <Button variant="primary" onClick={onEdit}>
-          Edit this agent
-        </Button>
-        <Button onClick={onMap}>Show on the team map</Button>
-      </div>
     </>
   );
 }
@@ -227,10 +195,7 @@ export const topicLine = (topic: KnowledgeTopic) =>
 export function TopicList({ topics, selected, onPick, onNew, suggestions }: { topics: KnowledgeTopic[]; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
   return (
     <>
-      <div className="rl-lh">
-        <h2>Knowledge</h2>
-        <Button onClick={onNew}>New topic</Button>
-      </div>
+      <PaneBar title="Knowledge" action={<Button onClick={onNew}>New topic</Button>} />
       {suggestions ? (
         <button type="button" className="rl-item" aria-current={selected === '' ? 'true' : undefined} onClick={() => onPick('')}>
           <Num>{suggestions}</Num>
@@ -259,7 +224,8 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   }
   return (
     <>
-      <h2 className="rl-s">Suggested by agents</h2>
+      <PageTitle>Suggested by agents</PageTitle>
+      <About>What agents learned while working that they think is worth keeping. Add it to the knowledge, or dismiss it.</About>
       {proposals.map((proposal) => (
         <div key={proposal.id} className="k-box">
           <b>{proposal.kind === 'note' ? `A note for ${proposal.topic}` : `A new topic: ${proposal.title}`}</b>
@@ -282,6 +248,15 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
   return (
     <>
       <PageTitle>{topic.title}</PageTitle>
+      <ActionBar>
+        <BarActions
+          actions={[
+            { label: 'Quick check', title: 'Looks for files this topic points to that are gone or changed. No AI is used', run: onCheck },
+            { label: 'Read and edit it', primary: true, run: onOpen },
+            { label: 'Research it', rare: true, title: 'An agent researches this topic and rewrites it', run: onResearch },
+          ]}
+        />
+      </ActionBar>
       <About>{topicLine(topic)}</About>
       <dl className="k-facts">
         {topic.description ? (
@@ -293,13 +268,6 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
         <dt>Where it stands</dt>
         <dd>{topic.toCheck.length ? topic.toCheck.map((issue) => issue.text).join(' ') : `Up to date${topic.verified ? `, checked ${topic.verified}` : ''}.`}</dd>
       </dl>
-      <div className="k-line">
-        <Button variant="primary" onClick={onOpen}>
-          Read and edit it
-        </Button>
-        <Button onClick={onCheck}>Quick check</Button>
-        <Button onClick={onResearch}>Research it</Button>
-      </div>
     </>
   );
 }
@@ -625,8 +593,16 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
   return (
     <>
       <PageTitle>{milestone.title}</PageTitle>
+      {/* (its buttons are all in the bar: build what is ready, or plan its slices; Delete under More unless it is all there is) */}
       <ActionBar>
-        <Menu items={[more.deleteMilestone && record?.state !== 'merging' && { label: 'Delete', danger: true, title: 'Removes it from the roadmap with its slice plans, after asking once', run: () => more.deleteMilestone?.(milestone.id) }]} />
+        <BarActions
+          actions={[
+            milestone.planning ? { label: 'Open its chat', run: () => actions.openChat(milestone.planning as string) } : null,
+            !entries.length && !milestone.planning && milestone.canPlan ? { label: 'Plan its slices', primary: true, run: () => actions.planMilestone(milestone.id, milestone.title) } : null,
+            ...ready.map((entry, index) => ({ label: `Build slice ${entry.n}`, primary: index === 0, rare: index > 0, title: `Builds ${entry.slice.title} on its own branch, tests it, has it reviewed and merges it into this milestone`, run: () => actions.build(entry.slice.specPath, false) })),
+            more.deleteMilestone && record?.state !== 'merging' ? { label: 'Delete', danger: true, title: 'Removes it from the roadmap with its slice plans, after asking once', run: () => more.deleteMilestone?.(milestone.id) } : null,
+          ]}
+        />
       </ActionBar>
       <About chip={<span className={`k-chip k-chip-lg k-chip-accent${record?.state === 'failed' ? (commitFirst ? ' k-chip-needs' : ' k-chip-bad') : record?.state === 'done' ? ' k-chip-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
         {milestone.summary[0] ?? milestone.hint}
@@ -648,15 +624,6 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
         <section className="k-box">
           <h3>{milestone.planning ? 'Being broken into slices now' : 'Not broken into slices yet'}</h3>
           <p className="rl-muted">Lead and the Architect write its slices, each with what it is for and its checks. They appear here by themselves; nothing is built until you agree a slice and start it.</p>
-          <div className="k-line">
-            {milestone.planning ? (
-              <Button onClick={() => actions.openChat(milestone.planning as string)}>Open its chat</Button>
-            ) : milestone.canPlan ? (
-              <Button variant="primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
-                Plan its slices
-              </Button>
-            ) : null}
-          </div>
         </section>
       ) : record?.state === 'awaiting' ? (
         <>
@@ -722,13 +689,9 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
         <section className="k-box">
           <h3>{ready.length === 1 ? 'One slice can be built now' : `${ready.length} slices can be built now`}</h3>
           <p className="rl-muted">Its plan is agreed and nothing it waits for is still to come. Each is built on its own branch, tested, reviewed and merged into this milestone by itself.</p>
-          <div className="rl-answers">
-            {ready.map((entry, index) => (
-              <Button key={entry.slice.specPath} variant={index === 0 ? 'primary' : 'secondary'} size="lg" onClick={() => actions.build(entry.slice.specPath, false)}>
-                Build {entry.n} {entry.slice.title}
-              </Button>
-            ))}
-          </div>
+          <p className="rl-muted">
+            Ready: {ready.map((entry) => `${entry.n} ${entry.slice.title}`).join(', ')}. Build {ready.length === 1 ? 'it' : 'them'} from the bar above.
+          </p>
         </section>
       ) : null}
       {entries.length ? (

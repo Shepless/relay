@@ -29,6 +29,7 @@ import { useNow } from '../ui';
 import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
+import { PaneBar } from '../kit';
 import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -436,9 +437,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       />
     ) : place.section === 'roadmap' ? (
       <>
-        <div className="rl-lh">
-          <h2>Roadmap</h2>
-        </div>
+        <PaneBar title="Roadmap" />
         {plan.plan ? (
           <RoadmapList
             plan={plan.plan}
@@ -589,7 +588,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
-  const sideColumn = sideEntry ? (
+  const sideBody = sideEntry ? (
     <SliceSide entry={sideEntry} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
   ) : agentShown ? (
     <AgentSide agent={agentShown} working={worksOn(dashboard, agentShown.name)} />
@@ -597,6 +596,13 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     <TopicSide topic={topicShown} />
   ) : place.section === 'git' && !view && commit ? (
     <CommitSide bridge={bridge} hash={commit} owner={commitOwner(commit)} now={now} />
+  ) : null;
+  // (the context pane has the same bar as the other two, and it says what the pane shows)
+  const sideColumn = sideBody ? (
+    <>
+      <PaneBar title={sideEntry ? 'Agents and timeline' : agentShown ? 'How it works with others' : topicShown ? 'Who it is given to' : 'A commit'} />
+      {sideBody}
+    </>
   ) : null;
   const beside = !!sideColumn && width >= SIDE_PX;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)

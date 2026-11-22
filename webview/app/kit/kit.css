@@ -626,19 +626,6 @@ button.k-row {
   margin: 0;
 }
 
-/* (the heading of a list in the left column) */
-.k-list-head {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-}
-.k-list-head h2 {
-  margin: 0;
-  flex: 1;
-  font-size: var(--k-t-lg);
-  font-weight: 700;
-}
-
 /* Bar: how far something is. */
 .k-bar {
   display: block;
@@ -834,21 +821,25 @@ button.k-file:hover {
   white-space: nowrap;
 }
 
-/* Page bar: the top of whatever is open in the middle. It stays put while the page scrolls under it. Three things
-   only: the way back, the name on one line, and what can be done (two buttons with words at most). */
+/* The bar at the top of a pane: the same in all three (the list's, the page's, the context's). It stays put while
+   what is under it scrolls. The name on the left, what can be done on the right: Back and two buttons with words
+   at most in the middle pane. */
 .k-pagebar {
   position: sticky;
   top: 0;
   z-index: 3;
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--k-s-2);
-  min-height: 46px;
-  padding: var(--k-s-2) var(--k-s-4);
-  background: linear-gradient(var(--k-head), var(--k-head)), var(--vscode-editor-background);
+  height: 46px;
+  box-sizing: border-box;
+  padding: 0 var(--k-s-4);
+  background: linear-gradient(var(--k-head), var(--k-head)), var(--vscode-sideBar-background, var(--vscode-editor-background));
   border-bottom: 1px solid var(--k-line);
 }
-.k-pagebar h1 {
+.k-pagebar h1,
+.k-pagebar h2 {
   flex: 1 1 0;
   margin: 0;
   min-width: 0;
@@ -944,13 +935,26 @@ button.k-file:hover {
 .k-pagebar-do > .editor-actions {
   display: contents;
 }
-.k-pagebar:not(:has(h1, button)) {
+.k-pagebar:not(:has(h1, h2, button)) {
   display: none;
 }
 .rl-centre > .k-pagebar {
   top: -18px;
   margin: -18px -24px 0;
   padding-inline: 24px;
+}
+/* (the list's bar spans its pane and stays at its top; the context pane's too) */
+.rl-list > .k-pagebar {
+  top: -16px;
+  margin: -16px -12px 0;
+  padding-inline: 12px;
+}
+.rl-narrow .rl-list > .k-pagebar {
+  top: -12px;
+  margin: -12px -12px 0;
+}
+.rl-right > .k-pagebar {
+  top: 0;
 }
 .rl-narrow .rl-centre > .k-pagebar {
   top: -12px;
