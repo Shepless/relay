@@ -30,6 +30,9 @@ export interface WorkNode {
   endedAt: number | null;
   /** For a review: what the reviewer said. */
   verdict: 'approved' | 'changes_needed' | null;
+  /** How this go at its task stands, as the job's graph says it too (the engine's one reading: board/says.ts). Only on work that was handed out. */
+  word?: string;
+  tone?: 'working' | 'waiting' | 'done' | 'failed' | 'idle';
   /** The agents helping this one, nested as they were started. */
   children: WorkNode[];
 }
@@ -48,6 +51,8 @@ export const workNodeSchema: z.ZodType<WorkNode> = z.lazy(() =>
     startedAt: z.number().nullable(),
     endedAt: z.number().nullable(),
     verdict: z.enum(['approved', 'changes_needed']).nullable(),
+    word: z.string().optional(),
+    tone: z.enum(['working', 'waiting', 'done', 'failed', 'idle']).optional(),
     children: z.array(workNodeSchema),
   }),
 );

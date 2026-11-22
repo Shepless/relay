@@ -7,7 +7,7 @@ import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
-import { Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
+import { LOOP_SAYS, Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -534,7 +534,8 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
 
 /** What a helper's state is called on its line: what it did when it is done, what it is doing while it works. */
 function wordOf(node: WorkNode): string {
-  return node.verdict === 'approved' ? 'Approved' : node.verdict === 'changes_needed' ? 'Asked for changes' : STATE[node.state].word;
+  // (said by the engine, the same as on the job's graph; an agent nobody handed work to has only its state)
+  return node.word ?? STATE[node.state].word;
 }
 
 /**
@@ -543,7 +544,7 @@ function wordOf(node: WorkNode): string {
  */
 export function HandoverLine({ node, actions, open = false }: { node: WorkNode; actions: ItemActions; open?: boolean }) {
   const now = useNow(timing(node));
-  const tone = node.verdict === 'changes_needed' ? 'failed' : STATE[node.state].tone;
+  const tone = node.tone ?? STATE[node.state].tone;
   const end = node.endedAt ?? (timing(node) ? now : null);
   const live = node.state === 'working' || node.state === 'starting' || node.state === 'waiting';
   return (
@@ -591,7 +592,6 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
  * A build, check and review as one card that updates in place: its status, title, who is on it and which
  * try, and how it went as one word. Open while it runs; its steps inside.
  */
-const JOB_SAYS: Record<string, { word: string; tone: 'work' | 'done' | 'needs' | 'bad' }> = { running: { word: 'Under way', tone: 'work' }, approved: { word: 'Approved', tone: 'done' }, changes_needed: { word: 'Changes needed', tone: 'needs' }, failed: { word: 'Failed', tone: 'bad' } };
 
 export function JobCard({ story, actions }: { story: LoopStory; actions: ItemActions }) {
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
@@ -609,9 +609,9 @@ export function JobCard({ story, actions }: { story: LoopStory; actions: ItemAct
           </span>
         </span>
         {/* (how it went as one word, the same chip as everywhere) */}
-        <span className={`k-chip k-chip-${JOB_SAYS[story.state]?.tone ?? 'work'}`}>
+        <span className={`k-chip${status === 'idle' ? '' : ` k-chip-${status === 'prob' ? 'bad' : status}`}`}>
           {story.state === 'running' ? <span className="k-spin" aria-hidden="true" /> : null}
-          {JOB_SAYS[story.state]?.word ?? 'Under way'}
+          {LOOP_SAYS[story.state].word}
         </span>
       </summary>
       <div className="jc-body">
@@ -722,7 +722,8 @@ export function LoopLines({ story, actions }: { story: LoopStory; actions: ItemA
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
   const earlier = story.lines.filter((line) => line.attempt < story.tries);
   const current = story.lines.find((line) => line.attempt === story.tries);
-  const tone = story.state === 'approved' ? 'done' : story.state === 'running' ? 'working' : 'failed';
+  // (the colour of the job, read from the one table for it: next/status.tsx)
+  const tone = ({ work: 'working', done: 'done', idle: 'idle', prob: 'failed', needs: 'waiting', skip: 'idle' } as const)[statusOfLoop(story)];
   return (
     <>
       {earlier.map((line) => (

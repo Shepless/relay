@@ -51,7 +51,19 @@ export function statusOfWork(state: WorkState): Status {
   }
 }
 
-/** Where a build, check and review stands. */
+/**
+ * How a build, check and review stands: THE word and mark for it, on its card and in the outline alike. "Changes
+ * needed" is the reviewers' ruling, a problem of the job's; it does not by itself wait on the owner (what does is
+ * the list in src/shared/needs.ts).
+ */
+export const LOOP_SAYS: Record<LoopStory['state'], { word: string; status: Status }> = {
+  running: { word: 'Under way', status: 'work' },
+  approved: { word: 'Approved', status: 'done' },
+  changes_needed: { word: 'Changes needed', status: 'prob' },
+  failed: { word: 'Failed', status: 'prob' },
+  stopped: { word: 'Stopped', status: 'idle' },
+  interrupted: { word: 'Cut off', status: 'prob' },
+};
 export function statusOfLoop(story: Pick<LoopStory, 'state'>): Status {
-  return story.state === 'running' ? 'work' : story.state === 'approved' ? 'done' : story.state === 'changes_needed' ? 'needs' : story.state === 'stopped' ? 'idle' : 'prob';
+  return LOOP_SAYS[story.state].status;
 }

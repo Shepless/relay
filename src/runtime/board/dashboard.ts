@@ -1,3 +1,4 @@
+import { nodeSays } from './says';
 import { stepTitle } from '../../shared/steps';
 import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
@@ -126,6 +127,13 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       }
     }
   }
+  const reviews = new Map<string, Map<string, 'approved' | 'changes_needed' | 'failed'>>();
+  const reviewsOf = (runId: string) => {
+    if (!reviews.has(runId)) {
+      reviews.set(runId, new Map(store.listReviews(runId).filter((review) => review.dispatchId).map((review) => [review.dispatchId as string, review.verdict])));
+    }
+    return reviews.get(runId) as Map<string, 'approved' | 'changes_needed' | 'failed'>;
+  };
   const needsYou: NeedsYou[] = [];
   /** When each thing was asked: what is asked after a chat was marked done is not dismissed with it. */
   const askedAt = new Map<NeedsYou, number>();
@@ -144,6 +152,9 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     const summary = items.filter((item) => item.kind === 'summary').at(-1);
     const reported = attempt && typeof attempt.task.result?.summary === 'string' && attempt.task.result.dispatchId === attempt.dispatch.id ? attempt.task.result.summary : undefined;
     const firstAsked = items.find((item) => item.kind === 'user_message');
+    // What this go ruled: its review as recorded, else what it reported (the same reading as the job's graph)
+    const said = attempt && attempt.task.result?.dispatchId === attempt.dispatch.id ? attempt.task.result.verdict : undefined;
+    const ruled = attempt ? (reviewsOf(attempt.task.runId).get(attempt.dispatch.id) ?? (said === 'approved' || said === 'changes_needed' ? said : undefined)) : undefined;
     saidLast.set(session.id, String(items.filter((item) => item.kind === 'summary' || item.kind === 'assistant_message').at(-1)?.payload.text ?? ''));
     for (const question of questions) {
       ask({
@@ -196,7 +207,8 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       dispatchId: attempt?.dispatch.id ?? null,
       startedAt: attempt ? attempt.dispatch.createdAt : (firstAsked?.createdAt ?? session.createdAt),
       endedAt: attempt ? attempt.dispatch.endedAt : null,
-      verdict: attempt && attempt.task.result?.dispatchId === attempt.dispatch.id && (attempt.task.result.verdict === 'approved' || attempt.task.result.verdict === 'changes_needed') ? attempt.task.result.verdict : null,
+      verdict: ruled === 'approved' || ruled === 'changes_needed' ? ruled : null,
+      ...(attempt ? nodeSays(state, ruled, attempt.task.role, attempt.dispatch.attempt) : {}),
       children,
     };
   };

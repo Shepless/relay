@@ -1,3 +1,4 @@
+import { limitStanding, limitTone } from '../../../src/shared/limits';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { About, Bar, BarActions, Chip, Empty, Label, ListHead, Panel } from '../kit';
@@ -8,20 +9,16 @@ import { ago } from '../ui';
 import type { Status } from './status';
 
 /** Where one subscription stands: a limit reached is a problem, one nearly reached needs you, agents at work are working. */
-export function subStatus(sub: Subscription): Status {
-  if (sub.limits.some((row) => row.status === 'rejected' || row.usedPercent >= 100)) {
+export function subStatus(sub: Subscription, now: number = Date.now()): Status {
+  // (how each limit stands is decided in one place, for bars and marks alike: src/shared/limits.ts)
+  const stands = sub.limits.map((row) => limitStanding(row, now));
+  if (stands.includes('reached')) {
     return 'prob';
   }
-  if ((tightest(sub.limits)?.usedPercent ?? 0) >= 85) {
+  if (stands.includes('near')) {
     return 'needs';
   }
   return sub.working ? 'work' : sub.limits.length ? 'done' : 'idle';
-}
-
-/** Where they all stand together: the worst of them. */
-export function subsStatus(subs: Subscription[]): Status {
-  const all = subs.map(subStatus);
-  return (['prob', 'needs', 'work', 'done'] as const).find((status) => all.includes(status)) ?? 'idle';
 }
 
 const MARK: Record<Status, 'bad' | 'needs' | 'work' | 'done' | 'next'> = { prob: 'bad', needs: 'needs', work: 'work', done: 'done', idle: 'next', skip: 'next' };
@@ -51,7 +48,7 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
             onToggle={() => setShut((current) => new Set(current.has(sub.name) ? [...current].filter((other) => other !== sub.name) : [...current, sub.name]))}
             onTitle={() => onPick(sub.name)}
             current={selected === sub.name}
-            bar={top ? <Bar value={top.usedPercent} of={100} tone={top.usedPercent >= 90 ? 'bad' : top.usedPercent >= 70 ? 'needs' : undefined} says={`${top.label}: ${used}% used`} /> : null}
+            bar={top ? <Bar value={top.usedPercent} of={100} tone={limitTone(top, Date.now())} says={`${top.label}: ${used}% used`} /> : null}
             hint={used !== undefined ? `${used}% used` : sub.usageSupported ? (reading ? 'reading…' : 'not read yet') : 'not reported'}
           >
             <div className="sub-limits">
@@ -76,9 +73,9 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
  */
 export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now: number; reading: boolean; actions: SubscriptionActions }) {
   const read = Math.max(0, ...sub.limits.map((row) => row.updatedAt));
-  const reached = sub.limits.filter((row) => row.status === 'rejected' || row.usedPercent >= 100);
+  const reached = sub.limits.filter((row) => limitStanding(row, now) === 'reached');
   const account = sub.account ? [sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ') : '';
-  const status = subStatus(sub);
+  const status = subStatus(sub, now);
   return (
     <>
       <PageTitle>{sub.name}</PageTitle>

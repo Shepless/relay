@@ -101,8 +101,8 @@ suite('Usage, sign-in and what a job costs', function () {
     assert.equal(answer, 'echo: Current week (all models): 63% used · resets Nov 20 at 4:59pm (Europe/London)');
     // The chat it used is closed, has no preamble or tools, and appears nowhere
     assert.deepEqual(runtime.journal.listSessions(), []);
-    const board = await runtime.request('board.get', {});
-    assert.deepEqual(board.ok && board.value.cards, []);
+    const dashboard = await runtime.request('dashboard.get', {});
+    assert.deepEqual(dashboard.ok && [...dashboard.value.now, ...dashboard.value.yourTurn, ...dashboard.value.recent], []);
     assert.equal(world.events('session.closed').length, 1);
   });
 

@@ -303,7 +303,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     settleMilestone: (id, action) => void bridge.host('host.plan.settleFailure', { milestoneId: id, action }).then((answer) => feedback.tell(answer, 'Done. Merging it again.')),
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
-  const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }), map: undefined };
+  const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
   const sliceAct: SliceActions = {
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
     agree: (specPath) => void bridge.host('host.plan.agree', { specPath }).then((answer) => feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.')),

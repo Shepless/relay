@@ -24,7 +24,6 @@ import { SessionManager, type AgentSettings, type SessionRoute } from './session
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
-import { buildBoard } from './board/board';
 import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
@@ -1021,7 +1020,6 @@ export class Runtime {
         }
         return undefined;
       },
-      'board.get': () => buildBoard(journal, orchestration),
       'gate.resolve': (params) => {
         const resolved = this.orchestrator.gateResolve('user', params);
         return resolved.ok ? { gateId: params.gateId, state: 'resolved' } : resolved;

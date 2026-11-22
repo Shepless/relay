@@ -69,7 +69,6 @@ select {
   max-width: 180px;
 }
 
-
 .empty,
 .hint {
   color: var(--muted);
@@ -539,7 +538,6 @@ button.file-ref:hover {
   color: var(--muted);
 }
 
-
 .k-compose textarea {
   display: block;
   width: 100%;
@@ -838,14 +836,6 @@ body.vscode-high-contrast {
   }
 }
 
-.top-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 10px;
-}
-
 .empty-card-head {
   display: flex;
   align-items: center;
@@ -872,51 +862,9 @@ body.vscode-high-contrast {
   text-transform: uppercase;
   color: var(--muted);
 }
-.ck-header {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  padding: 4px 6px 0 8px;
-  border-bottom: 1px solid var(--line);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
-}
 
 /* Narrow side bar: icons and badges only; the selected tab keeps its name */
 @media (max-width: 380px) {
-
-
-}
-.ck-actions {
-  display: flex;
-  gap: 2px;
-  flex: none;
-}
-.ck-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 10px 12px var(--s-4);
-}
-/* Stays at the foot of the Dashboard however long the list above it is */
-.ck-footer {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-1);
-  padding: 6px 10px;
-  border-top: 1px solid var(--line);
-  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
-}
-.ck-footer .quota-meter .bar {
-  width: 34px;
-  height: 4px;
-}
-.ck-footer .quota-meter .bar > i {
-  background: var(--q, var(--done));
 }
 
 /* Subscriptions: one line each until opened */
@@ -945,27 +893,6 @@ body.vscode-high-contrast {
 .sub > summary > .codicon {
   font-size: var(--k-t-lg);
   color: var(--working);
-}
-.sub-name {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sub-top {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  font-size: var(--k-t-xs);
-  font-variant-numeric: tabular-nums;
-}
-.sub-top .bar {
-  width: 60px;
-}
-.sub-body {
-  padding: 0 10px 10px;
-  border-top: 1px solid var(--line);
 }
 .sub-section {
   margin-top: 10px;
@@ -996,9 +923,6 @@ body.vscode-high-contrast {
   gap: 6px;
   margin-top: 10px;
 }
-.ck-body .problem {
-  margin-bottom: var(--s-2);
-}
 .filter {
   flex: 1;
   min-width: 0;
@@ -1009,100 +933,6 @@ body.vscode-high-contrast {
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--line));
   border-radius: var(--k-r-sm);
-}
-
-/* Dashboard zones */
-.dz {
-  margin: 0 0 var(--s-3);
-  min-width: 0;
-}
-.dz-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s-1);
-  margin-bottom: 6px;
-}
-.dz-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 5px 8px;
-  margin-bottom: 4px;
-  font-size: var(--k-t-sm);
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-sm);
-  background: var(--card);
-}
-.dz-row > .codicon {
-  color: var(--muted);
-}
-.dz-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dz-action {
-  padding: 8px 8px 4px;
-  border-radius: var(--k-r-sm);
-  border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent);
-  background: color-mix(in srgb, var(--waiting) 5%, transparent);
-}
-.dz-action .dz-head h2 {
-  color: var(--waiting);
-}
-.dz-row.urgent {
-  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
-}
-.dz-row.urgent > .codicon {
-  color: var(--waiting);
-}
-.dz-quiet {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-  border: 1px dashed var(--line);
-  border-radius: var(--k-r-sm);
-}
-.dz-quiet > .codicon {
-  color: var(--done);
-}
-
-.quota-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-  padding: 0 7px;
-  font-size: var(--k-t-xs);
-  line-height: 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-pill);
-  color: var(--vscode-foreground);
-}
-.quota-meter b {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--q, var(--done));
-}
-.quota-meter .codicon {
-  font-size: var(--k-t-sm);
-  color: var(--q, var(--done));
-}
-.quota-meter.warm {
-  --q: var(--waiting);
-}
-.quota-meter.hot {
-  --q: var(--failed);
-  border-color: color-mix(in srgb, var(--failed) 50%, transparent);
-}
-.quota-meter:hover {
-  background: var(--card-hover);
 }
 
 /* A piece of work: the chat in charge, with everyone helping nested under it */
@@ -1117,66 +947,12 @@ body.vscode-high-contrast {
 .work.finished {
   opacity: 0.85;
 }
-.work-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: var(--s-1);
-  min-width: 0;
-}
-.work-head > .codicon {
-  color: var(--muted);
-}
-.work-title {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-  padding: 0;
-  min-width: 0;
-}
-button.work-title:hover {
-  color: var(--vscode-textLink-foreground);
-  text-decoration: underline;
-}
 .node {
   min-width: 0;
-}
-.node-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 22px;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  border-radius: var(--k-r-sm);
-  text-align: left;
-}
-.node-row:hover {
-  background: var(--card-hover);
-}
-.node-status {
-  display: inline-flex;
-  width: 14px;
-  justify-content: center;
-  flex: none;
-  color: var(--tone, var(--muted));
 }
 .node-agent {
   font-weight: 600;
   white-space: nowrap;
-}
-.node-headline {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--k-t-sm);
-  opacity: 0.9;
 }
 .node-round {
   font-size: var(--k-t-xs);
@@ -1208,31 +984,6 @@ button.work-title:hover {
 .node-activity.tone-failed {
   color: var(--failed);
 }
-.node-detail {
-  margin: var(--s-1) 0 var(--s-2) 20px;
-  padding: var(--s-2);
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-sm);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  font-size: var(--k-t-sm);
-  min-width: 0;
-}
-.node-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.node-children {
-  margin: 2px 0 0 6px;
-  padding-left: 12px;
-  border-left: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-  min-width: 0;
-}
 
 /* A build, check and review as one card */
 .loop {
@@ -1252,54 +1003,10 @@ button.work-title:hover {
 .loop > summary > .codicon {
   color: var(--tone, var(--muted));
 }
-.loop-title {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.loop-body {
-  padding: var(--s-2);
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-  align-items: stretch;
-  font-size: var(--k-t-sm);
-}
-
-.loop-line {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-}
 
 /* Changes and History */
-.chg-file {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-2);
-  min-width: 0;
-  font-size: var(--k-t-sm);
-}
-.chg-file .file-ref {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
 .work > .hint {
   font-size: var(--k-t-sm);
-  margin-bottom: var(--s-1);
-}
-.work > .node-actions {
-  margin-top: var(--s-2);
-}
-.hist-group {
   margin-bottom: var(--s-1);
 }
 .hist-row {
@@ -1342,73 +1049,7 @@ button.work-title:hover {
   border-radius: var(--k-r-sm);
 }
 
-/* Team: one tree of who gives work to whom */
-.team-tree {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  min-width: 0;
-}
-.tree-node {
-  min-width: 0;
-}
-.tree-children {
-  margin: 6px 0 0 15px;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
 /* Each branch draws its own piece of the rail and an elbow into its card, so the rail stops at the last one */
-.tree-branch {
-  position: relative;
-  min-width: 0;
-}
-.tree-branch::before {
-  content: '';
-  position: absolute;
-  left: -16px;
-  top: -6px;
-  bottom: 0;
-  border-left: 1.5px solid var(--line-strong);
-}
-.tree-branch:last-child::before {
-  bottom: auto;
-  height: 26px;
-}
-.tree-branch::after {
-  content: '';
-  position: absolute;
-  left: -16px;
-  top: 20px;
-  width: 13px;
-  border-top: 1.5px solid var(--line-strong);
-  border-bottom-left-radius: 6px;
-}
-.agent-tile {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s-2);
-  width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-sm);
-  background: var(--card);
-  text-align: left;
-  min-width: 0;
-}
-.agent-tile:hover {
-  background: var(--card-hover);
-  border-color: var(--line-strong);
-}
-.agent-tile.is-lead {
-  border-color: color-mix(in srgb, var(--working) 55%, transparent);
-  background: color-mix(in srgb, var(--working) 6%, var(--card));
-}
-.agent-tile.has-checks {
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
 .agent-face {
   display: inline-flex;
   align-items: center;
@@ -1423,94 +1064,12 @@ button.work-title:hover {
 .agent-face .codicon {
   font-size: var(--k-t-lg);
 }
-.agent-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-.agent-card-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.agent-card-desc {
-  font-size: var(--k-t-sm);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-card-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--k-t-xs);
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.agent-source {
-  font-size: var(--k-t-xs);
-  line-height: 15px;
-  padding: 0 6px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid color-mix(in srgb, var(--handing) 45%, transparent);
-  color: var(--handing);
-  white-space: nowrap;
-}
 .read-only {
   display: inline-flex;
   color: var(--muted);
 }
 .read-only .codicon {
   font-size: var(--k-t-sm);
-}
-.tree-ref {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--k-r-pill);
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-}
-button.tree-ref:hover {
-  background: var(--card-hover);
-  color: var(--vscode-foreground);
-}
-.tree-ref.missing {
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
-.tree-ref.missing .codicon {
-  color: var(--waiting);
-}
-.tree-loose {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: var(--s-2);
-  padding-top: var(--s-2);
-  border-top: 1px solid var(--line);
-}
-.team-check {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: var(--k-t-xs);
-  color: var(--muted);
-  white-space: normal;
-}
-.team-check .codicon {
-  font-size: var(--k-t-sm);
-  color: var(--waiting);
-  position: relative;
-  top: 2px;
-}
-.team-problem {
-  margin-bottom: 6px;
 }
 
 /* The agent editor */
@@ -1686,24 +1245,6 @@ button.tree-ref:hover {
 }
 .hist-row {
   cursor: pointer;
-}
-
-.row-delete {
-  opacity: 0;
-}
-.hist-row:hover .row-delete,
-.row-delete:focus-visible {
-  opacity: 1;
-}
-.row-delete {
-  color: var(--failed);
-  margin-left: -4px;
-}
-.row-delete .codicon {
-  font-size: var(--k-t-sm);
-}
-.row-delete:hover {
-  background: color-mix(in srgb, var(--failed) 18%, transparent);
 }
 
 /* A subscription's version, said plainly */
@@ -1978,7 +1519,6 @@ button.tree-ref:hover {
   font-size: var(--k-t-md);
 }
 
-
 .handover > summary > .codicon {
   color: var(--muted);
 }
@@ -2029,29 +1569,7 @@ button.tree-ref:hover {
   margin-top: 0;
 }
 
-.sub-account {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: var(--s-2);
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-}
-
 /* Knowledge */
-.knowledge-sum {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: var(--s-2);
-  font-size: var(--k-t-sm);
-}
-.knowledge-sum > .codicon-pass-filled {
-  color: var(--done);
-}
-.knowledge-sum > .codicon-warning {
-  color: var(--waiting);
-}
 .topic.needs {
   border-color: color-mix(in srgb, var(--waiting) 50%, transparent);
 }
@@ -2062,50 +1580,7 @@ button.tree-ref:hover {
   margin-top: 6px;
 }
 
-/* A build, check and review inside the tree, with its agents in it */
-.node-children > .loop {
-  margin: 2px 0;
-}
-.node-children > .loop > .loop-body > .node {
-  margin-top: 2px;
-}
-
 /* A piece of work as steps anyone can follow */
-.work-total {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
-  font-size: var(--k-t-sm);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.work-total .codicon {
-  font-size: var(--k-t-sm);
-}
-.work-now {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--s-2);
-  padding: 6px var(--s-2);
-  margin: var(--s-1) 0 var(--s-2);
-  border-radius: var(--k-r-sm);
-  background: color-mix(in srgb, var(--tone, var(--muted)) 10%, transparent);
-  font-size: var(--k-t-sm);
-}
-.work-now > .codicon {
-  color: var(--tone);
-  position: relative;
-  top: 1px;
-}
-.work-now > .relay-mark {
-  position: relative;
-  top: 3px;
-}
-.steps-of-work {
-  display: flex;
-  flex-direction: column;
-}
 .step {
   border-left: 3px solid var(--tone, var(--line));
   margin-bottom: 3px;
@@ -2128,55 +1603,6 @@ button.tree-ref:hover {
 .step > summary:hover {
   background: var(--card-hover);
 }
-.step-no {
-  flex: none;
-  width: 14px;
-  text-align: right;
-  font-size: var(--k-t-xs);
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.step-mark {
-  display: inline-flex;
-  width: 14px;
-  justify-content: center;
-  flex: none;
-  color: var(--tone, var(--muted));
-}
-.step-what {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.step-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: var(--k-t-sm);
-  opacity: 0.85;
-}
-.step-now {
-  padding: 0 var(--s-2) 4px 44px;
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.step-detail {
-  padding: var(--s-1) var(--s-2) var(--s-2) 44px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-  font-size: var(--k-t-sm);
-}
-.step:not([open]) > .step-detail {
-  display: none;
-}
 
 /* A chat that is waiting on the user */
 .turn-actions {
@@ -2185,47 +1611,14 @@ button.tree-ref:hover {
   gap: 6px;
   margin: 0 0 var(--s-2);
 }
-.work > .dz-row {
-  margin-bottom: 6px;
-}
 
 /* History: one line per chat, its helpers shown when opened */
-.hist-toggle {
-  flex: none;
-  width: 18px;
-  height: 18px;
-}
-.hist-toggle .codicon {
-  font-size: var(--k-t-sm);
-}
 .hist-row.helper {
   padding-left: 46px;
 }
 
-.hist-who {
-  flex: none;
-  white-space: nowrap;
-  font-size: var(--k-t-sm);
-  color: var(--muted);
-}
 .hist-row .chat-title {
   flex: 0 1 auto;
-}
-
-.knowledge-how {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px var(--s-2);
-  padding: 6px var(--s-2);
-  margin-bottom: var(--s-2);
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-sm);
-  font-size: var(--k-t-sm);
-}
-.knowledge-how .codicon {
-  font-size: var(--k-t-sm);
-  color: var(--muted);
 }
 
 /* Suggestions for the project's knowledge */
@@ -2239,22 +1632,6 @@ button.tree-ref:hover {
   flex-direction: column;
   gap: var(--s-1);
   font-size: var(--k-t-sm);
-}
-.proposal-head {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.proposal-head .codicon {
-  color: var(--waiting);
-  position: relative;
-  top: 2px;
-}
-.proposal-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 4px 8px;
-  border-left: 2px solid var(--line-strong);
 }
 .proposal .sub-actions {
   margin-top: 2px;
@@ -2302,132 +1679,7 @@ button.tree-ref:hover {
   color: var(--muted);
 }
 
-.upkeep-now {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  margin-top: var(--s-2);
-  padding: 6px var(--s-2);
-  border-radius: var(--k-r-sm);
-  background: color-mix(in srgb, var(--working) 10%, transparent);
-  font-size: var(--k-t-sm);
-}
-.upkeep-now > .relay-mark {
-  position: relative;
-  top: 2px;
-}
-
 /* Plan tab */
-.plan-sum {
-  gap: 4px 8px;
-  flex-wrap: wrap;
-}
-.plan-sum > b {
-  min-width: 0;
-}
-.plan-sum .hint,
-.plan-milestone > summary .hint,
-.plan-milestone > summary .k-chip {
-  white-space: nowrap;
-  flex: none;
-}
-.plan-bar {
-  width: 72px;
-  flex: 0 1 72px;
-  min-width: 0;
-}
-.plan-milestone > summary .sub-name {
-  flex: 1 1 8ch;
-  min-width: 6ch;
-}
-.plan-milestone > summary .spacer {
-  flex: 0 0 0;
-}
-.plan-slice {
-  padding: 6px 0;
-  border-top: 1px solid var(--vscode-widget-border, transparent);
-}
-.plan-slice:first-of-type {
-  border-top: 0;
-}
-.plan-slice-line {
-  display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  /* In a narrow panel the status and buttons drop under the name; the name is never squeezed to a column of letters */
-  flex-wrap: wrap;
-}
-.plan-slice-line > :not(.plan-slice-title) {
-  flex: none;
-  white-space: nowrap;
-}
-.plan-slice-title {
-  flex: 1 1 16ch;
-  min-width: min(16ch, 60%);
-  text-align: left;
-  color: var(--vscode-foreground);
-  overflow-wrap: break-word;
-}
-.plan-planning {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 6px;
-  color: var(--vscode-descriptionForeground);
-}
-.plan-slice.finished .plan-slice-title {
-  color: var(--vscode-descriptionForeground);
-}
-.plan-step + .plan-step {
-  margin-top: 10px;
-}
-.plan-step-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  margin-bottom: 2px;
-}
-.plan-step-head .hint {
-  font-weight: normal;
-}
-.plan-step-n {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--k-t-xs);
-  border: 1px solid var(--vscode-descriptionForeground);
-  color: var(--vscode-descriptionForeground);
-}
-.plan-step-n.open {
-  border-color: var(--vscode-editorWarning-foreground);
-  color: var(--vscode-editorWarning-foreground);
-}
-.plan-step-n.done {
-  border-color: var(--vscode-testing-iconPassed, #3fb950);
-  color: var(--vscode-testing-iconPassed, #3fb950);
-}
-.plan-step-n .codicon {
-  font-size: var(--k-t-xs);
-}
-.plan-step .plan-slice {
-  margin-left: 8px;
-  padding-left: 16px;
-  border-left: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.3));
-  border-top: 0;
-  transition: opacity 0.12s;
-}
-.plan-slice.locked {
-  opacity: 0.55;
-}
-.plan-lock {
-  color: var(--vscode-descriptionForeground);
-}
 .said {
   padding: var(--s-1) var(--s-4);
   font-size: var(--k-t-xs);
@@ -2446,27 +1698,6 @@ button.tree-ref:hover {
 }
 .plan-map-milestone h2 {
   margin: 0;
-}
-/* Pointing at a slice only changes colour and opacity: nothing changes size, so nothing moves under the pointer */
-.plan-slice.link-this {
-  box-shadow: inset 2px 0 0 var(--vscode-foreground);
-}
-.plan-slice.link-needed {
-  box-shadow: inset 3px 0 0 var(--vscode-charts-blue, #3794ff);
-  background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 10%, transparent);
-}
-.plan-slice.link-unlocked {
-  box-shadow: inset 3px 0 0 var(--vscode-charts-green, #89d185);
-  background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 10%, transparent);
-}
-.plan-signoff {
-  margin: 6px 0 2px 24px;
-  padding: 8px 10px;
-  border-left: 2px solid var(--vscode-editorWarning-foreground);
-  background: var(--vscode-textBlockQuote-background);
-  border-radius: var(--k-r-sm);
-  display: grid;
-  gap: 6px;
 }
 
 /* Graphs (the job view and the plan map): boxes and arrows, laid out by Relay */
@@ -2741,31 +1972,6 @@ button.tree-ref:hover {
   border-style: solid;
   border-color: var(--vscode-focusBorder);
 }
-.map-frame {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 8px 12px;
-  border-top: 3px solid transparent;
-  border-radius: 8px 8px 0 0;
-}
-.map-frame.tone-edge-done {
-  border-top-color: var(--vscode-testing-iconPassed, #3fb950);
-}
-.map-frame.tone-edge-working {
-  border-top-color: var(--vscode-focusBorder);
-}
-.map-frame.tone-edge-waiting {
-  border-top-color: var(--vscode-editorWarning-foreground);
-}
-.map-frame .bar {
-  flex: 1;
-}
-.map-frame .map-node-title {
-  font-size: 1.05em;
-}
 .graph-line.kind-next {
   stroke: var(--vscode-foreground);
   stroke-width: 2;
@@ -2773,37 +1979,6 @@ button.tree-ref:hover {
 }
 .graph-arrow.kind-next path {
   fill: var(--vscode-foreground);
-}
-
-/* The Dashboard's Next and Recently completed: one line each */
-.next-row,
-.done-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  margin-bottom: 6px;
-  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
-  border-radius: var(--k-r-sm);
-}
-.next-row > .codicon {
-  color: var(--vscode-descriptionForeground);
-}
-.done-row > .codicon {
-  color: var(--vscode-testing-iconPassed, #3fb950);
-}
-.next-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 8px;
-}
-
-.next-where {
-  color: var(--vscode-descriptionForeground);
-  font-size: 0.92em;
 }
 
 /*
@@ -3231,51 +2406,7 @@ details.pending[open] > summary > .codicon {
   display: none;
 }
 
-.plan-nocheck {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 10px;
-  margin-bottom: 8px;
-  border: 1px solid color-mix(in srgb, var(--waiting) 45%, transparent);
-  border-radius: var(--k-r-sm);
-}
-.plan-nocheck > .codicon {
-  color: var(--waiting);
-  flex: none;
-}
 /* (the icon is a span too: only the sentence takes the spare width) */
-.plan-nocheck > span:not(.codicon) {
-  flex: 1 1 20ch;
-  min-width: 0;
-}
-.plan-nocheck > .rb {
-  flex: none;
-}
-.plan-check {
-  margin-bottom: 8px;
-}
-
-.plan-landing {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 4px 0 2px 24px;
-  color: var(--muted);
-  font-size: var(--k-t-sm);
-}
-.plan-landing > span:not(.codicon):not(.relay-mark) {
-  flex: 1 1 24ch;
-  min-width: 0;
-}
-.plan-landing.stopped > .codicon {
-  color: var(--waiting);
-}
-.plan-landing.stopped {
-  color: var(--vscode-foreground);
-}
 
 .suggest-note {
   margin-left: 10px;
@@ -3306,25 +2437,8 @@ details.pending[open] > summary > .codicon {
 }
 
 /* Review sweep: rows that must not squeeze their text to nothing in a narrow panel */
-.dz-row {
-  flex-wrap: wrap;
-}
-.dz-text {
-  flex: 1 1 16ch;
-  min-width: min(16ch, 100%);
-  white-space: normal;
-  overflow-wrap: break-word;
-}
 .step > summary {
   flex-wrap: wrap;
-}
-.step > summary .step-what {
-  flex: 1 1 14ch;
-  min-width: min(14ch, 100%);
-}
-.step > summary .step-now {
-  flex: 0 0 100%;
-  display: block;
 }
 .job-node-agent {
   min-width: 0;
@@ -3420,66 +2534,6 @@ button.composer-file {
   border-radius: var(--k-r-md);
   padding: var(--s-2) var(--s-3);
 }
-.setup-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 0;
-  border-top: 1px solid var(--line);
-}
-.dz-head + .setup-row {
-  border-top: 0;
-}
-.setup-actions .rb {
-  white-space: normal;
-  text-align: left;
-}
-.setup-row > .codicon {
-  margin-top: 2px;
-}
-.setup-row.tone-waiting > .codicon {
-  color: var(--waiting);
-}
-.setup-row.tone-done > .codicon {
-  color: var(--vscode-testing-iconPassed, #3fb950);
-}
-.setup-row.tone-idle > .codicon {
-  color: var(--vscode-descriptionForeground);
-}
-.setup-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.setup-text > span {
-  color: var(--vscode-descriptionForeground);
-  overflow-wrap: anywhere;
-}
-.setup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  max-width: 45%;
-}
-.setup-ok > summary {
-  cursor: pointer;
-  color: var(--vscode-descriptionForeground);
-  padding: 6px 0 2px;
-}
-@media (max-width: 520px) {
-  .setup-row {
-    flex-wrap: wrap;
-  }
-  .setup-actions {
-    max-width: none;
-    width: 100%;
-    justify-content: flex-start;
-    padding-left: 24px;
-  }
-}
 
 /* What Relay noticed about itself */
 .health {
@@ -3487,9 +2541,6 @@ button.composer-file {
   border-left: 3px solid var(--failed, #f85149);
   border-radius: var(--k-r-md);
   padding: var(--s-2) var(--s-3);
-}
-.setup-row.tone-failed > .codicon {
-  color: var(--failed, #f85149);
 }
 .health > .hint {
   margin: 4px 0 0;
@@ -3797,7 +2848,6 @@ button.composer-file {
   font-variant-numeric: tabular-nums;
   font-size: var(--k-t-xs);
 }
-
 
 .rn-head {
   display: flex;
@@ -4888,7 +3938,6 @@ button.composer-file {
   place-items: center;
 }
 
-
 @media (max-width: 520px) {
   /* (beside the code and thin: the sections are their icons, each named by its tooltip) */
   .rl-rail-row .rl-rb-l {
@@ -5012,7 +4061,6 @@ body.vscode-high-contrast .rl-ico {
 .rl-ico.rl-big.rl-round {
   border-radius: 50%;
 }
-
 
 .rl-list .in-row {
   flex: none;
@@ -5455,7 +4503,6 @@ body.vscode-high-contrast .rl-linkish {
   letter-spacing: 0;
   font-size: var(--k-t-sm);
 }
-
 
 .rm-delete {
   margin-left: auto;
@@ -5990,7 +5037,6 @@ body.vscode-high-contrast .gg-l1 {
   opacity: 0.62;
 }
 
-
 .rl-ev-files {
   display: flex;
   flex-wrap: wrap;
@@ -6112,7 +5158,6 @@ body.vscode-high-contrast .gg-l1 {
   outline: 1px solid var(--vscode-focusBorder, var(--accent));
   outline-offset: -1px;
 }
-
 
 .rl-rows {
   border: 1px solid var(--line);
@@ -6330,7 +5375,6 @@ body.vscode-high-contrast .gg-l1 {
   font-size: var(--k-t-sm);
   padding-top: 2px;
 }
-
 
 /* (a row's line under its name, when it starts with a chip) */
 .rl-sub-line {

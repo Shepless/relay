@@ -377,7 +377,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
-    'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', id ? { milestoneId: id } : {}, id ? `${title || id} (map)` : 'Roadmap (map)'), {}),
     'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
     'host.plan.spec': async ({ path: target }: { path: string }) => ({ text: plan.spec(target) }),
     'host.knowledge.get': async () => knowledge.get(),
@@ -797,9 +796,9 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic' | 'map' | 'teammap', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string; milestoneId?: string }, title: string): void {
+  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic' | 'teammap', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string }, title: string): void {
     // (one team map: opened again for an agent, it is drawn again picking that agent)
-    const key = route === 'teammap' ? 'teammap' : `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}:${boot.milestoneId ?? ''}`;
+    const key = route === 'teammap' ? 'teammap' : `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}`;
     const existing = pages.get(key);
     if (existing && route === 'teammap' && boot.agentName) {
       existing.dispose();

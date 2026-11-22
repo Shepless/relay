@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { AgentEdit, Team, TeamAgent } from '../../../src/shared/contracts/team';
 import { AgentForm, ChangeSummary, Choice, Fallbacks, parseFallback, projectChanges, YesNo } from './AgentEditor';
-import { AgentCard, TeamTree, liveStates, scopeOf, teamTree } from './TeamTab';
+import { liveStates, scopeOf } from './TeamTab';
 import { TeamNode, teamPicture } from './TeamMap';
 
 const agent = (name: string, more: Partial<TeamAgent> = {}): TeamAgent => ({ name, description: null, icon: null, runsOn: 'Claude Code', model: null, effort: null, mode: null, fallbacks: [], handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: null, isDefault: false, nativeSubagents: true, source: 'builtin', canReset: false, checks: [], ...more });
@@ -17,54 +17,8 @@ const team: Team = {
 };
 
 suite('Team tab and agent editor', () => {
-  test('an agent card says who it is, what it runs on, where it comes from when that is not built in, what it is doing now, and what will not work', () => {
-    const html = renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { icon: 'eye', model: 'fable', effort: 'high', readOnly: true, source: 'builtin_changed', description: 'Reviews', checks: ['Runs on "Cursor", which is not set up.'] })} state="working" onOpen={() => undefined} />);
-    assert.match(html, /<span class="agent-face" aria-hidden="true"><span class="codicon codicon-eye" aria-hidden="true"><\/span><\/span>/);
-    assert.match(html, /<span class="node-agent">Reviewer<\/span><span class="read-only" title="Read only">/);
-    // Changed for every project is the baseline: no mark for it. Only what is particular to this project is marked.
-    assert.match(html, /<span class="agent-card-desc">Reviews<\/span><span class="agent-card-meta">Claude Code · fable · high<\/span>/);
-    const marked = (source: 'builtin' | 'builtin_changed' | 'yours' | 'project' | 'project_change') => renderToStaticMarkup(<AgentCard agent={agent('Reviewer', { source })} state={undefined} onOpen={() => undefined} />).includes('agent-source');
-    assert.deepEqual([marked('builtin'), marked('builtin_changed'), marked('yours'), marked('project'), marked('project_change')], [false, false, false, true, true]);
-    assert.match(html, /class="k-chip tone-working">.*Working<\/span>/);
-    assert.match(html, /class="k-card agent-tile has-checks"/);
-    assert.match(html, /<span class="team-check">.*Runs on &quot;Cursor&quot;, which is not set up\.<\/span>/);
-    const lead = renderToStaticMarkup(<AgentCard agent={team.agents[0]} state={undefined} onOpen={() => undefined} />);
-    assert.match(lead, /class="k-card agent-tile is-lead"/);
-    assert.match(lead, /starts new chats/);
-    // A plain built-in carries no mark: only what differs is said
-    assert.equal(lead.includes('agent-source'), false);
+  test('which of an agent\'s files a change edits: the project\'s own only when the agent is particular to the project', () => {
     assert.deepEqual([scopeOf('builtin'), scopeOf('builtin_changed'), scopeOf('yours'), scopeOf('project'), scopeOf('project_change')], ['shared', 'shared', 'shared', 'project', 'project_change']);
-  });
-
-  test('the team is one tree: each agent drawn once under the highest agent that gives it work, a pointer anywhere else', () => {
-    const deep: Team = {
-      ...team,
-      agents: [
-        agent('Lead', { isDefault: true, handoffs: ['Architect', 'Coder', 'Reviewer', 'Ghost'] }),
-        agent('Architect', { handoffs: ['Reviewer', 'Scout'] }),
-        agent('Coder', { handoffs: ['Reviewer', 'Lead'] }),
-        agent('Reviewer'),
-        agent('Scout'),
-        agent('Loner'),
-        agent('Ping', { handoffs: ['Pong'] }),
-        agent('Pong', { handoffs: ['Ping'] }),
-      ],
-    };
-    const shape = (node: ReturnType<typeof teamTree>['roots'][number]): unknown => (node.again ? `${node.name} (again)` : node.agent ? (node.children.length ? [node.name, node.children.map(shape)] : node.name) : `${node.name} (missing)`);
-    const tree = teamTree(deep);
-    assert.deepEqual(tree.roots.map(shape), [
-      ['Lead', [['Architect', ['Reviewer (again)', 'Scout']], ['Coder', ['Reviewer (again)', 'Lead (again)']], 'Reviewer', 'Ghost (missing)']],
-      // Two agents that only give work to each other still get a place
-      ['Ping', [['Pong', ['Ping (again)']]]],
-    ]);
-    assert.deepEqual(tree.loose.map((entry) => entry.name), ['Loner']);
-    const html = renderToStaticMarkup(<TeamTree team={deep} live={new Map([['Coder', 'working']])} onOpen={() => undefined} />);
-    assert.match(html, /<div class="tree-children" aria-label="Lead may give work to"><div class="tree-branch"><div class="tree-node"><button type="button" class="k-card agent-tile" title="Change Architect">/);
-    assert.match(html, /<button type="button" class="tree-ref" title="Reviewer is shown higher up">.*Reviewer <span class="hint">also<\/span><\/button>/);
-    assert.match(html, /<div class="tree-ref missing">.*Ghost: there is no agent of that name<\/div>/);
-    assert.match(html, /<div class="tree-loose"><h2>On their own<\/h2>.*title="Change Loner"/);
-    assert.equal(html.split('title="Change Reviewer"').length - 1, 1);
-    assert.equal(html.split('Working').length - 1, 1);
   });
 
   test('live states come from the trees of work; needing you outranks working', () => {

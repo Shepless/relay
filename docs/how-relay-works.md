@@ -316,19 +316,34 @@ bar and so on), styled by `kit.css`, which is sent out as part of `app.css`. A t
 styles a piece of its own. The rules, and a gallery of every piece, are in
 [how Relay should look and feel](look-and-feel.md).
 
-### One list of what needs the owner
+### One rule for each fact
 
-What waits on the owner is decided in one file, `src/shared/needs.ts`, and nowhere else. `needsOf(plan,
-dashboard)` gives the list: each slice that waits on them (it failed, its plan is theirs to agree, it waits for
-their review, or its own job asks them something), each milestone that waits on them, and what agents ask that
-belongs to no slice. Each thing is in it once.
+Every fact a screen shows is decided in one place, and every screen reads it from there. A screen never works a
+status out for itself: two screens that each had their own rule are how the same thing came to be shown two ways.
+A new status, or a new reason for something to wait on the owner, is a change to the one rule, never a rule
+added to a screen.
 
-Every screen reads that list and decides nothing itself: Home's "Needs you", the counts on the rail, the
-"Needs you" marks in the chat list and the agent list, and the count in the VS Code status bar (the host calls
-the same function). A new reason for something to wait on the owner is a rule added to that file; a screen
-never gets a rule of its own. Three tests hold this: Home as it is drawn must equal the list thing for thing;
-an agent the engine shows as waiting, in a chat that is not done, must be in the engine's list of what agents
-ask; and the app writes to the error log if what it draws ever differs from the list.
+| The fact | Decided in | Read by |
+|---|---|---|
+| What needs the owner | `needsOf` in `src/shared/needs.ts` | Home's "Needs you", the rail counts, the chat and agent lists, milestone cards, the VS Code status bar |
+| Where a slice is, and whether it waits on the owner | `slicePhase` and `sliceWaits` in `src/shared/needs.ts` | Home, the Roadmap, the slice page |
+| A slice's word, colour and mark | `standingOf` and `markOf` in `webview/app/shell/model.ts`, on top of the two above | Every row and page that shows a slice |
+| How far a milestone is, and how it stands | `milestoneProgress` and `milestoneStanding` in `src/shared/needs.ts` | The Roadmap, the milestone page, and the host when it builds the plan |
+| How a chat stands | `chatStanding` in `src/shared/needs.ts`, from the engine's reading of the chat | The chat list and the top of the chat |
+| Who in a chat asks the owner something | The engine's list of what agents ask (`buildDashboard`) | The strip above the message box, Home |
+| How one go at a task stands | `nodeSays` in `src/runtime/board/says.ts` | The job's graph and its line in the chat |
+| How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
+| How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
+
+What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
+plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that
+waits on them, and what agents ask that belongs to no slice. Each thing is in it once. Facts the rules lean on
+are fields the engine sets (`mergeWaits` on a slice, `failure.owner` on a milestone), never the wording of a
+line of text.
+
+Tests hold this. Home as it is drawn must equal the list thing for thing. An agent the engine shows as waiting,
+in a chat that is not done, must be in the engine's list of what agents ask. The app also writes to the error
+log if what it draws ever differs from the list.
 
 ## Build, test and release
 

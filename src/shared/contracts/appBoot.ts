@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** The surfaces the one webview application can show (brief, section 11.1). */
-export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic', 'map', 'teammap', 'viewer']);
+export const appRouteSchema = z.enum(['chat', 'cockpit', 'run', 'settings', 'agent', 'topic', 'teammap', 'viewer']);
 export type AppRoute = z.infer<typeof appRouteSchema>;
 
 /**
@@ -19,8 +19,6 @@ export const appBootSchema = z.looseObject({
   scope: z.enum(['shared', 'project_change', 'project']).optional(),
   /** The knowledge topic a topic page is for. */
   topicName: z.string().optional(),
-  /** The milestone a plan map is for. */
-  milestoneId: z.string().optional(),
   /** The Viewer: the file it shows, the address the page loads it from, and a line to go to. */
   file: z.string().optional(),
   src: z.string().optional(),

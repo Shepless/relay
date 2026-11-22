@@ -5,7 +5,7 @@ import { Button } from '../Button';
 import { Code, Delta, Empty, Facts, FileRow, Hint, Panel } from '../kit';
 import type { useFeedback } from '../feedback';
 import { useQuery } from '../query';
-import { PanelSection, type PanelSubject } from './SidePanel';
+import { PanelSection } from './SidePanel';
 import { Mark, type Status } from './status';
 
 /** What the git screen's buttons do: each one request to the host. */
@@ -71,18 +71,20 @@ const statusOf = (action: GitAction): Status => (action.outcome === 'failed' ? '
 
 /** What is left behind that the user has to decide about (what was certainly safe has already gone by itself). */
 export function needsDeciding(view: GitActivityView | undefined): GitLeftover[] {
-  return (view?.leftovers ?? []).filter((left) => left.kind === 'stash' ? left.differs.length > 0 : true);
+  return (view?.leftovers ?? []).filter(toDecide);
 }
+/** Whether one thing left behind is the owner's to decide: THE rule, for the count on the rail, the heading and its mark. A stash identical to what is there now is not. */
+const toDecide = (left: GitLeftover): boolean => (left.kind === 'stash' ? left.differs.length > 0 : true);
 
 /** What Relay left behind with git, for the owner to decide: a stash of their changes, a job's copy that still holds work. */
 export function leftBehind(view: GitActivityView, act: GitActions): ReactNode {
   const left = view.leftovers;
   return left.length ? (
-          <PanelSection title={`Left behind · ${left.length}`}>
+          <PanelSection title={left.filter(toDecide).length ? `Left behind · ${left.filter(toDecide).length} to decide` : 'Left behind'}>
             <div className="git-left">
               {left.map((item) => (
                 <div key={item.id} className="git-left-row">
-                  <Mark of={item.kind === 'stash' && !item.differs.length ? 'done' : 'needs'} />
+                  <Mark of={toDecide(item) ? 'needs' : 'done'} />
                   <div className="git-left-main">
                     <b>{item.title}</b>
                     <span className="sp-note">
@@ -149,27 +151,6 @@ export function gitLog(view: GitActivityView, now: number): ReactNode {
         ) : (
           <p className="lane-empty">Relay has done nothing with git in this project yet.</p>
         );
-}
-
-/** Git as one subject: what was left behind, then everything Relay did, by day. */
-export function gitSubject(view: GitActivityView | undefined, act: GitActions, now: number): PanelSubject {
-  return {
-    kind: view?.branch ? `Git · ${view.branch}` : 'Git',
-    title: 'Git activity',
-    status: needsDeciding(view).length ? 'needs' : 'done',
-    actions: [],
-    body: !view ? (
-      <p className="lane-empty">Loading…</p>
-    ) : !view.repoRoot ? (
-      <p className="lane-empty">This project is not in git, so Relay does nothing with git here.</p>
-    ) : (
-      <>
-        {leftBehind(view, act)}
-        {gitLog(view, now)}
-        <p className="sp-note">Relay never commits your own work, and never pushes.</p>
-      </>
-    ),
-  };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { jobViewSchema } from './jobView';
 import { z } from 'zod';
-import { boardSchema, measuresSchema } from './board';
+import { measuresSchema } from './board';
 import { fileChangeSchema } from './changes';
 import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
@@ -214,8 +214,6 @@ export const runtimeRequests = {
   'dashboard.get': { params: z.object({}), result: dashboardSchema },
   /** One chat's own tree: the agents helping it, and its build, check and review stories. For the chat's cards. */
   'session.work': { params: z.object({ sessionId: z.string().min(1) }), result: workSchema },
-  /** Every session as a card in its column, and every run with its counters. */
-  'board.get': { params: z.object({}), result: boardSchema },
   /** The user's answer to a decision gate, from the run view. */
   'gate.resolve': { params: z.object({ gateId: z.string().min(1), resolution: z.string().min(1) }), result: z.object({ gateId: z.string(), state: z.string() }) },
   /** Starts a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff. */

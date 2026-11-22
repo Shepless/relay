@@ -7,7 +7,7 @@ import { addedNot } from '../shell/Shell';
 import { SubPage, SubsList, subStatus } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { JobGitSections, byDay, gitSubject } from './GitPanel';
+import { JobGitSections, byDay, gitLog, leftBehind, needsDeciding } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
 import { RoadmapList, isComplete } from './Roadmap';
 import { entriesOf, markOf, phaseOf } from '../shell/model';
@@ -21,7 +21,7 @@ suite('The redesign: one status language', () => {
       (['starting', 'working', 'waiting', 'done', 'idle', 'failed', 'stopped', 'cut_off', 'unknown'] as const).map(statusOfWork),
       ['work', 'work', 'needs', 'done', 'idle', 'prob', 'idle', 'prob', 'needs'],
     );
-    assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'needs', 'prob', 'idle', 'prob']);
+    assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'prob', 'prob', 'idle', 'prob']);
     assert.match(renderToStaticMarkup(<Mark of="needs" />), /^<span class="mk mk-needs" role="img" aria-label="Needs you" title="Needs you"><span class="codicon codicon-bell"/);
     assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="k-spin"><\/span>/);
     assert.equal(renderToStaticMarkup(<Pip steps={['done', 'work', '', '']} label="Built" />), '<span class="pip" role="img" aria-label="Built"><i class="pip-done"></i><i class="pip-work"></i><i class=""></i><i class=""></i></span>');
@@ -84,7 +84,7 @@ suite('The roadmap: one slice, one status line', () => {
   const planActions = { build: (specPath: string) => did.push(`build:${specPath}`), review: noop, agree: (specPath: string) => did.push(`agree:${specPath}`), tick: noop, open: (target: string) => did.push(`open:${target}`), openChat: noop, planMilestone: (id: string) => did.push(`plan:${id}`), planRoadmap: noop, cancel: noop } as unknown as PlanActions;
   const more = { retry: (specPath: string) => did.push(`retry:${specPath}`), retryMilestone: (id: string) => did.push(`retryMilestone:${id}`), commitFirst: () => did.push('commitFirst') };
   const record = (state: 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: 'x', project: '/w', specPath: 'x', state, reason: null, runId: 'r', mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: 1, updatedAt: 1, detail: '', tries: null, retry: null, ...extra });
-  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
+  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6 }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
   const slices = [
     slice('01', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: new Date(2026, 10, 20, 16, 4).getTime() }) as never }),
     slice('02', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging') as never }),
@@ -245,16 +245,13 @@ suite('Git: what Relay did with git', () => {
 
   test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {
     assert.deepEqual(byDay(view.actions, now).map((group) => [group.day, group.actions.length]), [['Today', 2], ['Yesterday', 1]]);
-    const subject = gitSubject(view, act, now);
-    assert.deepEqual([subject.kind, subject.title, subject.status], ['Git · main', 'Git activity', 'needs']);
-    const html = renderToStaticMarkup(<>{subject.body}</>);
+    assert.ok(needsDeciding(view).length > 0);
+    const html = renderToStaticMarkup(<>{leftBehind(view, act)}{gitLog(view, now)}</>);
     assert.match(html, /Left behind · 2/);
     // A job's leftover work says what the job was, how it ended and which files it is in, and can be added or thrown away
     assert.match(html, /<b>Work from &quot;Scope milestone M4&quot;, a job of Lead&#x27;s<\/b>.*The job was stopped before its work was added.*<span class="git-left-files"><code>\.relay\/milestones\/M4\/01-tape\.md<\/code><code>calculator\/tape\.js<\/code><\/span>.*>Add its work to the project<\/button>.*>Throw its work away<\/button>/);
     assert.match(html, /git refused, so nothing was merged<span class="k-chip git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
     assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="k-chip git-copy">job copy<\/span>/);
-    assert.match(html, /Relay never commits your own work, and never pushes\./);
-    assert.match(renderToStaticMarkup(<>{gitSubject({ repoRoot: null, branch: null, leftovers: [], actions: [] }, act, now).body}</>), /not in git/);
   });
 });
 

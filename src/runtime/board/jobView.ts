@@ -1,3 +1,4 @@
+import { nodeSays } from './says';
 import type { JobEdge, JobNode, JobView } from '../../shared/contracts/jobView';
 import type { Item, Session } from '../../shared/contracts/journal';
 import type { Check, Dispatch, Review, Task } from '../../shared/contracts/orchestration';
@@ -50,7 +51,6 @@ function whyOf(session: Session | undefined): { why: string[]; knowledge: { name
   };
 }
 
-const DOING: Record<Task['role'], [string, string]> = { build: ['Building', 'Built'], review: ['Reviewing', 'Reviewed'], check: ['Checking', 'Checked'], other: ['Working', 'Done'] };
 
 /**
  * One job as a graph. The agent in charge is the first node. Every go at a task is a node, and so
@@ -117,28 +117,8 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
     const review = reviewOf.get(dispatch.id);
     const reported = task.result?.dispatchId === dispatch.id ? task.result : undefined;
     const verdict = review?.verdict ?? (reported?.verdict === 'approved' || reported?.verdict === 'changes_needed' ? (reported.verdict as Review['verdict']) : undefined);
-    const [doing, did] = DOING[task.role];
-    const word =
-      state === 'working' || state === 'starting'
-        ? dispatch.attempt > 1 && task.role === 'build'
-          ? 'Fixing'
-          : doing
-        : state === 'waiting'
-          ? 'Waiting for you'
-          : state === 'failed'
-            ? 'Failed'
-            : state === 'cut_off'
-              ? 'Cut off'
-              : state === 'stopped'
-                ? 'Stopped'
-                : verdict === 'approved'
-                  ? 'Approved'
-                  : verdict === 'changes_needed'
-                    ? 'Asked for changes'
-                    : verdict === 'failed'
-                      ? 'Gave no answer'
-                      : did;
-    const tone: Tone = verdict === 'changes_needed' || verdict === 'failed' ? 'failed' : TONE[state];
+    // (how it stands is said one way, here and on its line in the chat: says.ts)
+    const { word, tone } = nodeSays(state, verdict, task.role, dispatch.attempt);
     const summary = session ? items(session.id).filter((item) => item.kind === 'summary' && item.createdAt >= dispatch.createdAt && (dispatch.endedAt === null || item.createdAt <= dispatch.endedAt + 5000)).at(-1) : undefined;
     return {
       id: `d:${dispatch.id}`,

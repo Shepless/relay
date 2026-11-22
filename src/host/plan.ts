@@ -371,7 +371,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
                 blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
-                acceptance: { total: slice.spec?.acceptance.length ?? 0, met: ruled.size ? [...ruled.values()].filter((check) => check.status === 'met').length : report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
+                acceptance: { total: slice.spec?.acceptance.length ?? 0 },
                 outcome: slice.spec?.outcome ?? null,
                 checks: (slice.spec?.acceptance ?? []).map((item) => {
                   const ruling = ruled.get(item.id);

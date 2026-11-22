@@ -9,7 +9,6 @@ import { RelayRoot } from './shell/Shell';
 import { AgentEditor } from './team/AgentEditor';
 import { TopicEditor } from './cockpit/TopicEditor';
 import { ScreenGuard, factsOf, type FailureFacts } from './failures';
-import { PlanMap } from './cockpit/PlanMap';
 import { TeamMap } from './team/TeamMap';
 import { Viewer } from './viewer/Viewer';
 
@@ -28,7 +27,7 @@ if (container) {
     root.render(<p role="alert">Relay could not start this view ({checked.issues.join('; ')}).</p>);
   } else {
     const bridge = connect();
-    const { route, sessionId, runId, popped, agentName, scope, topicName, milestoneId, file, src, line, pdfWorker, version } = checked.value;
+    const { route, sessionId, runId, popped, agentName, scope, topicName, file, src, line, pdfWorker, version } = checked.value;
     // A failure anywhere on this screen is noted in Relay's log, with no content (see failures.tsx). The
     // same failure is noted once, not on every repeat.
     const noted = new Set<string>();
@@ -50,8 +49,6 @@ if (container) {
         <RelayRoot bridge={bridge} popped={popped === true} version={version} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
-      ) : route === 'map' ? (
-        <PlanMap bridge={bridge} milestoneId={milestoneId} />
       ) : route === 'teammap' ? (
         <TeamMap bridge={bridge} agentName={agentName} />
       ) : route === 'agent' ? (
