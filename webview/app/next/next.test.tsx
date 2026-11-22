@@ -12,7 +12,7 @@ import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/con
 import { RoadmapList, isComplete } from './Roadmap';
 import { entriesOf, markOf, phaseOf } from '../shell/model';
 import type { PlanActions } from '../cockpit/Plan';
-import { RunControl, runLine } from './RunControl';
+import { RunControl, runLine, runningOf } from './RunControl';
 import type { ProductView } from '../../../src/shared/contracts/product';
 
 suite('The redesign: one status language', () => {
@@ -169,19 +169,19 @@ suite('Run the product', () => {
   const run = (state: 'starting' | 'running' | 'stopping' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
 
   test('until the project has a run recipe, the one step is to have Lead work it out', () => {
-    const html = renderToStaticMarkup(<RunControl view={{ recipe: null, problem: null, targets: [], run: null }} actions={actions} />);
+    const html = renderToStaticMarkup(<RunControl run={runningOf({ recipe: null, problem: null, targets: [], run: null }, actions)} />);
     assert.match(html, /Relay does not know how to start this project yet\..*Have Lead work it out/);
     assert.equal(/<select/.test(html), false);
-    assert.equal(renderToStaticMarkup(<RunControl view={undefined} actions={actions} />), '');
+    assert.equal(renderToStaticMarkup(<RunControl run={runningOf(undefined, actions)} />), '');
   });
 
   test('pick main or a milestone and start it; while it runs, where it runs and on what content, with Stop', () => {
-    const stopped = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: null }} actions={actions} />);
+    const stopped = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: null }, actions)} />);
     assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
     // (one line while nothing runs: what to run, and Start)
     assert.match(stopped, /<section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run<\/span><select class="k-input"[^>]*>.*>Start<\/button>/);
     assert.doesNotMatch(stopped, /Not running|Show the log/);
-    const running = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run('running') }} actions={actions} />);
+    const running = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run('running') }, actions)} />);
     assert.match(running, /<select class="k-input" aria-label="What to run" disabled="">.*<option value="v1" selected="">/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
     assert.deepEqual(
@@ -197,16 +197,16 @@ suite('Run the product', () => {
     );
     // While its start or stop command runs it says so: a turning ring, the word on a button that cannot be pressed, and nothing else to click
     for (const [state, word] of [['starting', 'Starting'], ['stopping', 'Stopping']] as const) {
-      const moving = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run(state) }} actions={actions} />);
+      const moving = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run(state) }, actions)} />);
       assert.match(moving, new RegExp(`<select class="k-input" aria-label="What to run" disabled="">.*<button type="button" class="k-btn" disabled="">.*${word}…</button>.*${word} Foundation…`));
       assert.doesNotMatch(moving, />Stop<|>Start<|Open it|Show the log/);
     }
     // A milestone that was running and is now merged (no longer offered): main is picked
-    assert.match(renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets: [targets[0]], run: run('stopped') }} actions={actions} />), /<option value="main" selected="">/);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets: [targets[0]], run: run('stopped') }, actions)} />), /<option value="main" selected="">/);
     // A slice that waits for the owner's review can be picked too, by its number and title; running, it says it is not merged
     const sliced = { recipe, problem: null, targets: [targets[0], { key: 'slice:a/10-dark.md', title: '10-dark (your review)', kind: 'slice' as const, specPath: 'a/10-dark.md' }], run: run('running', { target: 'slice:a/10-dark.md', copied: true }) };
     const names = new Map([['slice:a/10-dark.md', 'Slice 10: Dark theme (your review)']]);
-    assert.match(renderToStaticMarkup(<RunControl view={sliced} actions={actions} names={names} />), /<option value="slice:a\/10-dark\.md" selected="">Slice 10: Dark theme \(your review\)<\/option>/);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf(sliced, actions)} names={names} />), /<option value="slice:a\/10-dark\.md" selected="">Slice 10: Dark theme \(your review\)<\/option>/);
     assert.match(runLine(sliced, names), / · Slice 10: Dark theme, not merged yet · on a copy of your content$/);
   });
 });

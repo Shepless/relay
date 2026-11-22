@@ -1,4 +1,5 @@
-import { sliceTarget, type ProductView } from '../../../src/shared/contracts/product';
+import { sliceTarget } from '../../../src/shared/contracts/product';
+import type { Running } from '../next/RunControl';
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
@@ -37,7 +38,7 @@ export interface SliceActions {
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
   /** Running the product, for a slice the owner reviews: what can be run and what is running, with start, stop and open. */
-  run?: { view: ProductView | undefined; start(target: string): void; stop(): void; open(): void };
+  run?: Running;
   /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
@@ -164,11 +165,13 @@ function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: Reac
   if (!run || !view?.recipe || !view.targets.some((target) => target.key === key)) {
     return undefined;
   }
-  const mine = view.run?.target === key ? view.run : undefined;
+  // (read from the app's one running state, the same one Home's Run is drawn from: a click there shows here, and a click here shows there)
+  const { now } = run;
+  const mine = now.target === key ? { ...(view.run?.target === key ? view.run : { url: null, reason: null, copied: false }), state: now.state } : undefined;
   const live = mine?.state === 'running';
   // (a start or a stop is under way, of this slice or of what was running before it: said, and nothing else can be asked meanwhile)
-  const moving = view.run?.state === 'starting' || view.run?.state === 'stopping' ? view.run.state : undefined;
-  const other = !mine && view.run?.state === 'running';
+  const moving = now.state === 'starting' || now.state === 'stopping' ? now.state : undefined;
+  const other = !mine && now.state === 'running';
   return {
     button: moving ? (
       <Button disabled>

@@ -15,20 +15,67 @@ export interface RunActions {
 }
 
 /** The project's product: its recipe, what can be run, and what is running, kept fresh. */
-export function useProduct(bridge: Bridge): ProductView | undefined {
+function useProduct(bridge: Bridge): ProductView | undefined {
   return useQuery(bridge, async () => {
     const answer = await bridge.host('host.run.get', {});
     return answer.ok ? answer.value : undefined;
   }, { tables: ['product_runs', 'milestones', 'worktrees'], everyMs: 5000 }).value;
 }
 
-export function runActions(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell']): RunActions {
+function runActions(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell']): RunActions {
   return {
     start: (target) => void bridge.host('host.run.start', { target }).then((answer) => tell(answer)),
     stop: () => void bridge.host('host.run.stop', {}).then((answer) => tell(answer)),
     open: () => void bridge.host('host.run.open', {}),
     log: () => void bridge.host('host.run.log', {}),
     setup: () => void bridge.host('host.run.setup', {}).then((answer) => tell(answer, 'Lead is working it out, in a chat of its own.')),
+  };
+}
+
+/**
+ * The product's running state: THE one, for every button that starts or stops it (Home's Run, a slice's review
+ * box, anything added later). Each of them is given this and draws from `now`; none keeps a state of its own, so a
+ * click on one shows on all of them at once.
+ */
+export interface Running extends RunActions {
+  view: ProductView | undefined;
+  /** What is running, starting or stopping right now, and which target: the engine's word, with a click said the moment it is made. */
+  now: { target: string | null; state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed' };
+}
+
+/** What was just clicked, until the engine's own word for it arrives. */
+export type Asked = { what: 'start'; target: string } | { what: 'stop' } | undefined;
+
+/** The one reading of the running state: the engine's while it starts or stops something, else a click not yet answered, else the engine's. */
+export function nowOf(view: ProductView | undefined, asked: Asked): Running['now'] {
+  const run = view?.run;
+  if (run && (run.state === 'starting' || run.state === 'stopping')) {
+    return { target: run.target, state: run.state };
+  }
+  if (asked) {
+    return asked.what === 'start' ? { target: asked.target, state: 'starting' } : { target: run?.target ?? null, state: 'stopping' };
+  }
+  return { target: run?.target ?? null, state: run?.state ?? 'stopped' };
+}
+
+/** The running state from a view and its actions, with nothing just clicked: for a screen drawn from fixed data. */
+export const runningOf = (view: ProductView | undefined, actions: RunActions, asked?: Asked): Running => ({ ...actions, view, now: nowOf(view, asked) });
+
+/** The product's running state, kept in one place for the whole app (see `Running`). Called once, by the shell. */
+export function useRunning(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell'], more: Partial<RunActions> = {}): Running {
+  const view = useProduct(bridge);
+  const [asked, setAsked] = useState<Asked>();
+  // (the engine has answered: its word is what is shown from here on)
+  useEffect(() => setAsked(undefined), [view?.run?.state, view?.run?.target, view?.run?.startedAt]);
+  const base = runActions(bridge, tell);
+  return {
+    ...base,
+    ...more,
+    // (the host answers when the start or stop has ended, or was declined: either way the click is no longer pending)
+    start: (target) => (setAsked({ what: 'start', target }), void bridge.host('host.run.start', { target }).then((answer) => (setAsked(undefined), tell(answer)))),
+    stop: () => (setAsked({ what: 'stop' }), void bridge.host('host.run.stop', {}).then((answer) => (setAsked(undefined), tell(answer)))),
+    view,
+    now: nowOf(view, asked),
   };
 }
 
@@ -59,16 +106,12 @@ export function runLine(view: ProductView, names?: TargetNames): string {
  * it. One thing runs at a time. Until the project has a run recipe, the one step is to have Lead
  * work it out.
  */
-export function RunControl({ view, actions, names }: { view: ProductView | undefined; actions: RunActions; /** Slices by their number and title. */ names?: TargetNames }) {
-  const running = view?.run && (view.run.state === 'running' || view.run.state === 'starting' || view.run.state === 'stopping') ? view.run : undefined;
-  // What was just clicked, said at once: the engine's own word for it (starting, stopping) follows a moment later
-  const [asked, setAsked] = useState<'start' | 'stop' | undefined>();
-  useEffect(() => setAsked(undefined), [view?.run?.state, view?.run?.target, view?.run?.startedAt]);
-  useEffect(() => {
-    // (an answer that changed nothing, a prompt that was declined: the button comes back)
-    const timer = asked ? setTimeout(() => setAsked(undefined), 8000) : undefined;
-    return () => clearTimeout(timer);
-  }, [asked]);
+export function RunControl({ run, names }: { /** The app's one running state, with what starts and stops it. */ run: Running; /** Slices by their number and title. */ names?: TargetNames }) {
+  const { view, now } = run;
+  const actions = run;
+  // (the run as it is shown: the engine's record of it, standing as the one running state says)
+  const shown = view?.run || now.state !== 'stopped' ? { ...(view?.run ?? { url: null, reason: null, copied: false, startedAt: 0 }), target: now.target ?? view?.run?.target ?? MAIN_TARGET, state: now.state } : null;
+  const running = shown && shown.state !== 'stopped' && shown.state !== 'failed' ? shown : undefined;
   const [picked, setPicked] = useState<string | undefined>();
   // What is running is what is picked; a milestone that is gone (merged) falls back to main
   const offered = view?.targets ?? [];
@@ -96,10 +139,10 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
   }
   // One line until there is something to say: what to run, and Start. Its state, its address and its log are
   // shown while it runs, and after a run that failed
-  const state = view.run?.state ?? 'stopped';
+  const state = now.state;
   // (under way: its start or stop command is running, or was just asked for)
-  const moving: 'start' | 'stop' | undefined = state === 'starting' ? 'start' : state === 'stopping' ? 'stop' : asked;
-  const quiet = !running && view.run?.state !== 'failed' && !moving;
+  const moving: 'start' | 'stop' | undefined = state === 'starting' ? 'start' : state === 'stopping' ? 'stop' : undefined;
+  const quiet = state === 'stopped';
   return (
     <Box tight>
       <Line>
@@ -117,9 +160,9 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
             <Spinner /> {moving === 'start' ? 'Starting…' : 'Stopping…'}
           </Button>
         ) : running ? (
-          <Button onClick={() => (setAsked('stop'), actions.stop())}>Stop</Button>
+          <Button onClick={actions.stop}>Stop</Button>
         ) : (
-          <Button variant="primary" onClick={() => (setAsked('start'), actions.start(target))}>
+          <Button variant="primary" onClick={() => actions.start(target)}>
             Start
           </Button>
         )}
@@ -127,7 +170,7 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
       {quiet ? null : (
         <Line>
           {moving ? <Spinner /> : <Mark of={state === 'running' ? 'done' : state === 'failed' ? 'bad' : 'next'} />}
-          <span className="k-hint k-grow">{moving && state !== 'starting' && state !== 'stopping' ? (moving === 'start' ? `Starting ${names?.get(target) ?? targetName(view, target, names)}…`.replace(/ \((your review|in progress|what is merged)\)…$/, '…') : 'Stopping…') : runLine(view, names)}</span>
+          <span className="k-hint k-grow">{runLine({ ...view, run: shown }, names)}</span>
         </Line>
       )}
       {quiet ? null : (

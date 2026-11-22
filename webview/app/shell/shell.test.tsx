@@ -6,6 +6,7 @@ import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contrac
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
 import { agentsAsking, chatsAsking, needsOf } from '../../../src/shared/needs';
 import { matchCommands } from '../next/CommandBar';
+import { RunControl, runningOf, type Asked } from '../next/RunControl';
 import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
@@ -172,7 +173,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     const key = `slice:${made.slice.specPath}`;
     const view = (run: Record<string, unknown> | null, targets = [{ key: 'main', title: 'main (what is merged)' }, { key, title: 'x (your review)' }]) => ({ recipe: { start: 'npm start', stop: 'npm stop' }, problem: null, targets, run }) as never;
     const started: string[] = [];
-    const page = (product: unknown) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="evidence" onTab={noop} act={{ ...sliceAct, run: { view: product as never, start: (target) => void started.push(target), stop: noop, open: noop } }} history={[]} job={undefined} now={NOW} />);
+    const page = (product: unknown, asked?: Asked) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="evidence" onTab={noop} act={{ ...sliceAct, run: runningOf(product as never, { start: (target) => void started.push(target), stop: noop, open: noop, log: noop, setup: noop }, asked) }} history={[]} job={undefined} now={NOW} />);
     // Not running: the way to look at it comes before Approve
     assert.match(page(view(null)), /<div class="k-line"><button type="button" class="k-btn"[^>]*title="Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet\."[^>]*>.*?Run this slice<\/button><button type="button" class="k-btn k-btn-primary">Approve R1<\/button><button type="button" class="k-btn">Ask for changes<\/button>/);
     // Running: where, that it is not merged, and that deciding stops it; Open it and Stop take the button's place
@@ -185,6 +186,27 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.match(page(view({ target: key, state: 'stopping', url: null, reason: null, copied: true, startedAt: NOW })), /Stopping it….*disabled="">.*Stopping…<\/button>/);
     // (what ran before is being stopped to make way for it)
     assert.match(page(view({ target: 'main', state: 'stopping', url: null, reason: null, copied: false, startedAt: NOW })), /disabled="">.*Stopping what was running…<\/button>/);
+    // ONE running state for every button: a click (on either) shows on both at once, before the engine has answered,
+    // and the engine's word shows on both the same way
+    const acts = { start: noop, stop: noop, open: noop, log: noop, setup: noop };
+    const both = (product: unknown, asked?: Asked) => [renderToStaticMarkup(<RunControl run={runningOf(product as never, acts, asked)} />), page(product, asked)];
+    for (const html of both(view(null), { what: 'start', target: key })) {
+      assert.match(html, /disabled="">.*Starting…<\/button>/);
+      assert.doesNotMatch(html, />Start<|Run this slice/);
+    }
+    const up = view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW });
+    for (const html of both(up)) {
+      assert.match(html, />Open it<span/);
+      assert.doesNotMatch(html, />Start<|Run this slice|Starting…/);
+    }
+    for (const html of both(up, { what: 'stop' })) {
+      assert.match(html, /disabled="">.*Stopping…<\/button>/);
+      assert.doesNotMatch(html, />Stop<|Stop running it|Open it/);
+    }
+    // (stopped again: both offer to start it)
+    const [home, box] = both(view({ target: key, state: 'stopped', url: null, reason: null, copied: true, startedAt: NOW }));
+    assert.match(home, />Start<\/button>/);
+    assert.match(box, /Run this slice<\/button>/);
     // Something else is running: starting this one says it stops that first
     assert.match(page(view({ target: 'main', state: 'running', url: null, reason: null, copied: false, startedAt: NOW })), /What is running now is stopped first\./);
     // No recipe, or its copy is gone: nothing is offered that cannot work

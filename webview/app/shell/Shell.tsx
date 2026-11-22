@@ -20,7 +20,7 @@ import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
-import { RunControl, runActions, useProduct } from '../next/RunControl';
+import { RunControl, useRunning } from '../next/RunControl';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { useQuery } from '../query';
 import { AgentEditor } from '../team/AgentEditor';
@@ -234,7 +234,6 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const health = useHealth(bridge);
   const team = useTeam(bridge);
   const git = useGit(bridge);
-  const product = useProduct(bridge);
   const now = useNow(true, 20_000);
 
   const pick = (view: View) => setPlace((current) => go.pick(current, view));
@@ -305,10 +304,12 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
+  // The product's running state, once for the whole app: Home's Run and a slice's review box are both drawn from it
+  const running = useRunning(bridge, feedback.tell, { log: () => open({ kind: 'log' }) });
   // (a slice that can be run is called by its number and title, here and in Home's Run)
   const runNames = new Map(planned.map((entry) => [sliceTarget(entry.slice.specPath), `Slice ${entry.n}: ${entry.slice.title} (your review)`]));
   const sliceAct: SliceActions = {
-    run: { view: product, ...runActions(bridge, feedback.tell) },
+    run: running,
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
     agree: (specPath) => void bridge.host('host.plan.agree', { specPath }).then((answer) => feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.')),
     retry: roadmap.retry,
@@ -445,7 +446,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         closed={panels.closed}
         onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
-        top={<RunControl view={product} names={runNames} actions={{ ...runActions(bridge, feedback.tell), log: () => open({ kind: 'log' }) }} />}
+        top={<RunControl run={running} names={runNames} />}
         others={others}
         need={picked?.kind === 'need' ? picked.key : picked?.kind === 'milestone' ? `milestone:${picked.id}` : undefined}
         onNeed={(key) => pick(key.startsWith('milestone:') ? { kind: 'milestone', id: key.slice('milestone:'.length) } : { kind: 'need', key })}
