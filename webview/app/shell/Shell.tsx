@@ -424,7 +424,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         entries={entries}
         selected={picked?.kind === 'slice' ? picked.specPath : undefined}
         // (one that waits for the owner's review opens on what they judge it from: its plan and its evidence)
-        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'plan' : 'overview' })}
+        onPick={(specPath) => pick({ kind: 'slice', specPath, tab: entryOf(specPath)?.phase === 'yours' ? 'evidence' : 'overview' })}
         closed={panels.closed}
         onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
@@ -446,7 +446,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
             selected={picked?.kind === 'slice' ? picked.specPath : picked?.kind === 'milestone' ? picked.id : undefined}
             opened={openMilestones}
             onToggle={(id) => setOpenMilestones((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]))}
-            onSlice={(chosen) => pick({ kind: 'slice', specPath: chosen.specPath, tab: chosen.hasSpec && !chosen.record && (chosen.status === 'draft' || chosen.status === 'drifted') ? 'plan' : 'overview' })}
+            onSlice={(chosen) => pick({ kind: 'slice', specPath: chosen.specPath, tab: 'overview' })}
             onMilestone={(milestone) => pick({ kind: 'milestone', id: milestone.id })}
           />
         ) : (
@@ -617,7 +617,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
           onClick={() => {
             const specPath = (plan.asking as { specPath: string }).specPath;
             plan.actions.cancel?.();
-            setPlace((current) => go.open(current, { kind: 'slice', specPath, tab: 'plan' }));
+            setPlace((current) => go.open(current, { kind: 'slice', specPath, tab: 'overview' }));
           }}
         >
           Read and agree

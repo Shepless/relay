@@ -82,6 +82,16 @@ the page under the bar (the About piece, then Tabs) and scroll away with it.
 A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
 right pane use `PaneBar`.
 
+### A slice's page
+
+Under the bar: how it stands and where it belongs, its outcome in a sentence, the row of steps, then three tabs.
+
+| Tab | What it shows |
+| --- | --- |
+| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written. |
+| Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
+| History | Its story one revision at a time, newest first. Each revision is a timeline, oldest step first: built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged. Then where its work is in git. |
+
 ### A chat
 
 - **What is said to the agent is on the right, in a panel.** The owner's own messages are tinted in Relay's indigo.

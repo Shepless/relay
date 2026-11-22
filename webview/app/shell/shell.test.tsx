@@ -169,7 +169,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 2 * MIN, met: 2, total: 2, current: true }],
   } as never);
   const made = entriesOf({ ...plan(milestone({ slices: [waiting] })), outcomeReview: 'slice' })[0];
-  const render = (tab: 'overview' | 'plan' | 'history', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
+  const render = (tab: 'overview' | 'evidence' | 'history', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
 
   test('a slice the reviewers approved, when the owner reviews each slice, is in Your Review: it needs them, and says so the same way everywhere', () => {
     assert.deepEqual([made.phase, made.group, made.reviewed, standingOf(made)], ['yours', 'needs', true, { word: 'Ready for your review', tone: 'needs' }]);
@@ -180,12 +180,12 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     const overview = render('overview');
     assert.match(overview, /Waiting on you<\/h2><section class="k-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. Approving merges it\. Asking for changes sends it back to Build with your words\./);
     assert.match(overview, /<button[^>]*>Approve R1<\/button><button[^>]*>Ask for changes<\/button><button[^>]*>See the evidence<\/button>/);
-    const evidence = render('plan');
-    assert.match(evidence, /Approve R1<\/button><button[^>]*>Ask for changes<\/button><\/div><\/section><div class="rl-mini">.*?<span>Outcome<\/span>.*?A preset is saved/);
+    const evidence = render('evidence');
+    assert.match(evidence, /Approve R1<\/button><button[^>]*>Ask for changes<\/button><\/div><\/section>.*?<span>Checks<\/span>/);
     assert.doesNotMatch(evidence, /See the evidence/);
     // Its path has the owner's step in it, between Code Review and Merging; its revision says it waits for them
     assert.deepEqual([...render('overview').matchAll(/<li class="rl-step rl-step-(\w+)"[^>]*>(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[2]}:${m[1]}`), ['Plan:past', 'Build:past', 'Test:past', 'Code Review:past', 'Your Review:you', 'Merging:ahead', 'Done:ahead']);
-    assert.match(render('history'), /<dt>Your review<\/dt><dd>Waiting for you<\/dd>/);
+    assert.match(render('history'), /<b>Waits for your review<\/b>/);
     assert.deepEqual(pathFor(false), ['plan', 'build', 'test', 'review', 'merging', 'done']);
   });
 
@@ -193,7 +193,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.deepEqual(timelineOf([event(1, 'review', null, 'you asked for changes to R1: The button is too small.', 9), event(2, 'review', null, 'you approved the outcome of R2', 1)]).map((item) => [item.title, item.detail, item.tone]), [['You approved it', 'R2.', 'ok'], ['You asked for changes', 'R1: The button is too small.', 'plain']]);
     const told = { ...made, phase: 'done' as const, slice: { ...waiting, revisions: [{ n: 1, commit: 'a', at: NOW - 30 * MIN, met: 2, total: 2, current: false, outcome: 'changes' as const, outcomeText: 'The button is too small.', outcomeAt: NOW - 20 * MIN }, { n: 2, commit: 'b', at: NOW - 5 * MIN, met: 2, total: 2, current: true, outcome: 'approved' as const, outcomeAt: NOW - 3 * MIN }] } };
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={told as never} tab="history" onTab={noop} act={sliceAct} history={[]} job={undefined} now={NOW} />);
-    assert.match(html, /R2<\/span>.*?<dd>You approved it 3m ago<\/dd>.*?R1<\/span>.*?<dd>You asked for changes: &quot;The button is too small\.&quot;<\/dd>/);
+    assert.match(html, /R2<\/span>.*?<b>Put up as R2<\/b>.*?<b>You approved it<\/b><span class="rl-w">3m ago<\/span>.*?R1<\/span>.*?<b>You asked for changes<\/b>.*?&quot;The button is too small\.&quot;/);
   });
 
   test('a finished milestone that waits for the owner: one row under Needs you, and its page asks with Approve and Ask for changes', () => {
@@ -286,13 +286,15 @@ suite('The full layout: the Slices list and the slice page', () => {
     const html = page('02', 'overview', history, job);
     assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn">Open its plan file<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-lg k-chip-accent">Merging<\/span><span class="k-hint">Slice 02 of Foundation <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Plan &amp; Evidence:false', 'History:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'History:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
     assert.match(html, /Merging into <code>milestone\/v1<\/code>: settling a clash in index\.ts, then the tests again/);
     assert.doesNotMatch(html, /Waiting on you/);
-    assert.match(html, /On the way here<\/span><\/div>A clash in index\.ts was settled by its builder\. Retried once\./);
+    // (its plan, as written, is on its Overview: there is no separate tab to go and read it)
+    assert.match(html, /<span>The plan<\/span>/);
+    assert.doesNotMatch(html, /On the way here|See the checks/);
   });
 
   test('Overview says what waits on the owner, with the one thing to do: Retry, or Agree the plan; a ready slice points to the Roadmap', () => {
@@ -316,7 +318,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(failing({}, { retry: 'merge' }), /Its work is approved and kept\./);
     const agree = page('05');
     assert.match(agree, /<span class="k-chip k-chip-lg k-chip-accent k-chip-needs">Plan<\/span>/);
-    assert.match(agree, /Waiting on you<\/h2>.*Plan to agree.*<h3>Are these the right checks\?<\/h3>.*4 checks, written before any code\..*Agreeing does not start anything: you start the build from the Roadmap\..*>Agree the plan<\/button>.*>Read the plan<\/button>/);
+    assert.match(agree, /Waiting on you<\/h2>.*Plan to agree.*<h3>Are these the right checks\?<\/h3>.*4 checks, written before any code\..*Agreeing does not start anything: you start the build from the Roadmap\..*>Agree the plan<\/button>/);
     assert.doesNotMatch(agree, /Open its chat/, 'it has no chat yet');
     const ready = page('04');
     // Building is started from the Roadmap: never from here, and never by agreeing
@@ -333,7 +335,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(back, /<summary><b>Reviewer<\/b><span class="rl-muted">what it asked for<\/span><\/summary>.*Rename <strong>it<\/strong> to parse\..*<summary><b>UIDesigner<\/b><span class="rl-muted">what it asked for was not kept<\/span><\/summary>/);
     // (a slice that was never sent back shows none of it)
     assert.doesNotMatch(page('06'), /Sent back|rl-step-try|sent it back/);
-    assert.match(page('07', 'history'), /<span>Sent back<\/span><b>once<\/b>/);
+    // (in its History the same is a step of its story, with each reviewer's words under it)
+    assert.match(page('07', 'history'), /<b>The review asked for changes<\/b>.*Reviewer and UIDesigner sent it back\..*<summary><b>Reviewer<\/b><span class="rl-muted">what it asked for<\/span><\/summary>/);
     const done = page('01');
     assert.match(done, /<span class="k-chip k-chip-lg k-chip-accent k-chip-done">Done<\/span>.*?<code class="k-code">3f2a91c<\/code>/);
     assert.match(done, /Done\. Merged into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>\..*>Open its receipt<\/button>/);
@@ -348,15 +351,15 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (on every tab: the same row, under the title)
     const marks = (html: string) => [...html.matchAll(/<li class="rl-step rl-step-(\w+)"(?: aria-current="step")? title="([^"]*)">(?:<svg.*?<\/svg>|<span[^>]*><\/span>)?([^<]+)<\/li>/g)].map((m) => `${m[3].replace('&amp;', '&')}:${m[1]}${/Reached ([^.]+)\./.test(m[2]) ? ` · ${(/Reached ([^.]+)\./.exec(m[2]) as RegExpExecArray)[1]}` : ''}${/It stopped here/.test(m[2]) ? ' · it stopped here' : ''}`);
     assert.deepEqual(marks(page('02', 'overview', history)), ['Plan:past', 'Build:past · 40m ago', 'Test:past · 20m ago', 'Code Review:past · 15m ago', 'Merging:now · 4m ago', 'Done:ahead']);
-    assert.deepEqual(marks(page('03', 'plan', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Code Review:ahead', 'Merging:ahead', 'Done:ahead']);
+    assert.deepEqual(marks(page('03', 'evidence', [event(1, 'state', 'building', '', 30), event(2, 'state', 'checking', '', 20), event(3, 'state', 'failed', 'x', 12)])), ['Plan:past', 'Build:past · 30m ago', 'Test:bad · 20m ago · it stopped here', 'Code Review:ahead', 'Merging:ahead', 'Done:ahead']);
     assert.deepEqual(marks(page('01', 'history')), ['Plan:past', 'Build:past', 'Test:past', 'Code Review:past', 'Merging:past', 'Done:past']);
     assert.deepEqual(marks(page('04', 'overview')), ['Plan:now', 'Build:ahead', 'Test:ahead', 'Code Review:ahead', 'Merging:ahead', 'Done:ahead']);
     // (one whose plan waits for the owner's agreement is marked as waiting on them, in its Plan step)
     assert.deepEqual(marks(page('05', 'overview'))[0], 'Plan:you');
     // A slice from before evidence was kept points at its receipt; one not built yet says nothing of evidence
-    assert.match(page('01', 'plan'), /it is from before Relay kept evidence\.<\/span><button[^>]*>Open its receipt<\/button>/);
-    assert.doesNotMatch(page('04', 'plan'), /Open its receipt|class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/);
-    assert.match(page('01', 'history'), /<span>Revisions<\/span><b><\/b><\/div><p class="rl-muted">No revision yet\.<\/p><div class="k-label"><span>Git<\/span>/);
+    assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><button[^>]*>Open its receipt<\/button>/);
+    assert.doesNotMatch(page('04', 'evidence'), /Open its receipt|class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/);
+    assert.match(page('01', 'history'), /<span>Revisions<\/span><b><\/b><\/div><p class="rl-muted">Nothing has happened to it yet\.<\/p><div class="k-label"><span>Git<\/span>/);
     assert.match(page('04', 'history'), /Merges into<\/dt><dd><code>milestone\/v1<\/code>, then <code>main<\/code> with the milestone<\/dd><dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
     assert.match(page('01', 'history'), /Into <code>milestone\/v1<\/code> as <code>3f2a91c<\/code>/);
   });
@@ -386,8 +389,9 @@ suite('The plan: outcome, checks and tasks', () => {
   const at = (sliceNow: PlanSlice, tab: Parameters<typeof SlicePage>[0]['tab'], group = entry('07').group) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('07'), slice: sliceNow, group, phase: phaseOf(sliceNow) }} tab={tab} onTab={noop} act={sliceAct} history={[]} job={job} now={NOW} />);
 
   test('the Plan tab: the outcome, each check with its kind of proof and where it stands, the tasks, then the plan as written', () => {
-    const html = at(planned({}), 'plan');
-    assert.match(html, /<span>Outcome<\/span><\/div><span class="rl-outcome">Shots are ordered on a timeline and stitched into one video\.<\/span>/);
+    const html = at(planned({}), 'evidence');
+    // (Evidence is the checks and what shows them: the outcome and the plan as written are on the Overview)
+    assert.doesNotMatch(html, /<span>Outcome<\/span>|The plan as written/);
     assert.match(html, /<span>Checks<\/span><b class="">1 of 3 met<\/b>/);
     // Each check is one line: what it asks and how it stands. What shows it is folded away, except for one that is not met
     const rows = [...html.matchAll(/<section class="rl-evc rl-evc-(\w+)"><button type="button" class="rl-evc-head rl-evc-toggle" aria-expanded="(true|false)"[^>]*>.*?<span class="rl-evc-text">(.*?)<\/span><span class="k-chip k-chip-\w+">(.*?)<\/span><\/button>(?:<span class="rl-k">(.*?)<\/span>)?<\/section>/g)].map((m) => [m[1], m[3], m[4], m[2], m[5] ?? null]);
@@ -396,25 +400,21 @@ suite('The plan: outcome, checks and tasks', () => {
       ['bad', 'A failed job says why', 'Not met', 'true', 'Proved by tests · The reviewers found it is not met.'],
       ['quiet', 'Nothing else broke', 'No reviewer checked it', 'false', null],
     ]);
-    // There is one tab for the plan and what shows it: no Evidence tab beside it
-    assert.match(html, /aria-selected="true">Plan &amp; Evidence<\/button>/);
-    assert.doesNotMatch(html, />Evidence<\/button>/);
-    assert.match(html, /<span>Tasks<\/span><b>1 \/ 2<\/b>.*Add the queue service.*Show the drawer.*<summary>The plan as written<\/summary>/);
+    assert.match(html, /aria-selected="true">Evidence<\/button>/);
     assert.doesNotMatch(html, /Agree the plan/, 'it is being built: its plan was agreed');
     // Before any review nothing is ruled: the checks say whether they are agreed
-    const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'plan', 'needs');
+    const draft = at(planned({ record: null, status: 'draft', checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'evidence', 'needs');
     assert.match(draft, /<button type="button" class="k-btn k-btn-primary"[^>]*>Agree the plan<\/button><\/footer>.*<b class="">not agreed yet<\/b>/);
     assert.doesNotMatch(draft, /class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/, 'nothing is built: a check says what it asks, not how it stands');
-    assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: 'met' as const })) }), 'plan'), /<b class="rl-ok-text">3 of 3 met<\/b>/);
-    assert.match(at(planned({ outcome: null, checks: [], tasks: [] }), 'plan'), /Its plan does not say, in a sentence, what it is for\..*Its plan lists no checks\./);
-    assert.match(at(planned({ hasSpec: false }), 'plan'), /Its plan is not written yet\./);
+    assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: 'met' as const })) }), 'evidence'), /<b class="rl-ok-text">3 of 3 met<\/b>/);
+    assert.match(at(planned({ outcome: null, checks: [], tasks: [] }), 'evidence'), /Its plan lists no checks\./);
+    assert.match(at(planned({ hasSpec: false }), 'evidence'), /Its plan is not written yet/);
   });
 
   test('its outcome is under its title; Overview counts its plan\'s tasks and its checks; a failed slice names the checks not met', () => {
     const html = at(planned({}), 'overview');
     assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
-    assert.match(html, /<span class="k-grow">1 of 3 checks met<\/span><span class="rl-linkish">See the checks<\/span>/);
-    assert.match(at(planned({ checks: planned({}).checks?.map((item) => ({ ...item, status: null })) }), 'overview'), /3 checks, not ruled on yet: that happens when it is reviewed/);
+    assert.match(html, /<span>The plan<\/span><\/div><div class="rl-mini rl-spec">/);
     const failed = at(planned({ record: { ...(slices[2].record as object) } as never }), 'overview', 'needs');
     assert.match(failed, /2 of its checks are not met: &quot;A failed job says why&quot;, &quot;Nothing else broke&quot;\./);
     assert.deepEqual(checksOf(planned({})), { met: 1, total: 3, ruled: true });
@@ -439,9 +439,9 @@ suite('The plan: outcome, checks and tasks', () => {
       ],
       revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 50 * MIN, met: 2, total: 3, current: false }, { n: 2, commit: 'e4f5a6b', at: NOW - 5 * MIN, met: 3, total: 3, current: true }],
     });
-    const html = at(withEvidence, 'plan');
+    const html = at(withEvidence, 'evidence');
     // The tabs count what there is
-    assert.match(html, /aria-selected="true">Plan &amp; Evidence<\/button><button[^>]*>History<\/button>/);
+    assert.match(html, /aria-selected="true">Evidence<\/button><button[^>]*>History<\/button>/);
     // First how many checks are met, and the tests on this code. The older, failed run is folded away
     assert.match(html, /<span>Checks<\/span><b class="">1 of 4 met<\/b>/);
     assert.match(html, /<div class="rl-ev-tests rl-ev-pass">.*?<b>The tests pass on this code<\/b><span class="rl-evl-who"><code>npm test<\/code>: 148 passed · run by Relay 4m ago<\/span><details class="k-fold rl-ev-older"><summary>1 from older code: kept, not counted<\/summary>.*?npm test: 140 passed, 2 failed/);
@@ -471,7 +471,7 @@ suite('The plan: outcome, checks and tasks', () => {
     assert.equal(renderToStaticMarkup(<Inline text="`node --test calculator/` passes with 0 failures; `git diff` is one line." />), '<code>node --test calculator/</code> passes with 0 failures; <code>git diff</code> is one line.');
     assert.equal(renderToStaticMarkup(<Inline text="a ` b" />), 'a ` b');
     const revisions = at(withEvidence, 'history');
-    assert.deepEqual([...revisions.matchAll(/<span class="k-chip k-chip-accent">(R\d)<\/span>(?:<b>(Current)<\/b>|<span class="rl-muted">(Replaced by R\d)<\/span>)<span class="k-grow"><\/span><code>(\w+)<\/code>.*?<dd>(\d of \d met when it was put up)<\/dd>/g)].map((m) => [m[1], m[2] ?? m[3], m[4], m[5]]), [['R2', 'Current', 'e4f5a6b', '3 of 3 met when it was put up'], ['R1', 'Replaced by R2', 'a1b2c3d', '2 of 3 met when it was put up']]);
+    assert.deepEqual([...revisions.matchAll(/<span class="k-chip k-chip-accent">(R\d)<\/span><b>(Current|Replaced by R\d)<\/b><span class="k-grow"><\/span><code class="k-code">(\w+)<\/code>.*?<b>Put up as R\d<\/b>.*?<span class="rl-d">(\d of \d) checks met/g)].map((m) => [m[1], m[2], m[3], m[4]]), [['R2', 'Current', 'e4f5a6b', '3 of 3'], ['R1', 'Replaced by R2', 'a1b2c3d', '2 of 3']]);
   });
 
   test('with plan review off nothing waits to be agreed: a plan that can be built is up next', () => {

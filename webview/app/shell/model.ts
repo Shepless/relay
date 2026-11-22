@@ -188,6 +188,62 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
     });
 }
 
+export interface RevisionStory {
+  /** Its number; null for work under way that has not been put up as a revision yet. */
+  n: number | null;
+  current: boolean;
+  commit: string | null;
+  at: number;
+  /** What happened on the way to it and after it was put up, oldest first. */
+  steps: (TimelineEntry & { /** What each reviewer asked for, when this step is a review sending it back. */ words?: { agent: string; said: string | null }[] })[];
+}
+
+/**
+ * A slice's history told one revision at a time, newest first: for each, what happened on the way to it (built,
+ * tested, reviewed, sent back and why), that it was put up, and what followed (the owner's review, the merge).
+ * A build started after a revision was put up belongs to the next one.
+ */
+export function revisionStories(revisions: NonNullable<PlanSlice['revisions']>, events: SliceEvent[], sentBack: NonNullable<NonNullable<PlanSlice['record']>['sentBack']> = []): RevisionStory[] {
+  const ordered = [...revisions].sort((a, b) => a.n - b.n);
+  const stories: RevisionStory[] = ordered.map((revision) => ({ n: revision.n, current: revision.current, commit: revision.commit, at: revision.at, steps: [] }));
+  const next: RevisionStory = { n: null, current: false, commit: null, at: 0, steps: [] };
+  let at = 0;
+  let back = 0;
+  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+    const startsBuild = event.kind === 'state' && event.state === 'building' && !/^sent back/.test(event.text);
+    while (at < ordered.length && startsBuild && event.at > ordered[at].at) {
+      at += 1;
+    }
+    const story = stories[at] ?? next;
+    const step: RevisionStory['steps'][number] = timelineOf([event])[0];
+    if (event.kind === 'state' && /^sent back by/.test(event.text)) {
+      step.words = sentBack[back]?.why === 'review' ? sentBack[back].by : undefined;
+      back += 1;
+    }
+    story.steps.push(step);
+    next.at = Math.max(next.at, event.at);
+  }
+  // (sent back, with no line in its history to hang it on: an older slice. It is said all the same, where it falls in time)
+  for (const time of sentBack.slice(back)) {
+    const index = ordered.findIndex((revision) => revision.at >= time.at);
+    const names = [...new Set(time.by.map((reviewer) => reviewer.agent))];
+    (stories[index] ?? next).steps.push({ key: -5000 - time.at, at: time.at, title: time.why === 'tests' ? 'The tests failed' : 'The review asked for changes', detail: time.why === 'tests' ? 'It went back to its builder.' : `${names.join(' and ') || 'A reviewer'} sent it back.`, tone: 'plain', words: time.why === 'review' ? time.by : undefined });
+    next.at = Math.max(next.at, time.at);
+  }
+  ordered.forEach((revision, index) => {
+    // (put up the moment its build was approved: said where it happened, among the rest)
+    const put: RevisionStory['steps'][number] = { key: -revision.n, at: revision.at, title: `Put up as R${revision.n}`, detail: revision.total ? `${revision.met} of ${revision.total} checks met. Approved by the reviewers.` : 'Approved by the reviewers. Its plan listed no checks.', tone: 'ok' };
+    const steps = stories[index].steps;
+    const after = steps.findIndex((step) => step.at > revision.at);
+    steps.splice(after < 0 ? steps.length : after, 0, put);
+    // (the owner's own verdict on it, when its history does not already say it)
+    if (revision.outcome && !steps.some((step) => step.title === 'You approved it' || step.title === 'You asked for changes')) {
+      steps.push({ key: -1000 - revision.n, at: revision.outcomeAt ?? revision.at, title: revision.outcome === 'approved' ? 'You approved it' : 'You asked for changes', detail: revision.outcome === 'approved' ? '' : `"${revision.outcomeText ?? ''}"`, tone: revision.outcome === 'approved' ? 'ok' : 'plain' });
+    }
+  });
+  return [...(next.steps.length ? [next] : []), ...stories.reverse()];
+}
+
 /** When a slice last reached each phase. */
 export function reachedAt(events: SliceEvent[]): Partial<Record<Phase, number>> {
   const reached: Partial<Record<Phase, number>> = {};
