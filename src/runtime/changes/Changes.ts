@@ -12,6 +12,18 @@ const NOT_RECORDED = ['node_modules/', '.git/', 'dist/', 'build/', 'out/', 'targ
 /** A folder outside git with more files than this (after the list above) is not recorded. */
 const MAX_RECORDED_FILES = 20_000;
 
+let instances = 0;
+let home: string | undefined;
+/** Where this Relay keeps each folder's index between snapshots: its own, so two Relays never wait on each other's; gone when it closes. */
+function indexHome(): string {
+  if (!home || !fs.existsSync(home)) {
+    const made = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-index-'));
+    home = made;
+    process.once('exit', () => fs.rmSync(made, { recursive: true, force: true }));
+  }
+  return home;
+}
+
 /**
  * What a run changed, read from git (brief, section 10.1). A snapshot is a git tree of the folder
  * as it is on disk, tracked and untracked files alike, built in a scratch index so the user's own
@@ -23,6 +35,9 @@ export class Changes {
   /** Folders outside git that Relay keeps its own record of, and those it found too large to. */
   private readonly records = new Map<string, Record<string, string> | 'too_large'>();
   private readonly inside = new Map<string, { at: number; yes: boolean }>();
+  /** Each folder's snapshots in order: the last one asked for, and one that has not begun yet. */
+  private readonly lines = new Map<string, { last: Promise<void>; waiting?: Promise<string | undefined> }>();
+  private readonly instance = ++instances;
 
   /**
    * `recordsHome`: where Relay keeps its own record of folders that are not in git, so that "what
@@ -106,21 +121,61 @@ export class Changes {
     return env;
   }
 
-  /** The folder's state as a tree id; undefined when the folder has no snapshots (see `untracked`) or git fails. */
-  async snapshot(folder: string, facts: LogFacts = {}): Promise<string | undefined> {
-    return this.withIndex(folder, undefined, async (env) => {
+  /**
+   * The folder's state as a tree id; undefined when the folder has no snapshots (see `untracked`) or git fails.
+   * Snapshots of one folder are taken one after another, and callers that ask while one is still
+   * waiting its turn share it: it has not looked at the folder yet, so it is as fresh as their own would be.
+   */
+  snapshot(folder: string, facts: LogFacts = {}): Promise<string | undefined> {
+    const line = this.lines.get(folder) ?? { last: Promise.resolve() };
+    this.lines.set(folder, line);
+    if (line.waiting) {
+      return line.waiting;
+    }
+    const mine: Promise<string | undefined> = line.last.then(() => {
+      line.waiting = undefined;
+      return this.snapshotNow(folder, facts);
+    });
+    line.waiting = mine;
+    line.last = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    return mine;
+  }
+
+  private async snapshotNow(folder: string, facts: LogFacts): Promise<string | undefined> {
+    if (!(await this.inGit(folder)) && !(await this.recordOf(folder))) {
+      this.log.info('changes.no_snapshot', facts);
+      return undefined;
+    }
+    // The index is kept between snapshots: git remembers each file's size and time in it, so the
+    // next `add` reads only the files that changed since, not every file in the folder
+    const kept = path.join(indexHome(), `${this.instance}-${createHash('sha256').update(folder).digest('hex').slice(0, 20)}`);
+    const take = async (): Promise<string | undefined> => {
+      const env = { GIT_INDEX_FILE: kept };
+      if (!fs.existsSync(kept)) {
+        // (fails in a repository without commits: the index then starts empty)
+        await this.git.run(folder, ['read-tree', 'HEAD'], { env });
+      }
       const add = await this.git.run(folder, ['add', '-A', '--', '.'], { env });
       if (add.code !== 0) {
         return undefined;
       }
       const tree = await this.git.run(folder, await this.writeTreeArgs(folder), { env });
       return tree.code === 0 ? tree.stdout.trim() : undefined;
-    }).then((tree) => {
-      if (!tree) {
-        this.log.info('changes.no_snapshot', facts);
-      }
-      return tree;
-    });
+    };
+    let tree = await take();
+    if (!tree) {
+      // (a kept index that git can no longer use, or a lock left by a git that was killed: started again)
+      await fs.promises.rm(kept, { force: true });
+      await fs.promises.rm(`${kept}.lock`, { force: true });
+      tree = await take();
+    }
+    if (!tree) {
+      this.log.info('changes.no_snapshot', facts);
+    }
+    return tree;
   }
 
   /** The files that were renamed or moved between a snapshot and the folder as it is now. */
@@ -239,8 +294,8 @@ export class Changes {
     return shown.code === 0 ? shown.stdout.trim() : '';
   }
 
-  /** Runs `work` with a scratch index, started from `tree` (or from HEAD, or empty in a repository without commits). */
-  private async withIndex<T>(folder: string, tree: string | undefined, work: (env: Record<string, string>) => Promise<T | undefined>): Promise<T | undefined> {
+  /** Runs `work` with a scratch index, started from `tree`. */
+  private async withIndex<T>(folder: string, tree: string, work: (env: Record<string, string>) => Promise<T | undefined>): Promise<T | undefined> {
     // (in git, or in Relay's own record of a folder that is not)
     if (!(await this.inGit(folder)) && !(await this.recordOf(folder))) {
       return undefined;
@@ -248,15 +303,10 @@ export class Changes {
     const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'relay-index-'));
     const env = { GIT_INDEX_FILE: path.join(scratch, 'index') };
     try {
-      if (tree) {
-        const prefix = await this.prefix(folder);
-        const read = await this.git.run(folder, prefix ? ['read-tree', `--prefix=${prefix}`, tree] : ['read-tree', tree], { env });
-        if (read.code !== 0) {
-          return undefined;
-        }
-      } else {
-        // Starting from HEAD makes `add` cheap: only what differs is hashed
-        await this.git.run(folder, ['read-tree', 'HEAD'], { env });
+      const prefix = await this.prefix(folder);
+      const read = await this.git.run(folder, prefix ? ['read-tree', `--prefix=${prefix}`, tree] : ['read-tree', tree], { env });
+      if (read.code !== 0) {
+        return undefined;
       }
       return await work(env);
     } finally {
