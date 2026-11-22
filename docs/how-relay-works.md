@@ -333,7 +333,7 @@ added to a screen.
 | Who in a chat asks the owner something | The engine's list of what agents ask (`buildDashboard`) | The strip above the message box, Home |
 | How one go at a task stands | `nodeSays` in `src/runtime/board/says.ts` | The job's graph and its line in the chat |
 | How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
-| Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, a slice's review box |
+| Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

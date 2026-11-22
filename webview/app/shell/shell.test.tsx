@@ -248,6 +248,19 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.deepEqual(calls, ['approve:v1', 'open']);
     const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} />);
     assert.match(html, /Waiting on you<\/h2><section class="k-box rl-review">.*?<h3>Does the milestone do what you asked\?<\/h3>.*?Approving merges the milestone into <code>main<\/code> by itself.*?<button[^>]*>Approve the milestone<\/button><button[^>]*>Ask for changes<\/button>/);
+    // It can be run before it is decided on, from its own box, from the same running state as Home's Run and a slice's box
+    const product = (run: Record<string, unknown> | null) => ({ recipe: { start: 'npm start', stop: 'npm stop' }, problem: null, targets: [{ key: 'main', title: 'main' }, { key: 'v1', title: 'Foundation (in progress)' }], run }) as never;
+    const acts = { start: noop, stop: noop, open: noop, log: noop, setup: noop };
+    const reviewed = (view: unknown, asked?: Asked) => renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} run={runningOf(view as never, acts, asked)} />);
+    assert.match(reviewed(product(null)), /<button type="button" class="k-btn"[^>]*title="Runs this milestone&#x27;s work so far[^"]*"[^>]*>.*?Run this milestone<\/button><button[^>]*>Approve the milestone<\/button>/);
+    assert.match(reviewed(product(null), { what: 'start', target: 'v1' }), /disabled="">.*Starting…<\/button><button[^>]*>Approve the milestone</);
+    const up = reviewed(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
+    assert.match(up, /Running this milestone at http:\/\/localhost:5173 · not merged yet · on a copy of your content\. It stops when you approve\./);
+    assert.match(up, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button[^>]*>Approve the milestone</);
+    // (and Home's Run says the same of it at the same moment)
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf(product({ target: 'v1', state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }), acts)} />), />Stop<\/button>.*Running at http:\/\/localhost:5173/);
+    // Every box that asks for approval offers a way to look first: there is no ReviewCard without one
+    assert.doesNotMatch(html, /Run this milestone/, 'no running state was given here: nothing is offered that cannot work');
   });
 });
 

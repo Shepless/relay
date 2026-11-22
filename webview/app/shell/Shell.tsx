@@ -520,7 +520,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       }
       case 'milestone': {
         const milestone = plan.plan?.milestones.find((candidate) => candidate.id === view.id);
-        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} now={now} /> : null;
+        return milestone ? <MilestonePage milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={planActions} more={roadmap} run={running} onSlice={(specPath) => open({ kind: 'slice', specPath, tab: 'overview' })} now={now} /> : null;
       }
       case 'chat':
         return (

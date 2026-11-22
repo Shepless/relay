@@ -156,12 +156,13 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
 }
 
 /**
- * Looking at a slice before deciding on it: Relay runs its own copy (its milestone so far with this slice on top,
- * on a copy of the owner's content), since it is merged nowhere yet. The button, and the line that says what is running.
+ * Looking at something before deciding on it, wherever the owner is asked to approve: a slice (Relay runs its own
+ * copy, its milestone so far with this slice on top, since it is merged nowhere yet) or a milestone (its work so
+ * far). On a copy of the owner's content. The button, and the line that says what is running. EVERY review box
+ * takes its run from here: a place that asks for approval and offers no way to look first is a gap.
  */
-function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: ReactNode; line: ReactNode } | undefined {
+export function runToReview(run: Running | undefined, key: string, it: { /** "slice" or "milestone". */ kind: string; /** "slice 10", "this milestone". */ name: string; /** What its button's hover says it runs. */ runs: string; /** When it stops by itself. */ stops: string }): { button: ReactNode; line: ReactNode } | undefined {
   const view = run?.view;
-  const key = sliceTarget(entry.slice.specPath);
   if (!run || !view?.recipe || !view.targets.some((target) => target.key === key)) {
     return undefined;
   }
@@ -187,15 +188,15 @@ function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: Reac
         <Button onClick={run.stop}>Stop running it</Button>
       </>
     ) : (
-      <Button icon="play" title={`Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet.${other ? ' What is running now is stopped first.' : ''}`} onClick={() => run.start(key)}>
-        Run this slice
+      <Button icon="play" title={`${it.runs}${other ? ' What is running now is stopped first.' : ''}`} onClick={() => run.start(key)}>
+        Run this {it.kind}
       </Button>
     ),
     line: mine && mine.state !== 'stopped' ? (
       <p className="k-line">
         {mine.state === 'starting' || mine.state === 'stopping' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
         <span className="k-hint">
-          {mine.state === 'starting' ? 'Starting this slice. It can take a moment…' : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running slice ${entry.n}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. It stops when you approve or ask for changes.`}
+          {mine.state === 'starting' ? `Starting this ${it.kind}. It can take a moment…` : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running ${it.name}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. ${it.stops}`}
         </span>
       </p>
     ) : null,
@@ -207,7 +208,7 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
   const { slice } = entry;
   const checks = checksOf(slice);
   const revision = (slice.revisions ?? []).at(-1)?.n ?? 1;
-  const shown = runOfSlice(entry, act.run);
+  const shown = runToReview(act.run, sliceTarget(slice.specPath), { kind: 'slice', name: `slice ${entry.n}`, runs: 'Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet.', stops: 'It stops when you approve or ask for changes.' });
   return (
     <ReviewCard
       title="Does it do what you asked?"

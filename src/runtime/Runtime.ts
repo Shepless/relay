@@ -1080,7 +1080,14 @@ export class Runtime {
         return { problem: null };
       },
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
-      'milestone.approve': async (params) => ({ approved: await this.milestones.approve(params.project, params.key) }),
+      'milestone.approve': async (params) => {
+        const approved = await this.milestones.approve(params.project, params.key);
+        // (it was being run for this review: it is merged now, and what is shown must not outlive the decision)
+        if (approved) {
+          void this.product.stopIf(params.project, params.key);
+        }
+        return { approved };
+      },
       'slice.approve': (params) => {
         const revision = this.sliceRecords.approve(params.project, params.specPath) ?? null;
         // (it was being run for this review: what is shown must not outlive the decision)

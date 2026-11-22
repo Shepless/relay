@@ -1,3 +1,4 @@
+import type { Running } from '../next/RunControl';
 import { CHAT_WORD, milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -17,7 +18,7 @@ import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/g
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
-import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
+import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel, useHolding } from '../kit/Panel';
 import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
 import { ActionBar, PageTitle } from '../inside';
@@ -454,9 +455,11 @@ const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approv
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now, run }: { /** The app's one running state: a milestone that waits for the owner's review can be run from its box before they decide. */ run?: Running; milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
   const record = milestone.record;
   const { done } = milestoneProgress(milestone);
+  // (looked at before it is decided on: its work so far, run the same way as from Home, from the same running state)
+  const shown = runToReview(run, milestone.id, { kind: 'milestone', name: 'this milestone', runs: `Runs this milestone's work so far (every slice merged into it), on a copy of your content: it is not merged into your branch yet.`, stops: 'It stops when you approve.' });
   const stands = milestoneStanding(milestone, milestone.status);
   const into = record?.baseBranch ?? 'your branch';
   const commitFirst = milestoneWaits(milestone) === 'commit';
@@ -502,10 +505,11 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
       ) : record?.state === 'awaiting' ? (
         <>
           <h2 className="rl-s">Waiting on you</h2>
-          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead">
+          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead" first={shown?.button}>
             <p className="rl-muted">
-              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence; run the product from this milestone to try it.
+              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence.
             </p>
+            {shown?.line}
           </ReviewCard>
         </>
       ) : record?.state === 'failed' ? (
