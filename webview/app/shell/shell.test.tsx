@@ -165,7 +165,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     revisions: [{ n: 1, commit: 'a1b2c3d', at: NOW - 2 * MIN, met: 2, total: 2, current: true }],
   } as never);
   const made = entriesOf({ ...plan(milestone({ slices: [waiting] })), outcomeReview: 'slice' })[0];
-  const render = (tab: 'overview' | 'evidence' | 'history', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
+  const render = (tab: 'overview' | 'evidence' | 'history' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
 
   test('a slice the reviewers approved, when the owner reviews each slice, is in Your Review: it needs them, and says so the same way everywhere', () => {
     assert.deepEqual([made.phase, made.group, made.reviewed, standingOf(made)], ['yours', 'needs', true, { word: 'Ready for your review', tone: 'needs' }]);
@@ -284,7 +284,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     const html = page('02', 'overview', history, job);
     assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-lg k-chip-accent">Merging<\/span><span class="k-hint">Slice 02 of Foundation <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'History:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'History:false', 'Git:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
@@ -357,9 +357,12 @@ suite('The full layout: the Slices list and the slice page', () => {
     // A slice from before evidence was kept points at its receipt; one not built yet says nothing of evidence
     assert.match(page('01', 'evidence'), /it is from before Relay kept evidence\.<\/span><button[^>]*>Open its receipt<\/button>/);
     assert.doesNotMatch(page('04', 'evidence'), /Open its receipt|class="k-chip k-chip-(done|bad|needs|work|quiet|agreed)"/);
-    assert.match(page('01', 'history'), /<p class="rl-muted">Nothing has happened to it yet\.<\/p><section class="k-panel" aria-label="Where it merges" data-open="true">/);
-    assert.match(page('04', 'history'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code> with the milestone<\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
-    assert.match(page('01', 'history'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
+    assert.match(page('01', 'history'), /<p class="rl-muted">Nothing has happened to it yet\.<\/p><\/div>$/);
+    // (git has its own tab: History says nothing of branches)
+    assert.doesNotMatch(page('01', 'history'), /Where it merges/);
+    assert.match(page('01', 'git'), /<div class="k-stack"><section class="k-panel" aria-label="Where it merges" data-open="true">/);
+    assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code> with the milestone<\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or worktree yet/);
+    assert.match(page('01', 'git'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
   });
 
   test('beside it: its agents, its tasks with how many are done, and its timeline numbered from the first', () => {

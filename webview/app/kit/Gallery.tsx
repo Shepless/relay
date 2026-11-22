@@ -385,7 +385,7 @@ export function Gallery({ data }: { data: GalleryData }) {
               <About chip={<Chip tone="needs">Plan · to agree</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
                 What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.
               </About>
-              <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />
+              <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History' }, { id: 'git', label: 'Git' }]} value="plan" onChange={noop} />
               <Box tone="needs" title="Are these the right checks?">
                 <p>Agreeing does not start anything: you start the build from the Roadmap.</p>
               </Box>

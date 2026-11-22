@@ -92,7 +92,8 @@ Under the bar: how it stands and where it belongs, its outcome in a sentence, th
 | --- | --- |
 | Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
 | Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
-| History | Every part is a panel. First its story one revision at a time, newest first: each revision is a timeline, oldest step first (built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged). Then where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
+| History | Its story one revision at a time, newest first, each revision a panel: a timeline, oldest step first (built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged). Nothing of git is here: that is its Git tab. |
+| Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
 
 ### A chat
 

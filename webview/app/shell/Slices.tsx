@@ -15,8 +15,8 @@ import { Icon } from '../ui';
 import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 /** A slice's page has three views: what waits on the owner with its plan, what shows its checks are met, and what happened to it. */
-export type SliceTab = 'overview' | 'evidence' | 'history';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['history', 'History']];
+export type SliceTab = 'overview' | 'evidence' | 'history' | 'git';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['history', 'History'], ['git', 'Git']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -953,11 +953,15 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
       </div>
       {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
-      {/* (History: its revisions, then where its work is in git) */}
+      {/* (History: its story, one revision at a time, each a panel) */}
       {tab === 'history' ? (
         <div className="k-stack">
-          {/* (its story, one revision at a time; then where its work is in git, each part a panel) */}
           <RevisionsTab entry={entry} history={history} now={now} />
+        </div>
+      ) : null}
+      {/* (Git: where it merges, then where its work is in git, each part a panel) */}
+      {tab === 'git' ? (
+        <div className="k-stack">
           <Panel title="Where it merges" open>
             <div className="git-body">
               <Facts
