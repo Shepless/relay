@@ -4037,19 +4037,6 @@ button.composer-file {
 .jc.jc-single {
   padding: 0 4px;
 }
-.checklist {
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-sm);
-  padding: 8px 10px;
-  display: grid;
-  gap: 6px;
-}
-.cl-head {
-  font-size: var(--k-t-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
 .cl-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -4058,11 +4045,6 @@ button.composer-file {
 }
 .cl-text > .md > p {
   margin: 0;
-}
-.cl-full > summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: var(--k-t-sm);
 }
 .who-pick {
   position: relative;
@@ -5686,62 +5668,7 @@ body.vscode-high-contrast .rl-linkish {
   padding-bottom: 18px;
 }
 /* What the owner said */
-.rl .opening-user {
-  max-width: min(76%, 64ch);
-  padding: 9px 13px;
-  border-radius: 12px 12px 4px 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
-  background: var(--rl-sel);
-}
-.rl .opening-user .in-name {
-  color: var(--vscode-foreground);
-}
-.rl .opening-user .opening-text {
-  font-size: var(--k-t-md);
-}
 /* What an agent, or Relay, sent in: one quiet line on the left, the whole of it one click away */
-.rl .opening-mail,
-.rl .opening-dispatch,
-.rl .opening-system {
-  align-self: stretch;
-  max-width: none;
-  position: relative;
-  padding: 0 0 0 32px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  font-size: var(--k-t-sm);
-  color: var(--rl-soft);
-}
-.rl .opening-mail::before,
-.rl .opening-dispatch::before,
-.rl .opening-system::before {
-  content: '';
-  position: absolute;
-  left: 6px;
-  top: 5px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--muted);
-}
-.rl .opening-mail.alert::before {
-  box-shadow: none;
-  background: var(--failed);
-}
-.rl .opening-mail .in-name,
-.rl .opening-dispatch .in-name,
-.rl .opening-system .in-name {
-  color: var(--vscode-foreground);
-}
-.rl .opening-mail .opening-text,
-.rl .opening-dispatch .opening-text,
-.rl .opening-system .opening-text {
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .rl .in-body {
   border: 1px solid var(--line);
   border-radius: var(--k-r-md);
@@ -5794,20 +5721,6 @@ body.vscode-high-contrast .rl .tl-mark.say {
   box-shadow: 0 0 0 3px var(--vscode-sideBar-background, var(--vscode-editor-background));
 }
 /* The work it did: one line that opens */
-.rl .steps > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-md);
-  background: var(--rl-panel);
-  font-size: var(--k-t-sm);
-  color: var(--rl-soft);
-}
-.rl .steps > summary:hover {
-  border-color: var(--rl-line-strong);
-}
 /* Its summary, the files it changed, how it ended: cards */
 .rl .tl .summary {
   border: 1px solid var(--line);
@@ -5909,16 +5822,6 @@ body.vscode-high-contrast .rl .tl-mark.say {
   grid-row: 3;
 }
 /* (a summary drawn as a "Requested → Done" list is that list's own card: not a card inside a card) */
-.rl .tl .summary:has(.checklist) {
-  border: 0;
-  background: none;
-  padding: 0;
-}
-.rl .checklist {
-  border: 1px solid var(--line);
-  border-radius: var(--k-r-md);
-  background: var(--rl-panel);
-}
 
 /* Git: the project's branches as lines and nodes */
 .gg {
@@ -6442,4 +6345,101 @@ body.vscode-high-contrast .gg-l1 {
   display: grid;
   gap: 8px;
   padding: 10px 11px;
+}
+
+/*
+ * The chat's flow (agreed 2026-11-21). What is said TO the agent is on the right, in a panel: the owner's in
+ * Relay's own colour; what Relay or another agent sends is outlined and quiet, unlike both the owner's and the
+ * cards of a reply. What the agent does runs down a rail on the left, with no panel round it.
+ */
+.rl .opening-user,
+.rl .opening-mail,
+.rl .opening-dispatch,
+.rl .opening-system {
+  align-self: flex-end;
+  position: static;
+  max-width: min(78%, 68ch);
+  padding: 9px 12px;
+  border-radius: var(--k-r-md);
+  font-size: var(--k-t-md);
+}
+.rl .opening-user {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--vscode-foreground);
+}
+.rl .opening-mail,
+.rl .opening-dispatch,
+.rl .opening-system {
+  background: none;
+  border: 1px dashed var(--k-line-strong);
+  color: var(--muted);
+}
+.rl .opening-mail.alert {
+  border-color: var(--failed);
+}
+.rl .opening .in-name {
+  color: var(--vscode-foreground);
+}
+.rl .opening-mail .opening-text,
+.rl .opening-dispatch .opening-text,
+.rl .opening-system .opening-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rl .opening .in-more {
+  border-top: 0;
+  padding-top: 2px;
+}
+/* (a reply's steps: one folded line, the chevron on the left as on every fold) */
+.rl .steps > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.rl .steps > summary::before {
+  content: '\eab6';
+  font-family: codicon;
+  font-size: var(--k-t-sm);
+  flex: none;
+}
+.rl .steps[open] > summary::before {
+  content: '\eab4';
+}
+.rl .steps > summary > .codicon,
+.rl .steps > summary > .relay-mark {
+  display: none;
+}
+.rl .steps.running > summary::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: var(--k-r-pill);
+  border: 1.5px solid var(--working);
+  border-right-color: transparent;
+  animation: k-turn 0.9s linear infinite;
+}
+.rl .tl .summary:has(.checklist) {
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.cl-row .md > p {
+  margin: 0;
+}
+/* (a job in a chat: the kit's card, its word at the right) */
+.rl .jc {
+  background: var(--k-card);
+  border-color: var(--k-line);
+  border-radius: var(--k-r-md);
+}
+/* (under the page bar: how the chat stands, and its name while it is being changed) */
+.chat-about {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 0;
 }

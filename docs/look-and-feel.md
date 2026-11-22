@@ -35,8 +35,8 @@ Relay fills the window with four columns. "Collapse" puts it beside the code as 
 
 | Column | What it holds |
 | --- | --- |
-| The rail | The sections: Home, Roadmap, Chats, Agents, Usage, Knowledge, Git, then Collapse and Settings. Relay's version is at its foot. |
-| The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. |
+| The rail | The sections: Home, Roadmap, Chats, Agents, Subscriptions, Knowledge, Git, then Collapse and Settings. Relay's version is at its foot. |
+| The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. Chats has Recent (the last ten) and Older. Subscriptions has one panel for each AI tool. |
 | The middle | The one thing that is open. It starts with the page bar. |
 | The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
 
@@ -52,6 +52,20 @@ The top of the middle column is the same on every page, and it stays put while t
   bar (the About piece, then Tabs) and scroll away with it.
 
 A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` (both in `webview/app/inside.tsx`).
+
+### A chat
+
+- **What is said to the agent is on the right, in a panel.** The owner's own messages are tinted in Relay's indigo.
+  What Relay or another agent sends is outlined with a dashed line and quiet text. It looks like neither the
+  owner's messages nor the cards in a reply.
+- **What the agent does is a timeline on the left**, with no panel round it: its steps folded to one line, what it
+  said, then any cards, down one rail.
+- **Long machine text is folded**, the same way everywhere: "The full message", the steps, "The summary as written".
+- **An agent's closing summary** is a box headed "What you asked for, and where it stands", each point with a
+  status mark.
+- **A job** is one card: its mark, its name, who and how long, and how it went as a chip.
+- **Its top is the page bar:** the chat's name, More (Rename), Outline and "Mark as done". How it stands and its
+  agent are on one line under it.
 
 ## The pieces
 
@@ -154,5 +168,3 @@ A few things are built on a kit surface but keep a layout of their own, because 
 - The message box (`k-compose`) and the pickers that open from it (`k-pop`).
 - The command bar (`k-pop`).
 - The picture of the branches in Git.
-- A chat's own header: its name that can be edited, its agent, Outline and "Mark as done". It is not the page bar.
-- Usage's rows of AI tools, which open and close but are not the Panel piece.

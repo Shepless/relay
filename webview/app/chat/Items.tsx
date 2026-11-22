@@ -7,7 +7,7 @@ import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
-import { Mark as NextMark, Pip, statusOfLoop, statusOfWork, type Step } from '../next/status';
+import { Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -246,8 +246,10 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
         </div>
       ) : null}
       {rest ? (
-        <details className="in-more">
-          <summary>the full message</summary>
+        <details className="k-fold in-more">
+          <summary>
+            <b>The full message</b>
+          </summary>
           <div className="in-body">
             <Markdown text={rest} onLink={actions.openLink} />
           </div>
@@ -582,13 +584,14 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
 
 /**
  * A build, check and review as one card that updates in place: its status, title, who is on it and which
- * try, with a pip of each agent's step. Open while it runs; its steps inside.
+ * try, and how it went as one word. Open while it runs; its steps inside.
  */
+const JOB_SAYS: Record<string, { word: string; tone: 'work' | 'done' | 'needs' | 'bad' }> = { running: { word: 'Under way', tone: 'work' }, approved: { word: 'Approved', tone: 'done' }, changes_needed: { word: 'Changes needed', tone: 'needs' }, failed: { word: 'Failed', tone: 'bad' } };
+
 export function JobCard({ story, actions }: { story: LoopStory; actions: ItemActions }) {
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
   const status = statusOfLoop(story);
   const now = useNow(story.state === 'running');
-  const pip: Step[] = nodes.map((node) => (node.verdict === 'changes_needed' ? 'needs' : statusOfWork(node.state)));
   return (
     <details className={`k-card jc jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
       <summary>
@@ -600,7 +603,11 @@ export function JobCard({ story, actions }: { story: LoopStory; actions: ItemAct
             {story.maxTries > 1 ? ` · try ${story.tries} of ${story.maxTries}` : ''} · {elapsed(story.startedAt, story.endedAt ?? now)}
           </span>
         </span>
-        {pip.length ? <Pip steps={pip} /> : null}
+        {/* (how it went as one word, the same chip as everywhere) */}
+        <span className={`k-chip k-chip-${JOB_SAYS[story.state]?.tone ?? 'work'}`}>
+          {story.state === 'running' ? <span className="k-spin" aria-hidden="true" /> : null}
+          {JOB_SAYS[story.state]?.word ?? 'Under way'}
+        </span>
       </summary>
       <div className="jc-body">
         <LoopLines story={story} actions={actions} />
@@ -620,8 +627,10 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
     return <Markdown text={shortIds(summary)} onLink={actions.openLink} />;
   }
   return (
-    <div className="checklist">
-      <div className="cl-head">Requested → Done</div>
+    <section className="k-box k-box-tight checklist">
+      <div className="k-label">
+        <span>What you asked for, and where it stands</span>
+      </div>
       {rows.map((row, index) => (
         <div key={index} className="cl-row">
           <NextMark of={row.status} />
@@ -630,11 +639,13 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
           </span>
         </div>
       ))}
-      <details className="cl-full">
-        <summary>The summary as written</summary>
+      <details className="k-fold">
+        <summary>
+          <b>The summary as written</b>
+        </summary>
         <Markdown text={shortIds(summary)} onLink={actions.openLink} />
       </details>
-    </div>
+    </section>
   );
 }
 

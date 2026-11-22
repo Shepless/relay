@@ -19,7 +19,7 @@ You ──► Lead               plans the work and decides who does what
 1. Install Relay (see [Install](#install)).
 2. Open the **Relay** icon in the activity bar. Relay opens filling the window. **Collapse**, at the foot of its
    rail, puts it beside your code.
-3. Open **Usage** and check your AI tools are connected and signed in.
+3. Open **Subscriptions** and check your AI tools are connected and signed in.
 4. Press **New chat**, pick an agent, and say what you need.
 
 Opening a project for the first time, Home shows **Set up this project**: how builds will be tested, what a
@@ -41,7 +41,7 @@ Nothing opens in a VS Code tab of its own.
 | **Roadmap** | The milestones and their slices. A slice is built from here. |
 | **Chats** | Every conversation, yours and each slice's. |
 | **Agents**, **Knowledge** | The team and what it knows about your project. |
-| **Usage** | Your AI tools and how much of each allowance is used. |
+| **Subscriptions** | Your AI tools, one panel each, and how much of each allowance is used. |
 | **Git** | The branches as a picture, what each commit changed, and what Relay did. |
 | **Settings** | When you approve, access, agents, knowledge and worktrees. |
 
@@ -150,7 +150,7 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `relay.agents` | Claude Code, Antigravity | The AI tools Relay runs agents on. Easier to change from Usage. |
+| `relay.agents` | Claude Code, Antigravity | The AI tools Relay runs agents on. Easier to change from Subscriptions. |
 | `relay.permissions` | `auto` | Whether agents act without asking you first. |
 | `relay.continueAfterRestart` | on | After the window closes mid-work, carry on by itself when it is back. |
 | `relay.fallbacks.switchAtPercent` | 95 | Switch an agent to its next fallback when its allowance is this full. |

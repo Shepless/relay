@@ -1,4 +1,6 @@
 import { Button, IconButton } from '../Button';
+import { ActionBar, PageTitle } from '../inside';
+import { About, Menu } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -38,6 +40,8 @@ export interface ChatInside {
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
 export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
+  // (renaming is under More: the name being typed, while it is)
+  const [renaming, setRenaming] = useState<string | undefined>();
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
   const [narrow, setNarrow] = useState(false);
@@ -261,40 +265,87 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const tabbed = !!open && narrow && !!job && !embedded && !session.parentSessionId;
   const chat = (
     <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
-      <header className="chat-head">
-        <span className="agent-face" aria-hidden="true">
-          <Icon name={icons.get(session.agentName) ?? 'person'} />
-        </span>
-        {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
-        <span className="chat-agent">{session.agentName}</span>
-        {session.runner?.access === 'read' ? (
-          <span className="k-chip" title="This agent looks, runs commands and reports back. It cannot change files.">
-            Read only
-          </span>
-        ) : session.runner?.access === 'ask' ? (
-          <span className="k-chip" title="Each change this agent wants to make is a card for you to allow.">
-            Asks first
-          </span>
-        ) : null}
-        <span className="spacer" />
-        <Outline
-          entries={outlineOf(latest(blocks, shown), helping.loops)}
-          onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
-        />
+      {inside && !embedded ? (
+        <>
+          {/* (inside Relay its top is the page bar: its name, then More, Outline and Mark as done. How it stands, its agent and what the agent may do open the chat under it) */}
+          <PageTitle>{chatTitle(session) || 'Untitled chat'}</PageTitle>
+          <ActionBar>
+            <Menu items={[!session.parentSessionId && { label: 'Rename this chat', run: () => setRenaming(chatTitle(session) || '') }]} />
+            <Outline
+              entries={outlineOf(latest(blocks, shown), helping.loops)}
+              onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+            />
         {!session.parentSessionId ? (
           session.doneAt ? (
             <Button title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
               Done · Reopen
             </Button>
           ) : !status.busy ? (
-            <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+            <Button variant="primary" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
               <Icon name="check" /> Mark as done
             </Button>
           ) : null
         ) : null}
-        {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
-        {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`k-chip tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
-      </header>
+          </ActionBar>
+          <div className="chat-about">
+            <About
+              chip={<span className={`k-chip k-chip-lg tone-${session.doneAt ? 'done' : status.busy ? 'working' : (HEAD_TONE[session.state] ?? 'idle')}`}>{session.doneAt ? 'Done' : status.busy ? 'Working' : (STATE_LABEL[session.state] ?? 'Open')}</span>}
+              where={[session.agentName, session.runner?.access === 'read' ? 'read only' : session.runner?.access === 'ask' ? 'asks first' : ''].filter(Boolean).join(' · ')}
+            />
+            {renaming !== undefined ? (
+              <form
+                className="k-line"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void bridge.request('session.setTitle', { sessionId, title: renaming.trim() }).then(say);
+                  setRenaming(undefined);
+                }}
+              >
+                <input className="k-input" aria-label="The chat's name" autoFocus value={renaming} onChange={(event) => setRenaming(event.target.value)} />
+                <Button variant="primary" type="submit">
+                  Save
+                </Button>
+                <Button onClick={() => setRenaming(undefined)}>Cancel</Button>
+              </form>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <header className="chat-head">
+          <span className="agent-face" aria-hidden="true">
+            <Icon name={icons.get(session.agentName) ?? 'person'} />
+          </span>
+          {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
+          <span className="chat-agent">{session.agentName}</span>
+          {session.runner?.access === 'read' ? (
+            <span className="k-chip" title="This agent looks, runs commands and reports back. It cannot change files.">
+              Read only
+            </span>
+          ) : session.runner?.access === 'ask' ? (
+            <span className="k-chip" title="Each change this agent wants to make is a card for you to allow.">
+              Asks first
+            </span>
+          ) : null}
+          <span className="spacer" />
+          <Outline
+            entries={outlineOf(latest(blocks, shown), helping.loops)}
+            onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+          />
+          {!session.parentSessionId ? (
+            session.doneAt ? (
+              <Button title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
+                Done · Reopen
+              </Button>
+            ) : !status.busy ? (
+              <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+                <Icon name="check" /> Mark as done
+              </Button>
+            ) : null
+          ) : null}
+          {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
+          {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`k-chip tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
+        </header>
+      )}
       {job && !embedded && !session.parentSessionId && !inside?.context ? (
         <JobStrip
           view={job}
