@@ -98,6 +98,32 @@ each start. The tools are listed in `orchestration/tools.ts`. The ones that matt
 is a review), `task_done` (tick a task of the plan), `evidence_record` (show something for one check) and
 `ask_user` (a question for the owner).
 
+### What an agent in a chat can do with Relay
+
+An agent the owner talks to can work the roadmap, the product and the project as the owner does from the
+screens. Each of these tools is the action behind a button, called with who asked, so a chat and a button go
+through one rule. The actions are named in `orchestration/relayActions.ts`; the host provides them
+(`src/host/agentTools.ts`) from the same functions the screens call. An agent given a task by another agent can
+read with them, not change anything.
+
+| Tool | What it does |
+|---|---|
+| `roadmap_status`, `roadmap_item` | Reads the whole roadmap; reads one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in, its history). |
+| `milestone_save`, `slice_save` | Adds or changes a milestone or a slice: title, purpose, status, plan, what it needs first, the files it changes, its place. Written by `roadmap/RoadmapEdit.ts`, committed, and on the Roadmap at once. A plan changed after it was agreed is the owner's to agree again. |
+| `milestone_remove`, `slice_remove` | Deletes one. The owner confirms on their screen first. |
+| `slice_build`, `try_again` | Starts a build; tries a failed slice or milestone again. The same refusals as the buttons (a plan not agreed, another slice needed first, too many builds). |
+| `slice_mark` | Says by hand that a slice is done (it failed, but its work is in) or not done (it is done, but does not work), with a reason. See below. |
+| `slice_send_back` | Sends a slice that waits for the owner's review back to its builder with the owner's changes. |
+| `product_run`, `tests_run` | Starts, stops and reads the running product (the one running state every Run button shows); runs the project's tests on a slice's work, on a milestone's combined work, or on the project as it is. |
+| `git_status`, `knowledge_status`, `relay_health` | Read what the Git screen, the Knowledge screen and "Relay noticed about itself" show. `knowledge_status` can also have a topic brought up to date. |
+
+Approving, merging and committing the owner's own changes are never offered: an agent asks the owner.
+
+Where a slice stands is still worked out from the facts of its job, in one place (`SliceRecords.where`). A mark
+by hand is one more fact, kept on the slice with who said it and why, for the job it was said of: it holds until
+the slice is built again. What an agent asked for (built, tried again, sent back, its plan changed) is in the
+slice's History as "Asked for by an agent", with the agent and the chat.
+
 ## The plan on disk
 
 A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/roadmap/Roadmap.ts`):

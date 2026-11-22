@@ -4,6 +4,7 @@ import { validate } from '../../shared/validate';
 import type { Outcome } from '../store/StoreCore';
 import type { ReviewLoopInput } from '../review/ReviewLoop';
 import type { Orchestrator } from './Orchestrator';
+import type { RelayActions, Said } from './relayActions';
 
 /** A knowledge pack as the tools hand it out (brief, section 12). */
 export interface KnowledgePack {
@@ -27,6 +28,10 @@ export interface ToolContext {
   propose(caller: string, input: { kind: 'note' | 'topic'; topic?: string; title?: string; text: string; why?: string }): Outcome<Record<string, unknown>>;
   /** True when the session may coordinate workers of its own (the depth limit). */
   mayCoordinate(session: Session): boolean;
+  /** The session's agent is set to read only: it may look at the roadmap and the project through Relay, not change them. */
+  readOnly?(session: Session): boolean;
+  /** What Relay's screens can do with the roadmap, the product and the project (see relayActions.ts). Absent without a host. */
+  relay?(): RelayActions | undefined;
   /** The procedures the runtime runs itself: each returns at once and reports by mail. */
   procedures: {
     reviewLoop(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
@@ -41,7 +46,8 @@ export interface ToolContext {
 }
 
 type Reply = Outcome<Record<string, unknown>> | Promise<Outcome<Record<string, unknown>>>;
-type Audience = 'coordinator' | 'worker' | 'any';
+/** 'chat': an agent the user talks to (never one given a task by another agent). */
+type Audience = 'coordinator' | 'worker' | 'chat' | 'any';
 
 interface Tool<S extends z.ZodObject = z.ZodObject> {
   name: string;
@@ -53,6 +59,19 @@ interface Tool<S extends z.ZodObject = z.ZodObject> {
 
 const tool = <S extends z.ZodObject>(definition: Tool<S>): Tool => definition as unknown as Tool;
 const id = (what: string) => z.string().min(1).describe(what);
+const SLICE = 'The slice, by the path of its plan file as roadmap_status shows it (".relay/milestones/M1/03-parentheses.md").';
+const MILESTONE = 'The milestone, by its id as roadmap_status shows it ("M1").';
+
+/** Runs one of Relay's own actions for an agent, with who asked. Its answer is plain text. */
+async function relay(context: ToolContext, caller: string, act: (actions: RelayActions, who: { sessionId: string; agent: string; chat: string }) => Promise<Said>): Promise<Outcome<Record<string, unknown>>> {
+  const session = context.session(caller);
+  const actions = context.relay?.();
+  if (!session || !actions) {
+    return { ok: false, reason: 'conflict', detail: 'Relay\'s roadmap and project tools are not available here' };
+  }
+  const said = await act(actions, { sessionId: caller, agent: session.agentName, chat: (typeof session.runner?.title === 'string' && session.runner.title) || session.agentName });
+  return said.problem ? { ok: false, reason: 'conflict', detail: said.problem } : { ok: true, value: { text: said.said ?? 'Done.' } };
+}
 
 /**
  * The agent-facing tool set (brief, section 9.2). Every tool returns at once with the ids and state
@@ -190,6 +209,118 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller) => context.procedures.roadmapStatus(caller),
   }),
   tool({
+    name: 'roadmap_item',
+    audience: 'any',
+    description: 'One slice or one milestone in full: its plan, where it stands and why, its checks and evidence, what was tried, the folder its work is in, and what happened to it. Read it before you change or fix an item.',
+    input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.item(who, args)),
+  }),
+  tool({
+    name: 'milestone_save',
+    audience: 'chat',
+    description: 'Add a milestone to the roadmap, or change one: its title, what it is for, its status, its place in the order. It is saved at once and shows on the user\'s Roadmap. Use this, not an edit of the roadmap file by hand.',
+    input: z.object({
+      id: z.string().min(1).optional().describe('The milestone to change. Leave out to add a new one: Relay names it.'),
+      title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
+      purpose: z.string().min(5).max(600).optional().describe('One or two plain sentences on what it is for.'),
+      status: z.enum(['active', 'scoped', 'horizon', 'shipped']).optional().describe('active: being worked on. scoped: next in line. horizon: later. shipped: finished and out. A new one is scoped.'),
+      after: z.string().min(1).optional().describe('Move it to just after this milestone (its id), or "first".'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveMilestone(who, args)),
+  }),
+  tool({
+    name: 'milestone_remove',
+    audience: 'chat',
+    description: 'Delete a milestone with every slice plan in it. The user is asked to confirm first, on their screen. What was already merged stays in the project.',
+    input: z.object({ id: id(MILESTONE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeMilestone(who, args)),
+  }),
+  tool({
+    name: 'slice_save',
+    audience: 'chat',
+    description: 'Add a slice to a milestone, or change one: its title, its plan, what it needs first, the files it changes, its place in the list. It is saved at once and shows on the user\'s Roadmap. A plan changed after the user agreed it is theirs to agree again. Use this, not an edit of the files by hand.',
+    input: z.object({
+      milestone: id(MILESTONE),
+      slice: z.string().min(1).optional().describe('The slice to change, by its plan file. Leave out to add a new one: Relay names its file.'),
+      title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
+      plan: z.string().min(40).optional().describe('Its whole plan, in markdown, with "## Outcome", "## Acceptance" and "## Tasks" as roadmap_status describes. Needed for a new one; for an existing one it replaces the plan.'),
+      depends: z.array(z.string().min(1)).optional().describe('The slices of this milestone that must be done first, by file name ("02-guard-digits.md"). An empty list: none.'),
+      lanes: z.array(z.string().min(1)).optional().describe('The files it changes, as paths or globs from the project\'s top folder. Slices are built side by side only when these do not meet.'),
+      after: z.string().min(1).optional().describe('Move it to just after this slice (its file name), or "first".'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveSlice(who, args)),
+  }),
+  tool({
+    name: 'slice_remove',
+    audience: 'chat',
+    description: 'Delete a slice: its plan and its line in its milestone. The user is asked to confirm first, on their screen. Refused while it is being worked on.',
+    input: z.object({ slice: id(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.removeSlice(who, args)),
+  }),
+  tool({
+    name: 'slice_build',
+    audience: 'chat',
+    description: 'Start building a slice, as the Build button does: Relay builds, tests, reviews and merges it in a chat of its own. Refused, with the reason, when it cannot start yet (its plan is the user\'s to agree, it waits for another slice, too many builds are under way).',
+    input: z.object({ slice: id(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.build(who, args)),
+  }),
+  tool({
+    name: 'try_again',
+    audience: 'chat',
+    description: 'Try a failed slice or a failed milestone again, as the button on its failure does: approved work is merged again, anything else is built again. Use it once you have fixed what stopped it. Give one of slice or milestone.',
+    input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.tryAgain(who, args)),
+  }),
+  tool({
+    name: 'slice_mark',
+    audience: 'chat',
+    description: 'Say by hand that a slice is done, or not done, when Relay has it wrong. done: for one shown as failed (or never built) although its work is in the project. not_done: for one shown as done although it does not work; trying it again then builds it again. Your name and reason are kept in its history. Never use it to skip a failure you have not looked into.',
+    input: z.object({ slice: id(SLICE), as: z.enum(['done', 'not_done']), reason: z.string().min(10).max(400).describe('Why, in a plain sentence the user can check: what you looked at and what it showed.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.mark(who, args)),
+  }),
+  tool({
+    name: 'slice_send_back',
+    audience: 'chat',
+    description: 'Send a slice that waits for the user\'s review back to its builder with changes to make, when the user has told you what they want changed. Approving and merging stay the user\'s: you cannot do them.',
+    input: z.object({ slice: id(SLICE), changes: z.string().min(10).describe('What to change, in the user\'s words where you have them.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.sendBack(who, args)),
+  }),
+  tool({
+    name: 'product_run',
+    audience: 'chat',
+    description: 'The running product, as the Run button has it: see what is running (status), start it from the user\'s branch, a milestone or a slice that waits for review, stop it, or read its log. One runs at a time. Tell the user when you start or stop it.',
+    input: z.object({ do: z.enum(['status', 'start', 'stop', 'log']), target: z.string().min(1).optional().describe('For start: one of the targets that status lists. Left out: the user\'s own branch.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
+  }),
+  tool({
+    name: 'tests_run',
+    audience: 'chat',
+    description: 'Have Relay run the project\'s tests: on a slice\'s work as it is now (slice), on a milestone\'s combined work so far (milestone), or, with neither, on the project as it is in the user\'s own folder. Returns at once; the result arrives as a message.',
+    input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.check(who, args)),
+  }),
+  tool({
+    name: 'git_status',
+    audience: 'any',
+    description: 'What git holds for this project, as the Git screen shows it: the branch, what is uncommitted, the copies Relay made and what each holds, and what was put aside. With a slice: what its branch changed. It only reads.',
+    input: z.object({ slice: z.string().min(1).optional().describe(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.git(who, args)),
+  }),
+  tool({
+    name: 'knowledge_status',
+    audience: 'any',
+    description: 'The project\'s knowledge topics with how each stands (up to date, out of date and why). With refresh: has that topic brought up to date; that takes a while and it shows on the Knowledge screen.',
+    input: z.object({ refresh: z.string().min(1).optional().describe('A topic to bring up to date, by name.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.knowledge(who, args)),
+  }),
+  tool({
+    name: 'relay_health',
+    audience: 'any',
+    description: 'What Relay has noticed going wrong with itself in this project (slow screens, failed steps, stuck work), as its Settings show. Read it when the user asks what Relay is complaining about.',
+    input: z.object({}),
+    run: (context, caller) => relay(context, caller, (actions, who) => actions.health(who)),
+  }),
+  tool({
     name: 'write_report',
     audience: 'any',
     description: 'Save a report (markdown) in the project\'s .relay/reports folder, where the user and later runs can find it. Returns its path.',
@@ -307,7 +438,7 @@ export function toolsFor(context: ToolContext, caller: string): Tool[] {
     return [];
   }
   const worker = session.dispatchId !== null;
-  return TOOLS.filter((candidate) => candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : context.mayCoordinate(session)));
+  return TOOLS.filter((candidate) => candidate.audience === 'any' || (candidate.audience === 'worker' ? worker : candidate.audience === 'chat' ? !worker : context.mayCoordinate(session)));
 }
 
 export function describeTools(context: ToolContext, caller: string): { name: string; description: string; inputSchema: unknown }[] {
@@ -316,7 +447,12 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
+
+/** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
+const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
+/** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand. */
+const relayReads = (name: string, args: Record<string, unknown>): boolean => (name === 'product_run' && (args.do === 'status' || args.do === 'log')) || (name === 'knowledge_status' && args.refresh === undefined);
 
 export async function callTool(context: ToolContext, caller: string, name: string, args: unknown): Promise<{ text: string; isError: boolean }> {
   const found = toolsFor(context, caller).find((candidate) => candidate.name === name);
@@ -331,6 +467,13 @@ export async function callTool(context: ToolContext, caller: string, name: strin
   if (!checked.ok) {
     return { text: `Refused: the arguments are not valid (${checked.issues.join('; ')}).`, isError: true };
   }
+  // An agent set to read only looks through Relay's own actions; it changes nothing with them
+  const session = context.session(caller);
+  if (session && RELAY_CHANGES.has(name) && context.readOnly?.(session) && !relayReads(name, checked.value)) {
+    return { text: `Refused: you are set to read only, so you cannot use ${name} to change anything. Tell the user what you would do; they can do it, or ask an agent that may.`, isError: true };
+  }
   const reply = await found.run(context, caller, checked.value);
-  return reply.ok ? { text: JSON.stringify(reply.value), isError: false } : { text: `Refused: ${reply.detail}`, isError: true };
+  // (an answer that is only words is given as words, not wrapped)
+  const words = reply.ok && Object.keys(reply.value).length === 1 && typeof reply.value.text === 'string' ? reply.value.text : undefined;
+  return reply.ok ? { text: words ?? JSON.stringify(reply.value), isError: false } : { text: `Refused: ${reply.detail}`, isError: true };
 }

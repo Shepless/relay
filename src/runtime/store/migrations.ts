@@ -537,4 +537,13 @@ ALTER TABLE milestones ADD COLUMN detail_json TEXT;
       { table: 'milestones', name: 'detail_json', type: 'TEXT' },
     ],
   },
+  {
+    // A slice an agent (or the owner) marked by hand, against what its job's own facts say: done when its work is
+    // in without having been merged by Relay, or not done when what was merged turned out not to work. Kept with
+    // who said so and why, for the job it was said of; a later build of the slice starts clean.
+    version: 23,
+    sql: `
+ALTER TABLE slices ADD COLUMN marked_json TEXT;
+`,
+  },
 ];

@@ -1,0 +1,318 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { SLICE_PLAN_FORMAT, outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, type WorkspaceRoadmap } from './Roadmap';
+
+/**
+ * Changes to the roadmap's own files, made as text: a milestone added to or changed in `.relay/roadmap.md`,
+ * a slice's line added to, changed in or moved within its milestone's list, and a slice's plan written.
+ * Each takes the file's text and gives the new text, or says why not; the two at the end write the files.
+ * Every caller (a screen, an agent's tool) changes the roadmap through these, so it is changed one way.
+ */
+
+export type MilestoneStatusWord = 'active' | 'scoped' | 'horizon' | 'shipped';
+export interface MilestoneEdit {
+  title?: string;
+  purpose?: string;
+  status?: MilestoneStatusWord;
+  /** The milestone it comes after, by id; 'first' to lead the roadmap. Left out: where it is (a new one goes last). */
+  after?: string;
+}
+export interface SliceEdit {
+  title?: string;
+  depends?: string[];
+  lanes?: string[];
+  /** The slice it comes after, by its file; 'first' to lead the list. Left out: where it is (a new one goes last). */
+  after?: string;
+}
+export type Edited<T = object> = ({ text: string } & T) | { problem: string };
+
+const posix = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
+// (the same rule the roadmap is read by: a heading without "id:" is known by this)
+const slugOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
+const fileSlug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50).replace(/-$/, '');
+const tidy = (lines: string[]) => `${lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '')}\n`;
+const idOfHeading = (line: string): string | undefined => {
+  const h2 = /^##\s+(.+?)\s*$/.exec(line);
+  return h2 ? (/^(\S+?):\s+(.+)$/.exec(h2[1])?.[1] ?? slugOf(h2[1])) : undefined;
+};
+const STATUS_LINE = /^\s*[-*]\s+(?:\*\*|__)?status(?:\*\*|__)?\s*:/i;
+const PURPOSE_LINE = /^\s*[-*]\s+(?:\*\*|__)?(?:purpose|goal|summary)(?:\*\*|__)?\s*:/i;
+const SLICE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+`?([^\s`]+?\.md)(?=[`\s]|$)/;
+
+/**
+ * The project's roadmap with one milestone added (no `id`) or changed. A new one is named after the others
+ * ("M5" after "M4"), or from its title.
+ */
+export function withMilestone(text: string | undefined, id: string | undefined, edit: MilestoneEdit, projectTitle = 'Project'): Edited<{ id: string; added: boolean }> {
+  const lines = (text ?? `# ${projectTitle} roadmap\n`).replace(/\r\n/g, '\n').split('\n');
+  const first = lines.findIndex((line) => /^##\s/.test(line));
+  const head = first < 0 ? lines : lines.slice(0, first);
+  const sections: { id: string; lines: string[] }[] = [];
+  for (const line of first < 0 ? [] : lines.slice(first)) {
+    const heading = /^##\s/.test(line) ? idOfHeading(line) : undefined;
+    if (heading !== undefined) {
+      sections.push({ id: heading, lines: [line] });
+    } else {
+      sections.at(-1)?.lines.push(line);
+    }
+  }
+  const title = edit.title?.trim().replace(/\s+/g, ' ');
+  const purpose = edit.purpose?.trim().replace(/\s+/g, ' ');
+  let section = id === undefined ? undefined : sections.find((candidate) => candidate.id === id);
+  if (id !== undefined && !section) {
+    return { problem: `there is no milestone "${id}". Milestones: ${sections.map((candidate) => candidate.id).join(', ') || 'none'}` };
+  }
+  const added = !section;
+  if (!section) {
+    if (!title) {
+      return { problem: 'a new milestone needs a title' };
+    }
+    const numbered = sections.map((candidate) => /^M(\d+)$/i.exec(candidate.id)).filter((match): match is RegExpExecArray => !!match);
+    let made = numbered.length ? `M${Math.max(...numbered.map((match) => Number(match[1]))) + 1}` : sections.length ? slugOf(title) : 'M1';
+    for (let n = 2; sections.some((candidate) => candidate.id === made); n++) {
+      made = `${slugOf(title)}-${n}`;
+    }
+    section = { id: made, lines: [`## ${made}: ${title}`, '', `- Status: ${edit.status ?? 'scoped'}`, ...(purpose ? [`- Purpose: ${purpose}`] : []), ''] };
+    sections.push(section);
+  } else {
+    if (title) {
+      section.lines[0] = `## ${section.id}: ${title}`;
+    }
+    if (edit.status) {
+      const at = section.lines.findIndex((line) => STATUS_LINE.test(line));
+      if (at >= 0) {
+        section.lines[at] = `- Status: ${edit.status}`;
+      } else {
+        section.lines.splice(1, 0, '', `- Status: ${edit.status}`);
+      }
+    }
+    if (purpose) {
+      const at = section.lines.findIndex((line) => PURPOSE_LINE.test(line));
+      const status = section.lines.findIndex((line) => STATUS_LINE.test(line));
+      if (at >= 0) {
+        section.lines[at] = `- Purpose: ${purpose}`;
+      } else if (status >= 0) {
+        section.lines.splice(status + 1, 0, `- Purpose: ${purpose}`);
+      } else {
+        section.lines.splice(1, 0, '', `- Purpose: ${purpose}`);
+      }
+    }
+  }
+  if (edit.after !== undefined) {
+    const moved = section;
+    const rest = sections.filter((candidate) => candidate !== moved);
+    const at = edit.after === 'first' ? 0 : rest.findIndex((candidate) => candidate.id === edit.after) + 1;
+    if (edit.after !== 'first' && at === 0) {
+      return { problem: edit.after === moved.id ? 'a milestone cannot come after itself' : `there is no milestone "${edit.after}" to put it after` };
+    }
+    rest.splice(at, 0, moved);
+    sections.splice(0, sections.length, ...rest);
+  }
+  return { text: tidy([...head, '', ...sections.flatMap((candidate) => [...candidate.lines, ''])]), id: section.id, added };
+}
+
+/** A milestone's own list, as it starts: no slices yet. */
+export function newMilestoneList(id: string, title: string): string {
+  return `# ${id}: ${title}\n\n## Slices\n\n`;
+}
+
+/** The file a new slice's plan is written to: numbered after the others when they are numbered ("12-dark-theme.md"). */
+export function newSliceFile(listText: string, title: string): string {
+  const files = parseMilestoneRoadmap(listText, 'roadmap.md').slices.map((slice) => slice.specFile);
+  const numbered = files.map((file) => /^(\d+)-/.exec(file)).filter((match): match is RegExpExecArray => !!match);
+  const slug = fileSlug(title) || 'slice';
+  const base = numbered.length || !files.length ? `${String((numbered.length ? Math.max(...numbered.map((match) => Number(match[1]))) : 0) + 1).padStart(Math.max(2, ...numbered.map((match) => match[1].length)), '0')}-${slug}` : slug;
+  let made = `${base}.md`;
+  for (let n = 2; files.includes(made); n++) {
+    made = `${base}-${n}.md`;
+  }
+  return made;
+}
+
+/**
+ * A milestone's list with one slice's line added (a file it does not list yet) or changed: its title, what it
+ * needs first, the files it changes, and its place. Whether it is ticked is kept.
+ */
+export function withSliceLine(text: string, specFile: string, edit: SliceEdit): Edited<{ added: boolean }> {
+  const file = posix(specFile);
+  const parsed = parseMilestoneRoadmap(text, 'roadmap.md');
+  const existing = parsed.slices.find((slice) => slice.specFile === file);
+  const title = (edit.title ?? existing?.title)?.trim().replace(/\s+/g, ' ');
+  if (!title) {
+    return { problem: 'a new slice needs a title' };
+  }
+  const known = (name: string) => parsed.slices.find((slice) => slice.specFile !== file && (slice.specFile === posix(name) || slice.specFile.split('/').pop() === posix(name).split('/').pop()));
+  const depends = (edit.depends ?? existing?.depends ?? []).map(posix);
+  const unknown = depends.filter((name) => !known(name));
+  if (unknown.length) {
+    return { problem: `it cannot need ${unknown.join(', ')}: ${unknown.length === 1 ? 'that is' : 'those are'} not in this milestone's list. Slices here: ${parsed.slices.map((slice) => slice.specFile).join(', ') || 'none'}` };
+  }
+  const lanes = edit.lanes ?? existing?.lanes ?? [];
+  const parts = [...(depends.length ? [`depends: ${depends.map((name) => known(name)?.specFile ?? name).join(', ')}`] : []), ...(lanes.length ? [`lanes: ${lanes.join(', ')}`] : [])];
+  const made = `- [${existing?.checked ? 'x' : ' '}] \`${file}\` ${title}${parts.length ? ` (${parts.join(' | ')})` : ''}`;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const fileAt = (line: string) => ((match) => (match ? posix(match[2]) : undefined))(SLICE_LINE.exec(line));
+  const own = lines.findIndex((line) => fileAt(line) === file);
+  if (own >= 0 && edit.after === undefined) {
+    lines[own] = made;
+    return { text: tidy(lines), added: false };
+  }
+  if (own >= 0) {
+    lines.splice(own, 1);
+  }
+  const sliceLines = lines.map((line, index) => (fileAt(line) ? index : -1)).filter((index) => index >= 0);
+  let at: number;
+  if (edit.after === 'first' && sliceLines.length) {
+    at = sliceLines[0];
+  } else if (edit.after !== undefined && edit.after !== 'first') {
+    const target = known(edit.after)?.specFile;
+    const found = target ? lines.findIndex((line) => fileAt(line) === target) : -1;
+    if (found < 0) {
+      return { problem: posix(edit.after) === file ? 'a slice cannot come after itself' : `there is no slice ${edit.after} in this milestone's list to put it after` };
+    }
+    at = found + 1;
+  } else if (sliceLines.length) {
+    at = (sliceLines.at(-1) as number) + 1;
+  } else {
+    // (no slices yet: under "Slices" when the list has that heading, else at its end)
+    const heading = lines.findIndex((line) => /^#{2,}\s+slices\b/i.test(line));
+    if (heading >= 0) {
+      lines.splice(heading + 1, 0, '', made);
+      return { text: tidy(lines), added: own < 0 };
+    }
+    lines.push('', made);
+    return { text: tidy(lines), added: own < 0 };
+  }
+  lines.splice(at, 0, made);
+  return { text: tidy(lines), added: own < 0 };
+}
+
+const FRONT = /^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * A slice's plan file with its plan replaced by `plan` (markdown). What Relay keeps at its top, such as that
+ * it was agreed, stays: a plan changed after it was agreed then reads as changed, and is agreed again.
+ * Refused when the plan does not say what it is for, what done means and the work in order.
+ */
+export function withPlan(existing: string | undefined, title: string, plan: string): Edited {
+  const front = existing ? (FRONT.exec(existing)?.[0] ?? '') : '';
+  const body = plan.replace(/\r\n/g, '\n').replace(FRONT, '').trim();
+  const text = `${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`;
+  const spec = parseSliceSpec(text, 'plan.md');
+  const missing = [...(spec.outcome ? [] : ['"## Outcome" with one sentence on what the user will be able to do or see']), ...(spec.acceptance.length ? [] : ['"## Acceptance" with at least one "- [ ] ..." check']), ...(spec.tasks.length ? [] : ['"## Tasks" with the work as "- [ ] ..." lines'])];
+  if (missing.length) {
+    return { problem: `the plan needs ${missing.join(', and ')}` };
+  }
+  if (spec.errors.length) {
+    return { problem: `the plan cannot be read: ${spec.errors.join('; ')}` };
+  }
+  return { text };
+}
+
+type Saved<T> = ({ touched: string[] } & T) | { problem: string };
+
+/**
+ * Writes a milestone added to the project's roadmap, or changed in it. A new one gets its own empty list, so
+ * slices can be added to it. `touched` is what was written, as paths from the project's top folder.
+ */
+export function saveMilestoneFiles(root: string, input: MilestoneEdit & { id?: string }): Saved<{ id: string; added: boolean }> {
+  const file = path.join(root, '.relay', 'roadmap.md');
+  let made: ReturnType<typeof withMilestone>;
+  try {
+    made = withMilestone(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined, input.id, input, path.basename(root));
+  } catch {
+    return { problem: 'the roadmap could not be read' };
+  }
+  if ('problem' in made) {
+    return made;
+  }
+  const touched = ['.relay/roadmap.md'];
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, made.text);
+    const list = `.relay/milestones/${made.id}/roadmap.md`;
+    if (made.added && /^[\w.-]+$/.test(made.id) && !fs.existsSync(path.join(root, list))) {
+      fs.mkdirSync(path.dirname(path.join(root, list)), { recursive: true });
+      fs.writeFileSync(path.join(root, list), newMilestoneList(made.id, input.title ?? made.id));
+      touched.push(list);
+    }
+  } catch {
+    return { problem: 'the roadmap\'s files could not be changed' };
+  }
+  return { touched, id: made.id, added: made.added };
+}
+
+export interface SliceSave extends SliceEdit {
+  milestone: string;
+  /** The slice to change, by its plan's path or its file's name. Left out: a new one. */
+  slice?: string;
+  plan?: string;
+}
+
+/**
+ * Writes a slice added to a milestone, or changed in it: its line in the milestone's list, and its plan when
+ * one is given. `stateOf` says where a slice that was started is: a plan is not changed under one that is being
+ * worked on, nor on one that is done.
+ */
+export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: SliceSave, stateOf: (specPath: string) => string | undefined): Saved<{ specPath: string; added: boolean; title: string }> {
+  const milestone = roadmap.milestones.find((candidate) => candidate.id === input.milestone);
+  if (!milestone) {
+    return { problem: `there is no milestone "${input.milestone}". Milestones: ${roadmap.milestones.map((candidate) => candidate.id).join(', ') || 'none'}` };
+  }
+  const listPath = milestone.roadmapPath ?? `.relay/milestones/${milestone.id}/roadmap.md`;
+  const wanted = input.slice === undefined ? undefined : posix(input.slice);
+  const existing = wanted ? milestone.slices.find((slice) => slice.specPath === wanted || slice.specFile === wanted || path.posix.basename(slice.specFile) === path.posix.basename(wanted)) : undefined;
+  if (wanted && !existing) {
+    return { problem: `there is no slice ${wanted} in ${milestone.id}. Its slices: ${milestone.slices.map((slice) => slice.specFile).join(', ') || 'none'}. To add a new one, leave "slice" out.` };
+  }
+  if (!existing && (!input.title || !input.plan)) {
+    return { problem: 'a new slice needs a title and its plan' };
+  }
+  let listText: string;
+  try {
+    listText = fs.existsSync(path.join(root, listPath)) ? fs.readFileSync(path.join(root, listPath), 'utf8') : newMilestoneList(milestone.id, milestone.title);
+  } catch {
+    return { problem: 'the milestone\'s list could not be read' };
+  }
+  const specFile = existing?.specFile ?? newSliceFile(listText, input.title as string);
+  const specPath = existing?.specPath ?? path.posix.join(path.posix.dirname(listPath), specFile);
+  const specAbs = path.resolve(root, specPath);
+  const outside = outsideRelayReason(root, specAbs);
+  if (outside) {
+    return { problem: `${specPath} ${outside}` };
+  }
+  const state = stateOf(specPath);
+  if (input.plan && state && state !== 'failed') {
+    return { problem: state === 'done' ? 'this slice is done, so its plan stays as what was built. Add a new slice for more work.' : 'this slice is being worked on, so its plan cannot be changed under its builder. Its title, its place and what it needs can be.' };
+  }
+  const title = input.title ?? existing?.title ?? specFile;
+  const line = withSliceLine(listText, specFile, { title: input.title, depends: input.depends, lanes: input.lanes, after: input.after });
+  if ('problem' in line) {
+    return line;
+  }
+  let planText: string | undefined;
+  if (input.plan) {
+    let before: string | undefined;
+    try {
+      before = fs.existsSync(specAbs) ? fs.readFileSync(specAbs, 'utf8') : undefined;
+    } catch {
+      return { problem: 'its plan could not be read' };
+    }
+    const plan = withPlan(before, title, input.plan);
+    if ('problem' in plan) {
+      return { problem: `${plan.problem}.\n\n${SLICE_PLAN_FORMAT}` };
+    }
+    planText = plan.text;
+  }
+  try {
+    fs.mkdirSync(path.dirname(specAbs), { recursive: true });
+    fs.mkdirSync(path.dirname(path.join(root, listPath)), { recursive: true });
+    fs.writeFileSync(path.join(root, listPath), line.text);
+    if (planText !== undefined) {
+      fs.writeFileSync(specAbs, planText);
+    }
+  } catch {
+    return { problem: 'the slice\'s files could not be changed' };
+  }
+  return { touched: [listPath, ...(planText !== undefined ? [specPath] : [])], specPath, added: line.added, title };
+}

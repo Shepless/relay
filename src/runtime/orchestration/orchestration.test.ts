@@ -307,6 +307,20 @@ suite('Orchestration', function () {
       'spec_signoff_start',
       'check_start',
       'roadmap_status',
+      'roadmap_item',
+      'milestone_save',
+      'milestone_remove',
+      'slice_save',
+      'slice_remove',
+      'slice_build',
+      'try_again',
+      'slice_mark',
+      'slice_send_back',
+      'product_run',
+      'tests_run',
+      'git_status',
+      'knowledge_status',
+      'relay_health',
       'write_report',
       'consult',
       'ask_user',
@@ -314,7 +328,7 @@ suite('Orchestration', function () {
       'propose_knowledge',
       'knowledge_get',
     ]);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'write_report', 'report_done', 'consult', 'ask', 'status', 'task_done', 'evidence_record', 'ask_user', 'propose_note', 'propose_knowledge', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'report_done', 'consult', 'ask', 'status', 'task_done', 'evidence_record', 'ask_user', 'propose_note', 'propose_knowledge', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
@@ -322,6 +336,44 @@ suite('Orchestration', function () {
       isError: true,
     });
     assert.deepEqual(describeTools(runtime.tools, 'no-such-session'), []);
+
+    // Relay's own actions (the roadmap, the product, git) are the host's: without one the tools say so
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_build', { slice: '.relay/milestones/M1/a.md' }), { text: 'Refused: Relay\'s roadmap and project tools are not available here', isError: true });
+    // With one, a tool is the action behind the button, called with who asked; its answer is plain words
+    const asked: unknown[] = [];
+    const refuse = async () => ({ problem: 'not in this test' });
+    runtime.relayActions = {
+      item: async (_who, input) => ({ problem: null, said: `Slice: ${input.slice}\nStands: Failed` }),
+      mark: async (who, input) => (asked.push([who.agent, who.sessionId === lead.id, input]), { problem: null, said: 'Marked.' }),
+      build: async () => ({ problem: 'its plan is the user\'s to agree first' }),
+      saveMilestone: refuse,
+      removeMilestone: refuse,
+      saveSlice: refuse,
+      removeSlice: refuse,
+      tryAgain: refuse,
+      sendBack: refuse,
+      product: refuse,
+      check: refuse,
+      git: refuse,
+      knowledge: refuse,
+      health: refuse,
+    };
+    assert.deepEqual(await callTool(runtime.tools, coder.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Marked.', isError: false });
+    assert.deepEqual(asked, [['Lead', true, { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }]]);
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_build', { slice: 'a.md' }), { text: 'Refused: its plan is the user\'s to agree first', isError: true });
+    // An agent set to read only looks, and changes nothing
+    const usual = runtime.tools.readOnly;
+    runtime.tools.readOnly = () => true;
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Refused: you are set to read only, so you cannot use slice_mark to change anything. Tell the user what you would do; they can do it, or ask an agent that may.', isError: true });
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_run', { do: 'status' }), { text: 'Refused: not in this test', isError: true });
+    assert.match((await callTool(runtime.tools, lead.id, 'product_run', { do: 'start' })).text, /^Refused: you are set to read only/);
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
+    runtime.tools.readOnly = usual;
+    assert.equal(asked.length, 1);
+    // A reason is asked for, and an agent given a task by another cannot change the roadmap
+    assert.match((await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'ok' })).text, /^Refused: the arguments are not valid/);
+    assert.deepEqual(await callTool(runtime.tools, coder.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main' }), { text: 'Refused: you have no tool named slice_mark.', isError: true });
   });
 
   test('pack text reaches a session at most once per content; a second dispatch to the same session carries none', async () => {

@@ -726,6 +726,69 @@ suite('Review loop, checks and receipts', function () {
     await ended(again.loopId);
   });
 
+  test('a slice is marked done or not done by hand, with who and why: it stays so until it is built again', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    runtime = await world.start();
+    const lead = await open();
+    const lineOf = (spec: string) => sliceLine(runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord));
+    // Nothing to mark on a slice that was never built
+    assert.equal(runtime.sliceRecords.mark(repo, '.relay/milestones/v1/none.md', { as: 'done', reason: 'it is in', by: 'Lead' }), 'it has never been built, so it has no status to mark');
+
+    // The reviewers never approve: failed. Its work was finished by hand, so it is marked done
+    world.agents.Critic.onDispatch = [report({ verdict: 'changes_needed', findings: [{ text: 'not yet' }] })];
+    const spec = '.relay/milestones/v1/parser.md';
+    const first = start(lead, { specPath: spec, maxRounds: 1 });
+    await ended(first.loopId);
+    await waitFor('the slice to fail', () => runtime.sliceRecords.get(repo, spec)?.state === 'failed');
+    assert.equal(runtime.sliceRecords.mark(repo, spec, { as: 'failed', reason: 'x', by: 'Lead' }), 'only a slice that is done can be marked not done, and this one is failed');
+    assert.equal(runtime.sliceRecords.mark(repo, spec, { as: 'done', reason: 'Its work is in main as 3f2a91c.', by: 'Lead, in the chat "Fix parser"' }), null);
+    runtime.sliceRecords.sync();
+    assert.equal(lineOf(spec), 'Done · marked done by Lead, in the chat "Fix parser": its work is in main as 3f2a91c');
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).map((event) => [event.state, event.text]).at(-1), ['done', 'marked done by Lead, in the chat "Fix parser": its work is in main as 3f2a91c']);
+    assert.equal(runtime.sliceRecords.mark(repo, spec, { as: 'done', reason: 'again', by: 'Lead' }), 'only a slice that failed can be marked done, and this one is done');
+
+    // It turns out not to work: marked not done, which holds whatever its job says, and trying again builds it again
+    assert.equal(runtime.sliceRecords.mark(repo, spec, { as: 'failed', reason: 'the parser drops the last token', by: 'Lead' }), null);
+    runtime.sliceRecords.sync();
+    const failed = runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as SliceRecord);
+    assert.deepEqual([sliceLine(failed), failed.retry], ['Failed · marked not done by Lead: the parser drops the last token', 'build']);
+    assert.deepEqual(value((await runtime.request('slice.retry', { project: repo, specPath: spec })) as Outcome<{ did: string | null }>), { did: 'build' });
+    // Built again: the mark was of its last job, and is gone with it
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    const again = start(lead, { specPath: spec });
+    assert.equal(runtime.sliceRecords.get(repo, spec)?.state, 'building');
+    await ended(again.loopId);
+    await waitFor('the slice to be merged', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
+    assert.match(lineOf(spec), /^Done · merged into /);
+    // What an agent asked for is in its history, with who
+    runtime.sliceRecords.asked(repo, spec, 'Lead, in the chat "Fix parser", asked for it to be tried again');
+    assert.deepEqual(runtime.sliceRecords.history(repo, spec).map((event) => [event.kind, event.text]).at(-1), ['asked', 'Lead, in the chat "Fix parser", asked for it to be tried again']);
+  });
+
+  test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: '1 failing' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const mail = () => runtime.orchestration.inbox(lead.id, {}).map((message) => message.subject);
+    // Nothing of its own to test: said, and nothing is run
+    assert.equal(runtime.checkFor(lead.id, repo, { slice: '.relay/milestones/v1/none.md' }), 'it has never been built, so there is no work of its own to test');
+    assert.equal(runtime.checkFor(lead.id, repo, { milestone: 'v9' }), 'this milestone has no work of its own yet: none of its slices has been merged into it');
+    // The project as it is: a short job of the chat's own, closed when the tests have run
+    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
+    await waitFor('the result to arrive', () => mail().includes('Project check of the project as it is: passed'));
+    const job = runtime.orchestration.listRuns().find((run) => run.objective === 'The tests of the project as it is');
+    await waitFor('its job to close', () => runtime.orchestration.getRun(job?.id ?? '')?.state === 'completed');
+    assert.equal(runtime.orchestration.listChecks(job?.id ?? '').at(-1)?.state, 'passed');
+    // A failing run says so, with the end of its output
+    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
+    await waitFor('the second result to arrive', () => mail().includes('Project check of the project as it is: failed'));
+    assert.match(runtime.orchestration.inbox(lead.id, {}).at(-1)?.body ?? '', /The end of its output:\n\n1 failing/);
+    await settle(lead);
+  });
+
   test('approved work that was never merged (merging was off, or the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';

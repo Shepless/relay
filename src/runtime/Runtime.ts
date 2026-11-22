@@ -3,6 +3,7 @@ import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
+import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import type { Proposal } from '../shared/contracts/runtimeApi';
@@ -185,6 +186,8 @@ export class Runtime {
   /** Everything Relay does with git, and what it left behind (Library › Git). */
   readonly git: GitActivity;
   readonly tools: ToolContext;
+  /** What Relay's screens can do, offered to agents as tools: set by the host once its own parts exist. */
+  relayActions: RelayActions | undefined;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
@@ -527,6 +530,14 @@ export class Runtime {
     this.tools = {
       orchestrator: this.orchestrator,
       session: (id) => this.journal.getSession(id),
+      relay: () => this.relayActions,
+      readOnly: (session) => {
+        if (session.runner?.lookOnly) {
+          return true;
+        }
+        const wanted = deps.settingsFor?.(session);
+        return !session.runner?.mayChange && (wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true));
+      },
       knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
       propose: (caller, input) => {
         const session = this.journal.getSession(caller);
@@ -638,17 +649,7 @@ export class Runtime {
           }
           const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
           const cwd = worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(caller)?.cwd ?? process.cwd());
-          void this.checks.run({ runId: run.id, cwd, askSessionId: caller, project: worktree?.repoRoot }).then((outcome) => {
-            const said =
-              outcome.kind === 'ran'
-                ? `The project check ${outcome.check.state} (\`${outcome.check.command}\`, exit code ${outcome.check.exitCode ?? 'none'}).${outcome.check.state === 'passed' ? '' : `\n\nThe end of its output:\n\n${outcome.tail.slice(-4000)}`}`
-                : outcome.kind === 'none'
-                  ? 'This project has no check command.'
-                  : outcome.kind === 'refused'
-                    ? 'The user did not allow the check command to run.'
-                    : 'This folder is not in git, so a check result could not be tied to a state of the files.';
-            this.orchestrator.notifyCoordinator(run, caller, { subject: `Project check: ${outcome.kind === 'ran' ? outcome.check.state : outcome.kind}`, body: said, payload: outcome.kind === 'ran' ? { checkId: outcome.check.id, state: outcome.check.state } : { state: outcome.kind } });
-          });
+          this.checkAndTell(run, cwd, caller, worktree?.repoRoot);
           return ok({ runId: run.id, state: 'started', next: 'The check runs on its own. End your turn; the result arrives as a message.' });
         },
         roadmapStatus: (caller) => {
@@ -1370,6 +1371,70 @@ export class Runtime {
    * receipt is written: one per slice, in the same short form, replacing the one from an earlier try,
    * and committed by Relay as its own file.
    */
+  /** Runs the project check on a job's files as they are, and tells the chat that asked how it went, as a message. */
+  private checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about = '', then?: () => void): void {
+    void this.checks
+      .run({ runId: run.id, cwd, askSessionId: caller, project })
+      .then((outcome) => {
+        const said =
+          outcome.kind === 'ran'
+            ? `The project check ${outcome.check.state} (\`${outcome.check.command}\`, exit code ${outcome.check.exitCode ?? 'none'}).${outcome.check.state === 'passed' ? '' : `\n\nThe end of its output:\n\n${outcome.tail.slice(-4000)}`}`
+            : outcome.kind === 'none'
+              ? 'This project has no check command.'
+              : outcome.kind === 'refused'
+                ? 'The user did not allow the check command to run.'
+                : 'This folder is not in git, so a check result could not be tied to a state of the files.';
+        this.orchestrator.notifyCoordinator(run, caller, { subject: `Project check${about}: ${outcome.kind === 'ran' ? outcome.check.state : outcome.kind}`, body: said, payload: outcome.kind === 'ran' ? { checkId: outcome.check.id, state: outcome.check.state } : { state: outcome.kind } });
+      })
+      .finally(then);
+  }
+
+  /**
+   * An agent in a chat asks for the project's tests to be run: on a slice's work as it is now, in the slice's own
+   * folder; on a milestone's combined work, in the milestone's folder; or, with neither, on the project as it is
+   * in the user's own folder. Returns why not, or null once it has started: the result arrives in that chat as a
+   * message. A slice's run is evidence for the slice; the other two are a short job of the chat's own.
+   */
+  checkFor(caller: string, project: string, target: { slice?: string; milestone?: string }): string | null {
+    if (target.slice) {
+      const record = this.sliceRecords.get(project, target.slice);
+      const run = record?.runId ? this.orchestration.getRun(record.runId) : undefined;
+      if (!record || !run) {
+        return 'it has never been built, so there is no work of its own to test';
+      }
+      if (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') {
+        return 'it is being built now, and Relay runs its tests itself as part of that';
+      }
+      const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+      if (worktree?.state !== 'ready') {
+        return 'its work is no longer in a folder of its own (it was merged, or the folder was removed), so there is nothing of its own to test. Its milestone, or the project itself, can be tested.';
+      }
+      this.checkAndTell(run, worktree.path, caller, worktree.repoRoot, ` of ${nodePath.posix.basename(record.specPath)}`);
+      return null;
+    }
+    let cwd = project;
+    let about = ' of the project as it is';
+    if (target.milestone) {
+      const record = this.milestones.get(project, target.milestone);
+      const worktree = record?.worktreeId ? this.worktrees?.get(record.worktreeId) : undefined;
+      if (!record || worktree?.state !== 'ready') {
+        return record?.state === 'done' ? 'this milestone is merged, so its work is in the project now: test the project itself (leave slice and milestone out)' : 'this milestone has no work of its own yet: none of its slices has been merged into it';
+      }
+      if (record.state === 'merging') {
+        return 'it is being merged now, and Relay runs its tests itself as part of that';
+      }
+      cwd = worktree.path;
+      about = ` of the milestone ${record.title || record.key}`;
+    }
+    if (!this.journal.getSession(caller)) {
+      return 'unknown session';
+    }
+    // (a short job of the chat's own, so the result is on record with the code it ran on)
+    const run = this.orchestration.createRun({ objective: `The tests${about}`, coordinatorSessionId: caller });
+    this.checkAndTell(run, cwd, caller, project, about, () => this.orchestration.setRunState(run.id, 'completed'));
+    return null;
+  }
+
   private async sliceEnded(record: SliceRecord): Promise<void> {
     if (record.state !== 'done' && record.state !== 'failed') {
       return;

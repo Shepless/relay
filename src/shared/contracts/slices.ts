@@ -89,14 +89,15 @@ export type SliceView = z.infer<typeof sliceViewSchema>;
 
 /**
  * One thing that happened to a slice: it moved ('state', with where it moved to), a clash with work merged
- * before it was settled or could not be ('clash'), or the owner asked for it to be tried again ('retry').
+ * before it was settled or could not be ('clash'), the owner asked for it to be tried again ('retry'), or an agent
+ * in a chat asked Relay for something to be done with it ('asked', with who and what).
  */
 export const sliceEventSchema = z.object({
   seq: z.number(),
   sliceId: z.string(),
   runId: z.string().nullable(),
   at: z.number(),
-  kind: z.enum(['state', 'clash', 'retry', 'review']),
+  kind: z.enum(['state', 'clash', 'retry', 'review', 'asked']),
   /** Where it moved to, for 'state'. */
   state: sliceStateSchema.nullable(),
   /** What there is to add, in a line: why it failed, what it was merged into, which files clashed. */

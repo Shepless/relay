@@ -70,6 +70,12 @@ suite('Host wiring', function () {
       const runs = await runtime.request('runs.list', {});
       assert.ok(runs.ok && runs.value.some((run) => run.objective === 'from the host test' && run.coordinatorSessionId === sessionId));
 
+      // Relay's own actions are offered to agents as tools from the moment the extension is up: asked through
+      // the tool, the host answers (here, that this window has no project open)
+      const { callTool } = await import('../runtime/orchestration/tools');
+      assert.deepStrictEqual(await callTool(runtime.tools, sessionId, 'roadmap_item', { milestone: 'M1' }), { text: 'Refused: no project folder is open', isError: true });
+      assert.deepStrictEqual(await callTool(runtime.tools, sessionId, 'relay_health', {}), { text: 'Relay has noticed nothing wrong with itself.', isError: false });
+
       // The chat opens in a tab, and it is at rest
       await vscode.commands.executeCommand('relay.chat.open', sessionId);
       assert.equal(runtime.journal.getSession(sessionId)?.state, 'idle');
