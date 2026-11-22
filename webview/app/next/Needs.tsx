@@ -1,3 +1,4 @@
+import { askKey } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { Dashboard, NeedsYou } from '../../../src/shared/contracts/dashboard';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -44,7 +45,7 @@ export function chatNeeds(input: { dashboard?: Dashboard; copies: { worktree: Wo
   const { dashboard } = input;
   for (const need of dashboard?.needsYou ?? []) {
     rows.push({
-      key: `need:${need.sessionId}:${need.questionId ?? need.gateId ?? need.kind}`,
+      key: askKey(need),
       status: need.kind === 'failed' || need.kind === 'cut_off' ? 'prob' : 'needs',
       title: `${need.agent} ${NEEDS_LEAD[need.kind]}`,
       meta: need.text,

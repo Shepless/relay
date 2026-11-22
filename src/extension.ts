@@ -1,3 +1,4 @@
+import { needsOf } from './shared/needs';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import { invalidateAgentConfigs } from './config/AgentConfig';
@@ -36,9 +37,16 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
   status.command = 'relay.cockpit.open';
   const refresh = async () => {
-    // The same picture the Dashboard draws, so the count here can never disagree with it
+    // The one list of what needs the owner (src/shared/needs.ts), the same list Home draws: slices, milestones and
+    // what agents ask. The count here is its length, so it can never disagree with Home
     const dashboard = await runtime.request('dashboard.get', {});
-    const needs = dashboard.ok ? dashboard.value.needsYou.length : 0;
+    let roadmap: ReturnType<typeof panels.plan> | undefined;
+    try {
+      roadmap = panels.plan();
+    } catch {
+      roadmap = undefined;
+    }
+    const needs = needsOf(roadmap, dashboard.ok ? dashboard.value : undefined).length;
     const working = dashboard.ok ? dashboard.value.now.length : 0;
     const yours = dashboard.ok ? dashboard.value.yourTurn.length : 0;
     status.text = needs ? `$(bell-dot) Relay: ${needs} need${needs === 1 ? 's' : ''} you` : working ? `$(sync~spin) Relay: ${working} working` : yours ? `$(comment-discussion) Relay: your turn in ${yours}` : '$(comment-discussion) Relay';

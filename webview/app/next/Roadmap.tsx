@@ -95,7 +95,7 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
   // (a milestone is opened for the slice that is shown beside the list; it can still be closed)
   const holds = (milestone: PlanMilestone) => milestone.slices.some((slice) => slice.specPath === selected);
   const card = (milestone: PlanMilestone) => (
-    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? holding.isOpen(milestone.id, !opened.has(milestone.id), holds(milestone)) : true} onToggle={opened && onToggle ? () => holding.toggle(milestone.id, !opened.has(milestone.id), holds(milestone), () => onToggle(milestone.id)) : undefined} />
+    <MilestoneCard key={milestone.id} milestone={milestone} review={plan.planReview ?? 'required'} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? holding.isOpen(milestone.id, !opened.has(milestone.id), holds(milestone)) : true} onToggle={opened && onToggle ? () => holding.toggle(milestone.id, !opened.has(milestone.id), holds(milestone), () => onToggle(milestone.id)) : undefined} />
   );
   return (
     <div className="roadmap-list">
@@ -140,7 +140,7 @@ export function isComplete(milestone: PlanMilestone): boolean {
   return milestone.slices.length > 0 && doneIn(milestone) === milestone.slices.length && (!milestone.record || milestone.record.state === 'done');
 }
 
-function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
+function MilestoneCard({ milestone, review, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; /** Whether the owner agrees each plan (the setting): a slice is marked as needing them by the same rule as on Home. */ review: 'required' | 'off'; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
   const done = doneIn(milestone);
   const total = milestone.slices.length;
   const record = milestone.record;
@@ -183,7 +183,7 @@ function MilestoneCard({ milestone, actions, more, onSlice, onMilestone, selecte
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
         // How it stands as one coloured word, the same word and colour as on Home
-        const entry = { slice, phase: phaseOf(slice), group: groupOf(slice, milestone) };
+        const entry = { slice, phase: phaseOf(slice), group: groupOf(slice, milestone, review) };
         const standing = standingOf(entry);
         const detail = detailOf(entry);
         return (

@@ -4,6 +4,7 @@ import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import { agentsAsking, chatsAsking, needsOf } from '../../../src/shared/needs';
 import { matchCommands } from '../next/CommandBar';
 import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
@@ -15,7 +16,7 @@ import { FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
-import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { listedKeys, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -597,7 +598,8 @@ suite('The full layout: chats, agents and knowledge', () => {
   const work = (sessionId: string, agent: string, state: string, children: unknown[] = []) => ({ sessionId, title: `Work in ${sessionId}`, root: { agent, state, children }, asks: false }) as never;
 
   test('Chats is every conversation the owner started, newest first; a slice chat names its slice; one that asks needs you', () => {
-    const rows = chatRows([session('chat-2', { updatedAt: NOW - 2 * MIN }), session('free', { updatedAt: NOW - MIN }), session('helper', { parentSessionId: 'free' }), session('asks', { updatedAt: NOW - 9 * 24 * 60 * MIN }), session('old', { doneAt: 1, updatedAt: NOW - 8 * 24 * 60 * MIN }), session('busy', { state: 'working', updatedAt: NOW - 10 * 24 * 60 * MIN })], entries, dashboard({ needsYou: [{ chatId: 'asks' } as never] }));
+    const asking = dashboard({ needsYou: [{ chatId: 'asks' } as never] });
+    const rows = chatRows([session('chat-2', { updatedAt: NOW - 2 * MIN }), session('free', { updatedAt: NOW - MIN }), session('helper', { parentSessionId: 'free' }), session('asks', { updatedAt: NOW - 9 * 24 * 60 * MIN }), session('old', { doneAt: 1, updatedAt: NOW - 8 * 24 * 60 * MIN }), session('busy', { state: 'working', updatedAt: NOW - 10 * 24 * 60 * MIN })], entries, asking, needsOf(undefined, asking));
     assert.deepEqual(rows.map((row) => [row.id, row.slice?.n ?? null, row.state]), [['free', null, 'open'], ['chat-2', '02', 'open'], ['old', null, 'done'], ['asks', null, 'needs'], ['busy', null, 'work']]);
     assert.deepEqual(oldChats(rows, NOW), ['old'], 'older than a week, with no agent at work and nothing asked');
     const html = renderToStaticMarkup(<ChatList rows={rows} selected="chat-2" onPick={noop} onNew={noop} now={NOW} old={1} onDeleteOld={noop} />);
@@ -615,6 +617,39 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: 'Deleted 3 chats.', bad: false });
     assert.deepEqual(deletedSaid({ deleted: 1, kept: ['PDF: Writer is still working in this chat. Stop it first.'], problem: null }), { text: 'Deleted 1 chat. Not deleted: PDF: Writer is still working in this chat. Stop it first.', bad: true });
     assert.equal(deletedSaid({ deleted: 0, kept: [], problem: null }), undefined, 'cancelled: nothing to say');
+  });
+
+  test('one list of what needs the owner: Home draws exactly it, and the counts, the chat list and the agent list are read from it', () => {
+    const ask = (kind: 'answer' | 'decision' | 'cut_off' | 'failed', agent: string, sessionId: string, chatId: string, runId: string | null) => ({ kind, text: 'Which?', agent, sessionId, chatId, runId, questionId: kind === 'answer' ? `q-${sessionId}` : null, gateId: kind === 'decision' ? `g-${sessionId}` : null, options: [] });
+    // A slice that failed whose builder asks; a plan to agree; one waiting for the owner's review; a milestone to review;
+    // a free chat that asks, one with a decision, and one that was cut off
+    const asked = slice('03-grid.md', 'Scrapbook grid', 'Failed · x', { record: record('failed', { runId: 'run-3' }) as never, chatId: 'chat-3' });
+    const yours = slice('09-own.md', 'Own review', 'Your Review', { record: record('awaiting') as never, chatId: 'chat-9' });
+    const withAll = plan(milestone({ slices: [...slices.filter((candidate) => candidate.specFile !== '03-grid.md'), asked, yours], record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null } as never }));
+    const board = dashboard({ needsYou: [ask('answer', 'Coder', 'coder-3', 'chat-3', 'run-3'), ask('answer', 'Lead', 'free', 'free', null), ask('decision', 'Critic', 'crit', 'free-2', null), ask('cut_off', 'Docs', 'cut', 'cut', null)] });
+    const needs = needsOf(withAll, board);
+    assert.deepEqual(needs.map((need) => [need.key, need.why]), [
+      ['slice:.relay/milestones/v1/05-arcs.md', 'agree'],
+      ['slice:.relay/milestones/v1/08-stitcher.md', 'agree'],
+      ['slice:.relay/milestones/v1/03-grid.md', 'answer'],
+      ['slice:.relay/milestones/v1/09-own.md', 'review'],
+      ['milestone:v1', 'review'],
+      ['need:free:q-free', 'answer'],
+      ['need:crit:g-crit', 'decision'],
+      ['need:cut:cut_off', 'cut_off'],
+    ]);
+    // Home, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
+    const act = new Proxy({}, { get: () => noop }) as never;
+    const { entries: drawn, rest } = withQuestions(entriesOf(withAll), chatNeeds({ dashboard: board, copies: [] }, act));
+    const others = [...withAll.milestones.filter((candidate) => candidate.record?.state === 'awaiting' || candidate.record?.state === 'failed').map((candidate) => milestoneRow(candidate, act)), ...rest];
+    assert.deepEqual(listedKeys(drawn, others).sort(), needs.map((need) => need.key).sort());
+    // The chat list and the agent list say "needs you" for exactly the chats and agents in the list
+    assert.deepEqual([[...chatsAsking(needs)].sort(), [...agentsAsking(needs)].sort()], [['chat-3', 'cut', 'free', 'free-2'], ['Coder', 'Critic', 'Docs', 'Lead']]);
+    const rows = chatRows(['chat-3', 'free', 'free-2', 'cut', 'quiet'].map((id) => session(id, {})), drawn, board, needs);
+    assert.deepEqual(rows.filter((row) => row.state === 'needs').map((row) => row.id).sort(), [...chatsAsking(needs)].sort());
+    // With nothing asked and nothing waiting, the list is empty: a chat's own state never makes it "need you" by itself
+    assert.deepEqual(needsOf(plan(milestone({ slices: [slices[0], slices[3]] })), dashboard()), []);
+    assert.equal(chatRows([session('odd', { state: 'needs_user' })], [], dashboard(), [])[0].state, 'open');
   });
 
   test('what needs the owner besides slices: what agents ask, problems first, nothing else: never a job\'s work (a slice\'s is merged by Relay, any other is on the Git page)', () => {
@@ -641,7 +676,7 @@ suite('The full layout: chats, agents and knowledge', () => {
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
     const agents = [{ name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity' }, { name: 'Coder', description: null, runsOn: 'Claude Code' }, { name: 'Critic', description: 'Reviews', runsOn: 'Antigravity' }] as never;
     const live = dashboard({ now: [work('s1', 'Lead', 'working', [{ agent: 'Coder', state: 'working', children: [] }])] });
-    const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
+    const html = renderToStaticMarkup(<AgentList agents={agents} dashboard={live} asking={new Set()} selected="Coder" onPick={noop} onNew={noop} onMap={noop} />);
     assert.match(html, /aria-label="Running" data-open="true">.*<span class="k-ph-title">Running<\/span>.*<b>Lead<\/b>.*aria-current="true"><span class="rl-ico rl-round">C<\/span><b>Coder<\/b><span class="rl-ago"><\/span><span class="rl-sub">Claude Code<\/span>.*<span class="k-ph-title">Idle<\/span>.*<b>Critic<\/b>/);
     assert.doesNotMatch(html, /Needs you/, 'no agent is waiting on the owner');
     assert.deepEqual([worksOn(live, 'Coder'), worksOn(live, 'Critic')], [['Work in s1'], []]);

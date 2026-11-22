@@ -91,14 +91,14 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
 }
 
 /** Agents, by what they are doing now. */
-export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
+export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
   // (its groups open and close like every other panel; all start open)
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const groups: [string, TeamAgent[]][] = [
-    ['Needs you', agents.filter((agent) => live.get(agent.name) === 'waiting')],
-    ['Running', agents.filter((agent) => live.has(agent.name) && live.get(agent.name) !== 'waiting')],
-    ['Idle', agents.filter((agent) => !live.has(agent.name))],
+    ['Needs you', agents.filter((agent) => asking.has(agent.name))],
+    ['Running', agents.filter((agent) => !asking.has(agent.name) && (live.get(agent.name) === 'working' || live.get(agent.name) === 'starting'))],
+    ['Idle', agents.filter((agent) => !asking.has(agent.name) && live.get(agent.name) !== 'working' && live.get(agent.name) !== 'starting')],
   ];
   return (
     <>

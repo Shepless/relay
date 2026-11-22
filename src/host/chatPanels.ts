@@ -1,3 +1,4 @@
+import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
 import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
@@ -38,7 +39,7 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
  * with its session id. The panel keeps no state: everything it shows comes from the runtime, so a
  * hidden, reloaded or restored panel rebuilds from a query.
  */
-export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void } {
+export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void; /** The roadmap as the screens are given it: the status bar counts what needs the owner from the same plan. */ plan(): Plan } {
   const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined; retitle(): void }>();
 
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
@@ -963,6 +964,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       needs = count;
       badge();
     },
+    plan: () => plan.get(),
   };
 }
 

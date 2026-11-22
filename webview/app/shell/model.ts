@@ -3,6 +3,7 @@ import type { Session } from '../../../src/shared/contracts/journal';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
+import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 
 /**
@@ -25,11 +26,8 @@ export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
   done: 'Merged. Done means merged, nothing else',
 };
 
-const STATE_PHASE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed' } as const;
-
-export function phaseOf(slice: Pick<PlanSlice, 'record' | 'checked'>): Phase {
-  return slice.record ? STATE_PHASE[slice.record.state] : slice.checked ? 'done' : 'plan';
-}
+/** (the reading of a slice's record is the shared one: see src/shared/needs.ts) */
+export const phaseOf: (slice: Pick<PlanSlice, 'record' | 'checked'>) => Phase = slicePhase;
 
 /** Where a slice is listed: it needs the owner, it is being worked on, it can be started, it is done, or it waits its turn. */
 export type Group = 'needs' | 'active' | 'next' | 'done' | 'later';
@@ -54,31 +52,17 @@ export interface SliceEntry {
  * (to answer), and says that, not "Failed" or "Build". The questions left over belong to no slice.
  */
 export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string; runId?: string | null; asks?: boolean } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
-  const taken = new Set<string>();
-  const chatOf = (entry: SliceEntry) => entry.slice.chatId ?? entry.slice.sessionId;
-  const open = entries.filter((entry) => entry.phase !== 'done');
+  // (which slice a question belongs to is decided in one place: src/shared/needs.ts)
+  const tied = asksOfSlices(entries.map((entry) => entry.slice), rows.map((row) => ({ key: row.key, chatId: row.chat?.chatId, runId: row.chat?.runId, asks: row.chat?.asks })));
   const next = entries.map((entry) => {
-    const chat = chatOf(entry);
-    const runId = entry.slice.record?.runId;
-    // A question (not a chat that was cut off or failed) asked in this slice's own job; or, when the question names
-    // no job, in its chat, as long as no other slice that is still open shares that chat
-    const row =
-      entry.phase !== 'done'
-        ? rows.find(
-            (candidate) =>
-              candidate.chat?.asks !== false &&
-              !taken.has(candidate.key) &&
-              (candidate.chat?.runId ? candidate.chat.runId === runId : !!chat && candidate.chat?.chatId === chat && open.filter((other) => chatOf(other) === chat).length === 1),
-          )
-        : undefined;
-    if (!row) {
-      return entry;
-    }
-    taken.add(row.key);
-    return { ...entry, group: 'needs' as const, question: row };
+    const row = rows.find((candidate) => candidate.key === tied.get(entry.slice.specPath));
+    return row ? { ...entry, group: 'needs' as const, question: row } : entry;
   });
-  return { entries: next, rest: rows.filter((row) => !taken.has(row.key)) };
+  return { entries: next, rest: rows.filter((row) => ![...tied.values()].includes(row.key)) };
 }
+
+/** What Home lists under "Needs you", by key, as it is drawn: checked against the one list (src/shared/needs.ts) so the two can never drift apart unseen. */
+export const listedKeys = (entries: SliceEntry[], others: { key: string }[]): string[] => [...entries.filter((entry) => entry.group === 'needs').map((entry) => `slice:${entry.slice.specPath}`), ...others.map((row) => row.key)];
 
 /** A slice's number: the digits its spec file starts with, or its place in its milestone. */
 export function numberOf(slice: Pick<PlanSlice, 'specFile' | 'specPath'>, index: number): string {
@@ -87,25 +71,17 @@ export function numberOf(slice: Pick<PlanSlice, 'specFile' | 'specPath'>, index:
   return (digits ?? String(index + 1)).padStart(2, '0');
 }
 
-const toAgree = (slice: PlanSlice) => slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted');
-
 export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'>, review: 'required' | 'off' = 'required'): Group {
   const phase = phaseOf(slice);
   if (phase === 'done') {
     return 'done';
   }
-  // (failed, or approved by the reviewers and waiting for the owner's own review)
-  if (phase === 'failed' || phase === 'yours') {
+  // (whether it waits on the owner is decided in one place, for every screen: src/shared/needs.ts)
+  if (sliceWaits(slice, review)) {
     return 'needs';
   }
   if (phase !== 'plan') {
-    // (approved, with merging by itself turned off: it waits for the owner)
-    return phase === 'merging' && /^waiting for you/.test(slice.record?.detail ?? '') ? 'needs' : 'active';
-  }
-  // (with plan review off, a plan is taken as written: nothing waits on the owner)
-  // (a plan to agree waits on the owner whether or not it also waits for another slice: agreeing it now is what lets it start when its turn comes)
-  if (review === 'required' && toAgree(slice)) {
-    return 'needs';
+    return 'active';
   }
   return milestone.ready.includes(slice.specPath) ? 'next' : 'later';
 }
@@ -359,8 +335,8 @@ export interface ChatRow {
 }
 
 /** Every conversation the owner started, newest first: slice chats and free ones. */
-export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined): ChatRow[] {
-  const asks = new Set([...(dashboard?.needsYou ?? []).map((need) => need.chatId), ...(dashboard?.yourTurn ?? []).filter((work) => work.asks).map((work) => work.sessionId)]);
+export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined, /** What needs the owner (src/shared/needs.ts): a chat "needs you" when, and only when, something in that list is asked in it. */ needs: Need[]): ChatRow[] {
+  const asks = chatsAsking(needs);
   const working = new Set((dashboard?.now ?? []).map((work) => work.sessionId));
   return sessions
     .filter((session) => !session.parentSessionId)
@@ -372,7 +348,7 @@ export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: 
       agent: session.agentName,
       at: session.updatedAt,
       slice: entries.find((entry) => (entry.slice.chatId ?? entry.slice.sessionId) === session.id),
-      state: asks.has(session.id) || session.state === 'needs_user' ? 'needs' : working.has(session.id) || session.state === 'working' || session.state === 'starting' ? 'work' : session.doneAt ? 'done' : 'open',
+      state: asks.has(session.id) ? 'needs' : working.has(session.id) || session.state === 'working' || session.state === 'starting' ? 'work' : session.doneAt ? 'done' : 'open',
     }));
 }
 

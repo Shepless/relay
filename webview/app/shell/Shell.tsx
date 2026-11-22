@@ -30,7 +30,8 @@ import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSec
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
-import { chatRows, deletedSaid, entriesOf, firstSlice, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
+import { agentsAsking, milestoneWaits, needsOf } from '../../../src/shared/needs';
+import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
@@ -240,7 +241,10 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const planned = entriesOf(plan.plan);
   const agents = team?.agents ?? [];
   const topics = knowledge?.topics ?? [];
-  const chats = chatRows(sessions ?? [], planned, dashboard);
+  // What needs the owner: the one list (src/shared/needs.ts). Home, every count here, the chat list and the agent
+  // list read it; the status bar reads the same list in the host. Nothing here decides for itself what waits on them
+  const needs = needsOf(plan.plan, dashboard);
+  const chats = chatRows(sessions ?? [], planned, dashboard, needs);
 
   // ⌘K or Ctrl+K anywhere in Relay opens the command bar
   useEffect(() => {
@@ -324,14 +328,21 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // What needs the owner that is not a slice: a milestone that could not be merged, and what agents ask
   const sliceRuns = new Set(planned.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
   const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? [])
-    .filter((milestone) => milestone.record?.state === 'failed' || milestone.record?.state === 'awaiting')
+    .filter((milestone) => milestoneWaits(milestone))
     .map((milestone) => milestoneRow(milestone, roadmap, () => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestone.id }))));
   // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
   const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act));
   const others: InboxRow[] = [...milestoneRows, ...rest];
+  // (what is drawn is the one list, thing for thing: said out loud in the error log if that is ever not so)
+  const drawn = listedKeys(entries, others).sort().join('\n');
+  useEffect(() => {
+    if (plan.plan && drawn !== needs.map((need) => need.key).sort().join('\n')) {
+      console.error(`Relay: Home's "Needs you" does not match the list of what needs you.\nDrawn:\n${drawn}\nThe list:\n${needs.map((need) => need.key).sort().join('\n')}`);
+    }
+  }, [drawn]);
   // Something new needs the owner: "Needs you" opens by itself, even when they had closed it
-  const needing = entries.filter((entry) => entry.group === 'needs').length + others.length;
+  const needing = needs.length;
   const [needed, setNeeded] = useState(needing);
   useEffect(() => {
     if (needing > needed) {
@@ -343,7 +354,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const todo = setup.setup?.root && !setup.setup.hidden ? setup.setup.items.filter((item) => item.state === 'todo').length : 0;
   const counts: Partial<Record<Section, number>> = {
     // (the same number as the list's own "Needs you")
-    slices: entries.filter((entry) => entry.group === 'needs').length + others.length,
+    slices: needs.length,
     chats: chats.filter((row) => row.state === 'needs').length,
     usage: (subs ?? []).filter((sub) => subStatus(sub) === 'needs' || subStatus(sub) === 'prob').length,
     knowledge: proposals.length,
@@ -461,7 +472,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     ) : place.section === 'usage' ? (
       <SubsList subs={subs} selected={picked?.kind === 'sub' ? picked.name : undefined} onPick={(name) => pick({ kind: 'sub', name })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))} reading={reading} />
     ) : place.section === 'agents' ? (
-      <AgentList agents={agents} dashboard={dashboard} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
+      <AgentList agents={agents} dashboard={dashboard} asking={agentsAsking(needs)} selected={picked?.kind === 'agent' ? picked.name : undefined} onPick={(name) => pick({ kind: 'agent', name })} onNew={() => open({ kind: 'agentEdit' })} onMap={() => open({ kind: 'teamMap' })} />
     ) : place.section === 'knowledge' ? (
       <TopicList
         topics={topics}
@@ -777,7 +788,7 @@ function Toast({ said: first, others, onClose }: { said: { text: string; bad: bo
 }
 
 export function milestoneRow(milestone: PlanMilestone, act: Pick<RoadmapActions, 'retryMilestone' | 'commitFirst' | 'approveMilestone' | 'fixMilestone' | 'settleMilestone'>, open?: () => void): InboxRow {
-  const commit = /^commit first\b/i.test(milestone.record?.reason ?? '');
+  const commit = milestoneWaits(milestone) === 'commit';
   const failure = milestone.record?.failure;
   // Every slice is done and the owner asked to review each milestone: approved here, or opened to ask for changes
   if (milestone.record?.state === 'awaiting') {
