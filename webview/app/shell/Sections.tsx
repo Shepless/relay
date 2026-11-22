@@ -228,7 +228,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  const [tab, setTab] = useState<SettingsTab>('general');
+  const [tab, setTab] = useState<SettingsTab>('approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useQuery(
     bridge,
@@ -242,15 +242,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   return (
     <>
       <PageTitle>Settings</PageTitle>
-      <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.map(([id, label]) => (
-          <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-            {label}
-            {id === 'general' && noted ? <span className="k-tab-n">{noted}</span> : null}
-          </button>
-        ))}
-      </div>
-      {tab === 'general' ? (
+      {/* (what is left to set up, and what Relay noticed about itself: said at the top when there is any, whichever tab is open; they are what the count on Settings counts) */}
+      {noted ? (
         <div className="k-stack rl-narrowcol">
           {todo.length ? (
             <>
@@ -305,6 +298,13 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           ) : null}
         </div>
       ) : null}
+      <div className="k-tabs" role="tablist">
+        {SETTINGS_TABS.map(([id, label]) => (
+          <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
       {tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
           <div className="k-label">
@@ -390,8 +390,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   );
 }
 
-type SettingsTab = 'general' | 'approvals' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
+type SettingsTab = 'approvals' | 'worktrees';
+const SETTINGS_TABS: [SettingsTab, string][] = [['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
 
 
 /**

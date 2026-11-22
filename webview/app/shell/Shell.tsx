@@ -36,7 +36,7 @@ import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, wor
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
-export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['usage', 'Subscriptions'], ['knowledge', 'Knowledge'], ['git', 'Git']];
+export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
 export const LISTED: Section[] = ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge'];
 
@@ -714,7 +714,6 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       <nav className="rl-rail" aria-label="Relay sections">
         {sectionButtons}
         <span className="k-grow" />
-        <RailButton icon="collapse" label="Collapse" onClick={() => setFull(false)} />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         {version ? (
           <span className="rl-ver" title={`Relay ${version}`}>

@@ -31,11 +31,11 @@ Every piece, in every state, on one page. It is what the owner signs off, and wh
 
 ## The layout
 
-Relay always opens filling the window, with four columns. "Collapse" puts it beside the code as one column until it is opened again. There is no setting for this.
+Relay always opens filling the window, with four columns. There is no setting for this, and no button on the rail to shrink it; the command bar (⌘K) still has "Collapse: put Relay beside your code".
 
 | Column | What it holds |
 | --- | --- |
-| The rail | The sections: Home, Roadmap, Chats, Agents, Subscriptions, Knowledge, Git, then Collapse and Settings. Relay's version is at its foot. |
+| The rail | The sections: Home, Roadmap, Chats, Agents, Knowledge, Git, Subscriptions, then Settings at the foot. Relay's version is at its foot. |
 | The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. Chats has Recent (the last ten) and Older. Subscriptions has one panel for each AI tool. |
 | The middle | The one thing that is open. It starts with the page bar. |
 | The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
