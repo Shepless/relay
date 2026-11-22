@@ -6349,8 +6349,8 @@ body.vscode-high-contrast .gg-l1 {
 
 /*
  * The chat's flow (agreed 2026-11-21). What is said TO the agent is on the right, in a panel: the owner's in
- * Relay's own colour; what Relay or another agent sends is outlined and quiet, unlike both the owner's and the
- * cards of a reply. What the agent does runs down a rail on the left, with no panel round it.
+ * Relay's own colour; what Relay or another agent sends is the same panel in a quieter blue, unlike both the
+ * owner's and the cards of a reply. What the agent does runs down a rail on the left, with no panel round it.
  */
 .rl .opening-user,
 .rl .opening-mail,
@@ -6368,12 +6368,13 @@ body.vscode-high-contrast .gg-l1 {
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--vscode-foreground);
 }
+/* (the same panel as the owner's, in a quieter colour of its own: Relay's and other agents' messages) */
 .rl .opening-mail,
 .rl .opening-dispatch,
 .rl .opening-system {
-  background: none;
-  border: 1px dashed var(--k-line-strong);
-  color: var(--muted);
+  background: color-mix(in srgb, var(--working) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--working) 26%, transparent);
+  color: var(--vscode-foreground);
 }
 .rl .opening-mail.alert {
   border-color: var(--failed);

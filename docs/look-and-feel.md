@@ -56,8 +56,8 @@ A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar
 ### A chat
 
 - **What is said to the agent is on the right, in a panel.** The owner's own messages are tinted in Relay's indigo.
-  What Relay or another agent sends is outlined with a dashed line and quiet text. It looks like neither the
-  owner's messages nor the cards in a reply.
+  What Relay or another agent sends is the same panel in a quieter blue, so it reads as neither the owner's
+  message nor a card in a reply.
 - **What the agent does is a timeline on the left**, with no panel round it: its steps folded to one line, what it
   said, then any cards, down one rail.
 - **Long machine text is folded**, the same way everywhere: "The full message", the steps, "The summary as written".
