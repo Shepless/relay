@@ -1,0 +1,377 @@
+# How Relay works
+
+This page describes Relay as it is in the code today. It is for someone who is new to the project and wants to
+know where things are and why work moves the way it does. What Relay is for, and the words it uses, are in
+[what-relay-is.md](what-relay-is.md). Read that first.
+
+Where this page and the code disagree, the code is right and this page should be corrected.
+
+## The four parts
+
+| Part | Where | What it is |
+| --- | --- | --- |
+| The engine | `src/runtime` | Everything Relay knows and does: the store, chats, jobs, tests, reviews, git, merging. It does not know VS Code exists, so it can be tested in plain Node. |
+| The host | `src/host` | The thin layer between VS Code and the engine. It starts the engine, reads settings and the project's `.relay` files, and opens the screens. |
+| The app | `webview/app` | One React application that draws every Relay screen inside VS Code. |
+| The contracts | `src/shared/contracts` | The shapes of the data that pass between the other three, each written once as a schema. |
+
+`src/extension.ts` is the entry point. It starts the engine through `src/host/runtimeHost.ts`, registers the
+screens, and keeps the status bar item up to date. It holds no state of its own.
+
+A lint rule (`relay/layer-boundaries`, tested in `src/runtime/layerBoundaries.test.ts`) keeps the parts apart:
+
+- the engine may not import `vscode`, the host, or anything outside `src/runtime` and `src/shared`;
+- the contracts may not import the engine, `vscode`, or Node modules (except as types);
+- the app may import only itself and the contracts;
+- the host is not restricted.
+
+The host also uses a few folders that sit beside these: `src/roadmap` (reading the roadmap and plan files, and
+ruling on checks), `src/team` (agent files, knowledge, choosing which AI tool an agent runs on), `src/config`
+(the built-in team and the AI tools set up) and `src/workflows` (workflow files). `src/mcp/server.ts` is a small
+separate program, described under "How agents talk to the engine".
+
+The build (`webpack.config.js`) makes three bundles in `dist/`: the extension, the app, and that small program.
+
+## The engine
+
+`src/runtime/Runtime.ts` is the engine's one front door. It builds every part below, and answers its clients
+through two things: `request(name, params)`, which never throws (a failure is an answer too), and `onChange`,
+which reports each committed change to the store. Parameters are checked against the contracts first.
+
+### The store
+
+- One SQLite database per workspace: `relay.db` in VS Code's storage folder for that workspace. It uses Node's
+  built-in `node:sqlite`.
+- `src/runtime/store/StoreCore.ts` is the only connection and the only writer. It runs transactions and hands
+  each committed change to listeners. Most of the engine reacts to those change events.
+- **Migrations are forward-only** (`src/runtime/store/migrations.ts`). Each has a version number. A released
+  migration is never edited; a change to the schema is a new entry with the next number. There are 21 today. A
+  database written by a newer Relay is left untouched and reported.
+- `src/runtime/store/transitions.ts` lists, for chats, turns, jobs, tasks, test runs, review loops, processes
+  and worktrees, which state may follow which. A move that is not listed is refused. Slices and milestones are
+  not in this file: a slice's state is worked out from other facts, as described below.
+- `JournalStore.ts` holds chats (sessions, turns and the items shown in a chat). `OrchestrationStore.ts` holds
+  jobs and what happens in them.
+
+### Words the code uses
+
+The screens say "slice" and "merged". The code has older words underneath. A reader needs these:
+
+| In the code | Means |
+| --- | --- |
+| session | One chat with one agent. |
+| run | One job: a piece of work a chat is in charge of. A slice's build is a run whose `spec_path` is the slice's plan file. |
+| task, dispatch | A piece of a job given to one agent, and one go at it. |
+| loop (`review_loop`) | One build, test and review of a job, with its tries. |
+| check (table `checks`) | One run of the project's tests by Relay. |
+| slice check (table `slice_checks`) | One of the checks written in a slice's plan. |
+| land, landing | Merging a job's work. |
+| tree stamp | A fingerprint of a folder's files at one moment. |
+| receipt | The short report written when a job or slice ends. |
+
+### The main modules
+
+| Module (under `src/runtime`) | What it does |
+| --- | --- |
+| `sessions/SessionManager.ts` | Opens chats on AI tools, runs their turns one at a time, passes questions and answers. `sessions/access.ts` holds the three access levels. |
+| `acp/` | Speaks the Agent Client Protocol to each AI tool, with a small table of differences per tool. |
+| `orchestration/Orchestrator.ts` | Lets one agent hand work to others without waiting. An agent creates a job and tasks, starts workers, and ends its turn. Results come back as messages that start its next turn. |
+| `review/ReviewLoop.ts` | The build, test and review procedure for one job. |
+| `checks/Checks.ts` | Runs the project's tests. `checks/projectCheck.ts` finds the command. |
+| `worktrees/Worktrees.ts`, `RunFolders.ts` | Makes, updates, merges and removes git worktrees, and decides where each job works. |
+| `slices/SliceRecords.ts` | One record per slice: where it is, its checks, evidence, revisions and history. It also starts the merge of an approved slice. |
+| `slices/Milestones.ts` | One record per milestone: its branch, its worktree, and merging it when its slices are done. |
+| `slices/SliceRuns.ts`, `SliceReceipt.ts` | Starting a slice's job, and the one-line result and receipt it ends with. |
+| `changes/Changes.ts` | Takes tree stamps and compares them, to say what a job changed. |
+| `git/GitActivity.ts` | A record of everything Relay did with git, for the Git screen. |
+| `product/ProductRuns.ts` | Starts and stops the project's own product for the owner to try: from the project, from a milestone's work so far, or from the copy of a slice that waits for their review (it is merged nowhere yet, so this is how they look at it before deciding). A trial run works on a copy of their content. A slice's run stops when they approve it or ask for changes. |
+| `health/Health.ts` | Relay watching itself. See "Restarts and health". |
+| `processes/ProcessRegistry.ts` | Records every process Relay starts, so none is left behind. |
+| `knowledge/Upkeep.ts`, `workflows/Workflows.ts`, `usage/UsageService.ts` | Keeping knowledge up to date, running workflows in stages, and reading each AI tool's usage limits. |
+
+### How agents talk to the engine
+
+Agents reach the engine through tools. Each chat's AI tool starts the small program `dist/mcp/server.js`, which
+passes tool calls to `mcp/ToolServer.ts` in the engine, on the local machine only, behind a secret made fresh at
+each start. The tools are listed in `orchestration/tools.ts`. The ones that matter for slices are
+`review_loop_start` (build, test and review a change), `report_done` (a worker's report, with a verdict when it
+is a review), `task_done` (tick a task of the plan), `evidence_record` (show something for one check) and
+`ask_user` (a question for the owner).
+
+## The plan on disk
+
+A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/roadmap/Roadmap.ts`):
+
+- `.relay/roadmap.md`: the milestones.
+- `.relay/milestones/<id>/roadmap.md`: the slices of one milestone, in order.
+- `.relay/milestones/<id>/<slice>.md`: one slice's plan, with three sections Relay reads. `## Outcome` is one
+  sentence. `## Acceptance` is the checks, one per line: `- [ ] A sentence (proof: tests | id: short-name)`.
+  `## Tasks` is the work in order.
+- `.relay/rules.md`: may name the test command, as `check-command: npm test`.
+- `.relay/reports/`: receipts.
+
+These files say what to build. Where a slice is comes from the store, not from these files.
+
+## How a slice moves
+
+The slice's record (`slices` table, `SliceRecord` in `src/shared/contracts/slices.ts`) is the only truth about
+where a slice is. A slice with no record is planned. The states, and the phase each is shown as:
+
+| State | Shown as | It is in this state when | What moves it on |
+| --- | --- | --- | --- |
+| (no record) | Plan | Nothing has been started. | The owner presses Build. The host checks that the plan is agreed (when `relay.plan.review` is `required`) and that no more than `relay.plan.buildAtOnce` builds are under way. A job is created for the plan file. |
+| `building` | Build | The job exists, and its review loop is in its build step (or has not started yet). | The builder reports. |
+| `checking` | Test | The loop is in its test step. | The tests finish. |
+| `reviewing` | Code Review | The loop is in its review step, or is ruling on the checks after approval. | Every reviewer has given a verdict. |
+| `awaiting` | Your Review | The loop ended approved, the owner asked to review each slice, and this revision is not yet approved by them. | The owner approves, or asks for changes. |
+| `merging` | Merging | The loop ended approved and the work is still in the slice's worktree. | The merge finishes. |
+| `done` | Done | The job's work is recorded as merged. | Nothing. |
+| `failed` | Failed | The loop ended without approval, the merge was refused, or the job was lost. Always with one reason. | The owner tries again, or has it fixed. |
+
+Two things are worth knowing about how this works.
+
+**The state is derived, not set by hand.** `SliceRecords.sync()` looks at each slice that is not done and works
+out its state from durable facts: its job, the latest review loop of that job and the step it saved, and how
+merging went (`where()` in `SliceRecords.ts`). It runs when the store reports a change to a job, loop, test run,
+task or review, every half minute, and at start. So the record is right after a restart, and it cannot drift
+from what happened.
+
+**Merging is the engine's own next step.** When `sync()` finds a slice in `merging`, it starts the merge itself,
+once per approval. No screen starts it, so approved work is not left waiting for a window to be open. (When
+`relay.plan.addWhenChecked` is off, it waits and says so.)
+
+Each change of state is written to `slice_events`, which is the slice's timeline.
+
+### The review loop
+
+`ReviewLoop.start()` returns at once. The loop then runs as tasks of the job, saving where it is at every step
+so a restart can pick it up. One try goes like this:
+
+1. **Build.** The builder is given the task, with the plan's checks and tasks. On a later try, the same builder
+   chat is given what failed.
+2. **Test.** Relay runs the project's tests on what the builder left, and records the result with the tree
+   stamp of the files it ran on. If they fail, the slice goes back to step 1 as the next try.
+3. **Review.** The reviewers read the code, in parallel, and each reports `approved` or `changes_needed` and
+   where each check stands. If anyone asks for changes, the slice goes back to step 1 as the next try.
+4. **Accept.** Once every reviewer approves, the checks are ruled on, the work is committed on the slice's
+   branch, and the receipt is written. The loop ends `approved`.
+
+Details that matter:
+
+- **Tries.** The number of tries comes from the agent in charge (`maxRounds` in its file), three when it says
+  nothing, never more than ten. When they run out the loop ends, and the slice is failed with the reason ("the
+  tests still fail after 3 tries", "the reviewers still ask for changes after 3 tries").
+- **Who reviews** depends on how careful the chat is set to be: nobody on quick (built and tested only), the
+  reviewers named on balanced, and those plus a second opinion on thoughtful. Path rules can add a reviewer.
+- **Other ways it ends early:** the builder changed nothing when asked to fix it, the builder said it could not
+  do the work, the tests were not allowed to run, or a reviewer kept giving no verdict.
+- **A reviewer that changes files** when it is read only is not counted, whatever it said.
+- **A project with no test command** is built and reviewed without tests, and the chat says so.
+
+### Checks, evidence and revisions
+
+- **A check's standing** is kept per check (`slice_checks`): met, not met, or not known, with the files that
+  show it and who ruled. Every reviewer's answer is read. A check takes the firmest answer: not met if anyone
+  says so, else met if anyone says so, else not known. A check is met only when the files named as evidence
+  exist and the tests passed.
+- **Evidence** (`slice_evidence`) is of three kinds: a run of the tests by Relay, what a reviewer ruled on one
+  check, and what an agent showed for one check with `evidence_record`. Each piece carries the tree stamp it
+  was recorded on. Evidence from older code is kept and marked as not current. What an agent shows does not by
+  itself make a check met.
+- **A revision** (`slice_revisions`) is made each time a slice's build is approved: R1, then R2, each with its
+  commit and how its checks stood. The owner's verdict on a revision is stored with it.
+- A slice built again by a new job starts with no check standings and no ticked tasks. Its evidence and
+  revisions are kept.
+
+### Sent back by review or tests
+
+When a slice goes back to its builder, the screens say so and say why. This is read from records that already
+exist, not stored a second time:
+
+- Each reviewer's own words are kept with its verdict in `reviews.said` (migration 21).
+- `sentBack` on a slice's view (`sentBackSchema` in the contracts) is worked out from the failed test runs and
+  the `changes_needed` reviews of the job. Each entry has the try it ended, why (`review` or `tests`), who asked
+  and what they said, the test command when it was the tests, and whether it is being fixed, was fixed, or was
+  left.
+- The view also carries `tries` (which try of how many), and the status line says it: "Build · try 2 of 3,
+  fixing what the review asked for".
+
+Reviews recorded before migration 21 have no words kept.
+
+### The owner's own review
+
+This applies only when `relay.review.outcome` is not `never`.
+
+- **A slice** (setting `slice`): after approval the slice is `awaiting`. `SliceRecords.approve()` marks the
+  revision approved and the slice moves to `merging`. Asking for changes records the owner's words on the
+  revision and starts a new review loop on the same job, with the same builder and reviewers, given those words.
+  Approved again, it is the next revision, and the owner is asked again.
+- **A milestone** (setting `slice` or `milestone`): when every slice is done the milestone is `awaiting`.
+  Approving it lets the merge go ahead. Asking for changes has Lead plan new slices in that milestone; it is
+  open again until they are done.
+
+## How merging works
+
+Branches are in three levels: the owner's branch, then `milestone/<name>`, then `slice/<name>`.
+
+### A slice into its milestone
+
+The milestone's branch, and a worktree of Relay's own for it, are made when the milestone's first slice starts
+(`Milestones.ensure`). The branch is cut from whatever the project has checked out, and that branch is
+remembered as the one to merge back into (the base branch). Each slice's worktree is cut from the milestone's
+branch (`RunFolders.ts`). Slices never merge into the owner's own folder.
+
+`Runtime.land()` merges one job at a time, in turn, so each is combined with what went in before it. The steps
+(`landNow`):
+
+1. Wait until no agent is still working in the slice's worktree.
+2. Hold the merge if a check asked for after approval says changes are needed. Nothing is merged over a finding.
+3. Commit the slice's work on its branch.
+4. Bring the milestone's branch into the slice's worktree.
+5. **If they clash**, the slice's builder is given the one task of settling the clash there. If it cannot, the
+   merge stops with the files named.
+6. **Run the tests** on exactly what is about to be merged, unless they already passed on these same files.
+7. Check the files did not change during the tests, then merge into the milestone's branch.
+8. Remove the slice's worktree, and commit its receipt.
+
+There is no second code review after a clash is settled. Only the tests must pass again.
+
+### A milestone into the owner's branch
+
+`Milestones.sync()` merges a milestone when every slice its roadmap lists is done (and the owner has approved
+it, if they asked to). The steps (`Milestones.merge`):
+
+1. The project must have the milestone's base branch checked out. If not, it stops and says to switch back.
+2. Bring the base branch into the milestone's worktree. A clash is settled by an agent there, or it stops.
+3. Run the tests on the whole milestone.
+4. Merge into the base branch. If the owner's uncommitted changes are in the way, it stops with "commit
+   first". If only Relay's own files under `.relay/` are in the way, Relay commits those itself and goes again.
+5. Remove the milestone's worktree, and mark it done.
+
+A milestone that is given more slices later is opened again, on a fresh branch.
+
+## When something fails
+
+The rule is that the owner should never have to work out why something failed or what to do about it.
+
+**An agent tries first.** When the tests fail on work about to be merged, Relay does not go straight to the
+owner. For a slice, its builder is given the test command and the end of the output, told the cause may be the
+code or the folder itself, and asked to fix it (`Runtime.repair`). The tests are run again. For a whole
+milestone the same is done in the milestone's worktree. This is tried twice (`FIX_TRIES`).
+
+**Then the owner is told what was found.** A failure carries more than its one line (`failureSchema` in the
+contracts):
+
+- `tried`: what each agent tried, in its own words, cause first;
+- `output`: the end of the output of what failed (kept in `checks.tail`, or in `milestones.detail_json` for a
+  milestone);
+- `again`: what trying again will run, in a sentence;
+- `owner`: what only the owner can do, when it is theirs to settle.
+
+**Buttons name what they do.**
+
+- **Try again.** For a slice, `SliceRecords.retry()` decides: if its work is approved and still in its
+  worktree, it is merged again and nothing is rebuilt; otherwise it is built again.
+- **Fix it with Lead** (`fixWithLead` in `src/host/plan.ts`). Opens a chat with Lead that already has what
+  failed, the folder its work is in, the output and what was tried. When that chat has finished, Relay tries
+  again by itself.
+- **Owner-only actions.** Four things only the owner can settle: switch the project back to the milestone's
+  base branch (`switch`), commit their own uncommitted changes first (`commit`), allow the tests to run
+  (`allow`), or have the slice built again because its job, chat or worktree is gone (`rebuild`).
+
+## Restarts and health
+
+- Work in flight when the window closes is marked as such when the store is next opened. With
+  `relay.continueAfterRestart` on (the default), chats that were working are continued, and a review loop is
+  picked up from the step it saved, with the same builder and reviewers. A reviewer that already gave its
+  verdict is not asked twice.
+- `health/Health.ts` reads the store for signs of trouble: work stuck in a running state, an agent silent
+  mid-reply, jobs never closed, worktrees or processes left behind, warnings that keep coming back. What it
+  finds is ids, counts and times only. `relay.health.watch` turns it off.
+- The log holds ids, counts, states and file paths. It never holds what the owner or an agent wrote.
+
+## The host
+
+`src/host/runtimeHost.ts` creates the engine and passes in everything that depends on VS Code or on the
+project's files: where the store is, how to start each AI tool, the settings, the agents, the roadmap, and how
+a plan's checks are read. `src/host/settings.ts` holds every setting's default once; a test keeps it the same
+as `package.json`.
+
+The other host files each serve one screen or job: `plan.ts` (the roadmap and everything the owner can do to a
+slice or milestone), `chatPanels.ts` (opening the app's screens and wiring them to the engine), `team.ts`
+(agent files), `knowledge.ts` and `knowledgeUpkeep.ts`, `subscriptions.ts` (the AI tools set up),
+`projectSetup.ts` (what a project needs before Relay can build in it), `health.ts`, `viewer.ts` and
+`openFile.ts` (showing files), `diffNotes.ts` (line notes sent to an agent) and `attachments.ts`.
+
+## The app
+
+`webview/app/index.tsx` is the one entry. The host starts it with a small piece of data that says which screen
+to show, and the app checks that data against a contract before drawing anything. The main screen is the shell
+in `webview/app/shell/` (the rail, the lists, a slice's page). `bridge.ts` carries requests to the host and
+changes back. The app keeps no truth of its own: every screen is drawn from what the engine answers, so a
+reloaded screen rebuilds itself from a query.
+
+Every screen is built from one kit of pieces in `webview/app/kit/` (a panel, a row, a chip, a button, the page
+bar and so on), styled by `kit.css`, which is sent out as part of `app.css`. A test fails the build when a screen
+styles a piece of its own. The rules, and a gallery of every piece, are in
+[how Relay should look and feel](look-and-feel.md).
+
+### One rule for each fact
+
+Every fact a screen shows is decided in one place, and every screen reads it from there. A screen never works a
+status out for itself: two screens that each had their own rule are how the same thing came to be shown two ways.
+A new status, or a new reason for something to wait on the owner, is a change to the one rule, never a rule
+added to a screen.
+
+| The fact | Decided in | Read by |
+|---|---|---|
+| What needs the owner | `needsOf` in `src/shared/needs.ts` | Home's "Needs you", the rail counts, the chat and agent lists, milestone cards, the VS Code status bar |
+| Where a slice is, and whether it waits on the owner | `slicePhase` and `sliceWaits` in `src/shared/needs.ts` | Home, the Roadmap, the slice page |
+| A slice's word, colour and mark | `standingOf` and `markOf` in `webview/app/shell/model.ts`, on top of the two above | Every row and page that shows a slice |
+| How far a milestone is, and how it stands | `milestoneProgress` and `milestoneStanding` in `src/shared/needs.ts` | The Roadmap, the milestone page, and the host when it builds the plan |
+| How a chat stands | `chatStanding` in `src/shared/needs.ts`, from the engine's reading of the chat | The chat list and the top of the chat |
+| Who in a chat asks the owner something | The engine's list of what agents ask (`buildDashboard`) | The strip above the message box, Home |
+| How one go at a task stands | `nodeSays` in `src/runtime/board/says.ts` | The job's graph and its line in the chat |
+| How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
+| Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
+| How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
+
+What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
+plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that
+waits on them, and what agents ask that belongs to no slice. Each thing is in it once. Facts the rules lean on
+are fields the engine sets (`mergeWaits` on a slice, `failure.owner` on a milestone), never the wording of a
+line of text.
+
+Tests hold this. Home as it is drawn must equal the list thing for thing. An agent the engine shows as waiting,
+in a chat that is not done, must be in the engine's list of what agents ask. The app also writes to the error
+log if what it draws ever differs from the list.
+
+## Build, test and release
+
+All commands are `npm` scripts in `package.json`.
+
+| Command | What it does |
+| --- | --- |
+| `npm run compile` | Clears `dist/` and builds the three bundles with webpack. |
+| `npm run watch` | Rebuilds as files change. |
+| `npm run lint` | ESLint over `src` and `webview/app`, with no warnings allowed. |
+| `npm run test:runtime` | Compiles the tests, then runs the engine's, the contracts' and the app's tests in plain Node. |
+| `npm test` | The full check. Its `pretest` step compiles the tests, builds, and lints. Then it runs the plain Node tests and a small suite inside VS Code. |
+| `npm run test:soak` | A long run of the soak test: builds cut off by restarts at awkward moments, then checked for anything stuck, doubled or lost. |
+| `npm run inspect` | A read-only summary of a workspace's store: ids, states and counts, never content. |
+| `npm run package` | A production build. |
+| `npm run release` | Runs `scripts/release.mjs`. |
+
+`scripts/runtime-test.mjs` runs the plain Node tests with mocha. They need a Node that has `node:sqlite`. It
+uses the Node on the path when that has it, else the one named in `RELAY_TEST_NODE`, else VS Code's own binary
+run as Node.
+
+`scripts/dev-window.sh [--reset] [folder]` opens Relay from source in a separate VS Code instance with its own
+user data. It points Relay at `~/.relay-dev`, which starts as a copy of `~/.relay`, so trying a change never
+touches the agents, workflows and knowledge the installed Relay uses. After `npm run compile`, reload only that
+window.
+
+`scripts/release.mjs` does a release in one go. It stops unless it is on `main` with nothing uncommitted and
+nothing new on the remote. It then runs the type check, lint and `npm test`; raises the version (patch unless
+`minor` or `major` is given); builds the `.vsix` package; commits, tags and pushes; publishes a GitHub release
+with the package attached; and installs it into VS Code unless `--no-install` is given.

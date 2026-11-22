@@ -1,164 +1,129 @@
+import { limitStanding, limitTone } from '../../../src/shared/limits';
 import { Button, IconButton } from '../Button';
+import { ActionBar, PageTitle } from '../inside';
+import { About, Bar, BarActions, Chip, Empty, Label, ListHead, Panel } from '../kit';
+import { useState } from 'react';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import { LimitBar, VersionBlock, tightest, type SubscriptionActions } from '../cockpit/Subscriptions';
-import { Icon, ago } from '../ui';
-import { Mark, type Status } from './status';
-import type { PanelSubject } from './SidePanel';
-
-const KIND_ICON: Record<string, string> = { claude: 'sparkle', antigravity: 'rocket', codex: 'terminal', generic: 'plug' };
+import { ago } from '../ui';
+import type { Status } from './status';
 
 /** Where one subscription stands: a limit reached is a problem, one nearly reached needs you, agents at work are working. */
-export function subStatus(sub: Subscription): Status {
-  if (sub.limits.some((row) => row.status === 'rejected' || row.usedPercent >= 100)) {
+export function subStatus(sub: Subscription, now: number = Date.now()): Status {
+  // (how each limit stands is decided in one place, for bars and marks alike: src/shared/limits.ts)
+  const stands = sub.limits.map((row) => limitStanding(row, now));
+  if (stands.includes('reached')) {
     return 'prob';
   }
-  if ((tightest(sub.limits)?.usedPercent ?? 0) >= 85) {
+  if (stands.includes('near')) {
     return 'needs';
   }
   return sub.working ? 'work' : sub.limits.length ? 'done' : 'idle';
 }
 
-/** Where they all stand together: the worst of them. */
-export function subsStatus(subs: Subscription[]): Status {
-  const all = subs.map(subStatus);
-  return (['prob', 'needs', 'work', 'done'] as const).find((status) => all.includes(status)) ?? 'idle';
-}
+const MARK: Record<Status, 'bad' | 'needs' | 'work' | 'done' | 'next'> = { prob: 'bad', needs: 'needs', work: 'work', done: 'done', idle: 'next', skip: 'next' };
+const byFullest = (subs: Subscription[]) => [...subs].sort((a, b) => (tightest(b.limits)?.usedPercent ?? -1) - (tightest(a.limits)?.usedPercent ?? -1));
 
-/** One subscription in the drawer: folded to a line (its status and fullest limit) until opened; then who is signed in, every limit with when it starts again, who runs on it, and the rest folded again. */
-export function SubDetail({ sub, now, reading, actions }: { sub: Subscription; now: number; reading: boolean; actions: SubscriptionActions }) {
-  const read = Math.max(0, ...sub.limits.map((row) => row.updatedAt));
-  const top = tightest(sub.limits);
-  const reached = sub.limits.filter((row) => row.status === 'rejected' || row.usedPercent >= 100);
-  const account = sub.account ? [sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ') : '';
+/**
+ * Subscriptions, as the list of its section: one panel for each AI tool Relay runs agents on, the closest to its
+ * limit first. A panel's header says how full it is; open, it shows every allowance and who runs on it. Its name
+ * opens its own page in the middle.
+ */
+export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Subscription[] | undefined; selected: string | undefined; onPick(name: string): void; onAdd(): void; reading: boolean }) {
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   return (
-    <details className="sd-sub" aria-label={sub.name}>
-      <summary className="sd-head">
-        <span className="sd-chev">
-          <Icon name="chevron-right" />
-        </span>
-        <Mark of={subStatus(sub)} />
-        <Icon name={KIND_ICON[sub.kind] ?? 'plug'} />
-        <b>{sub.name}</b>
-        {sub.working ? <span className="pill tone-working">{sub.working} working</span> : null}
-        {sub.version.trying ? <span className="pill tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="pill tone-waiting">Update available</span> : null}
-        <span className="spacer" />
-        {top ? (
-          <span className="sub-top" title={`${top.label}: ${Math.round(top.usedPercent)}% used`}>
-            <span className={`bar ${top.usedPercent >= 90 ? 'full' : top.usedPercent >= 70 ? 'high' : ''}`}>
-              <i
-                style={{
-                  width: `${Math.min(100, Math.max(0, top.usedPercent))}%`,
-                }}
-              />
-            </span>
-            <b>{Math.round(top.usedPercent)}%</b>
-          </span>
-        ) : (
-          <span className="hint">{sub.usageSupported ? 'not read yet' : 'not reported'}</span>
-        )}
-      </summary>
-      <div className="sd-body">
-        {account ? <div className="sd-account">{account}</div> : null}
-        {reached.length ? (
-          <div className="sd-warn" role="status">
-            {reached.map((row) => row.label).join(' and ')} used up. Below is when it starts again.
-          </div>
-        ) : null}
-        <div className="sd-limits">{sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <div className="sub-note">{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</div>}</div>
-        {sub.limits.length ? (
-          <div className="sd-read">
-            Read {ago(read, now)}
-            {sub.usageSupported ? (
-              <Button variant="link" disabled={reading} onClick={() => actions.refresh(sub.kind)}>
-                {reading ? 'Reading…' : 'Read again'}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-        <div className="sd-agents">
-          <span className="sub-label">Agents on it</span>
-          {sub.agents.length ? (
-            <span className="tags">
-              {sub.agents.map((agent) => (
-                <span key={agent} className="tag">
-                  {agent}
-                </span>
-              ))}
-            </span>
-          ) : (
-            <span className="sub-note">None yet.</span>
-          )}
-        </div>
-        <details className="sd-more">
-          <summary>Version, models and sign-in</summary>
-          <VersionBlock sub={sub} actions={actions} />
-          <div className="sub-section">
-            <div className="sub-label">
-              Models
-              <IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />
+    <>
+      <ListHead title="Subscriptions" action={<Button icon="add" onClick={onAdd}>Add</Button>} />
+      {!subs ? <Empty>Loading…</Empty> : null}
+      {subs && !subs.length ? <Empty>A subscription is an AI tool, such as Claude Code, that Relay runs agents on. Add one to start.</Empty> : null}
+      {byFullest(subs ?? []).map((sub) => {
+        const top = tightest(sub.limits);
+        const used = top ? Math.round(top.usedPercent) : undefined;
+        return (
+          <Panel
+            key={sub.name}
+            title={sub.name}
+            mark={<span className={`k-mark k-mark-${MARK[subStatus(sub)]}`} aria-hidden="true" />}
+            open={!shut.has(sub.name)}
+            onToggle={() => setShut((current) => new Set(current.has(sub.name) ? [...current].filter((other) => other !== sub.name) : [...current, sub.name]))}
+            onTitle={() => onPick(sub.name)}
+            current={selected === sub.name}
+            bar={top ? <Bar value={top.usedPercent} of={100} tone={limitTone(top, Date.now())} says={`${top.label}: ${used}% used`} /> : null}
+            hint={used !== undefined ? `${used}% used` : sub.usageSupported ? (reading ? 'reading…' : 'not read yet') : 'not reported'}
+          >
+            <div className="sub-limits">
+              {sub.working || sub.version.trying || (sub.version.kind === 'fixed' && sub.version.available) ? (
+                <div className="k-line">
+                  {sub.working ? <Chip tone="work" spin>{sub.working} working</Chip> : null}
+                  {sub.version.trying ? <Chip tone="work" spin>Updating</Chip> : sub.version.kind === 'fixed' && sub.version.available ? <Chip tone="needs">Update available</Chip> : null}
+                </div>
+              ) : null}
+              {sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}
             </div>
-            {sub.models.length ? (
-              <div className="tags">
-                {sub.models.map((model) => (
-                  <span key={model.id} className="tag" title={model.id}>
-                    {model.label}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <div className="sub-note">{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked. It may need signing in.' : 'Not read yet.'}</div>
-            )}
-          </div>
-          <div className="sub-section">
-            <div className="sub-label">Started with</div>
-            <code className="command">{sub.command}</code>
-          </div>
-          <div className="sub-actions">
-            <Button onClick={() => actions.signIn(sub.name)}>
-              <Icon name="key" /> Sign in
-            </Button>
-            <Button onClick={actions.edit}>
-              <Icon name="settings-gear" /> Edit
-            </Button>
-            <Button variant="danger" onClick={() => actions.remove(sub.name)}>
-              <Icon name="trash" /> Remove
-            </Button>
-          </div>
-        </details>
-      </div>
-    </details>
+          </Panel>
+        );
+      })}
+    </>
   );
 }
 
 /**
- * The subscriptions drawer, opened from the usage meters at the top: every AI tool Relay runs agents on,
- * the closest to its limit first, each with all its limits, when they start again, and who runs on it.
+ * One subscription's own page: who is signed in, every allowance with when it starts again, who runs on it, its
+ * version, its models and how it is started. Its buttons are in the page bar.
  */
-export function subsSubject(input: { subs: Subscription[] | undefined; now: number; reading: boolean; actions: SubscriptionActions; add(): void; readAll(): void }): PanelSubject {
-  const subs = [...(input.subs ?? [])].sort((a, b) => (tightest(b.limits)?.usedPercent ?? -1) - (tightest(a.limits)?.usedPercent ?? -1));
-  const working = subs.reduce((sum, sub) => sum + sub.working, 0);
-  return {
-    kind: 'Subscriptions',
-    title: subs.length ? `${subs.length} AI tool${subs.length === 1 ? '' : 's'}${working ? ` · ${working} agent${working === 1 ? '' : 's'} at work` : ''}` : 'No AI tools yet',
-    status: subsStatus(subs),
-    actions: [
-      {
-        label: input.reading ? 'Reading…' : 'Read usage again',
-        icon: 'refresh',
-        run: input.readAll,
-      },
-      { label: 'Add an AI tool', icon: 'add', run: input.add },
-    ],
-    body: !input.subs ? (
-      <p className="sp-note">Loading…</p>
-    ) : subs.length ? (
-      <div className="sd-list">
-        {subs.map((sub) => (
-          <SubDetail key={sub.name} sub={sub} now={input.now} reading={input.reading} actions={input.actions} />
-        ))}
-      </div>
-    ) : (
-      <p className="sp-note">A subscription is an AI tool, such as Claude Code, that Relay runs agents on. Add one to start.</p>
-    ),
-  };
+export function SubPage({ sub, now, reading, actions }: { sub: Subscription; now: number; reading: boolean; actions: SubscriptionActions }) {
+  const read = Math.max(0, ...sub.limits.map((row) => row.updatedAt));
+  const reached = sub.limits.filter((row) => limitStanding(row, now) === 'reached');
+  const account = sub.account ? [sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ') : '';
+  const status = subStatus(sub, now);
+  return (
+    <>
+      <PageTitle>{sub.name}</PageTitle>
+      <ActionBar>
+        <BarActions
+          actions={[
+            { label: 'Sign in', icon: 'key', run: () => actions.signIn(sub.name) },
+            sub.usageSupported && { label: reading ? 'Reading…' : 'Read usage again', icon: 'refresh', primary: true, disabled: reading, run: () => actions.refresh(sub.kind) },
+            { label: 'Edit how it is started', rare: true, run: actions.edit },
+            { label: 'Remove', danger: true, run: () => actions.remove(sub.name) },
+          ]}
+        />
+      </ActionBar>
+      <About chip={<Chip big tone={status === 'prob' ? 'bad' : status === 'needs' ? 'needs' : status === 'work' ? 'work' : status === 'done' ? 'done' : 'quiet'} spin={status === 'work'}>{status === 'prob' ? 'Used up' : status === 'needs' ? 'Nearly used up' : status === 'work' ? `${sub.working} working` : status === 'done' ? 'Ready' : 'Not read yet'}</Chip>} where={sub.limits.length ? `Read ${ago(read, now)}` : undefined}>
+        {account || 'An AI tool Relay runs agents on.'}
+      </About>
+      {reached.length ? (
+        <section className="k-box k-box-bad">
+          <p>{reached.map((row) => row.label).join(' and ')} used up. Below is when it starts again.</p>
+        </section>
+      ) : null}
+      <Label>Allowances</Label>
+      <div className="sd-limits">{sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}</div>
+      <Label>Agents on it</Label>
+      {sub.agents.length ? (
+        <div className="k-line">
+          {sub.agents.map((agent) => (
+            <Chip key={agent}>{agent}</Chip>
+          ))}
+        </div>
+      ) : (
+        <Empty>None yet.</Empty>
+      )}
+      <VersionBlock sub={sub} actions={actions} />
+      <Label end={<IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />}>Models</Label>
+      {sub.models.length ? (
+        <div className="k-line">
+          {sub.models.map((model) => (
+            <span key={model.id} className="k-chip" title={model.id}>
+              {model.label}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <Empty>{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked. It may need signing in.' : 'Not read yet.'}</Empty>
+      )}
+      <Label>Started with</Label>
+      <code className="command">{sub.command}</code>
+    </>
+  );
 }

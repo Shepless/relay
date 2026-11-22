@@ -1,3 +1,4 @@
+import { milestoneProgress, sliceWaits, milestoneStanding as standingForAll } from '../shared/needs';
 import { openToRead } from './openFile';
 import { settings } from './settings';
 import { gitText } from '../runtime/git/Git';
@@ -320,7 +321,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               ready.push(slice);
             }
           }
-          return {
+          const made = {
             id: milestone.id,
             title: milestone.title,
             status: standing.label,
@@ -370,7 +371,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
                 status: running ? 'building' : slice.status,
                 checked: slice.checked,
                 blockedOn: slice.depends.filter((dependency) => !(titleOf(dependency)?.checked || ['verified', 'shipped'].includes(titleOf(dependency)?.status ?? ''))).map((dependency) => titleOf(dependency)?.title ?? dependency),
-                acceptance: { total: slice.spec?.acceptance.length ?? 0, met: ruled.size ? [...ruled.values()].filter((check) => check.status === 'met').length : report?.acceptance && report.acceptance.spec === slice.spec?.bodyHash ? report.acceptance.met : null },
+                acceptance: { total: slice.spec?.acceptance.length ?? 0 },
                 outcome: slice.spec?.outcome ?? null,
                 checks: (slice.spec?.acceptance ?? []).map((item) => {
                   const ruling = ruled.get(item.id);
@@ -403,6 +404,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               };
             }),
           };
+          // How far it is and how it stands are said one way, for every screen (src/shared/needs.ts): from its slices'
+          // records, where done means merged. What the roadmap's files say only names one with no slices yet
+          const stands = standingForAll(made, standing.label);
+          return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
   };
 
   let starting: Promise<unknown> = Promise.resolve();
@@ -574,7 +579,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         }
         started++;
       }
-      const unagreed = milestone.slices.filter((slice) => (slice.status === 'draft' || slice.status === 'drifted') && slice.hasSpec && !slice.blockedOn.length && !slice.checked).length;
+      // (what waits for the owner to agree is decided in one place: src/shared/needs.ts. With plan review off, nothing does)
+      const unagreed = milestone.slices.filter((slice) => sliceWaits(slice, settings.planReview()) === 'agree' && !slice.blockedOn.length).length;
       const left = milestone.ready.length - started;
       const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : '', unagreed ? `${unagreed} ${unagreed === 1 ? 'is' : 'are'} waiting for you to agree ${unagreed === 1 ? 'its spec' : 'their specs'}.` : ''].filter(Boolean).join(' ');
       return { problem, said: said || null };
@@ -921,6 +927,35 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       const problem = agreeSpec(root, specPath);
       changed();
       return problem ?? null;
+    },
+    /** "Review plan" on a slice: a chat with the agent in charge about its plan. The owner talks it through, or says what to change and the agent edits the file. */
+    refine(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      const title = (root && findSlice(load(root).roadmap, specPath)?.slice.title) || specPath;
+      return ask(
+        [
+          `I want to go over the plan of the slice "${title}", at ${specPath}. Read it first.`,
+          'Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, make it in that file and keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
+          'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I agree it and build it from Relay myself.',
+        ].join('\n\n'),
+        `Plan: ${title}`,
+      );
+    },
+    /** "Review plan" on a milestone: a chat with the agent in charge about the milestone, its slices and their plans. */
+    reviewMilestone(id: string): Promise<string | null> {
+      const root = rootOf();
+      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
+      if (!milestone) {
+        return Promise.resolve('That milestone is no longer in the plan.');
+      }
+      return ask(
+        [
+          `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it, and use roadmap_status for where each stands.`,
+          'Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), make it in those files, in the same form as the slices already there, and leave slices that are built or being built as they are unless I say otherwise.',
+          'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I agree and build them there.',
+        ].join('\n\n'),
+        `Plan: ${milestone.title || id}`,
+      );
     },
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
     review: (specPath: string) =>

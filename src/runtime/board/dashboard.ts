@@ -1,3 +1,4 @@
+import { nodeSays } from './says';
 import { stepTitle } from '../../shared/steps';
 import { chatTitle } from '../../shared/title';
 import type { Dashboard, LoopStory, NeedsYou, Work, WorkNode, WorkState } from '../../shared/contracts/dashboard';
@@ -126,7 +127,20 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       }
     }
   }
+  const reviews = new Map<string, Map<string, 'approved' | 'changes_needed' | 'failed'>>();
+  const reviewsOf = (runId: string) => {
+    if (!reviews.has(runId)) {
+      reviews.set(runId, new Map(store.listReviews(runId).filter((review) => review.dispatchId).map((review) => [review.dispatchId as string, review.verdict])));
+    }
+    return reviews.get(runId) as Map<string, 'approved' | 'changes_needed' | 'failed'>;
+  };
   const needsYou: NeedsYou[] = [];
+  /** When each thing was asked: what is asked after a chat was marked done is not dismissed with it. */
+  const askedAt = new Map<NeedsYou, number>();
+  const ask = (need: NeedsYou, at: number) => {
+    needsYou.push(need);
+    askedAt.set(need, at);
+  };
 
   const node = (session: Session, attempt: { dispatch: Dispatch; task: Task } | undefined, seen: Set<string>): WorkNode => {
     const turns = journal.listTurns(session.id);
@@ -138,9 +152,12 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     const summary = items.filter((item) => item.kind === 'summary').at(-1);
     const reported = attempt && typeof attempt.task.result?.summary === 'string' && attempt.task.result.dispatchId === attempt.dispatch.id ? attempt.task.result.summary : undefined;
     const firstAsked = items.find((item) => item.kind === 'user_message');
+    // What this go ruled: its review as recorded, else what it reported (the same reading as the job's graph)
+    const said = attempt && attempt.task.result?.dispatchId === attempt.dispatch.id ? attempt.task.result.verdict : undefined;
+    const ruled = attempt ? (reviewsOf(attempt.task.runId).get(attempt.dispatch.id) ?? (said === 'approved' || said === 'changes_needed' ? said : undefined)) : undefined;
     saidLast.set(session.id, String(items.filter((item) => item.kind === 'summary' || item.kind === 'assistant_message').at(-1)?.payload.text ?? ''));
     for (const question of questions) {
-      needsYou.push({
+      ask({
         chatId: session.id,
         kind: 'answer',
         text: firstLine(question.payload.title, 140),
@@ -150,10 +167,15 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         questionId: question.itemId,
         gateId: null,
         options: (Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string }[]) : []).map((option) => ({ id: option.id, label: option.label })),
-      });
+      }, question.createdAt);
+    }
+    // (an agent that is shown as waiting for the owner is always listed as needing them, even when the question it
+    // waits on cannot be found: no screen may say "waiting for you" about something this list leaves out)
+    if (!questions.length && state === 'waiting') {
+      ask({ chatId: session.id, kind: 'answer', text: 'It is waiting for you. Open its chat to see what it asks.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
     if (!questions.length && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed')) {
-      needsYou.push({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] });
+      ask({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
     // The latest attempt per helper chat: an agent given follow-ups is one row, on its latest task
     const mine = new Map<string, { dispatch: Dispatch; task: Task }>();
@@ -185,11 +207,13 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       dispatchId: attempt?.dispatch.id ?? null,
       startedAt: attempt ? attempt.dispatch.createdAt : (firstAsked?.createdAt ?? session.createdAt),
       endedAt: attempt ? attempt.dispatch.endedAt : null,
-      verdict: attempt && attempt.task.result?.dispatchId === attempt.dispatch.id && (attempt.task.result.verdict === 'approved' || attempt.task.result.verdict === 'changes_needed') ? attempt.task.result.verdict : null,
+      verdict: ruled === 'approved' || ruled === 'changes_needed' ? ruled : null,
+      ...(attempt ? nodeSays(state, ruled, attempt.task.role, attempt.dispatch.attempt) : {}),
       children,
     };
   };
 
+  const dismissed = new Set<NeedsYou>();
   const anyActive = (tree: WorkNode): boolean => ACTIVE.has(tree.state) || tree.children.some(anyActive);
   const anyWorking = (tree: WorkNode): boolean => tree.state === 'working' || tree.state === 'starting' || tree.children.some(anyWorking);
   const nowMs = limits.now ?? Date.now();
@@ -198,12 +222,24 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
    * the user's turn, until they mark it done, or it has sat untouched for long enough with nothing
    * asked of them. A stage is never guessed from what an agent wrote; only the line shown is.
    */
-  const stageOf = (session: Session, root: WorkNode, needs: NeedsYou[], touched: number): { stage: Work['stage']; why: string; asks: boolean } => {
-    for (const need of needs) {
+  const stageOf = (session: Session, root: WorkNode, all: NeedsYou[], touched: number): { stage: Work['stage']; why: string; asks: boolean; asking: string[] } => {
+    for (const need of all) {
       need.chatId = session.id;
     }
+    // Marking a chat done dismisses what it asked up to then. Something asked after that (work went on in it: a
+    // slice sent back, say) means it is not done: it is the owner's turn again, and all it asks is listed again,
+    // what was asked since first
+    const doneAt = session.doneAt;
+    const since = doneAt ? all.filter((need) => (askedAt.get(need) ?? 0) > doneAt) : all;
+    const askedSince = since.some((need) => need.kind === 'answer' || need.kind === 'decision');
+    const needs = doneAt && !askedSince ? [] : [...since, ...all.filter((need) => !since.includes(need))];
+    for (const need of all.filter((candidate) => !needs.includes(candidate))) {
+      dismissed.add(need);
+    }
+    // (who in it asks, and whether anything is asked, are read off what is listed as needing the owner: never a second way)
+    const asking = [...new Set(needs.map((need) => need.sessionId))];
     if (anyWorking(root)) {
-      return { stage: 'working', why: '', asks: false };
+      return { stage: 'working', why: '', asks: needs.length > 0, asking };
     }
     const first = needs[0];
     const asked = lastQuestion(saidLast.get(session.id) ?? '');
@@ -219,7 +255,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         ? `${session.agentName} asked you: ${asked}`
         : `${session.agentName} finished. It is waiting for your next message.`;
     const idleTooLong = !needs.length && limits.doneAfterMs !== undefined && limits.doneAfterMs > 0 && nowMs - touched > limits.doneAfterMs;
-    return { stage: session.doneAt || idleTooLong ? 'done' : 'your_turn', why, asks: needs.length > 0 };
+    return { stage: (doneAt && !askedSince) || idleTooLong ? 'done' : 'your_turn', why, asks: needs.length > 0, asking };
   };
   const works: Work[] = sessions
     .filter((session) => !session.parentSessionId)
@@ -230,7 +266,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       const root = node(session, undefined, new Set([session.id]));
       for (const run of mineRuns) {
         for (const gate of store.listRunGates(run.id).filter((candidate) => candidate.state === 'open')) {
-          needsYou.push({ chatId: session.id, kind: 'decision', text: firstLine(gate.question, 160), agent: session.agentName, sessionId: session.id, runId: run.id, questionId: null, gateId: gate.id, options: gate.options.map((option) => ({ id: option, label: option })) });
+          ask({ chatId: session.id, kind: 'decision', text: firstLine(gate.question, 160), agent: session.agentName, sessionId: session.id, runId: run.id, questionId: null, gateId: gate.id, options: gate.options.map((option) => ({ id: option, label: option })) }, gate.createdAt);
         }
       }
       return {
@@ -251,7 +287,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
   // (a chat that is done asks nothing: what it left open went with it)
   const open = new Set(works.filter((work) => work.stage !== 'done').map((work) => work.sessionId));
   return {
-    needsYou: needsYou.filter((need) => open.has(need.chatId)),
+    needsYou: needsYou.filter((need) => open.has(need.chatId) && !dismissed.has(need)),
     // Those that ask something of the user first, then by how recently they moved
     yourTurn: works.filter((work) => work.stage === 'your_turn').sort((a, b) => Number(b.asks) - Number(a.asks) || b.updatedAt - a.updatedAt),
     now: works.filter((work) => work.stage === 'working'),

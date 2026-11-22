@@ -1,7 +1,9 @@
 import { Button, IconButton } from '../Button';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
-import { ActionBar } from '../inside';
+import { ActionBar, PageTitle } from '../inside';
+import { About, BarActions, Facts, Panel } from '../kit';
+import { Markdown } from '../Markdown';
 import type { AgentEdit, EditScope, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
@@ -20,7 +22,7 @@ export interface Change {
 function ChangedLine({ change }: { change: Change }) {
   return (
     <span className="changed-line">
-      <span className="changed-tag">Changed for this project</span>
+      <span className="k-chip k-chip-accent">Changed for this project</span>
       <span className="hint">The shared agent has: {change.shared || 'nothing set'}</span>
       <Button variant="link" onClick={(event) => {
           event.preventDefault();
@@ -35,7 +37,7 @@ function ChangedLine({ change }: { change: Change }) {
 export function Field({ label, hint, change, children }: { label: string; hint?: string; change?: Change; children: ReactNode }) {
   return (
     <label className={`field${change ? ' changed' : ''}`}>
-      <span className="field-label">{label}</span>
+      <span className="k-field-name">{label}</span>
       {children}
       {change ? <ChangedLine change={change} /> : null}
       {hint ? <span className="hint">{hint}</span> : null}
@@ -243,8 +245,8 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
   const own = team.topics.filter((topic) => !topic.everyone);
   return (
     <>
-      <section className="form-section">
-        <h2>Who it is</h2>
+      <Panel title="Who it is" open>
+        <div className="form-body">
         <Field label="Name">
           <input type="text" value={name} disabled={!isNew} onChange={(event) => onName(event.target.value)} />
         </Field>
@@ -262,10 +264,11 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="New chats start with this agent" change={changeOf('default')}>
           <YesNo value={values.default} fallback={false} inherited={layered ? inherited.default : undefined} onChange={(value) => onValue('default', value)} />
         </Field>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>What it runs on</h2>
+      <Panel title="What it runs on" open>
+        <div className="form-body">
         <Field label="AI tool" change={changeOf('agent')} hint="One of your subscriptions.">
           <select value={values.agent ?? ''} onChange={(event) => onValue('agent', event.target.value)}>
             {layered ? <option value="">Same as the shared agent ({inherited.agent})</option> : <option value="">Choose…</option>}
@@ -284,7 +287,7 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
           <Choice label="How hard it thinks" value={values.effort} options={named(catalog.efforts)} inherited={under('effort')} empty="The tool's own choice" onChange={(value) => onValue('effort', value)} />
         </Field>
         <div className={`field${changeOf('fallbacks') ? ' changed' : ''}`}>
-          <span className="field-label">If its usage runs out, use instead</span>
+          <span className="k-field-name">If its usage runs out, use instead</span>
           {changeOf('fallbacks') ? <ChangedLine change={changeOf('fallbacks') as Change} /> : null}
           <Fallbacks value={values.fallbacks ?? ''} own={runner} team={team} onChange={(value) => onValue('fallbacks', value)} />
           <span className="hint">{layered && inherited.fallbacks && !values.fallbacks ? `Same as the shared agent: ${inherited.fallbacks}. Adding one here replaces that list.` : 'Tried in this order. With none, it waits for its usage to start again.'}</span>
@@ -292,12 +295,13 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="May use its AI tool's own helpers" change={changeOf('native-subagents')} hint="Some tools can start helpers of their own. No keeps it to this team.">
           <YesNo value={values['native-subagents']} fallback={true} inherited={layered ? inherited['native-subagents'] : undefined} onChange={(value) => onValue('native-subagents', value)} />
         </Field>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>Its place in the team</h2>
+      <Panel title="Its place in the team" open>
+        <div className="form-body">
         <div className={`field${changeOf('handoffs') ? ' changed' : ''}`}>
-          <span className="field-label">May give work to</span>
+          <span className="k-field-name">May give work to</span>
           {changeOf('handoffs') ? <ChangedLine change={changeOf('handoffs') as Change} /> : null}
           {ticks(
             'handoffs',
@@ -311,20 +315,22 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         <Field label="What it may do" change={changeOf('access')} hint="Read only suits reviewers and researchers. Relay enforces this itself, the same way on every AI tool, and checks after every reply that a read-only agent changed nothing.">
           <Choice label="What it may do" value={values.access} options={ACCESS_CHOICES} inherited={layered ? (ACCESS_CHOICES.find((choice) => choice.id === inherited.access)?.label.split(':')[0] ?? "Relay's usual") : undefined} empty="Relay's usual (Auto, unless you set Relay to ask)" free={false} onChange={(value) => onValue('access', value)} />
         </Field>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>What it knows</h2>
+      <Panel title="What it knows" open>
+        <div className="form-body">
         <div className={`field${changeOf('knowledge') ? ' changed' : ''}`}>
-          <span className="field-label">Knowledge topics it is given</span>
+          <span className="k-field-name">Knowledge topics it is given</span>
           {changeOf('knowledge') ? <ChangedLine change={changeOf('knowledge') as Change} /> : null}
           {own.length || list(values.knowledge).length ? ticks('knowledge', own.map((topic) => ({ name: topic.name, label: topic.name, title: topic.title }))) : <span className="hint">This project has no knowledge topics of its own yet.</span>}
           {everyone.length ? <span className="hint">Every agent is given anyway: {everyone.map((topic) => topic.name).join(', ')}.</span> : null}
         </div>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>Its instructions</h2>
+      <Panel title="Its instructions" open>
+        <div className="form-body">
         {layered && edit?.baseInstructions ? (
           <details className="base-instructions">
             <summary>The shared agent's instructions (these come first)</summary>
@@ -333,20 +339,135 @@ export function AgentForm({ edit, team, isNew, name, values, instructions, onNam
         ) : null}
         {layered && instructions.trim() ? (
           <span className="changed-line">
-            <span className="changed-tag">Added for this project</span>
+            <span className="k-chip k-chip-accent">Added for this project</span>
             <span className="hint">The agent is told this after the shared instructions.</span>
           </span>
         ) : null}
         <textarea className={`instructions${layered && instructions.trim() ? ' changed' : ''}`} rows={layered ? 8 : 18} value={instructions} placeholder={layered ? 'Anything to add for this project. It is told this after the shared instructions.' : 'How this agent should work, in plain words.'} aria-label="Instructions" onChange={(event) => onInstructions(event.target.value)} />
-      </section>
+        </div>
+      </Panel>
     </>
   );
 }
 
-/** The agent editor: one agent's file in one place, as a form. Saving writes the file; nothing else is kept. */
-export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: Bridge; agentName: string | undefined; scope: EditScope | undefined }) {
+const yes = (value: string | undefined, fallback: boolean) => (value === undefined || value === '' ? fallback : /^(true|yes|on)$/i.test(value));
+
+/**
+ * An agent, read: the same five panels as the form, in the same order, with what each setting is and nothing to
+ * change. It is what the agent's page shows until Edit is pressed; Edit turns the same page into the form.
+ */
+export function AgentRead({ edit, team, name, values, instructions }: { edit: AgentEdit | undefined; team: Team; name: string; values: Record<string, string>; instructions: string }) {
+  const inherited = edit?.inherited ?? {};
+  const layered = edit?.scope === 'project_change';
+  // (what holds: this file's own setting, else the shared agent's underneath it)
+  const of = (key: string) => (values[key] ?? '').trim() || (inherited[key] ?? '').trim();
+  const changed = (key: string) => layered && (values[key] ?? '').trim() !== '';
+  // A setting's name, marked where this project changes it
+  const row = (key: string, label: string, value: ReactNode): [string, ReactNode] => [
+    label,
+    changed(key) ? (
+      <>
+        {value} <span className="k-chip k-chip-accent">Changed for this project</span>
+      </>
+    ) : (
+      value
+    ),
+  ];
+  const quiet = (text: string) => <span className="k-hint">{text}</span>;
+  const runner = of('agent');
+  const catalog = team.catalog[runner] ?? { models: [], efforts: [], modes: [] };
+  const model = of('model');
+  const fallbacks = list(of('fallbacks')).map((entry) => parseFallback(entry, runner, team.runners));
+  // (a project adds to who the shared agent may give work to, and to what it knows: both lists hold)
+  const both = (key: string) => [...new Set([...list(inherited[key]), ...list(values[key])])];
+  const everyone = team.topics.filter((topic) => topic.everyone).map((topic) => topic.name);
+  const access = ACCESS_CHOICES.find((choice) => choice.id === of('access'))?.label;
+  return (
+    <>
+      <Panel title="Who it is" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              ['Name', name],
+              row('description', 'What it is for', of('description') || quiet('Not said')),
+              row('icon', 'Icon', <><Icon name={of('icon') || 'person'} /> {of('icon') || 'person'}</>),
+              row('default', 'New chats start with this agent', yes(of('default'), false) ? 'Yes' : 'No'),
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="What it runs on" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              row('agent', 'AI tool', runner ? (team.runners.includes(runner) ? runner : `${runner} (not set up)`) : quiet('Not chosen')),
+              row('model', 'Model', model ? (catalog.models.find((option) => option.id === model || option.label === model)?.label ?? model) : quiet("The tool's own choice")),
+              row('effort', 'How hard it thinks', of('effort') || quiet("The tool's own choice")),
+              row(
+                'fallbacks',
+                'If its usage runs out, use instead',
+                fallbacks.length ? (
+                  <ol className="agent-read-list">
+                    {fallbacks.map((entry, index) => (
+                      <li key={index}>
+                        {entry.runner} · {entry.model || "the tool's own choice"}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  quiet('Nothing: it waits for its usage to start again')
+                ),
+              ),
+              row('native-subagents', "May use its AI tool's own helpers", yes(of('native-subagents'), true) ? 'Yes' : 'No'),
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="Its place in the team" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              row('handoffs', 'May give work to', both('handoffs').length ? both('handoffs').join(', ') : quiet('Nobody: it does the work itself')),
+              row('max-rounds', 'Tries for a build, check and review', of('max-rounds') || quiet('3 (the usual)')),
+              row('access', 'What it may do', access ?? quiet("Relay's usual: as its own setting says")),
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="What it knows" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              row('knowledge', 'Knowledge topics it is given', both('knowledge').length ? both('knowledge').join(', ') : quiet('None of its own')),
+              ['Every agent is given', everyone.length ? everyone.join(', ') : quiet('Nothing')],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="Its instructions" open>
+        <div className="form-body">
+          {layered && edit?.baseInstructions ? (
+            <details className="base-instructions">
+              <summary>The shared agent's instructions (these come first)</summary>
+              <Markdown text={edit.baseInstructions} />
+            </details>
+          ) : null}
+          {layered && instructions.trim() ? <span className="k-chip k-chip-accent">Added for this project</span> : null}
+          {instructions.trim() ? <Markdown text={instructions} /> : <p className="k-hint">{layered ? 'This project adds nothing to the shared instructions.' : 'It has no instructions of its own.'}</p>}
+        </div>
+      </Panel>
+    </>
+  );
+}
+
+/**
+ * An agent's page. It opens read (see AgentRead); Edit turns the same page into the form, and Save or Cancel turn it
+ * back. A new agent starts as the form. Saving writes the file; nothing else is kept.
+ */
+export function AgentEditor({ bridge, agentName, scope: startScope, start = 'edit', onMap }: { bridge: Bridge; agentName: string | undefined; scope: EditScope | undefined; /** How it opens: read, or as the form. */ start?: 'read' | 'edit'; /** Shows it on the team map. */ onMap?(): void }) {
   const team = useTeam(bridge);
   const [isNew, setIsNew] = useState(!agentName);
+  const [editing, setEditing] = useState(start === 'edit' || !agentName);
   const [name, setName] = useState(agentName ?? '');
   const [scope, setScope] = useState<EditScope>(startScope ?? 'shared');
   const [edit, setEdit] = useState<AgentEdit | undefined>();
@@ -393,6 +514,8 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
       setName(name.trim());
       setIsNew(false);
       setVersion((n) => n + 1);
+      // (saved: it is read again, as it now is)
+      setEditing(false);
     }
   };
   const go = (next: EditScope) => {
@@ -400,99 +523,91 @@ export function AgentEditor({ bridge, agentName, scope: startScope }: { bridge: 
     setConfirm(undefined);
     setScope(next);
   };
+  // Cancel: what was typed is dropped, and the page shows what the file holds
+  const cancel = () => {
+    setValues(edit?.own ?? {});
+    setInstructions(edit?.instructions ?? '');
+    setConfirm(undefined);
+    feedback.clear();
+    setEditing(false);
+  };
   const changes = scope === 'project_change' && edit ? projectChanges(values, edit.inherited, instructions) : [];
   // (what is on screen differs from what the file holds)
   const changed = !!edit && (instructions !== edit.instructions || Object.keys(SETTING_LABEL).some((key) => (values[key] ?? '') !== (edit.own[key] ?? '')));
   const removable = !isNew && edit?.exists && (scope !== 'shared' || edit.source === 'yours');
 
+  const reset = () => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1));
+  const remove = () =>
+    void bridge.host('host.team.remove', { name, scope }).then((answer) => {
+      if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted. You can close this tab.`)) {
+        if (scope === 'project_change') {
+          setVersion((n) => n + 1);
+        } else {
+          setEdit(undefined);
+        }
+      }
+    });
+
   return (
     <div className="agent-editor">
-      <header className="run-head">
-        <h1>{isNew ? 'New agent' : name}</h1>
-        {!isNew && edit?.source ? <span className={`agent-source source-${edit.source}`}>{SOURCE_LABEL[edit.source]}</span> : null}
-      </header>
+      {/* (its name is in the page bar; where it comes from and which file is being changed open the page) */}
+      <PageTitle>{isNew ? 'New agent' : name}</PageTitle>
+      {!isNew && edit?.source ? <About chip={<span className="k-chip k-chip-lg k-chip-accent">{SOURCE_LABEL[edit.source]}</span>} /> : null}
       {isNew ? (
-        <div className="scope-bar">
-          <span>Where it lives:</span>
-          <select value={scope} onChange={(event) => setScope(event.target.value as EditScope)}>
+        <label className="k-field k-field-inline">
+          <span className="k-field-name">Where it lives</span>
+          <select className="k-input" value={scope} onChange={(event) => setScope(event.target.value as EditScope)}>
             <option value="shared">In every project</option>
             {team.hasProject ? <option value="project">This project only</option> : null}
           </select>
-        </div>
+        </label>
       ) : scope !== 'project' ? (
-        <div className="scope-bar" role="tablist" aria-label="Which file you are changing">
-          <button type="button" role="tab" aria-selected={scope === 'shared'} className={`ck-tab${scope === 'shared' ? ' active' : ''}`} onClick={() => go('shared')}>
+        <div className="k-tabs" role="tablist" aria-label="Which file you are changing">
+          <button type="button" role="tab" aria-selected={scope === 'shared'} className="k-tab" onClick={() => go('shared')}>
             {SCOPE_TITLE.shared}
           </button>
           {team.hasProject ? (
-            <button type="button" role="tab" aria-selected={scope === 'project_change'} className={`ck-tab${scope === 'project_change' ? ' active' : ''}`} onClick={() => go('project_change')}>
+            <button type="button" role="tab" aria-selected={scope === 'project_change'} className="k-tab" onClick={() => go('project_change')}>
               {SCOPE_TITLE.project_change}
-              {scope === 'project_change' && edit ? changes.length ? <span className="ck-badge">{changes.length}</span> : null : edit?.hasProjectChange ? <span className="ck-badge">on</span> : null}
+              {scope === 'project_change' && edit ? changes.length ? <span className="k-tab-n">{changes.length}</span> : null : edit?.hasProjectChange ? <span className="k-tab-n">on</span> : null}
             </button>
           ) : null}
         </div>
       ) : null}
-      {scope === 'project_change' && edit ? <ChangeSummary changes={changes} onReset={(key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' })))} /> : null}
-      {scope === 'project_change' && edit && changed ? <p className="hint">Not saved yet. Press Save to keep these changes.</p> : null}
+      {/* (what cannot be undone is asked once, here, before it is done) */}
+      {confirm ? (
+        <section className="k-box k-box-tight k-box-bad">
+          <p>{confirm === 'reset' ? `This throws away your changes to ${name}.` : scope === 'project_change' ? `This removes this project's changes to ${name}.` : `This deletes ${name}.`}</p>
+          <div className="k-line">
+            <Button variant="danger" onClick={() => (confirm === 'reset' ? reset() : remove())}>
+              {confirm === 'reset' ? 'Yes, reset' : `Yes, ${scope === 'project_change' ? 'remove them' : 'delete it'}`}
+            </Button>
+            <Button onClick={() => setConfirm(undefined)}>{confirm === 'reset' ? 'Keep my changes' : 'Cancel'}</Button>
+          </div>
+        </section>
+      ) : null}
+      {scope === 'project_change' && edit && editing ? <ChangeSummary changes={changes} onReset={(key) => (key === 'instructions' ? setInstructions('') : setValues((old) => ({ ...old, [key]: '' })))} /> : null}
+      {scope === 'project_change' && edit && changed && editing ? <p className="hint">Not saved yet. Press Save to keep these changes.</p> : null}
       {scope === 'shared' && edit?.hasProjectChange ? <p className="hint">This project also changes this agent. See "{SCOPE_TITLE.project_change}".</p> : null}
       <Feedback said={feedback.said} />
 
-      {isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
+      {!editing && edit ? <AgentRead edit={edit} team={team} name={name} values={values} instructions={instructions} /> : isNew || edit ? <AgentForm edit={edit} team={team} isNew={isNew} name={name} values={values} instructions={instructions} onName={setName} onValue={(key, value) => setValues((old) => ({ ...old, [key]: value }))} onInstructions={setInstructions} /> : null}
 
       <ActionBar>
-        <Button variant="primary" size="md" disabled={!name.trim() || (!isNew && !edit)} onClick={() => void save()}>
-          Save
-        </Button>
-        {!isNew && edit?.exists ? (
-          <Button size="md" onClick={() => void bridge.host('host.team.openFile', { name, scope })}>
-            <Icon name="edit" /> Edit the file
-          </Button>
-        ) : null}
-        <span className="spacer" />
-        {edit?.canReset && scope === 'shared' ? (
-          confirm === 'reset' ? (
-            <>
-              <span className="hint">This throws away your changes to {name}.</span>
-              <Button variant="danger" size="md" onClick={() => void bridge.host('host.team.reset', { name }).then((answer) => said(answer, `${name} is back to its default.`) && setVersion((n) => n + 1))}>
-                Yes, reset
-              </Button>
-              <Button size="md" onClick={() => setConfirm(undefined)}>
-                Keep my changes
-              </Button>
-            </>
-          ) : (
-            <Button size="md" onClick={() => setConfirm('reset')}>
-              <Icon name="discard" /> Reset to default
-            </Button>
-          )
-        ) : null}
-        {removable ? (
-          confirm === 'remove' ? (
-            <>
-              <span className="hint">{scope === 'project_change' ? `This removes this project's changes to ${name}.` : `This deletes ${name}.`}</span>
-              <Button variant="danger" size="md" onClick={() =>
-                  void bridge.host('host.team.remove', { name, scope }).then((answer) => {
-                    if (said(answer, scope === 'project_change' ? "This project's changes were removed." : `${name} was deleted. You can close this tab.`)) {
-                      if (scope === 'project_change') {
-                        setVersion((n) => n + 1);
-                      } else {
-                        setEdit(undefined);
-                      }
-                    }
-                  })
-                }>
-                Yes, {scope === 'project_change' ? 'remove them' : 'delete it'}
-              </Button>
-              <Button size="md" onClick={() => setConfirm(undefined)}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <Button size="md" onClick={() => setConfirm('remove')}>
-              <Icon name="trash" /> {scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent'}
-            </Button>
-          )
-        ) : null}
+        <BarActions
+          actions={
+            editing
+              ? [
+                  !isNew && edit?.exists ? { label: 'Edit the file', icon: 'edit', rare: true, run: () => void bridge.host('host.team.openFile', { name, scope }) } : null,
+                  // (back to reading, with nothing kept; a new agent has nothing to go back to)
+                  !isNew && edit ? { label: 'Cancel', run: cancel } : null,
+                  { label: 'Save', primary: true, disabled: !name.trim() || (!isNew && !edit), run: () => void save() },
+                  edit?.canReset && scope === 'shared' ? { label: 'Reset to default', rare: true, run: () => setConfirm('reset') } : null,
+                  removable ? { label: scope === 'project_change' ? "Remove this project's changes" : 'Delete this agent', danger: true, run: () => setConfirm('remove') } : null,
+                ]
+              : [onMap ? { label: 'Show on the team map', run: onMap } : null, { label: 'Edit this agent', primary: true, disabled: !edit, run: () => setEditing(true) }]
+          }
+        />
       </ActionBar>
     </div>
   );

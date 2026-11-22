@@ -1,3 +1,4 @@
+import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
 import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
@@ -38,7 +39,7 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
  * with its session id. The panel keeps no state: everything it shows comes from the runtime, so a
  * hidden, reloaded or restored panel rebuilds from a query.
  */
-export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void } {
+export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void; /** The roadmap as the screens are given it: the status bar counts what needs the owner from the same plan. */ plan(): Plan } {
   const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined; retitle(): void }>();
 
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
@@ -301,6 +302,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
+    'host.plan.reviewMilestone': async ({ id }: { id: string }) => ({ problem: await plan.reviewMilestone(id) }),
+    'host.plan.refine': async ({ specPath }: { specPath: string }) => ({ problem: await plan.refine(specPath) }),
     'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
     'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
     'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
@@ -340,7 +343,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
-      return { openFull: settings.openFull(), show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
+      return { show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
     },
     'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
       await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
@@ -348,10 +351,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
-    'host.window.setOpenFull': async ({ openFull }: { openFull: boolean }) => {
-      await vscode.workspace.getConfiguration('relay').update('openFull', openFull, vscode.ConfigurationTarget.Global);
-      return {};
-    },
     'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
     'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
@@ -378,7 +377,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
     'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
-    'host.plan.map': async ({ id, title }: { id: string; title: string }) => (openPage('map', id ? { milestoneId: id } : {}, id ? `${title || id} (map)` : 'Roadmap (map)'), {}),
     'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
     'host.plan.spec': async ({ path: target }: { path: string }) => ({ text: plan.spec(target) }),
     'host.knowledge.get': async () => knowledge.get(),
@@ -749,7 +747,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const where = whereOf(file);
       const changed = sessionId ? await changedIn(sessionId, file) : false;
       const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
-      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="rb rb-secondary rb-md" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
+      const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="k-btn k-btn-lg" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
       panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'self' about:">
 <link rel="stylesheet" href="${codicons}">
@@ -759,9 +757,9 @@ body{display:flex;flex-direction:column;background:var(--vscode-editor-backgroun
 .bar{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));flex-wrap:wrap;}
 .name{font-weight:600;}
 .path{color:var(--vscode-descriptionForeground);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;}
-.rb{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--vscode-foreground) 35%,transparent);border-radius:6px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));color:var(--vscode-foreground);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;}
-.rb:hover{border-color:#5b5bd6;}
-body.vscode-dark .rb:hover,body.vscode-high-contrast .rb:hover{border-color:#8f8fff;}
+.k-btn{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:5px 12px;border:1px solid color-mix(in srgb,var(--vscode-foreground) 35%,transparent);border-radius:6px;background:var(--vscode-sideBar-background,var(--vscode-editor-background));color:var(--vscode-foreground);font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;}
+.k-btn:hover{border-color:#5b5bd6;}
+body.vscode-dark .k-btn:hover,body.vscode-high-contrast .k-btn:hover{border-color:#8f8fff;}
 .where{padding:6px 12px;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));font-size:12px;background:color-mix(in srgb,var(--vscode-editorWarning-foreground,#cca700) 12%,transparent);}
 iframe{flex:1;width:100%;border:0;background:#fff;}
 </style></head><body>
@@ -798,9 +796,9 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
 
   /** The other screens of the app (a run, the settings), each in a tab; one tab per run. */
   const pages = new Map<string, vscode.WebviewPanel>();
-  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic' | 'map' | 'teammap', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string; milestoneId?: string }, title: string): void {
+  function openPage(route: 'run' | 'settings' | 'cockpit' | 'agent' | 'topic' | 'teammap', boot: { runId?: string; popped?: boolean; agentName?: string; scope?: EditScope; topicName?: string }, title: string): void {
     // (one team map: opened again for an agent, it is drawn again picking that agent)
-    const key = route === 'teammap' ? 'teammap' : `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}:${boot.milestoneId ?? ''}`;
+    const key = route === 'teammap' ? 'teammap' : `${route}:${boot.runId ?? ''}:${boot.agentName ?? ''}:${boot.scope ?? ''}:${boot.topicName ?? ''}`;
     const existing = pages.get(key);
     if (existing && route === 'teammap' && boot.agentName) {
       existing.dispose();
@@ -847,12 +845,11 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     }
     return null;
   }
-  /** Relay is opened: filling the window, when that is how it opens. */
+  /** Relay is opened: it fills the window. */
   const openRelay = async () => {
     await vscode.commands.executeCommand('relay.cockpit.focus');
-    if (settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
-      await setFull(true, false);
-    }
+    // (always: it fills the window whenever it is opened. Collapse puts it beside the code until it is opened again)
+    await setFull(true, false);
   };
   /** A chat started for something done in Relay is shown in Relay, not in a tab of its own. */
   async function showChat(sessionId: string): Promise<void> {
@@ -871,7 +868,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
           badge();
           const wired = wire(view.webview, { route: 'cockpit' }, undefined, cockpitRoots);
           // (put back by VS Code at start-up, showing: it fills the window as it does when opened)
-          if (view.visible && settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+          if (view.visible) {
             void setFull(true, false);
           }
           view.onDidDispose(() => {
@@ -966,6 +963,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
       needs = count;
       badge();
     },
+    plan: () => plan.get(),
   };
 }
 

@@ -4,14 +4,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, statusOfLoop, statusOfWork } from './status';
 import { checklistOf } from '../chat/Items';
 import { addedNot } from '../shell/Shell';
-import { subStatus, subsSubject } from './SubsDrawer';
+import { SubPage, SubsList, subStatus } from './SubsDrawer';
 import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { JobGitSections, byDay, gitSubject } from './GitPanel';
+import { JobGitSections, byDay, gitLog, leftBehind, needsDeciding } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
-import { RoadmapList, isComplete, markOf, stepOf } from './Roadmap';
+import { RoadmapList, isComplete } from './Roadmap';
+import { entriesOf, markOf, phaseOf } from '../shell/model';
 import type { PlanActions } from '../cockpit/Plan';
-import { RunControl, runLine } from './RunControl';
+import { RunControl, runLine, runningOf } from './RunControl';
 import type { ProductView } from '../../../src/shared/contracts/product';
 
 suite('The redesign: one status language', () => {
@@ -20,9 +21,9 @@ suite('The redesign: one status language', () => {
       (['starting', 'working', 'waiting', 'done', 'idle', 'failed', 'stopped', 'cut_off', 'unknown'] as const).map(statusOfWork),
       ['work', 'work', 'needs', 'done', 'idle', 'prob', 'idle', 'prob', 'needs'],
     );
-    assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'needs', 'prob', 'idle', 'prob']);
+    assert.deepEqual((['running', 'approved', 'changes_needed', 'failed', 'stopped', 'interrupted'] as const).map((state) => statusOfLoop({ state })), ['work', 'done', 'prob', 'prob', 'idle', 'prob']);
     assert.match(renderToStaticMarkup(<Mark of="needs" />), /^<span class="mk mk-needs" role="img" aria-label="Needs you" title="Needs you"><span class="codicon codicon-bell"/);
-    assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="mk-spin"><\/span>/);
+    assert.match(renderToStaticMarkup(<Mark of="work" title="Writer is working" />), /aria-label="Writer is working".*<span class="k-spin"><\/span>/);
     assert.equal(renderToStaticMarkup(<Pip steps={['done', 'work', '', '']} label="Built" />), '<span class="pip" role="img" aria-label="Built"><i class="pip-done"></i><i class="pip-work"></i><i class=""></i><i class=""></i></span>');
   });
 });
@@ -83,7 +84,7 @@ suite('The roadmap: one slice, one status line', () => {
   const planActions = { build: (specPath: string) => did.push(`build:${specPath}`), review: noop, agree: (specPath: string) => did.push(`agree:${specPath}`), tick: noop, open: (target: string) => did.push(`open:${target}`), openChat: noop, planMilestone: (id: string) => did.push(`plan:${id}`), planRoadmap: noop, cancel: noop } as unknown as PlanActions;
   const more = { retry: (specPath: string) => did.push(`retry:${specPath}`), retryMilestone: (id: string) => did.push(`retryMilestone:${id}`), commitFirst: () => did.push('commitFirst') };
   const record = (state: 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: 'x', project: '/w', specPath: 'x', state, reason: null, runId: 'r', mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: 1, updatedAt: 1, detail: '', tries: null, retry: null, ...extra });
-  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6, met: null }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
+  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6 }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
   const slices = [
     slice('01', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: new Date(2026, 10, 20, 16, 4).getTime() }) as never }),
     slice('02', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging') as never }),
@@ -98,25 +99,27 @@ suite('The roadmap: one slice, one status line', () => {
   test('each slice is one row: its mark, its one status line, and at most one button', () => {
     const html = renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />);
     // (what it is and how far: its branch and Delete are on its own page, not on every card of the list)
-    assert.match(html, /<section class="rl-panel" aria-label="Foundation" data-open="true"><div class="rl-ph"><span class="rl-ring rl-ring-\w+" aria-hidden="true"><\/span><span class="rl-ph-title">Foundation<\/span>/);
+    assert.match(html, /<section class="k-panel" aria-label="Foundation" data-open="true"><div class="k-ph"><span class="k-mark k-mark-\w+" aria-hidden="true"><\/span><span class="k-ph-title">Foundation<\/span>/);
     assert.doesNotMatch(html, /milestone\/v1<\/code>|>Delete</);
     // (how far it is is a bar: the header carries no count, the numbers are on hover and on its own page)
     assert.match(html, /<span class="rm-bar" role="img" aria-label="1 of 6 slices done" title="1 of 6 slices done">/);
     assert.doesNotMatch(html, /1 of 6 done</);
-    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="rl-chip rl-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
+    const rows = [...html.matchAll(/<div class="rm-slice rm-(\w+)">.*?<span class="rm-slice-title">(.*?)<\/span><span class="rm-slice-line"><span class="k-chip k-chip-(\w+)">(.*?)<\/span>(?:<span>(.*?)<\/span>)?<\/span><\/button>(?:<button[^>]*>(.*?)<\/button>)?<\/div>/g)].map((row) => [row[1], row[2], `${row[4]} (${row[3]})${row[5] ? ` · ${row[5]}` : ''}`, row[6]?.replace(/<[^>]+>/g, '') ?? null]);
     assert.deepEqual(rows, [
       // (how it stands is one coloured word, the same word and colour as on Home, then what there is to add)
       ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
       ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
       ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'See why'],
-      ['planned', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
-      ['planned', 'Arcs', 'Planned · not agreed (needs)', 'Read and agree'],
-      ['planned', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
+      ['plan', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
+      // (a plan to agree is read and agreed on its page: its row has no button)
+      ['plan', 'Arcs', 'Planned · not agreed (needs)', null],
+      ['plan', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
     ]);
     assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
-    assert.deepEqual([stepOf(slices[0]), markOf(slices[2]), markOf(slices[4]), markOf(slices[5])], ['done', 'prob', 'needs', 'idle']);
+    const listed = entriesOf(plan(milestone()));
+    assert.deepEqual([phaseOf(slices[0]), markOf(listed[2]), markOf(listed[4]), markOf(listed[5])], ['done', 'prob', 'needs', 'idle']);
     // A slice ticked off before slices had records is done
-    assert.equal(stepOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
+    assert.equal(phaseOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
   });
 
   test('the list is what is left to do; complete milestones are folded away until asked for, or until one of them is what is open', () => {
@@ -126,20 +129,20 @@ suite('The roadmap: one slice, one status line', () => {
     const all = [done('m1', 'Scientific', waiting), milestone(), done('m3', 'Parallel test'), done('m4', 'History tape', merged)];
     // Complete: every slice done, and merged when it is one Relay merges. One that waits for the owner is still to do
     assert.deepEqual(all.map(isComplete), [false, false, true, true]);
-    const names = (html: string) => [...html.matchAll(/<section class="rl-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
+    const names = (html: string) => [...html.matchAll(/<section class="k-panel[^"]*" aria-label="([^"]+)"/g)].map((m) => m[1]);
     const list = (selected?: string) => renderToStaticMarkup(<RoadmapList plan={{ ...plan(milestone()), milestones: all }} actions={planActions} more={more} onSlice={noop} selected={selected} />);
     assert.deepEqual(names(list()), ['Scientific', 'Foundation']);
-    assert.match(list(), /<div class="rl-label">To do<\/div>.*<button type="button" class="rl-btn">Show complete · 2<\/button>/);
+    assert.match(list(), /<div class="k-label">To do<\/div>.*<button type="button" class="k-btn">Show complete · 2<\/button>/);
     assert.doesNotMatch(list(), />Complete<\/span>/);
     // A complete milestone that is open beside the list is in it
     assert.deepEqual(names(list('m4')), ['Scientific', 'Foundation', 'Parallel test', 'History tape']);
-    assert.match(list('m4'), /<div class="rl-label">Complete<\/div>.*>Hide complete<\/button>/);
+    assert.match(list('m4'), /<div class="k-label">Complete<\/div>.*>Hide complete<\/button>/);
     // With nothing complete there are no headings at all
     assert.doesNotMatch(renderToStaticMarkup(<RoadmapList plan={plan(milestone())} actions={planActions} more={more} onSlice={noop} />), /To do<|Show complete/);
   });
 
   test('a finished milestone that cannot be merged says why, with the one step: commit first, or retry', () => {
-    const waiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } });
+    const waiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } });
     const html = renderToStaticMarkup(<RoadmapList plan={plan(waiting)} actions={planActions} more={more} onSlice={noop} />);
     assert.match(html, /Every slice is done, but it is not merged into <code>main<\/code> yet\. Commit first: your uncommitted changes to notes\.txt are in the way\./);
     assert.match(html, /Commit and carry on/);
@@ -163,36 +166,48 @@ suite('Run the product', () => {
   const actions = { start: (target: string) => did.push(`start:${target}`), stop: () => did.push('stop'), open: noop, log: noop, setup: () => did.push('setup') };
   const recipe = { start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5173' };
   const targets = [{ key: 'main', title: 'main (what is merged)' }, { key: 'v1', title: 'Foundation (in progress)' }];
-  const run = (state: 'starting' | 'running' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
+  const run = (state: 'starting' | 'running' | 'stopping' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
 
   test('until the project has a run recipe, the one step is to have Lead work it out', () => {
-    const html = renderToStaticMarkup(<RunControl view={{ recipe: null, problem: null, targets: [], run: null }} actions={actions} />);
+    const html = renderToStaticMarkup(<RunControl run={runningOf({ recipe: null, problem: null, targets: [], run: null }, actions)} />);
     assert.match(html, /Relay does not know how to start this project yet\..*Have Lead work it out/);
     assert.equal(/<select/.test(html), false);
-    assert.equal(renderToStaticMarkup(<RunControl view={undefined} actions={actions} />), '');
+    assert.equal(renderToStaticMarkup(<RunControl run={runningOf(undefined, actions)} />), '');
   });
 
   test('pick main or a milestone and start it; while it runs, where it runs and on what content, with Stop', () => {
-    const stopped = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: null }} actions={actions} />);
+    const stopped = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: null }, actions)} />);
     assert.match(stopped, /<option value="main" selected="">main \(what is merged\)<\/option><option value="v1">Foundation \(in progress\)<\/option>/);
     // (one line while nothing runs: what to run, and Start)
-    assert.match(stopped, /<section class="run-control rc-one"[^>]*>.*<span>Run<\/span>.*>Start<\/button>/);
-    assert.doesNotMatch(stopped, /Not running|rc-line/);
-    const running = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run('running') }} actions={actions} />);
-    assert.match(running, /<select disabled="">.*<option value="v1" selected="">/);
+    assert.match(stopped, /<section class="k-box k-box-tight"><div class="k-line"><label class="k-field k-field-inline"><span class="k-field-name">Run<\/span><select class="k-input"[^>]*>.*>Start<\/button>/);
+    assert.doesNotMatch(stopped, /Not running|Show the log/);
+    const running = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run('running') }, actions)} />);
+    assert.match(running, /<select class="k-input" aria-label="What to run" disabled="">.*<option value="v1" selected="">/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
     assert.deepEqual(
-      [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
+      [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('stopping'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
       [
         'Running at http://localhost:5173 · on your own content',
         'Running at http://localhost:5173 · starting empty: Relay does not know where this project keeps its content',
-        'Starting…',
+        'Starting Foundation…',
+        'Stopping Foundation…',
         'It did not start: Error: port 5173 is already allocated.',
         'Not running.',
       ],
     );
+    // While its start or stop command runs it says so: a turning ring, the word on a button that cannot be pressed, and nothing else to click
+    for (const [state, word] of [['starting', 'Starting'], ['stopping', 'Stopping']] as const) {
+      const moving = renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets, run: run(state) }, actions)} />);
+      assert.match(moving, new RegExp(`<select class="k-input" aria-label="What to run" disabled="">.*<button type="button" class="k-btn" disabled="">.*${word}…</button>.*${word} Foundation…`));
+      assert.doesNotMatch(moving, />Stop<|>Start<|Open it|Show the log/);
+    }
     // A milestone that was running and is now merged (no longer offered): main is picked
-    assert.match(renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets: [targets[0]], run: run('stopped') }} actions={actions} />), /<option value="main" selected="">/);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf({ recipe, problem: null, targets: [targets[0]], run: run('stopped') }, actions)} />), /<option value="main" selected="">/);
+    // A slice that waits for the owner's review can be picked too, by its number and title; running, it says it is not merged
+    const sliced = { recipe, problem: null, targets: [targets[0], { key: 'slice:a/10-dark.md', title: '10-dark (your review)', kind: 'slice' as const, specPath: 'a/10-dark.md' }], run: run('running', { target: 'slice:a/10-dark.md', copied: true }) };
+    const names = new Map([['slice:a/10-dark.md', 'Slice 10: Dark theme (your review)']]);
+    assert.match(renderToStaticMarkup(<RunControl run={runningOf(sliced, actions)} names={names} />), /<option value="slice:a\/10-dark\.md" selected="">Slice 10: Dark theme \(your review\)<\/option>/);
+    assert.match(runLine(sliced, names), / · Slice 10: Dark theme, not merged yet · on a copy of your content$/);
   });
 });
 
@@ -227,28 +242,28 @@ suite('Git: what Relay did with git', () => {
     };
     const shown: string[] = [];
     const html = renderToStaticMarkup(<JobGitSections job={job} now={now} show={(file) => shown.push(file)} />);
-    assert.match(html, /<code>relay\/build-78cfcb<\/code>/);
+    // Each part is a panel; a branch, a commit and a file are the kit's own pieces
+    assert.match(html, /<section class="k-panel" aria-label="Its own copy" data-open="true">.*<code class="k-code">relay\/build-78cfcb<\/code>/);
     assert.match(html, /no new commits since/);
     assert.match(html, /Its work · 1 commit · 1 file/);
-    assert.match(html, /\+51 −7/);
+    assert.match(html, /<span class="k-file-name" title="backend\/src\/index\.ts">index\.ts<\/span><span class="k-delta"[^>]*><span class="k-delta-add">\+51<\/span><span class="k-delta-del">−7<\/span><\/span><span class="k-file-dir">backend\/src<\/span>/);
     assert.match(html, /backend\/node_modules<\/code> · a link Relay made, left out/);
-    assert.match(html, /npm test<\/code> passed at .* on exactly these files/);
+    // (whether its tests passed is its Evidence, not said again here)
+    assert.doesNotMatch(html, /on exactly these files|Tested/);
     assert.match(html, /1 file you edited <span class="sp-note">combine cleanly; yours go back on top/);
     assert.match(html, /daemon\.md<\/code> <span class="sp-note">you both changed the same lines/);
+    assert.equal((html.match(/<section class="k-panel"/g) ?? []).length, 4);
   });
 
   test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {
     assert.deepEqual(byDay(view.actions, now).map((group) => [group.day, group.actions.length]), [['Today', 2], ['Yesterday', 1]]);
-    const subject = gitSubject(view, act, now);
-    assert.deepEqual([subject.kind, subject.title, subject.status], ['Git · main', 'Git activity', 'needs']);
-    const html = renderToStaticMarkup(<>{subject.body}</>);
+    assert.ok(needsDeciding(view).length > 0);
+    const html = renderToStaticMarkup(<>{leftBehind(view, act)}{gitLog(view, now)}</>);
     assert.match(html, /Left behind · 2/);
     // A job's leftover work says what the job was, how it ended and which files it is in, and can be added or thrown away
     assert.match(html, /<b>Work from &quot;Scope milestone M4&quot;, a job of Lead&#x27;s<\/b>.*The job was stopped before its work was added.*<span class="git-left-files"><code>\.relay\/milestones\/M4\/01-tape\.md<\/code><code>calculator\/tape\.js<\/code><\/span>.*>Add its work to the project<\/button>.*>Throw its work away<\/button>/);
-    assert.match(html, /git refused, so nothing was merged<span class="git-tag git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
-    assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="git-tag git-copy">job copy<\/span>/);
-    assert.match(html, /Relay never commits your own work, and never pushes\./);
-    assert.match(renderToStaticMarkup(<>{gitSubject({ repoRoot: null, branch: null, leftovers: [], actions: [] }, act, now).body}</>), /not in git/);
+    assert.match(html, /git refused, so nothing was merged<span class="k-chip git-checkout">your checkout<\/span><span class="git-detail">Your local changes would be overwritten\.<\/span>/);
+    assert.match(html, /Committed the job&#x27;s work in its copy<code class="git-ref">af2a178<\/code><span class="k-chip git-copy">job copy<\/span>/);
   });
 });
 
@@ -269,46 +284,41 @@ suite('The redesign: the subscriptions drawer', () => {
   const actions = new Proxy({}, { get: () => () => undefined }) as never;
   const noop = () => undefined;
 
-  test('Usage lists every AI tool, closest to its limit first, each with all its limits, who is signed in and who runs on it', () => {
-    const subject = subsSubject({ subs: [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })], now: 61_000, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(subject.kind, 'Subscriptions');
-    assert.equal(subject.title, '2 AI tools · 2 agents at work');
-    assert.equal(subject.status, 'needs', 'one is near its limit');
-    assert.deepEqual(subject.actions.map((action) => action.label), ['Read usage again', 'Add an AI tool']);
-    const html = renderToStaticMarkup(<>{subject.body}</>);
+  test('Subscriptions lists every AI tool as a panel, closest to its limit first: its header says how full it is, and open it shows every allowance', () => {
+    const subs = [sub('Codex', [{ label: 'Weekly', usedPercent: 20 }]), sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })];
+    const html = renderToStaticMarkup(<SubsList subs={subs} selected="Codex" onPick={noop} onAdd={noop} reading={false} />);
+    assert.match(html, /^<header class="k-pagebar"><h2>Subscriptions<\/h2><button[^>]*>.*Add<\/button><\/header>/);
     assert.ok(html.indexOf('aria-label="Claude Code"') < html.indexOf('aria-label="Codex"'), 'the closest to its limit first');
-    assert.equal((html.match(/<details class="sd-sub"/g) ?? []).length, 2, 'each folded until opened');
-    assert.doesNotMatch(html, /<details class="sd-sub"[^>]* open/);
-    assert.match(html, /<b>Claude Code<\/b>.*?<b>88%<\/b><\/span><\/summary>/, 'folded, it shows its fullest limit');
-    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
-    assert.match(html, /Max plan/);
+    // Its name opens its own page; its bar is its fullest allowance, amber as it nears the limit
+    assert.match(html, /<section class="k-panel" aria-label="Claude Code" data-open="true">.*<button type="button" class="k-ph-title k-ph-link k-ph-name" title="Open Claude Code">Claude Code<\/button><div class="k-ph-meta"><span class="k-bar k-bar-needs" role="img" aria-label="Weekly: 88% used"/);
+    assert.match(html, /<section class="k-panel k-panel-current" aria-label="Codex"/);
     assert.match(html, /2 working/);
-    assert.match(html, /Read 1 min ago/);
-    assert.match(html, /<span class="tag">Lead<\/span>/);
-    assert.match(html, /Version, models and sign-in/);
+    assert.ok(html.indexOf('Weekly') < html.indexOf('Five-hour'), 'its fullest limit first');
+    assert.match(renderToStaticMarkup(<SubsList subs={[]} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /A subscription is an AI tool/);
+    assert.match(renderToStaticMarkup(<SubsList subs={undefined} selected={undefined} onPick={noop} onAdd={noop} reading={false} />), /Loading…/);
   });
 
-  test('a limit used up is a problem, and said; no AI tools says what one is', () => {
+  test('a subscription\'s page: who is signed in, how it stands, every allowance, who runs on it; a limit used up is a problem, and said', () => {
+    const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { working: 2 })} now={61_000} reading={false} actions={actions} />);
+    assert.match(page, /^<h1 class="k-page-title">Claude Code<\/h1>.*>Remove<\/button>.*>Sign in<\/button>.*>Read usage again<\/button>/);
+    assert.match(page, /<span class="k-chip k-chip-needs k-chip-lg">Nearly used up<\/span><span class="k-hint">Read 1 min ago<\/span>.*<p class="k-lede">Max plan<\/p>/);
+    assert.match(page, /Allowances.*Weekly.*Five-hour.*Agents on it.*<span class="k-chip">Lead<\/span>.*Version.*Models.*Started with/);
     const used = sub('Claude Code', [{ label: 'Weekly', usedPercent: 100, status: 'rejected' }]);
     assert.equal(subStatus(used), 'prob');
-    const html = renderToStaticMarkup(<>{subsSubject({ subs: [used], now: 0, reading: false, actions, add: noop, readAll: noop }).body}</>);
-    assert.match(html, /Weekly used up\./);
-    const none = subsSubject({ subs: [], now: 0, reading: false, actions, add: noop, readAll: noop });
-    assert.equal(none.title, 'No AI tools yet');
-    assert.match(renderToStaticMarkup(<>{none.body}</>), /A subscription is an AI tool/);
+    assert.match(renderToStaticMarkup(<SubPage sub={used} now={0} reading={false} actions={actions} />), /Used up<\/span>.*Weekly used up\./);
   });
 });
 
 suite("Relay's buttons", () => {
   test('one button with its variants and sizes; icon-only buttons always say what they do', () => {
-    assert.equal(renderToStaticMarkup(<Button>Edit</Button>), '<button type="button" class="rb rb-secondary rb-sm">Edit</button>');
+    assert.equal(renderToStaticMarkup(<Button>Edit</Button>), '<button type="button" class="k-btn">Edit</button>');
     assert.equal(
       renderToStaticMarkup(
-        <Button variant="primary" size="md" icon="play">
+        <Button variant="primary" size="lg" icon="play">
           Build
         </Button>,
       ),
-      '<button type="button" class="rb rb-primary rb-md"><span class="codicon codicon-play" aria-hidden="true"></span>Build</button>',
+      '<button type="button" class="k-btn k-btn-primary k-btn-lg"><span class="codicon codicon-play" aria-hidden="true"></span>Build</button>',
     );
     assert.equal(
       renderToStaticMarkup(
@@ -316,7 +326,7 @@ suite("Relay's buttons", () => {
           Open
         </Button>,
       ),
-      '<button type="button" class="rb rb-link job-line">Open</button>',
+      '<button type="button" class="k-btn k-btn-quiet job-line">Open</button>',
       'a link has no size',
     );
     assert.match(
@@ -325,8 +335,8 @@ suite("Relay's buttons", () => {
           Delete
         </Button>,
       ),
-      /class="rb rb-danger rb-sm" disabled=""/,
+      /class="k-btn k-btn-danger" disabled=""/,
     );
-    assert.equal(renderToStaticMarkup(<IconButton icon="close" label="Close this panel" tone="danger" />), '<button type="button" class="rb-icon rb-icon-danger rb-sm" aria-label="Close this panel" title="Close this panel"><span class="codicon codicon-close" aria-hidden="true"></span></button>');
+    assert.equal(renderToStaticMarkup(<IconButton icon="close" label="Close this panel" tone="danger" />), '<button type="button" class="k-btn k-btn-quiet k-btn-icon k-btn-icon-danger" aria-label="Close this panel" title="Close this panel"><span class="codicon codicon-close" aria-hidden="true"></span></button>');
   });
 });

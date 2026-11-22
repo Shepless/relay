@@ -1,9 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { MAIN_TARGET, sliceTarget, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
 import { relativeInside } from '../../shared/contracts/changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
+import type { SliceRecords } from '../slices/SliceRecords';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 
@@ -22,6 +23,7 @@ export interface ProductRunsDeps {
   log: RuntimeLog;
   worktrees: () => Worktrees | undefined;
   milestones: () => Milestones;
+  slices: () => SliceRecords;
 }
 
 /**
@@ -29,11 +31,14 @@ export interface ProductRunsDeps {
  * time per project: the project as it is (main), or a milestone's work so far, from the milestone's
  * own worktree (so each slice shows up in the running product as it is merged, where the product
  * reloads itself). A milestone's trial run works on a copy of the owner's content, taken when it is
- * started, so unfinished work cannot damage the real content.
+ * started, so unfinished work cannot damage the real content. A slice that waits for the owner's review can
+ * be run too, from its own copy, the same way: it is how they look at it before it is merged anywhere.
  */
 export class ProductRuns {
   /** One start or stop at a time per project. */
   private readonly busy = new Map<string, Promise<unknown>>();
+  /** The projects whose product is being started or stopped right now, by this Relay. */
+  private readonly working = new Set<string>();
 
   constructor(private readonly deps: ProductRunsDeps) {}
 
@@ -58,11 +63,24 @@ export class ProductRuns {
       .milestones()
       .list(project)
       .filter((milestone) => milestone.state !== 'done' && milestone.worktreeId && worktrees?.get(milestone.worktreeId)?.state === 'ready');
-    return [{ key: MAIN_TARGET, title: 'main (what is merged)' }, ...open.map((milestone) => ({ key: milestone.key, title: `${milestone.title} (in progress)` }))];
+    // A slice the owner is asked to review, with its work still in its own copy: looked at before it is merged
+    const waiting = this.deps
+      .slices()
+      .list(project)
+      .filter((slice) => slice.state === 'awaiting' && this.copyOf(slice.runId));
+    return [
+      { key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const },
+      ...open.map((milestone) => ({ key: milestone.key, title: `${milestone.title} (in progress)`, kind: 'milestone' as const })),
+      ...waiting.map((slice) => ({ key: sliceTarget(slice.specPath), title: `${path.posix.basename(slice.specPath, '.md')} (your review)`, kind: 'slice' as const, specPath: slice.specPath })),
+    ];
   }
 
   view(project: string): ProductView {
-    const row = this.row(project);
+    let row = this.row(project);
+    // Left as starting or stopping by a Relay that was closed in the middle of it: nothing is doing that now, so it is not said to be
+    if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
+      row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
+    }
     return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null };
   }
 
@@ -81,14 +99,14 @@ export class ProductRuns {
       }
       const folder = this.folderOf(project, target);
       if (!folder) {
-        this.save(project, { target, folder: project, state: 'failed', url: recipe.url ?? null, reason: 'That milestone has no work to run: it is merged, or not started.', log: null, copied: false });
+        this.save(project, { target, folder: project, state: 'failed', url: recipe.url ?? null, reason: target.startsWith('slice:') ? 'That slice has no work to run: it is merged, or being built again.' : 'That milestone has no work to run: it is merged, or not started.', log: null, copied: false });
         return this.view(project);
       }
       await this.stopNow(project, recipe);
-      // A milestone's trial run: on a copy of the owner's content, never the real thing
+      // A trial run (a milestone's, a slice's): on a copy of the owner's content, never the real thing
       const copied = folder !== project && this.copyContent(project, folder, recipe.content ?? []);
       this.save(project, { target, folder, state: 'starting', url: recipe.url ?? null, reason: null, log: null, copied });
-      this.deps.log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : 'milestone' });
+      this.deps.log.info('product.starting', { target: target === MAIN_TARGET ? MAIN_TARGET : target.startsWith('slice:') ? 'slice' : 'milestone' });
       const result = await this.deps.commands.run({ cwd: folder, command: recipe.start, timeoutMs: RUN_MS });
       const failed = result.code !== 0;
       this.save(project, {
@@ -116,10 +134,25 @@ export class ProductRuns {
     });
   }
 
+  /** Stops what is running when it is this target: a slice that was approved or sent back is no longer what is shown. */
+  stopIf(project: string, target: string): Promise<ProductView> {
+    const row = this.row(project);
+    return row?.target === target && (row.state === 'running' || row.state === 'starting') ? this.stop(project) : Promise.resolve(this.view(project));
+  }
+
+  /** The ready copy a job's work is in, when it has one. */
+  private copyOf(runId: string | null): string | undefined {
+    return runId ? this.deps.worktrees()?.list().find((worktree) => worktree.runId === runId && worktree.state === 'ready')?.path : undefined;
+  }
+
   private async stopNow(project: string, recipe: RunRecipe): Promise<void> {
     const row = this.row(project);
     if (!row || (row.state !== 'running' && row.state !== 'starting' && row.state !== 'failed')) {
       return;
+    }
+    // (said while its stop command runs: stopping can take a while, and a Start that waits on it would look like nothing happened)
+    if (row.state !== 'failed') {
+      this.save(project, { target: row.target, folder: row.folder, state: 'stopping', url: row.url, reason: null, log: row.log, copied: row.copied });
     }
     // (a failed start may have left part of it up: stopped all the same; its folder may be gone with its milestone)
     const result = fs.existsSync(row.folder) ? await this.deps.commands.run({ cwd: row.folder, command: recipe.stop, timeoutMs: RUN_MS }) : { code: 0, tail: '', timedOut: false };
@@ -127,10 +160,14 @@ export class ProductRuns {
     this.deps.log.info('product.stopped', { code: result.code });
   }
 
-  /** The folder a target runs from: the project itself, or the milestone's own worktree. */
+  /** The folder a target runs from: the project itself, a milestone's own worktree, or the copy a slice was built in. */
   private folderOf(project: string, target: string): string | undefined {
     if (target === MAIN_TARGET) {
       return project;
+    }
+    if (target.startsWith('slice:')) {
+      const slice = this.deps.slices().list(project).find((candidate) => sliceTarget(candidate.specPath) === target);
+      return slice?.state === 'awaiting' ? this.copyOf(slice.runId) : undefined;
     }
     const milestone = this.deps.milestones().get(project, target);
     const worktree = milestone?.worktreeId ? this.deps.worktrees()?.get(milestone.worktreeId) : undefined;
@@ -182,7 +219,15 @@ export class ProductRuns {
   }
 
   private inTurn<T>(project: string, work: () => Promise<T>): Promise<T> {
-    const next = (this.busy.get(project) ?? Promise.resolve()).then(work, work);
+    const run = async () => {
+      this.working.add(project);
+      try {
+        return await work();
+      } finally {
+        this.working.delete(project);
+      }
+    };
+    const next = (this.busy.get(project) ?? Promise.resolve()).then(run, run);
     this.busy.set(
       project,
       next.catch(() => undefined),

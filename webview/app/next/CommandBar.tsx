@@ -42,7 +42,7 @@ export function CommandBar({ open, commands, onClose }: { open: boolean; command
   };
   return (
     <div className="cmd-wrap" role="dialog" aria-label="Command bar" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="cmd-box">
+      <div className="k-pop cmd-palette">
         <input
           ref={input}
           id="relay-command"
@@ -68,7 +68,7 @@ export function CommandBar({ open, commands, onClose }: { open: boolean; command
             <li key={`${command.hint}:${command.label}`}>
               <button type="button" className={position === index ? 'hl' : ''} onMouseEnter={() => setIndex(position)} onClick={() => run(command)}>
                 <Icon name={command.icon} />
-                <span className="cmd-label">{command.label}</span>
+                <span className="cmd-name">{command.label}</span>
                 <span className="cmd-hint">{command.hint}</span>
               </button>
             </li>

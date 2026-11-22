@@ -70,10 +70,9 @@ suite('Host wiring', function () {
       const runs = await runtime.request('runs.list', {});
       assert.ok(runs.ok && runs.value.some((run) => run.objective === 'from the host test' && run.coordinatorSessionId === sessionId));
 
-      // The chat opens in a tab, and the board has its card
+      // The chat opens in a tab, and it is at rest
       await vscode.commands.executeCommand('relay.chat.open', sessionId);
-      const board = await runtime.request('board.get', {});
-      assert.ok(board.ok && board.value.cards.some((card) => card.sessionId === sessionId && card.column === 'idle'));
+      assert.equal(runtime.journal.getSession(sessionId)?.state, 'idle');
     } finally {
       const closed = await runtime.request('session.close', { sessionId });
       assert.ok(closed.ok && closed.value.state === 'stopped');

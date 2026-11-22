@@ -1,0 +1,407 @@
+import { useState, type ReactNode } from 'react';
+
+/**
+ * Relay's kit: the one set of pieces every screen is built from. Each has one look, set in kit.css from one set
+ * of sizes and colours. A screen that needs a box, a row, a badge, a tab, a field or a heading takes it from
+ * here; it does not style its own. The gallery (Gallery.tsx) shows every piece in every state.
+ */
+export { Panel, Chevron, usePanels, useHolding } from './Panel';
+export { Button, IconButton } from './Button';
+import { Button, IconButton } from './Button';
+
+/** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */
+export type Tone = 'needs' | 'work' | 'done' | 'bad' | 'quiet' | 'accent';
+
+/** How something stands, as one coloured word. The only badge there is. */
+export function Chip({ tone = 'quiet', spin, big, children }: { tone?: Tone; /** Work is under way: a spinner before the word. */ spin?: boolean; /** At the top of a page. */ big?: boolean; children: ReactNode }) {
+  return (
+    <span className={`k-chip${tone === 'quiet' ? '' : ` k-chip-${tone}`}${big ? ' k-chip-lg' : ''}`}>
+      {spin ? <Spinner /> : null}
+      {children}
+    </span>
+  );
+}
+
+/** How something stands, as a small round sign: beside a panel's title, in a legend. */
+export function Mark({ of }: { of: 'needs' | 'work' | 'done' | 'bad' | 'next' }) {
+  return <span className={`k-mark k-mark-${of}`} aria-hidden="true" />;
+}
+
+/** Work under way. */
+export function Spinner({ label }: { label?: string }) {
+  return <span className="k-spin" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : 'true'} />;
+}
+
+/** The square that names a thing: a slice's number, an agent's initial (round), a milestone's letters (big). */
+export function Tile({ tone, round, big, children }: { tone?: 'done' | 'bad' | 'needs'; round?: boolean; big?: boolean; children: ReactNode }) {
+  return <span className={`k-tile${tone ? ` k-tile-${tone}` : ''}${round ? ' k-tile-round' : ''}${big ? ' k-tile-big' : ''}`}>{children}</span>;
+}
+
+/** One thing set apart: plain, waiting on the owner, or a problem. `tight` in the left column. */
+export function Box({ tone = 'plain', tight, title, children }: { tone?: 'plain' | 'needs' | 'bad'; tight?: boolean; title?: string; children?: ReactNode }) {
+  return (
+    <section className={`k-box${tone === 'plain' ? '' : ` k-box-${tone}`}${tight ? ' k-box-tight' : ''}`}>
+      {title ? <h3>{title}</h3> : null}
+      {children}
+    </section>
+  );
+}
+
+/** One thing in a list: what names it, its name, when, a line under it (how it stands, what there is to add), and at most one button. */
+export function Row({ lead, title, when, sub, end, current, onClick }: { lead?: ReactNode; title: ReactNode; when?: string; sub?: ReactNode; /** One button, at its right. */ end?: ReactNode; current?: boolean; onClick?(): void }) {
+  const inside = (
+    <>
+      {lead ?? <span />}
+      <span className="k-row-title">{title}</span>
+      {end ? <span className="k-row-end">{end}</span> : <span className="k-row-when">{when ?? ''}</span>}
+      {sub ? <span className="k-row-sub">{sub}</span> : null}
+    </>
+  );
+  // (with a button of its own at its right, it cannot itself be a button)
+  return onClick && !end ? (
+    <button type="button" className="k-row" aria-current={current ? 'true' : undefined} onClick={onClick}>
+      {inside}
+    </button>
+  ) : (
+    <div className="k-row" aria-current={current ? 'true' : undefined}>
+      {inside}
+    </div>
+  );
+}
+
+/** The views of one thing. */
+export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: { id: T; label: string; n?: number }[]; value: T; onChange(id: T): void; label?: string }) {
+  return (
+    <div className="k-tabs" role="tablist" aria-label={label}>
+      {tabs.map((tab) => (
+        <button type="button" key={tab.id} role="tab" className="k-tab" aria-selected={tab.id === value} onClick={() => onChange(tab.id)}>
+          {tab.label}
+          {tab.n !== undefined ? <span className="k-tab-n">{tab.n}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The quiet heading over a run of things, with anything that belongs at its right (a count that matters, a link). */
+export function Label({ children, end }: { children: ReactNode; end?: ReactNode }) {
+  return (
+    <div className="k-label">
+      <span>{children}</span>
+      {end ? <span>{end}</span> : null}
+    </div>
+  );
+}
+
+/** A setting or a choice, with its name and a line of help. `inline` puts its name beside it. */
+export function Field({ name, help, inline, children }: { name: string; help?: string; inline?: boolean; children: ReactNode }) {
+  return (
+    <label className={`k-field${inline ? ' k-field-inline' : ''}`}>
+      <span className="k-field-name">{name}</span>
+      {children}
+      {help ? <span className="k-field-help">{help}</span> : null}
+    </label>
+  );
+}
+
+/** A pick from a list. */
+export function Select({ value, options, onChange, label }: { value: string; options: { value: string; label: string }[]; onChange(value: string): void; label?: string }) {
+  return (
+    <select className="k-input" value={value} aria-label={label} onChange={(event) => onChange(event.target.value)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** A line of text to type. */
+export function TextInput({ value, onChange, placeholder, label }: { value: string; onChange(value: string): void; placeholder?: string; label?: string }) {
+  return <input className="k-input" type="text" value={value} placeholder={placeholder} aria-label={label} onChange={(event) => onChange(event.target.value)} />;
+}
+
+/** One of a few choices, each with what it means. */
+export function Choices<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; title: string; means: string }[]; onChange(value: T): void; label: string }) {
+  return (
+    <div className="k-stack" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button type="button" key={option.value} role="radio" className="k-choice" aria-checked={option.value === value} onClick={() => onChange(option.value)}>
+          <span className="k-choice-dot" aria-hidden="true" />
+          <b>{option.title}</b>
+          <span>{option.means}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Detail kept out of the way inside a page: what it is, a few words on it, and the detail when opened. */
+export function Fold({ title, hint, open, children }: { title: string; hint?: string; open?: boolean; children: ReactNode }) {
+  return (
+    <details className="k-fold" open={open}>
+      <summary>
+        <b>{title}</b>
+        {hint ? <span>{hint}</span> : null}
+      </summary>
+      {children}
+    </details>
+  );
+}
+
+/** There is nothing here, said in a line. */
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="k-empty">{children}</p>;
+}
+
+/** Small print under something. */
+export function Hint({ children }: { children: ReactNode }) {
+  return <p className="k-hint">{children}</p>;
+}
+
+/** Things with the same few facts each. A column of numbers is set to the right (`num`). */
+export function Table({ columns, rows }: { columns: { title: string; num?: boolean }[]; rows: { key: string; cells: ReactNode[] }[] }) {
+  return (
+    <div className="k-table-wrap">
+      <table className="k-table">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column.title} className={column.num ? 'k-num' : undefined}>
+                {column.title}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key}>
+              {row.cells.map((cell, index) => (
+                <td key={index} className={columns[index]?.num ? 'k-num' : undefined}>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** A name and its value, down a page. */
+export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="k-facts">
+      {rows.map(([name, value]) => (
+        <div key={name} style={{ display: 'contents' }}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * The bar at the top of a pane. All three panes have the same one: the same height and surface, the name on the
+ * left, what can be done on the right, and it stays put while what is under it scrolls. This is the left and the
+ * right pane's (the list's name with its one "new" button; what the context pane shows). The middle pane's is
+ * `PageBar`, filled by the page that is open.
+ */
+export function PaneBar({ title, action }: { title: string; action?: ReactNode }) {
+  return (
+    <header className="k-pagebar">
+      <h2>{title}</h2>
+      {action}
+    </header>
+  );
+}
+
+/** The heading of a list in the left column, with its one button: the left pane's bar. */
+export const ListHead = PaneBar;
+
+/** Something a page can do, for its bar. */
+export interface BarAction {
+  label: string;
+  run(): void;
+  /** The one main thing: filled, and last. */
+  primary?: boolean;
+  /** It cannot be undone. Never beside the main button: under More, unless it is all there is. */
+  danger?: boolean;
+  /** Rare: under More, however much room there is. */
+  rare?: boolean;
+  icon?: string;
+  title?: string;
+  disabled?: boolean;
+}
+
+/**
+ * How a page's actions are split between buttons and More. At most two have words, the main one last; what is
+ * rare or cannot be undone is under More. More is never the only thing in a bar, and never holds one harmless
+ * thing while there is room for it as a button.
+ */
+export function splitActions(actions: (BarAction | false | null | undefined)[]): { shown: BarAction[]; more: BarAction[] } {
+  const all = actions.filter((action): action is BarAction => !!action);
+  const plain = all.filter((action) => !action.rare && !action.danger);
+  const main = plain.filter((action) => action.primary).slice(0, 1);
+  const rest = plain.filter((action) => !main.includes(action));
+  // (the main thing last; one other before it, or two others when there is no main thing)
+  const shown = [...rest.slice(0, 2 - main.length), ...main];
+  const more = all.filter((action) => !shown.includes(action));
+  // More is never the only thing in a bar: with nothing else shown, the first thing that can be undone is a button
+  // (or the one thing there is, whatever it is)
+  if (!shown.length && more.length) {
+    const first = more.find((action) => !action.danger) ?? (more.length === 1 ? more[0] : undefined);
+    return first ? { shown: [first], more: more.filter((action) => action !== first) } : { shown, more };
+  }
+  // One thing left over and room for it: a button, unless it cannot be undone (that is never beside another button)
+  return more.length === 1 && shown.length < 2 && !more[0].danger ? { shown: [more[0], ...shown], more: [] } : { shown, more };
+}
+
+/** A page's actions, laid out for its bar by the one rule (see `splitActions`). */
+export function BarActions({ actions }: { actions: (BarAction | false | null | undefined)[] }) {
+  const { shown, more } = splitActions(actions);
+  return (
+    <>
+      <Menu items={more.map((action) => ({ label: action.label, danger: action.danger, title: action.title, run: action.run }))} />
+      {shown.map((action) => (
+        <Button key={action.label} variant={action.primary ? 'primary' : action.danger ? 'danger' : 'secondary'} icon={action.icon} title={action.title} disabled={action.disabled} onClick={action.run}>
+          {action.label}
+        </Button>
+      ))}
+    </>
+  );
+}
+
+/** How far something is: a bar, with what it counts for anything that reads the page aloud. */
+export function Bar({ value, of, tone, says }: { value: number; of: number; tone?: 'bad' | 'needs'; says: string }) {
+  return (
+    <span className={`k-bar${tone ? ` k-bar-${tone}` : ''}`} role="img" aria-label={says} title={says}>
+      <i style={{ width: `${of ? Math.min(100, Math.round((value / of) * 100)) : 0}%` }} />
+    </span>
+  );
+}
+
+/** Things side by side. */
+export function Line({ children }: { children: ReactNode }) {
+  return <div className="k-line">{children}</div>;
+}
+
+/** Things one under another. */
+export function Stack({ children }: { children: ReactNode }) {
+  return <div className="k-stack">{children}</div>;
+}
+
+/** A short thing a machine wrote: a commit, a branch, a command. */
+export function Code({ children }: { children: ReactNode }) {
+  return <code className="k-code">{children}</code>;
+}
+
+/** Lines added and taken away. Always green and red; a side with none is faint. */
+export function Delta({ added, removed }: { added: number; removed: number }) {
+  return (
+    <span className="k-delta" role="img" aria-label={`${added} lines added, ${removed} removed`}>
+      <span className={`k-delta-add${added ? '' : ' k-delta-none'}`}>+{added}</span>
+      <span className={`k-delta-del${removed ? '' : ' k-delta-none'}`}>−{removed}</span>
+    </span>
+  );
+}
+
+/**
+ * One changed file: its name, what changed, and its folder quietly under it. A path is never wrapped over
+ * several lines. A file that was moved says where from.
+ */
+export function FileRow({ path, added, removed, from, onClick }: { path: string; added: number; removed: number; /** Where it was, when it was moved or renamed. */ from?: string; onClick?(): void }) {
+  const cut = path.lastIndexOf('/');
+  const inside = (
+    <>
+      <span className={`codicon codicon-${from ? 'arrow-right' : removed && !added ? 'trash' : !removed && added ? 'file-add' : 'file'}`} aria-hidden="true" />
+      <span className="k-file-name" title={path}>
+        {path.slice(cut + 1)}
+      </span>
+      <Delta added={added} removed={removed} />
+      <span className="k-file-dir">{from ? `moved from ${from}` : cut > 0 ? path.slice(0, cut) : 'in the project folder'}</span>
+    </>
+  );
+  return onClick ? (
+    <button type="button" className="k-file" onClick={onClick}>
+      {inside}
+    </button>
+  ) : (
+    <div className="k-file">{inside}</div>
+  );
+}
+
+/**
+ * The top of whatever is open in the middle, the same on every page, and it stays put while the page scrolls.
+ * It holds three things and no more: the way back (when there is one), the name on one line, and what can be
+ * done, which changes with the page. At most two buttons have words, the main one last; anything else is under
+ * More. How it stands, where it belongs and its tabs are not here: they open the page under it (see About).
+ */
+export function PageBar({ onBack, title, actions, onMore }: { onBack?(): void; title: string; /** At most two buttons, the main one last. */ actions?: ReactNode; /** What is rare or cannot be undone (Delete) is behind this. */ onMore?(): void }) {
+  return (
+    <header className="k-pagebar">
+      {onBack ? <IconButton icon="arrow-left" label="Back" onClick={onBack} /> : null}
+      <h1 title={title}>{title}</h1>
+      {onMore ? <IconButton icon="ellipsis" label="More" onClick={onMore} /> : null}
+      {actions}
+    </header>
+  );
+}
+
+/**
+ * The first thing on a page, under its bar: how it stands and where it belongs on one quiet line, then what it
+ * is for in a sentence. It scrolls away with the rest.
+ */
+export function About({ chip, where, children }: { chip?: ReactNode; where?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="k-about">
+      {chip || where ? (
+        <div className="k-line">
+          {chip}
+          {where ? <span className="k-hint">{where}</span> : null}
+        </div>
+      ) : null}
+      {children ? <p className="k-lede">{children}</p> : null}
+    </div>
+  );
+}
+
+/**
+ * More: what is rare or cannot be undone, behind one sign at the left of a page's buttons. Nothing when there is
+ * nothing to put in it.
+ */
+export function Menu({ items, label = 'More' }: { items: ({ label: string; danger?: boolean; title?: string; run(): void } | false | null | undefined)[]; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const list = items.filter((item): item is { label: string; danger?: boolean; title?: string; run(): void } => !!item);
+  if (!list.length) {
+    return null;
+  }
+  return (
+    <span className="k-menu" onBlur={(event) => (event.currentTarget.contains(event.relatedTarget as Node | null) ? undefined : setOpen(false))}>
+      <IconButton icon="ellipsis" label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
+      {/* (always there, shown when opened: what it holds can be found by anything that reads the page) */}
+      {
+        <span className="k-menu-list" role="menu" hidden={!open}>
+          {list.map((item) => (
+            <button
+              type="button"
+              key={item.label}
+              role="menuitem"
+              className={`k-menu-item${item.danger ? ' k-menu-danger' : ''}`}
+              title={item.title}
+              onClick={() => {
+                setOpen(false);
+                item.run();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </span>
+      }
+    </span>
+  );
+}

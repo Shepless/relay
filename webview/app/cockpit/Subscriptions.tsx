@@ -1,14 +1,12 @@
-import { Button, IconButton } from '../Button';
-import { useState } from 'react';
-import { Feedback, useFeedback } from '../feedback';
+import { limitTone } from '../../../src/shared/limits';
+import { Button } from '../Button';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { UsageRow } from '../../../src/shared/contracts/usage';
-import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Icon, RelayMark } from '../ui';
 
-const KIND_ICON: Record<string, string> = { claude: 'sparkle', antigravity: 'rocket', codex: 'terminal', generic: 'plug' };
-const tone = (percent: number) => (percent >= 90 ? 'full' : percent >= 70 ? 'high' : '');
+/** (a bar's colour comes from how its limit stands: src/shared/limits.ts) */
+const tone = (row: UsageRow) => ({ bad: 'full', needs: 'high', none: '' } as const)[limitTone(row, Date.now()) ?? 'none'];
 /** The limit closest to running out: what a subscription's one-line summary shows. */
 export const tightest = (limits: UsageRow[]): UsageRow | undefined => [...limits].sort((a, b) => b.usedPercent - a.usedPercent)[0];
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
@@ -16,12 +14,12 @@ const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: '
 export function LimitBar({ row }: { row: UsageRow }) {
   return (
     <div className="limit">
-      <span className="limit-label">
+      <span className="limit-name">
         {row.label}
         {row.resetsAt ? ` · starts again ${when(row.resetsAt)}` : ''}
       </span>
       <span className="limit-value">{Math.round(row.usedPercent)}%</span>
-      <span className={`bar ${tone(row.usedPercent)}`} role="progressbar" aria-valuenow={Math.round(row.usedPercent)} aria-valuemin={0} aria-valuemax={100} aria-label={row.label}>
+      <span className={`bar ${tone(row)}`} role="progressbar" aria-valuenow={Math.round(row.usedPercent)} aria-valuemin={0} aria-valuemax={100} aria-label={row.label}>
         <i style={{ width: `${Math.min(100, Math.max(0, row.usedPercent))}%` }} />
       </span>
     </div>
@@ -60,7 +58,7 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
   const busy = trying !== null;
   return (
     <div className="sub-section">
-      <div className="sub-label">Version</div>
+      <div className="k-label">Version</div>
       {busy ? (
         <div className="version-line">
           <RelayMark />
@@ -118,140 +116,5 @@ export function VersionBlock({ sub, actions }: { sub: Subscription; actions: Sub
         </div>
       ) : null}
     </div>
-  );
-}
-
-/** One subscription: a single line until it is opened, then its usage in full, its models, who runs on it, and what can be done with it. */
-export function SubscriptionCard({ sub, reading, actions, open = false }: { sub: Subscription; reading: boolean; actions: SubscriptionActions; open?: boolean }) {
-  const top = tightest(sub.limits);
-  return (
-    <details className="sub" open={open}>
-      <summary>
-        <Icon name={KIND_ICON[sub.kind] ?? 'plug'} />
-        <span className="sub-name">{sub.name}</span>
-        {sub.working ? <span className="pill tone-working">{sub.working} working</span> : null}
-        {sub.version.trying ? <span className="pill tone-working">Updating…</span> : sub.version.kind === 'fixed' && sub.version.available ? <span className="pill tone-waiting">Update available</span> : null}
-        <span className="spacer" />
-        {top ? (
-          <span className="sub-top" title={`${top.label}: ${Math.round(top.usedPercent)}% used`}>
-            <span className={`bar ${tone(top.usedPercent)}`}>
-              <i style={{ width: `${Math.min(100, Math.max(0, top.usedPercent))}%` }} />
-            </span>
-            <b>{Math.round(top.usedPercent)}%</b>
-          </span>
-        ) : (
-          <span className="hint">{sub.usageSupported ? 'usage not read yet' : 'usage not reported'}</span>
-        )}
-      </summary>
-      <div className="sub-body">
-        {sub.account && (sub.account.email || sub.account.plan || sub.account.label) ? (
-          <div className="sub-account" title="Who this AI tool says is signed in">
-            <Icon name="account" /> {[sub.account.label, sub.account.email, sub.account.plan ? `${sub.account.plan} plan` : null].filter(Boolean).join(' · ')}
-          </div>
-        ) : null}
-        <VersionBlock sub={sub} actions={actions} />
-        <div className="sub-section">
-          <div className="sub-label">
-            Usage
-            {sub.usageSupported ? (
-              <IconButton icon="refresh" label={`Read the usage of ${sub.name} again`} title="Read usage again. This costs nothing." disabled={reading} onClick={() => actions.refresh(sub.kind)} />
-            ) : null}
-          </div>
-          {sub.limits.length ? sub.limits.map((row) => <LimitBar key={row.label} row={row} />) : <div className="sub-note">{sub.usageSupported ? (reading ? 'Reading…' : 'Not read yet.') : `${sub.name} does not tell Relay how much is used.`}</div>}
-        </div>
-        <div className="sub-section">
-          <div className="sub-label">
-            Models
-            <IconButton icon="refresh" label={`Read the models of ${sub.name} again`} title="Ask it again what models it offers. This costs nothing." disabled={sub.modelsState === 'reading'} onClick={() => actions.readModels(sub.name)} />
-          </div>
-          {sub.models.length ? (
-            <div className="tags">
-              {sub.models.map((model) => (
-                <span key={model.id} className="tag" title={model.id}>
-                  {model.label}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <div className="sub-note">{sub.modelsState === 'reading' ? 'Asking it what models it offers…' : sub.modelsState === 'failed' ? 'It could not be asked what models it offers. It may need signing in: press Sign in below, then the refresh button here.' : 'Not read yet. Press the refresh button here to ask it now.'}</div>
-          )}
-        </div>
-        <div className="sub-section">
-          <div className="sub-label">Agents on it</div>
-          {sub.agents.length ? (
-            <div className="tags">
-              {sub.agents.map((agent) => (
-                <span key={agent} className="tag">
-                  {agent}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <div className="sub-note">No agent runs on it yet.</div>
-          )}
-        </div>
-        <div className="sub-section">
-          <div className="sub-label">Started with</div>
-          <code className="command">{sub.command}</code>
-        </div>
-        <div className="sub-actions">
-          <Button onClick={() => actions.signIn(sub.name)}>
-            <Icon name="key" /> Sign in
-          </Button>
-          <Button onClick={actions.edit}>
-            <Icon name="settings-gear" /> Edit
-          </Button>
-          <Button variant="danger" onClick={() => actions.remove(sub.name)}>
-            <Icon name="trash" /> Remove
-          </Button>
-        </div>
-      </div>
-    </details>
-  );
-}
-
-/** The Subscriptions tab: the AI tools Relay runs agents on. Add and remove them here, and see how much of each is used. */
-export function SubscriptionsTab({ bridge }: { bridge: Bridge }) {
-  const [reading, setReading] = useState(false);
-  const feedback = useFeedback();
-  // (usage, and which agents are at work, change in the store)
-  const subs = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.subs.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['subs', 'team'], tables: ['usage_limits', 'sessions'], everyMs: 500 }).value;
-  if (!subs) {
-    return <p className="empty">Loading…</p>;
-  }
-  const refresh = (runnerKind?: string) => {
-    setReading(true);
-    void bridge.request('usage.refresh', runnerKind ? { runnerKind } : {}).finally(() => setReading(false));
-  };
-  const actions = subActions(bridge, refresh);
-  return (
-    <>
-      <div className="top-actions">
-        <Button variant="primary" onClick={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))}>
-          <Icon name="add" /> Add subscription
-        </Button>
-        <Button disabled={reading} onClick={() => refresh()}>
-          <Icon name="refresh" /> {reading ? 'Reading…' : 'Read usage again'}
-        </Button>
-      </div>
-      <Feedback said={feedback.said} />
-      {subs.length ? (
-        <div className="subs">
-          {subs.map((sub) => (
-            <SubscriptionCard key={sub.name} sub={sub} reading={reading} actions={actions} />
-          ))}
-        </div>
-      ) : (
-        <div className="empty-card">
-          <div className="empty-card-head">
-            <Icon name="plug" /> No subscriptions yet
-          </div>
-          <span>A subscription is an AI tool, such as Claude Code, that Relay runs agents on. Add one to start.</span>
-        </div>
-      )}
-    </>
   );
 }

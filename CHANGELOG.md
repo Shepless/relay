@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.10.0 (2026-11-22)
+
+**One look, one rule for every status, and you can run what you are asked to approve.**
+
+- **One kit, one look.** Every screen is now built from one set of pieces (panels, rows, chips, buttons, the
+  bar at the top of each pane), so lists, pages and cards look and behave the same everywhere. All three panes
+  start with the same fixed bar: the name on the left, the page's buttons on the right, at most two with the
+  rest under More. Text-link buttons are gone. Lines added and removed are always green and red.
+- **One rule for every status.** What needs you is now one list, and Home, the counts on the rail, the chat and
+  agent lists, milestone cards and the VS Code status bar all read it, so they can no longer disagree. The
+  same goes for where a slice is, how a milestone or a chat stands, a job's word and colour, and usage limits.
+  Fixed on the way: a plan to agree that also waits for another slice was missing from Needs you; a question
+  asked in a chat after it was marked done was hidden; the status bar count left out slices and milestones.
+- **Run it before you approve it.** A slice or a milestone that waits for your review has **Run this slice** /
+  **Run this milestone** on its review box, first in line. A slice runs from its own copy, since it is merged
+  nowhere yet. It says what is running and that it is not merged, and stops when you decide. Home's Run lists
+  slices waiting for your review too.
+- **Starting and stopping are shown.** Every button that starts or stops the product shares one running state:
+  a click shows "Starting…" or "Stopping…" at once, on all of them, until it has finished.
+- **A slice's page** has four tabs: Overview (what waits on you, and its plan, with "Edit with agent"),
+  Evidence, History (a timeline for each revision) and Git (where it merges, its own copy, its commits and
+  files, what Relay did). **Review plan** in the bar of a slice and of a milestone opens a chat with Lead about it.
+- **Chats.** What is said to the agent is on the right (yours in the accent colour, Relay's and other agents'
+  in a quieter blue); the agent's work is a timeline on the left. A chat's status is beside its name, the same
+  word as in the list. A question is the last thing in the reply, shown once. A chat opens at its end. The
+  list is two panels: Recent (the last ten) and Older.
+- **Agents and Knowledge.** An agent's page and a topic's page show everything their editors do, read-only;
+  **Edit** turns the same page into the form, and Save or Cancel turn it back. A topic's files open in the
+  middle of Relay with Back. The right pane says only what the middle does not.
+- **Subscriptions** is its own section (renamed from Usage): one panel for each AI tool, and a page for each.
+  A limit's bar turns amber from 85% and red when it is reached, the same as its mark.
+- **The rail** is Home, Roadmap, Chats, Agents, Knowledge, Git, Subscriptions, then Settings. The Collapse
+  button is gone: Relay always opens full, and the setting for it is removed. Settings has two tabs, Approvals
+  and Worktrees; what is left to set up shows at its top when there is any.
+- **Tidier inside.** About 5,000 lines of old screens and unused styles were removed, and the docs are three
+  documents: what Relay is, how it works, and how it should look and feel (with a gallery of every piece).
+
 ## 0.9.0 (2026-11-21)
 
 **A slice that is sent back says so, a failure explains itself, and every list opens and closes the same way.**

@@ -1,3 +1,4 @@
+import { limitStanding } from '../../../src/shared/limits';
 import { Button } from '../Button';
 import type { Bridge } from '../bridge';
 import { useLive } from './BoardView';
@@ -28,7 +29,7 @@ export function SettingsView({ bridge }: { bridge: Bridge }) {
           </thead>
           <tbody>
             {data.usage.map((limit) => (
-              <tr key={`${limit.runnerKind}:${limit.label}`} className={limit.usedPercent >= 90 ? 'check-failed' : ''}>
+              <tr key={`${limit.runnerKind}:${limit.label}`} className={limitStanding(limit, Date.now()) === 'reached' ? 'check-failed' : ''}>
                 <td>{limit.runnerKind}</td>
                 <td>{limit.label}</td>
                 <td className="state">{Math.round(limit.usedPercent)}%</td>

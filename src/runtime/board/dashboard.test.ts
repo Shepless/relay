@@ -154,6 +154,37 @@ suite('Dashboard', () => {
     // Reopened by hand
     await runtime.request('session.setDone', { sessionId: 'lead', done: false });
     assert.deepEqual(stages().yours.map(([id]) => id), ['lead']);
+    // Marked done, and then work went on in it and an agent it gave work to asks something: what is asked after
+    // it was marked done is not dismissed with it. The chat is the owner's turn again, and the question is listed
+    await runtime.request('session.setDone', { sessionId: 'lead', done: true });
+    assert.deepEqual(stages(), { now: [], yours: [], done: ['lead'], needs: 0 });
+    const doneAt = journal.getSession('lead')!.doneAt as number;
+    journal.createSession({ id: 'late', agentName: 'Coder', runnerKind: 'fake', parentSessionId: 'lead' });
+    journal.setSessionState('late', 'idle');
+    const job = orchestration.createRun({ id: 'late-run', coordinatorSessionId: 'lead', objective: 'Changes asked for' });
+    const task = orchestration.createTask({ runId: job.id, title: 'Address the review', spec: 's', role: 'build' });
+    orchestration.setTaskState(task.id, 'ready');
+    orchestration.setTaskState(task.id, 'dispatched');
+    orchestration.setDispatchState(made(orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: 'late' })).id, 'ready');
+    world.time += 1000;
+    journal.upsertItem({ sessionId: 'late', itemId: 'q2', kind: 'question', payload: { questionId: 'q2', title: 'Which file did you open?', state: 'open', options: [] } });
+    assert.ok(journal.listItems('late').find((item) => item.itemId === 'q2')!.createdAt > doneAt);
+    const late = buildDashboard(journal, orchestration, []);
+    assert.deepEqual(late.yourTurn.map((work) => [work.sessionId, work.asks, work.why]), [['lead', true, 'Coder asked you: Which file did you open?']]);
+    // (the chat is open again, so all it asks is listed: nothing in an open chat waits unseen)
+    assert.deepEqual(late.needsYou.map((need) => [need.chatId, need.agent, need.questionId]).sort(), [['lead', 'Coder', 'q2'], ['lead', 'Lead', 'q']]);
+    // An agent shown as waiting for the owner with no question to be found is listed all the same
+    journal.upsertItem({ sessionId: 'late', itemId: 'q2', kind: 'question', payload: { questionId: 'q2', title: 'Which file did you open?', state: 'answered', options: [] } });
+    journal.setSessionState('late', 'needs_user');
+    const lost = buildDashboard(journal, orchestration, []);
+    const waiting = (node: WorkNode): string[] => [...(node.state === 'waiting' ? [node.sessionId] : []), ...node.children.flatMap(waiting)];
+    // The rule every screen leans on: an agent shown as waiting for the owner, in a chat that is not done, is in the list
+    for (const work of [...lost.now, ...lost.yourTurn]) {
+      for (const sessionId of waiting(work.root)) {
+        assert.ok(lost.needsYou.some((need) => need.sessionId === sessionId), `${sessionId} is shown as waiting for the owner and is not listed`);
+      }
+    }
+    await runtime.request('session.setDone', { sessionId: 'lead', done: false });
     // A helper's chat is not marked by itself
     journal.createSession({ id: 'coder', agentName: 'Coder', runnerKind: 'fake', parentSessionId: 'lead' });
     assert.equal((await runtime.request('session.setDone', { sessionId: 'coder', done: true })).ok, false);

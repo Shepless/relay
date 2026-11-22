@@ -16,14 +16,20 @@ export const runRecipeSchema = z.object({
 });
 export type RunRecipe = z.infer<typeof runRecipeSchema>;
 
-/** What can be run: the project as it is (main), or a milestone's work so far. */
-export const runTargetSchema = z.object({ key: z.string(), title: z.string() });
+/**
+ * What can be run: the project as it is (main), a milestone's work so far, or a slice that waits for the owner's
+ * review, from its own copy (its milestone so far with this slice on top: what the milestone becomes once it is merged).
+ */
+export const runTargetSchema = z.object({ key: z.string(), title: z.string(), kind: z.enum(['main', 'milestone', 'slice']).optional(), /** For a slice: its plan. */ specPath: z.string().optional() });
+/** The key of a slice as something to run. */
+export const sliceTarget = (specPath: string): string => `slice:${specPath}`;
 export type RunTarget = z.infer<typeof runTargetSchema>;
 
 /** What is running for a project now, or how the last start went. */
 export const productRunSchema = z.object({
   target: z.string(),
-  state: z.enum(['starting', 'running', 'stopped', 'failed']),
+  /** `starting` and `stopping` are said while its start or stop command runs: either can take a while, and the owner is shown that it is under way. */
+  state: z.enum(['starting', 'running', 'stopping', 'stopped', 'failed']),
   url: z.string().nullable(),
   /** Why it did not start, in a line. */
   reason: z.string().nullable(),

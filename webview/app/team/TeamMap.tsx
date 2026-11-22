@@ -115,9 +115,9 @@ export function TeamNode({ box }: { box: TeamBox }) {
         <Icon name={agent.icon ?? 'person'} />
         <span className="map-node-title">{agent.name}</span>
         <span className="spacer" />
-        {agent.isDefault ? <span className="work-pill">in charge</span> : null}
+        {agent.isDefault ? <span className="k-chip">in charge</span> : null}
         {agent.checks.length ? (
-          <span className="work-pill bad" title={agent.checks.join(' ')}>
+          <span className="k-chip k-chip-bad" title={agent.checks.join(' ')}>
             <Icon name="warning" />
           </span>
         ) : null}
@@ -193,7 +193,7 @@ export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: str
           <div className="plan-map-milestone">
             <Icon name={agent.icon ?? 'person'} />
             <b>{agent.name}</b>
-            {agent.isDefault ? <span className="pill">In charge</span> : null}
+            {agent.isDefault ? <span className="k-chip">In charge</span> : null}
             <span className="spacer" />
             <Button variant="primary" icon="edit" onClick={() => void bridge.host('host.openAgent', { name: agent.name })}>
               Edit

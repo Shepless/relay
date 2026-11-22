@@ -1,3 +1,4 @@
+import { sliceTarget } from '../shared/contracts/product';
 import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
@@ -24,7 +25,6 @@ import { SessionManager, type AgentSettings, type SessionRoute } from './session
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
-import { buildBoard } from './board/board';
 import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
@@ -390,7 +390,7 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords });
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
@@ -1005,7 +1005,8 @@ export class Runtime {
         if (!top) {
           return undefined;
         }
-        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)) });
+        // (read with the same limits as the Dashboard: a chat's own page and the lists can never differ on whether it is done)
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)), doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
         const works = [...all.now, ...all.yourTurn, ...all.recent];
         const own = works.find((work) => work.sessionId === params.sessionId);
         if (own) {
@@ -1020,7 +1021,6 @@ export class Runtime {
         }
         return undefined;
       },
-      'board.get': () => buildBoard(journal, orchestration),
       'gate.resolve': (params) => {
         const resolved = this.orchestrator.gateResolve('user', params);
         return resolved.ok ? { gateId: params.gateId, state: 'resolved' } : resolved;
@@ -1080,8 +1080,22 @@ export class Runtime {
         return { problem: null };
       },
       'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
-      'milestone.approve': async (params) => ({ approved: await this.milestones.approve(params.project, params.key) }),
-      'slice.approve': (params) => ({ revision: this.sliceRecords.approve(params.project, params.specPath) ?? null }),
+      'milestone.approve': async (params) => {
+        const approved = await this.milestones.approve(params.project, params.key);
+        // (it was being run for this review: it is merged now, and what is shown must not outlive the decision)
+        if (approved) {
+          void this.product.stopIf(params.project, params.key);
+        }
+        return { approved };
+      },
+      'slice.approve': (params) => {
+        const revision = this.sliceRecords.approve(params.project, params.specPath) ?? null;
+        // (it was being run for this review: what is shown must not outlive the decision)
+        if (revision !== null) {
+          void this.product.stopIf(params.project, sliceTarget(params.specPath));
+        }
+        return { revision };
+      },
       'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
       'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),
       'product.get': (params) => this.product.view(params.project),
@@ -1312,6 +1326,10 @@ export class Runtime {
       return 'Relay does not know who built this slice, so it cannot hand the changes to them.';
     }
     const asked = this.sliceRecords.changesAsked(project, specPath, text);
+    if (asked) {
+      // (it goes back to its builder, who works in the copy it was run from: it is stopped)
+      void this.product.stopIf(project, sliceTarget(specPath));
+    }
     if (!asked) {
       return 'This slice is not waiting for your review.';
     }

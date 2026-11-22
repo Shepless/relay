@@ -1,4 +1,4 @@
-// The live slice workflow: the whole path of docs/design/slice-workflow.md against a REAL runner.
+// The live slice workflow: the whole path of docs/how-relay-works.md against a REAL runner.
 // A milestone of three slices, built in parallel by real agents, all changing the same lines of the same
 // two files, so that merging them clashes for real: each is built, tested and reviewed, its clash is
 // settled by its builder, it is merged into the milestone's branch, and the milestone into main. Then the

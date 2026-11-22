@@ -1,0 +1,13 @@
+{
+  "kinds": [],
+  "radius": {
+    "2px": 1,
+    "12px 12px 2px 12px": 1,
+    "0 4px 4px 0": 1,
+    "12px 12px 3px 12px": 1
+  },
+  "text": {
+    "var(--vscode-editor-font-size, 13px)": 2,
+    "0.9em": 1
+  }
+}

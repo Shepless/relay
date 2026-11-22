@@ -17,34 +17,39 @@ You ──► Lead               plans the work and decides who does what
 ## Getting started
 
 1. Install Relay (see [Install](#install)).
-2. Open the **Relay** icon in the activity bar. The Relay panel opens on the right.
+2. Open the **Relay** icon in the activity bar. Relay always opens filling the window. **Collapse**, at the foot of
+   its rail, puts it beside your code until you open it again.
 3. Open **Subscriptions** and check your AI tools are connected and signed in.
-4. Press **+** (New chat), pick an agent, and say what you need.
+4. Press **New chat**, pick an agent, and say what you need.
 
-Opening a project for the first time (or one used with an older Relay), the Dashboard shows **Set up this project**:
-how builds will be tested, what a build's own copy of the project needs (installed packages, `.env`), a roadmap
-from a plan the project already keeps, and anything worth knowing first, such as uncommitted changes. Each item
-has a button; nothing changes until you press it. **Relay: Set Up This Project** opens it again.
+Opening a project for the first time, Home shows **Set up this project**: how builds will be tested, what a
+build's own copy of the project needs (installed packages, `.env`), and anything worth knowing first, such as
+uncommitted changes. Each item has a button; nothing changes until you press it. **Relay: Set Up This Project**
+opens it again.
 
-Agents get on with the work without asking you to allow each step. Anything that really needs you (a question, a
-decision, a change to keep or undo) is pinned above the message box.
+Agents get on with the work without asking you to allow each step. Anything that really needs you is under
+**Needs you** on Home.
 
-## The Relay panel
+## The Relay window
 
-Three places, and one side panel that anything opens in:
+A rail of sections on the left, a list, the one thing that is open in the middle, and its context on the right.
+Nothing opens in a VS Code tab of its own.
 
-| Place | What it is for |
+| Section | What it is for |
 | --- | --- |
-| **Home** | One inbox. **Needs you**: every question, decision, change to keep, job's work to add, spec to agree, clash, setup step, knowledge suggestion and anything Relay noticed about itself, each with its buttons right there (one badge counts them). Then **Working now**, **Up next** and **Done**. |
-| **Plan** | The whole roadmap as status dots, then each milestone as a board: Up next · Building · Checking · In project. A slice's spec is read and agreed in the side panel. **Show map** opens the roadmap to drag and zoom. |
-| **Library** | Agents, knowledge, AI tools and past chats in one searchable list, with buttons to add each. |
+| **Home** | Run the product, then **Needs you**, **Active**, **Up next** and **Done**. Each is a panel that opens and closes. |
+| **Roadmap** | The milestones and their slices. A slice is built from here. |
+| **Chats** | Every conversation, yours and each slice's. |
+| **Agents**, **Knowledge** | The team and what it knows about your project. |
+| **Subscriptions** | Your AI tools, one panel each, and how much of each allowance is used. |
+| **Git** | The branches as a picture, what each commit changed, and what Relay did. |
+| **Settings** | What is left to set up, when you approve, and worktrees. |
 
-Everything uses one status language: **needs you** (amber bell), **working** (blue, moving), **done** (green tick), **problem**
-(red), **not started** (grey ring). A slice shows its four steps as a pip: Agreed · Built · Checked · In project.
+One status language everywhere: **needs you** (amber), **being worked on** (blue, turning), **done** (green),
+**went wrong** (red), **still to come** (grey). **⌘K** (Ctrl+K) opens the command bar.
 
-The header shows how much of each AI tool's allowance is used (amber near the limit). **⌘K** (Ctrl+K) opens the command
-bar: build the next slice, agree a spec, open a chat, start a new one. **Classic view**, at the bottom, brings back the
-earlier tabs while they are kept.
+More: [what Relay is](docs/what-relay-is.md), [how it works](docs/how-relay-works.md),
+[how it should look and feel](docs/look-and-feel.md).
 
 ## Chats
 
@@ -101,23 +106,26 @@ A plan lives in your project's `.relay` folder, so it is yours to read and edit:
 - `.relay/roadmap.md`: the milestones.
 - `.relay/milestones/<id>/roadmap.md`: a milestone's slices, in order, each line like
   `- [ ] `02-name.md` Title (depends: `01-other.md` | lanes: src/parser/**)`.
-- `.relay/milestones/<id>/<slice>.md`: a slice's spec, ending with an **Acceptance** list of what done means.
+- `.relay/milestones/<id>/<slice>.md`: a slice's plan: its **Outcome**, its **Acceptance** checks and its **Tasks**.
 
-From the **Plan** tab:
+From the **Roadmap**:
 
-1. **Plan a roadmap with Lead**, or **Plan this milestone**: the agent in charge writes it with you.
-2. **Agree** a slice's spec: agents build exactly what an agreed spec says. A spec changed after it was agreed asks
-   to be agreed again.
-3. **Build** a slice. It is built, Relay runs your tests, reviewers check it item by item against the spec's
-   acceptance list, and a job report is written to `.relay/reports/`.
-4. When it is built and checked, its work is added to your project, and the slice is ticked in its milestone's list.
+1. **Plan a roadmap with Lead**, or **Plan its slices** on a milestone: the agent in charge writes it with you.
+2. **Agree** a slice's plan. Agreeing does not start anything.
+3. **Build** a slice. It moves along one path: Plan, Build, Test, Code Review, Your Review (only if you asked to
+   review), Merging, Done. It is built on its own branch in its own copy of the project, Relay runs your tests,
+   and reviewers check it against each of its checks.
+4. An approved slice is merged into its milestone's branch by Relay. When every slice of a milestone is done, the
+   milestone is merged into your branch.
 
-A slice that needs another first is locked until that one is done. In a project that is in git, slices that do not
-change the same files (their `lanes` do not meet) can be built at the same time, each in its own copy of the
-project, with **Build all that are ready**. Their work is added to your project one at a time: each is combined with
-what came before and tested again first, and a clash stops with nothing lost.
+A slice that needs another first waits for it. Slices that do not change the same files can be built at the same
+time. A clash with work merged before is settled by the slice's builder, and the tests are run again.
 
-Relay runs your tests itself. It finds the command from your project's files; if it cannot, the Plan tab says so,
+When a review or the tests send a slice back, the slice says so: which try it is on, who asked and what for. When
+something fails, an agent tries to fix it first; if that does not work you are told what was found and tried, with
+buttons that name what they do.
+
+Relay runs your tests itself. It finds the command from your project's files; if it cannot, the Roadmap says so,
 and **Set the test command** saves it in `.relay/rules.md` (`check-command: npm test`). Relay asks you before it
 first runs a command.
 
@@ -142,12 +150,13 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `relay.agents` | Claude Code, Antigravity | The AI tools Relay runs agents on. Easier to change from the Subscriptions tab. |
+| `relay.agents` | Claude Code, Antigravity | The AI tools Relay runs agents on. Easier to change from Subscriptions. |
 | `relay.permissions` | `auto` | Whether agents act without asking you first. |
 | `relay.continueAfterRestart` | on | After the window closes mid-work, carry on by itself when it is back. |
 | `relay.fallbacks.switchAtPercent` | 95 | Switch an agent to its next fallback when its allowance is this full. |
+| `relay.review.outcome` | `never` | When you approve: Auto, each slice and each milestone, or each milestone. |
 | `relay.plan.buildAtOnce` | 3 | How many slices may be built at the same time. |
-| `relay.plan.addWhenChecked` | on | Add a slice's work to your project when it is built and checked. |
+| `relay.plan.addWhenChecked` | on | Merge a slice by itself when it is tested and approved. |
 | `relay.plan.tickWhenDone` | on | Tick a slice in its milestone's list when its work is in your project. |
 | `relay.chats.doneAfterDays` | 3 | Mark a quiet chat done after this many days. 0: never. |
 | `relay.knowledge.upkeep` | `automatic` | How far Relay goes by itself in keeping knowledge up to date. |
@@ -161,7 +170,7 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
   wrote. If a Relay screen breaks, it says so and the log records where, without any of your text.
 - Relay watches itself for signs of bugs: work stuck in a running state, an agent silent mid-reply, jobs never
   closed, copies of your project or processes left behind, screens that break or are slow, warnings that keep
-  coming back. What it finds shows on the Dashboard and is kept on this computer as ids, counts and times.
+  coming back. What it finds shows in Settings and is kept on this computer as ids, counts and times.
   **Copy report** puts it on the clipboard for you to paste into an issue; nothing is sent by Relay.
   `relay.health.watch` turns it off.
 

@@ -1,4 +1,7 @@
+import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
+import { ActionBar, PageTitle } from '../inside';
+import { Menu } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -15,7 +18,7 @@ import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptio
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
-import { buildTranscript, changeCounts, chatStatus } from './model';
+import { buildTranscript, changeCounts, chatStatus, withOpenQuestionsLast } from './model';
 
 interface Data {
   session: Session;
@@ -38,6 +41,8 @@ export interface ChatInside {
 /** One chat. Everything it shows is a query result; change events only tell it when to ask again. */
 export function ChatView({ bridge, sessionId: initial, embedded = false, inside }: { bridge: Bridge; sessionId: string | undefined; embedded?: boolean; /** Shown inside Relay's own window, not in a tab of its own: Relay is told which chat a new one became, and opens other chats itself. */ inside?: ChatInside }) {
   // Beside this chat, in the same window: the job as a whole ('job'), or one helper's own chat (its session id)
+  // (renaming is under More: the name being typed, while it is)
+  const [renaming, setRenaming] = useState<string | undefined>();
   const [pane, setPane] = useState<string | undefined>();
   const [job, setJob] = useState<JobView | undefined>();
   const [narrow, setNarrow] = useState(false);
@@ -66,6 +71,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     void bridge.request('agents.list', {}).then((answer) => answer.ok && setIcons(new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])))));
   }, [bridge]);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The chat that was last put at its end on being opened. */
+  const shownFor = useRef<string | undefined>(undefined);
   // A long chat draws its latest replies only, so each streamed word does not redraw thousands of entries
   const [shown, setShown] = useState(SHOWN);
   useEffect(() => setShown(SHOWN), [sessionId]);
@@ -166,12 +173,23 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   // Follows the newest content unless the user has scrolled up to read
   useEffect(() => {
     const view = scroller.current;
-    if (view && stick.current) {
-      view.scrollTop = view.scrollHeight;
+    if (!view || !stick.current) {
+      return;
     }
-  }, [data]);
+    const down = () => (stick.current && scroller.current ? ((scroller.current.scrollTop = scroller.current.scrollHeight), undefined) : undefined);
+    down();
+    // A chat that has just been opened is shown from its end. Its height is only an estimate until its replies are
+    // laid out, so it is put at the end again once they are, and once more after pictures and long replies settle
+    if (data && shownFor.current !== sessionId) {
+      shownFor.current = sessionId;
+      const frame = requestAnimationFrame(() => requestAnimationFrame(down));
+      const later = [setTimeout(down, 120), setTimeout(down, 400)];
+      return () => (cancelAnimationFrame(frame), later.forEach(clearTimeout));
+    }
+    return undefined;
+  }, [data, sessionId]);
 
-  const blocks = useMemo(() => (data ? buildTranscript(data.turns, data.items) : []), [data]);
+  const blocks = useMemo(() => (data ? withOpenQuestionsLast(buildTranscript(data.turns, data.items)) : []), [data]);
   const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
   const helping = useMemo(() => {
     const nodes = new Map<string, WorkNode>();
@@ -254,47 +272,104 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   // Everyone helping in this chat, in the order they were first given work: the tabs of the pane beside it
   const helpers = [...new Map([...helping.nodes.values()].sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)).map((node) => [node.sessionId, node])).values()];
   const open = pane && (pane === 'job' ? !!job : helpers.some((node) => node.sessionId === pane)) ? pane : undefined;
-  const question = data.items.find((item) => item.kind === 'question' && item.payload.state === 'open');
   const running = work?.loops.filter((story) => story.state === 'running').at(-1);
 
   // In a narrow window the job strip is the tabs: the title and the strip stay put, what is under them changes
+  // (a reply being written right now is work even before the engine's reading catches up)
+  const stands = status.busy && !session.doneAt ? (chatStanding(work, session) === 'needs' ? 'needs' : 'work') : chatStanding(work, session);
   const tabbed = !!open && narrow && !!job && !embedded && !session.parentSessionId;
   const chat = (
     <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
-      <header className="chat-head">
-        <span className="agent-face" aria-hidden="true">
-          <Icon name={icons.get(session.agentName) ?? 'person'} />
-        </span>
-        {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
-        <span className="chat-agent">{session.agentName}</span>
-        {session.runner?.access === 'read' ? (
-          <span className="work-pill" title="This agent looks, runs commands and reports back. It cannot change files.">
-            Read only
-          </span>
-        ) : session.runner?.access === 'ask' ? (
-          <span className="work-pill" title="Each change this agent wants to make is a card for you to allow.">
-            Asks first
-          </span>
-        ) : null}
-        <span className="spacer" />
-        <Outline
-          entries={outlineOf(latest(blocks, shown), helping.loops)}
-          onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
-        />
+      {inside && !embedded ? (
+        <>
+          {/* (inside Relay its top is the page bar: its name with how it stands and its agent beside it, then More, Outline and Mark as done) */}
+          <PageTitle
+            after={
+              <>
+                {/* (how it stands, in the same word and colour as its row in the Chats list: one rule, src/shared/needs.ts) */}
+                <span className={`k-chip${stands === 'open' ? '' : ` k-chip-${stands}`}`}>
+                  {stands === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
+                  {CHAT_WORD[stands]}
+                </span>
+                <span className="k-hint">{[session.agentName, session.runner?.access === 'read' ? 'read only' : session.runner?.access === 'ask' ? 'asks first' : ''].filter(Boolean).join(' · ')}</span>
+              </>
+            }
+          >
+            {chatTitle(session) || 'Untitled chat'}
+          </PageTitle>
+          <ActionBar>
+            <Menu items={[!session.parentSessionId && { label: 'Rename this chat', run: () => setRenaming(chatTitle(session) || '') }]} />
+            <Outline
+              entries={outlineOf(latest(blocks, shown), helping.loops)}
+              onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+            />
         {!session.parentSessionId ? (
           session.doneAt ? (
             <Button title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
               Done · Reopen
             </Button>
           ) : !status.busy ? (
-            <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+            <Button variant="primary" title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
               <Icon name="check" /> Mark as done
             </Button>
           ) : null
         ) : null}
-        {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
-        {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`pill tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
-      </header>
+          </ActionBar>
+          <div className="chat-about">
+            {renaming !== undefined ? (
+              <form
+                className="k-line"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void bridge.request('session.setTitle', { sessionId, title: renaming.trim() }).then(say);
+                  setRenaming(undefined);
+                }}
+              >
+                <input className="k-input" aria-label="The chat's name" autoFocus value={renaming} onChange={(event) => setRenaming(event.target.value)} />
+                <Button variant="primary" type="submit">
+                  Save
+                </Button>
+                <Button onClick={() => setRenaming(undefined)}>Cancel</Button>
+              </form>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <header className="chat-head">
+          <span className="agent-face" aria-hidden="true">
+            <Icon name={icons.get(session.agentName) ?? 'person'} />
+          </span>
+          {!session.parentSessionId ? <TitleEdit title={chatTitle(session)} fallback="Untitled chat" onSave={(title) => void bridge.request('session.setTitle', { sessionId, title }).then(say)} /> : null}
+          <span className="chat-agent">{session.agentName}</span>
+          {session.runner?.access === 'read' ? (
+            <span className="k-chip" title="This agent looks, runs commands and reports back. It cannot change files.">
+              Read only
+            </span>
+          ) : session.runner?.access === 'ask' ? (
+            <span className="k-chip" title="Each change this agent wants to make is a card for you to allow.">
+              Asks first
+            </span>
+          ) : null}
+          <span className="spacer" />
+          <Outline
+            entries={outlineOf(latest(blocks, shown), helping.loops)}
+            onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+          />
+          {!session.parentSessionId ? (
+            session.doneAt ? (
+              <Button title="Put this chat back on the Dashboard" onClick={() => void bridge.request('session.setDone', { sessionId, done: false }).then(say)}>
+                Done · Reopen
+              </Button>
+            ) : !status.busy ? (
+              <Button title="Nothing more to do here. It leaves the Dashboard and stays in History; a message to it opens it again." onClick={() => void bridge.request('session.setDone', { sessionId, done: true }).then(say)}>
+                <Icon name="check" /> Mark as done
+              </Button>
+            ) : null
+          ) : null}
+          {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
+          {stands === 'needs' || stands === 'done' ? <span className={`k-chip k-chip-${stands}`}>{CHAT_WORD[stands]}</span> : null}
+        </header>
+      )}
       {job && !embedded && !session.parentSessionId && !inside?.context ? (
         <JobStrip
           view={job}
@@ -345,7 +420,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         <details className="pending">
           <summary className="pending-head">
             <Icon name="chevron-right" />
-            <span className="label">
+            <span className="k-label">
               {pending.files.length} changed file{pending.files.length === 1 ? '' : 's'} to keep or undo
             </span>
             <Button onClick={(event) => (event.preventDefault(), void bridge.request('session.keep', { sessionId }).then((answer) => (say(answer), loadPending())))}>
@@ -372,10 +447,9 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         agent={session.agentName}
         busy={status.busy}
         working={helpers.filter((node) => node.state === 'working' || node.state === 'starting')}
-        needing={helpers.filter((node) => node.state === 'waiting')}
-        question={question ? { id: question.itemId, title: String(question.payload.title ?? ''), options: Array.isArray(question.payload.options) ? (question.payload.options as { id: string; label: string }[]) : [] } : undefined}
+        // (who waits for the owner is who the engine lists as asking them: the same list Home is drawn from)
+        needing={helpers.filter((node) => (work?.asking ?? []).includes(node.sessionId))}
         tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
-        onAnswer={(questionId, optionId) => actions.answer(questionId, { optionId })}
         onOpen={(id) => actions.openChat?.(id)}
         onStop={(id) => actions.stop?.(id)}
         onRedirect={() => (setSpeaking(true), requestAnimationFrame(() => frame.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()))}
@@ -385,7 +459,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
       {!speaking ? (
         <div className="composer composer-resume">
           <span>Read only. Messaging {session.agentName} while it works can change what it does.</span>
-          <Button size="md" onClick={() => setSpeaking(true)}>
+          <Button size="lg" onClick={() => setSpeaking(true)}>
             Message {session.agentName}
           </Button>
         </div>
@@ -436,14 +510,14 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
                 ‹ {session.agentName}'s chat
               </Button>
             ) : null}
-            <div className="pane-tabs" role="tablist">
+            <div className="k-tabs" role="tablist">
               {job ? (
-                <button type="button" role="tab" aria-selected={open === 'job'} className={open === 'job' ? 'active' : ''} onClick={() => setPane('job')}>
+                <button type="button" role="tab" aria-selected={open === 'job'} className="k-tab" onClick={() => setPane('job')}>
                   Job
                 </button>
               ) : null}
               {helpers.map((node) => (
-                <button type="button" key={node.sessionId} role="tab" aria-selected={open === node.sessionId} className={open === node.sessionId ? 'active' : ''} onClick={() => setPane(node.sessionId)}>
+                <button type="button" key={node.sessionId} role="tab" aria-selected={open === node.sessionId} className="k-tab" onClick={() => setPane(node.sessionId)}>
                   {node.agent}
                 </button>
               ))}
@@ -545,7 +619,7 @@ export function Outline({ entries, onJump }: { entries: OutlineEntry[]; onJump(t
       <summary title="Jump to a part of this chat">
         <Icon name="list-tree" /> Outline
       </summary>
-      <div className="outline-panel">
+      <div className="k-pop outline-pop">
         {entries.map((entry, index) => (
           <button type="button" key={`${entry.turnId}:${index}`} onClick={(event) => (onJump(entry.turnId), (event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open'))}>
             <NextMark of={entry.status} />
@@ -558,32 +632,12 @@ export function Outline({ entries, onJump }: { entries: OutlineEntry[]; onJump(t
 }
 
 /**
- * Pinned above the message box: the one thing that matters now. Something asked of the user (with
- * the buttons to answer it), else who is working and for how long, else nothing.
+ * Pinned above the message box: who is working and for how long, or a helper that waits for the user. A question
+ * the agent asks is not here: it is the last thing in its reply, in the chat itself, with its answers.
  */
-export function NowStrip({ agent, busy, working, needing, question, tries, onAnswer, onOpen, onStop, onRedirect, onStopSelf, now: fixed }: { agent: string; busy: boolean; working: WorkNode[]; needing: WorkNode[]; question: { id: string; title: string; options: { id: string; label: string }[] } | undefined; tries: string; onAnswer(questionId: string, optionId: string): void; onOpen(sessionId: string): void; onStop(sessionId: string): void; /** Into the message box, to give this chat's agent a new direction now. */ onRedirect?(): void; onStopSelf?(): void; now?: number }) {
+export function NowStrip({ agent, busy, working, needing, tries, onOpen, onStop, onRedirect, onStopSelf, now: fixed }: { agent: string; busy: boolean; working: WorkNode[]; needing: WorkNode[]; tries: string; onOpen(sessionId: string): void; onStop(sessionId: string): void; /** Into the message box, to give this chat's agent a new direction now. */ onRedirect?(): void; onStopSelf?(): void; now?: number }) {
   const live = useNow(fixed === undefined && working.length > 0);
   const now = fixed ?? live;
-  if (question) {
-    return (
-      <div className="now-strip ask now-question" role="status">
-        <span className="now-text">
-          <b>{agent}</b> asked: {question.title.split('\n')[0] || 'a question'}
-        </span>
-        {question.options.length ? (
-          <span className="now-answers">
-            {question.options.map((option, index) => (
-              <Button key={option.id} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => onAnswer(question.id, option.id)}>
-                {option.label}
-              </Button>
-            ))}
-          </span>
-        ) : (
-          <span className="hint">Answer it above.</span>
-        )}
-      </div>
-    );
-  }
   if (needing.length) {
     const first = needing[0];
     return (
@@ -646,18 +700,6 @@ const CAREFUL = 'relay:careful';
 export const SHOWN = 150;
 /** The latest `count` replies of a chat, in order. */
 export const latest = <T,>(blocks: T[], count: number): T[] => (blocks.length > count ? blocks.slice(blocks.length - count) : blocks);
-const HEAD_TONE: Record<string, string> = { starting: 'working', working: 'working', needs_user: 'waiting', failed: 'failed', interrupted: 'failed' };
-
-const STATE_LABEL: Record<string, string> = {
-  starting: 'Starting',
-  idle: 'Idle',
-  working: 'Working',
-  needs_user: 'Waiting for you',
-  stopped: 'Closed',
-  failed: 'Problem',
-  interrupted: 'Cut off',
-};
-
 /** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. */
 export function StartForm(props: {
   agents: AgentInfo[];
@@ -692,7 +734,7 @@ export function StartForm(props: {
         <h1>What do you want to do?</h1>
       </header>
       {!props.folders.length ? <div className="problem">Open a folder first: a chat works in a folder.</div> : null}
-      <div className={`start-box${props.attach?.dragging ? ' dragging' : ''}`} {...(props.attach?.handlers ?? {})}>
+      <div className={`k-compose${props.attach?.dragging ? ' dragging' : ''}`} {...(props.attach?.handlers ?? {})}>
         {props.attach?.dragging ? <div className="composer-drop">Drop to attach</div> : null}
         {props.attach?.chips}
         <textarea
@@ -744,7 +786,7 @@ export function StartForm(props: {
             <span className="hint">{chosen ? `Starts with ${chosen.name}${chosen.runsOn ? `, on ${chosen.runsOn}` : ''}` : ''}</span>
           )}
           <span className="spacer" />
-          <Button variant="primary" size="md" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
+          <Button variant="primary" size="lg" disabled={!ready || !!props.attach?.busy} onClick={props.onStart}>
             {props.starting ? 'Starting…' : props.text.trim() || props.attach?.attachedAny ? 'Start' : 'Start without a message'}
           </Button>
         </div>
@@ -785,7 +827,7 @@ export function StartForm(props: {
               <Icon name="comment" />
               <span className="hist-title">{chatTitle(session) ?? 'Untitled chat'}</span>
               <span className="hint">
-                {session.agentName} · {STATE_LABEL[session.state] ?? session.state}
+                {session.agentName} · {CHAT_WORD[chatStanding(undefined, session)]}
               </span>
               <span className="spacer" />
               <span className="node-time">{ago(session.updatedAt, props.now)}</span>

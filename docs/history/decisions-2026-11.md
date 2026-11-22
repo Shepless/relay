@@ -1,3 +1,5 @@
+> **History, not the current design.** This is the record of design decisions as they were made in November 2026, in order. Its early sections are corrected by its later ones. For how Relay is now, read [what Relay is](../what-relay-is.md), [how it works](../how-relay-works.md) and [how it should look and feel](../look-and-feel.md).
+
 # Relay's layout and evidence workflow
 
 Status: agreed by the owner on 2026-11-20 ("this is much better", "lock this design in"). Stages A, B and C are
@@ -361,3 +363,13 @@ The owner chose, from a mock-up of three: the bordered panel with rows inside (A
 - What is open or closed is remembered (`usePanels`), in the page's own storage where it is kept.
 - Detail folded away inside a page (a check's evidence, the plan as written, the output, a reviewer's words, git's details) shares one look, chevron on the left.
 - Still its own: the Roadmap's "To do" and "Complete" are plain labels, with "Show complete" as a button.
+
+## The kit (after 0.9.0)
+
+A check of the whole app found most kinds of piece in several versions: 10 boxes, 13 badges, 11 status marks, 47 small headings, 21 corner sizes, 27 text sizes, and two sets of colours. The owner asked for a small component library so it stops happening.
+
+- `webview/app/kit/` holds the one set of pieces: Panel, Row, Tile, Chip, Mark, Spinner, Box, Button, Tabs, Field (Select, TextInput, Choices), Label, Fold, Empty, Hint, Table, Facts, PageHead, ListHead, Bar, Line, Stack.
+- `kit.css` is their one look, from one set of tokens (`--k-*`): three corners, five text sizes, five spaces, the editor's own surfaces tinted, and four colours for how something stands. It is sent out as part of `app.css`.
+- `scripts/kit-gallery.mjs` writes the gallery: every piece in every state, in light and dark, filled with a project's data given as a file (never kept here) or with a made-up sample.
+- `kit.test.ts` fails the build when the kit's styles write a size or colour by hand, or when `app.css` gains a piece, a corner or a text size of its own. What `app.css` had when the kit was made is in `baseline.json`, and is taken out screen by screen.
+- Stages: 1 the kit, gallery and test (this); 2 Home with its Run panel, Roadmap, the slice page; 3 Chats, Agents, Knowledge, Usage, Git, Settings; 4 the chat page; 5 remove what is unused.

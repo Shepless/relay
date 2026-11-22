@@ -210,11 +210,6 @@
           "default": true,
           "markdownDescription": "Relay watches itself for signs of bugs (work stuck in a running state, screens that break, processes left behind) and shows them on the Dashboard. What it finds is kept on this computer, as ids, counts and times: nothing is sent anywhere."
         },
-        "relay.openFull": {
-          "type": "boolean",
-          "default": true,
-          "description": "Open Relay filling the window. Collapse, at the top of Relay, puts it beside your code; Open full view fills the window again. Turn this off to always open it beside your code."
-        },
         "relay.review.outcome": {
           "type": "string",
           "enum": [
@@ -325,6 +320,7 @@
     "test:soak": "npm run compile-tests && RELAY_SOAK_ROUNDS=12 node scripts/runtime-test.mjs --grep Soak",
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
     "test": "node scripts/runtime-test.mjs && vscode-test --label unit",
+    "kit:gallery": "npm run -s compile-tests && npm run -s compile && node scripts/kit-gallery.mjs \"\" docs/kit/gallery.html",
     "release": "node scripts/release.mjs",
     "inspect": "node scripts/inspect.mjs"
   },

@@ -1,0 +1,216 @@
+# How Relay should look and feel
+
+This is the rule book for every Relay screen. It says what the screens are made of, how they are laid out and how
+they speak. The code that holds it is the kit, in `webview/app/kit/`. A test keeps the screens on it.
+
+The other documents: [what Relay is](what-relay-is.md) and [how it works](how-relay-works.md).
+
+## The gallery
+
+Every piece, in every state, on one page. It is what the owner signs off, and what a new screen is checked against.
+
+- Open it: [`docs/kit/gallery.html`](kit/gallery.html), a page with nothing to install.
+- Regenerate it after changing the kit: `npm run kit:gallery`.
+- Fill it with a real project's data, to judge it on real names: `node scripts/kit-gallery.mjs data.json out.html`.
+  A project's data is never kept in this repository.
+
+| Dark | Light |
+| --- | --- |
+| ![The kit in the dark theme](kit/gallery-dark.png) | ![The kit in the light theme](kit/gallery-light.png) |
+
+## What it should feel like
+
+1. **Simple before complete.** A screen shows what the owner needs to decide or know now. Detail is one click
+   away, folded. If a screen feels busy, something moves out of it.
+2. **One of each thing.** There is one panel, one row, one badge, one button, one heading. A screen does not style
+   its own.
+3. **It says what happened and what to do.** No state is shown as a bare word with a Retry. A failure says what
+   failed, what was tried, and offers buttons that name what they do.
+4. **The owner does not read code.** They judge what was built from its outcome, its checks and its evidence.
+5. **Nothing opens a VS Code tab.** Everything opens in its place inside Relay, with Back.
+
+## The layout
+
+Relay always opens filling the window, with four columns. There is no setting for this, and no button on the rail to shrink it; the command bar (⌘K) still has "Collapse: put Relay beside your code".
+
+| Column | What it holds |
+| --- | --- |
+| The rail | The sections: Home, Roadmap, Chats, Agents, Knowledge, Git, Subscriptions, then Settings at the foot. Relay's version is at its foot. |
+| The list | What the section holds, as panels of rows. Home has Run the product, then Needs you, Active, Up next, Done. Chats has Recent (the last ten) and Older. Subscriptions has one panel for each AI tool. |
+| The middle | The one thing that is open. It starts with the page bar. |
+| The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
+
+### The bar at the top of each pane
+
+The list, the middle and the right pane each start with the same bar: the same height, surface and title size. It
+stays put while what is under it scrolls, so the three line up and the buttons are always in reach.
+
+| Pane | Left of the bar | Right of the bar |
+| --- | --- | --- |
+| The list | The section's name | Its one "new" button: New chat, New agent, New topic, Add |
+| The middle | Back (an arrow) when there is somewhere to go back to, then the name of what is open, on one line | What can be done with it |
+| The right | What the pane shows: "Agents and timeline", "A commit" | Nothing |
+
+**A page's actions live in its bar, never in its body.** A button stays in the body only when it answers something
+shown right there: Approve and "Ask for changes" on a review, "Fix it with Lead" on a failure, the answers to a
+question, "Add it" on a suggestion.
+
+How the bar lays actions out is one rule, in `splitActions` (`webview/app/kit/index.tsx`), and no page decides it
+for itself:
+
+- At most two buttons have words. The main one is filled and last, at the far right.
+- What is rare, and what cannot be undone, is under More.
+- What cannot be undone is never beside another button.
+- More is never the only thing in a bar, and never holds one harmless thing while there is room for it as a button.
+
+| Page | In the bar | Under More |
+| --- | --- | --- |
+| Knowledge topic | Quick check, **Read and edit it** | Research it |
+| Agent | Show on the team map, **Edit this agent** | |
+| Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
+| Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
+| Slice, plan to agree | Review plan, **Agree the plan** | Open its chat, Delete |
+| Slice, being built | Review plan, Open its chat | |
+| Slice, done or failed | Review plan, Open its chat | Its receipt, Delete |
+| Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
+| Milestone to plan | Review plan, **Plan its slices** | Delete |
+| Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
+| Chat | Outline, **Mark as done** | Rename |
+| A question, Git, Settings | Open its chat, or nothing | |
+
+What is not in the bar: how the thing stands, where it belongs, a line on what it is for, and its tabs. These open
+the page under the bar (the About piece, then Tabs) and scroll away with it.
+
+A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
+right pane use `PaneBar`.
+
+### A slice's page
+
+Under the bar: how it stands and where it belongs, its outcome in a sentence, the row of steps, then three tabs.
+
+| Tab | What it shows |
+| --- | --- |
+| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
+| Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
+| History | Its story one revision at a time, newest first, each revision a panel: a timeline, oldest step first (built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged). Nothing of git is here: that is its Git tab. |
+| Git | Every part is a panel: where it merges, its own copy, its work (commits and files, with lines added and removed), how it goes into the project, and what Relay did with git. Whether its tests passed is not repeated here: that is its Evidence. |
+
+### A chat
+
+- **What is said to the agent is on the right, in a panel.** The owner's own messages are tinted in Relay's indigo.
+  What Relay or another agent sends is the same panel in a quieter blue, so it reads as neither the owner's
+  message nor a card in a reply.
+- **What the agent does is a timeline on the left**, with no panel round it: its steps folded to one line, what it
+  said, then any cards, down one rail.
+- **Long machine text is folded**, the same way everywhere: "The full message", the steps, "The summary as written".
+- **An agent's closing summary** is a box headed "What you asked for, and where it stands", each point with a
+  status mark.
+- **A job** is one card: its mark, its name, who and how long, and how it went as a chip.
+- **Its top is the page bar:** the chat's name with how it stands and its agent beside it, then More (Rename),
+  Outline and "Mark as done".
+- **A question the agent asks is shown once:** as the last thing in its reply, after its summary, with its
+  answers. It is not repeated above the message box.
+- **A chat opens at its end**, on the newest message.
+
+## The pieces
+
+All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/kit.css`.
+
+| Piece | What it is for |
+| --- | --- |
+| `Panel` | A group that opens and closes: Home's groups, a milestone, a group of agents. Chevron on the left. A group's title is a quiet uppercase heading; a thing's own name reads as a name, two lines at most. No count. Closed, it says what is inside in a few words. |
+| `Row` | One thing in a list: what names it, its name, when it moved, one line under it, at most one button. |
+| `Tile` | The square that names a thing: a slice's number, an agent's initial. |
+| `Chip` | How something stands, as one coloured word. The only badge. |
+| `Mark`, `Spinner` | How something stands, as a small round sign; work under way. |
+| `Box` | One thing set apart: plain, waiting on the owner, or a problem. |
+| `Button`, `IconButton` | One shape, the height of a tab or a field. Primary (one a page), plain, danger, quiet. A button that goes somewhere is quiet with an arrow (`to`). There are no text links. |
+| `Menu` | More: what is rare or cannot be undone. |
+| `Tabs` | The views of one thing. |
+| `Field`, `Select`, `TextInput`, `Choices` | A setting or a choice, with its name and a line of help. |
+| `Label` | The one small heading over a run of things. |
+| `Fold` | Detail kept out of the way inside a page. Chevron on the left, as on a panel. |
+| `Table`, `Facts` | Things with the same few facts each; a name and its value down a page. |
+| `PaneBar`, `PageBar`, `BarActions`, `About` | The bar at the top of a pane; the middle pane's; a page's actions laid out by the one rule; what opens the page under the bar. |
+| `Bar` | How far something is. |
+| `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
+| `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
+| `Empty`, `Hint` | "Nothing here", in a line; small print. |
+| `Line`, `Stack` | Things side by side; things one under another. |
+
+Rules that go with them:
+
+- **Panels are never nested.** One level only.
+- **A path is never wrapped.** A file shows its name first and its folder quietly under it.
+- **Lines added and removed are always green and red**, wherever they appear.
+- **A closed panel that holds what is open is opened for it, and can still be closed.** It stays closed until something else in it is opened. "Needs you" opens by itself when something new arrives.
+- **"Review plan" is always in the bar of a slice and of a milestone.** It opens a chat with Lead about that plan, to talk it through or have it changed. Nothing is built from it.
+
+## Sizes and colours
+
+Everything is sized and coloured from one set of tokens at the top of `kit.css`.
+
+| Kind | Tokens |
+| --- | --- |
+| Corners | `--k-r-sm` 6px (a control), `--k-r-md` 9px (a container), `--k-r-pill` |
+| Text | `--k-t-xs` 11, `--k-t-sm` 12, `--k-t-md` 13, `--k-t-lg` 16, `--k-t-xl` 22 |
+| Space | `--k-s-1` 4 to `--k-s-5` 24 |
+| Surfaces | The editor theme's own colours, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. Relay has no colours of its own except its accent. |
+
+Relay follows the editor's theme, light or dark. It never sets a background of its own.
+
+### How something stands
+
+Four colours, each with one meaning, the same on every screen.
+
+| Colour | Means | Token |
+| --- | --- | --- |
+| Amber | It needs the owner | `--k-needs` |
+| Blue, with a spinner | It is being worked on | `--k-work` |
+| Green | It is done | `--k-done` |
+| Red | It went wrong | `--k-bad` |
+
+Grey is "still to come". Relay's indigo marks what is selected, and the one primary button.
+
+## The words
+
+- **Phases are named exactly:** Plan, Build, Test, Code Review, Your Review, Merging, Done.
+- **A slice has one status line**, the same wherever it is shown: "Build · try 2 of 3, fixing what the review asked for".
+- **The word is "try"**, not "round" or "attempt".
+- **Plain words, the owner's side of the screen.** "Merged into your branch", not "landed". No jargon the owner did
+  not use first.
+- **A button says what happens:** "Agree the plan", "Fix it with Lead", "Try again", "Switch back to main".
+- **"Needs you" is short.** It holds slices and questions. A "Needs you" page shows the thing to decide, never chat
+  history.
+
+## Keeping it this way
+
+`webview/app/kit/kit.test.ts` runs with the other tests and fails the build when:
+
+1. the kit's own styles write a corner, a text size or a colour by hand, not from a token;
+2. the screens' stylesheet (`app.css`) gains a box, badge, button, tab, panel or label of its own, or a new corner
+   or text size.
+
+What `app.css` still had of its own when the kit was made is listed in `webview/app/kit/baseline.json`. Nothing
+may be added to that list. When a screen is moved onto the kit, the list is shrunk with
+`KIT_BASELINE=write node scripts/runtime-test.mjs --grep "The kit"`.
+
+### Adding or changing a screen
+
+1. Build it from the pieces above. If a piece is missing, add it to the kit and to the gallery first.
+2. Put its name and buttons in the page bar. Keep to two buttons with words.
+3. Run `npm run kit:gallery` if the kit changed, and look at the page in light and dark.
+4. Design first: the owner sees a mock-up or the gallery before a screen they use is replaced.
+
+## What still has a shape of its own
+
+Every screen takes its buttons, chips, tabs, labels, boxes, corners and text sizes from the kit. `baseline.json`
+lists no piece of a screen's own any more: only six corner shapes (a chat bubble's, a bar's) and five text sizes
+that are relative to the text around them.
+
+A few things are built on a kit surface but keep a layout of their own, because nothing else is shaped like them:
+
+- A job in a chat (`k-card jc`), with its folding rows.
+- The message box (`k-compose`) and the pickers that open from it (`k-pop`).
+- The command bar (`k-pop`).
+- The picture of the branches in Git.

@@ -439,7 +439,8 @@ export class SliceRecords {
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
     // (said after what it is doing, so anything that reads how its line begins still reads the same)
-    return { ...record, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
+    const mergeWaits = record.state === 'merging' && !(record.runId && store.landingOf(record.runId)?.state === 'adding') && !this.deps.autoMerge();
+    return { ...record, mergeWaits, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null };
   }
 
   /**

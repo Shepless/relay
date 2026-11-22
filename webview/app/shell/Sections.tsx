@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { Running } from '../next/RunControl';
+import { CHAT_WORD, milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
+import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
 import type { KnowledgeTopic } from '../../../src/shared/contracts/knowledge';
@@ -10,69 +12,78 @@ import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { GitGraph } from '../next/GitGraph';
-import { leftBehind, gitLog, type GitActions } from '../next/GitPanel';
+import { leftBehind, gitLog, movedFrom, type GitActions } from '../next/GitPanel';
 import type { RoadmapActions } from '../next/Roadmap';
 import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
-import type { PanelSubject } from '../next/SidePanel';
 import { liveStates } from '../team/TeamTab';
-import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
-import { Panel } from './Panel';
+import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
+import { Panel, useHolding } from '../kit/Panel';
+import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
+import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
-/** A page in the middle column made of a title, its buttons and its sections (Git, Usage, an agent, a topic). */
-export function SubjectPage({ subject, icon, lead }: { subject: PanelSubject; icon?: ReactNode; lead?: ReactNode }) {
-  return (
-    <>
-      <div className="rl-head">
-        {icon}
-        <div className="rl-grow">
-          <h1>{subject.title}</h1>
-          <p>{subject.kind}</p>
-        </div>
-      </div>
-      {subject.actions.length ? (
-        <div className="rl-row">
-          {subject.actions.map((action, index) => (
-            <Button key={action.label} variant={action.danger ? 'danger' : index === 0 ? 'primary' : 'secondary'} icon={action.icon} onClick={action.run}>
-              {action.label}
-            </Button>
-          ))}
-        </div>
-      ) : null}
-      {lead}
-      <div className="rl-subject">{subject.body}</div>
-    </>
-  );
-}
+/** How many chats are "Recent" in the Chats list. */
+export const RECENT_CHATS = 10;
 
-const CHAT_WORD: Record<ChatRow['state'], string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: '' };
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
 export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
+  // The ten that moved last are "Recent"; the rest are "Older", closed until asked for
+  const recent = rows.slice(0, RECENT_CHATS);
+  const older = rows.slice(RECENT_CHATS);
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set(['older']));
+  const toggle = (id: string) => setShut((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]));
+  // (Older is opened for the chat that is open beside the list; it can still be closed)
+  const holding = useHolding(selected);
+  const said = (list: ChatRow[]) => {
+    const needs = list.filter((row) => row.state === 'needs').length;
+    const work = list.filter((row) => row.state === 'work').length;
+    return [needs ? `${needs} need${needs === 1 ? 's' : ''} you` : '', work ? `${work} working` : ''].filter(Boolean).join(' · ') || `${list.length} chat${list.length === 1 ? '' : 's'}`;
+  };
+  const item = (row: ChatRow) => (
+    <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
+      <Num round>{row.agent.charAt(0)}</Num>
+      <b>{row.title}</b>
+      <span className="rl-ago">{agoOf(row.at, now)}</span>
+      {/* (how it stands is a chip, the same word and colour as everywhere else) */}
+      <span className="rl-sub rl-sub-line">
+        {row.state !== 'open' ? (
+          <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
+            {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
+            {CHAT_WORD[row.state]}
+          </span>
+        ) : null}
+        {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
+      </span>
+    </button>
+  );
   return (
     <>
-      <div className="rl-lh">
-        <h2>Chats</h2>
-        <Button variant="primary" onClick={onNew}>
-          New chat
-        </Button>
-      </div>
-      {rows.map((row) => (
-        <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-          <Num round>{row.agent.charAt(0)}</Num>
-          <b>{row.title}</b>
-          <span className="rl-ago">{agoOf(row.at, now)}</span>
-          <span className={`rl-sub${row.state === 'needs' ? ' rl-needs-text' : ''}`}>
-            {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent, CHAT_WORD[row.state]].filter(Boolean).join(' · ')}
-          </span>
-        </button>
-      ))}
-      {!rows.length ? <p className="rl-none">No chats yet. New chat starts one with Lead.</p> : null}
-      <span className="rl-grow" />
+      <PaneBar
+        title="Chats"
+        action={
+          <Button variant="primary" onClick={onNew}>
+            New chat
+          </Button>
+        }
+      />
+      {/* (the last ten, then the rest folded away; the same panels as Home) */}
+      {rows.length ? (
+        <Panel title="Recent" mark={<span className={`k-mark k-mark-${recent.some((row) => row.state === 'needs') ? 'needs' : recent.some((row) => row.state === 'work') ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has('recent')} onToggle={() => toggle('recent')} hint={said(recent)}>
+          {recent.map(item)}
+        </Panel>
+      ) : null}
+      {older.length ? (
+        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={holding.isOpen('older', shut.has('older'), older.some((row) => row.id === selected))} onToggle={() => holding.toggle('older', shut.has('older'), older.some((row) => row.id === selected), () => toggle('older'))} hint={`${older.length} more`}>
+          {older.map(item)}
+        </Panel>
+      ) : null}
+      {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
+      <span className="k-grow" />
       {old ? (
-        <button type="button" className="rl-btn" onClick={onDeleteOld}>
+        <button type="button" className="k-btn" onClick={onDeleteOld}>
           Delete chats older than a week · {old}
         </button>
       ) : null}
@@ -81,24 +92,21 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
 }
 
 /** Agents, by what they are doing now. */
-export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
+export function AgentList({ agents, dashboard, asking, selected, onPick, onNew, onMap }: { agents: TeamAgent[]; dashboard: Dashboard | undefined; /** The agents that ask the owner something, from the one list of what needs them (src/shared/needs.ts). */ asking: ReadonlySet<string>; selected: string | undefined; onPick(name: string): void; onNew(): void; onMap(): void }) {
   const live = liveStates(dashboard);
   // (its groups open and close like every other panel; all start open)
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const groups: [string, TeamAgent[]][] = [
-    ['Needs you', agents.filter((agent) => live.get(agent.name) === 'waiting')],
-    ['Running', agents.filter((agent) => live.has(agent.name) && live.get(agent.name) !== 'waiting')],
-    ['Idle', agents.filter((agent) => !live.has(agent.name))],
+    ['Needs you', agents.filter((agent) => asking.has(agent.name))],
+    ['Running', agents.filter((agent) => !asking.has(agent.name) && (live.get(agent.name) === 'working' || live.get(agent.name) === 'starting'))],
+    ['Idle', agents.filter((agent) => !asking.has(agent.name) && live.get(agent.name) !== 'working' && live.get(agent.name) !== 'starting')],
   ];
   return (
     <>
-      <div className="rl-lh">
-        <h2>Agents</h2>
-        <Button onClick={onNew}>New agent</Button>
-      </div>
+      <PaneBar title="Agents" action={<Button onClick={onNew}>New agent</Button>} />
       {groups.map(([name, list]) =>
         list.length || name !== 'Needs you' ? (
-          <Panel key={name} title={name} mark={<span className={`rl-ring rl-ring-${name === 'Needs you' ? 'needs' : name === 'Running' ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has(name)} onToggle={() => setShut((current) => new Set(current.has(name) ? [...current].filter((other) => other !== name) : [...current, name]))} hint={list.length ? list.slice(0, 3).map((agent) => agent.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '') : 'none'}>
+          <Panel key={name} title={name} mark={<span className={`k-mark k-mark-${name === 'Needs you' ? 'needs' : name === 'Running' ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has(name)} onToggle={() => setShut((current) => new Set(current.has(name) ? [...current].filter((other) => other !== name) : [...current, name]))} hint={list.length ? list.slice(0, 3).map((agent) => agent.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '') : 'none'}>
             {list.map((agent) => (
               <button type="button" key={agent.name} className="rl-item" aria-current={selected === agent.name ? 'true' : undefined} onClick={() => onPick(agent.name)}>
                 <Num round>{agent.name.charAt(0)}</Num>
@@ -107,58 +115,21 @@ export function AgentList({ agents, dashboard, selected, onPick, onNew, onMap }:
                 <span className="rl-sub">{agent.description ?? agent.runsOn}</span>
               </button>
             ))}
-            {!list.length ? <p className="rl-none">None.</p> : null}
+            {!list.length ? <p className="k-empty">None.</p> : null}
           </Panel>
         ) : null,
       )}
-      <span className="rl-grow" />
-      <button type="button" className="rl-btn" onClick={onMap}>
+      <span className="k-grow" />
+      <button type="button" className="k-btn" onClick={onMap}>
         Team map: who hands work to whom
       </button>
     </>
   );
 }
 
-const ACCESS = { read: 'Read only', ask: 'Asks before it changes anything', auto: 'Changes files without asking' } as const;
-
-/** One agent: what it does, what it runs on and what it may do. Editing it, and the team map, open here in its place. */
-export function AgentPage({ agent, onEdit, onMap }: { agent: TeamAgent; onEdit(): void; onMap(): void }) {
-  return (
-    <>
-      <div className="rl-head">
-        <Num big round>
-          {agent.name.charAt(0)}
-        </Num>
-        <div>
-          <h1>{agent.name}</h1>
-          <p>{agent.description ?? 'An agent of this team.'}</p>
-        </div>
-      </div>
-      <dl className="rl-kv">
-        <dt>Runs on</dt>
-        <dd>{[agent.runsOn, agent.model, agent.effort].filter(Boolean).join(' · ')}</dd>
-        <dt>May</dt>
-        <dd>{agent.access ? ACCESS[agent.access] : agent.readOnly ? ACCESS.read : "As Relay's own setting says"}</dd>
-        {agent.fallbacks.length ? (
-          <>
-            <dt>When its allowance runs low</dt>
-            <dd>{agent.fallbacks.join(', ')}</dd>
-          </>
-        ) : null}
-      </dl>
-      <div className="rl-row">
-        <Button variant="primary" onClick={onEdit}>
-          Edit this agent
-        </Button>
-        <Button onClick={onMap}>Show on the team map</Button>
-      </div>
-    </>
-  );
-}
-
 const listed = (title: string, items: string[], none: string) => (
   <section>
-    <div className="rl-h">
+    <div className="k-label">
       <span>{title}</span>
       <b>{items.length || ''}</b>
     </div>
@@ -167,17 +138,16 @@ const listed = (title: string, items: string[], none: string) => (
         <span>{item}</span>
       </div>
     ))}
-    {!items.length ? <p className="rl-none">{none}</p> : null}
+    {!items.length ? <p className="k-empty">{none}</p> : null}
   </section>
 );
 
 /** Beside an agent: what it is working on now, who it hands work to, and what it knows. */
-export function AgentSide({ agent, working }: { agent: TeamAgent; working: string[] }) {
+export function AgentSide({ working }: { working: string[] }) {
   return (
     <>
+      {/* (who it hands work to and what it knows are on its page, in the middle: here is only what it is doing now) */}
       {listed('Working on', working, 'Nothing right now.')}
-      {listed('Hands work to', agent.handoffs, 'Nobody.')}
-      {listed('Knows', agent.knowledge, 'No topic of its own.')}
     </>
   );
 }
@@ -186,10 +156,9 @@ export function AgentSide({ agent, working }: { agent: TeamAgent; working: strin
 export function TopicSide({ topic }: { topic: KnowledgeTopic }) {
   return (
     <>
-      {listed('Given to', topic.everyone ? ['Every agent'] : topic.owners, 'Agents whose task touches what it covers.')}
+      {/* (who it is given to and what it covers are on its page, in the middle: here is how much it is used, and where it is kept) */}
       {listed('Used', [`${topic.given} time${topic.given === 1 ? '' : 's'}`, `${topic.files} file${topic.files === 1 ? '' : 's'}`], '')}
       {listed('Kept in', [topic.scope === 'project' ? 'This project' : 'Every project'], '')}
-      {listed('Covers', topic.covers, 'No paths named.')}
     </>
   );
 }
@@ -200,10 +169,7 @@ export const topicLine = (topic: KnowledgeTopic) =>
 export function TopicList({ topics, selected, onPick, onNew, suggestions }: { topics: KnowledgeTopic[]; selected: string | undefined; onPick(name: string): void; onNew(): void; suggestions: number }) {
   return (
     <>
-      <div className="rl-lh">
-        <h2>Knowledge</h2>
-        <Button onClick={onNew}>New topic</Button>
-      </div>
+      <PaneBar title="Knowledge" action={<Button onClick={onNew}>New topic</Button>} />
       {suggestions ? (
         <button type="button" className="rl-item" aria-current={selected === '' ? 'true' : undefined} onClick={() => onPick('')}>
           <Num>{suggestions}</Num>
@@ -220,7 +186,7 @@ export function TopicList({ topics, selected, onPick, onNew, suggestions }: { to
           <span className={`rl-sub${topic.toCheck.length ? ' rl-needs-text' : ''}`}>{topicLine(topic)}</span>
         </button>
       ))}
-      {!topics.length ? <p className="rl-none">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
+      {!topics.length ? <p className="k-empty">No knowledge yet. A topic is what agents are told about a part of the project.</p> : null}
     </>
   );
 }
@@ -232,14 +198,15 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   }
   return (
     <>
-      <h2 className="rl-s">Suggested by agents</h2>
+      <PageTitle>Suggested by agents</PageTitle>
+      <About>What agents learned while working that they think is worth keeping. Add it to the knowledge, or dismiss it.</About>
       {proposals.map((proposal) => (
-        <div key={proposal.id} className="rl-box">
+        <div key={proposal.id} className="k-box">
           <b>{proposal.kind === 'note' ? `A note for ${proposal.topic}` : `A new topic: ${proposal.title}`}</b>
           <span className="rl-muted">
             {proposal.text} · suggested by {proposal.agent}
           </span>
-          <div className="rl-row">
+          <div className="k-line">
             <Button variant="primary" onClick={() => onResolve(proposal.id, true)}>
               Add it
             </Button>
@@ -251,103 +218,44 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
   );
 }
 
-export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: KnowledgeTopic; onOpen(): void; onCheck(): void; onResearch(): void }) {
-  return (
-    <>
-      <div className="rl-head">
-        <Num big>{topic.title.charAt(0)}</Num>
-        <div>
-          <h1>{topic.title}</h1>
-          <p>{topicLine(topic)}</p>
-        </div>
-      </div>
-      <dl className="rl-kv">
-        {topic.description ? (
-          <>
-            <dt>What it covers</dt>
-            <dd>{topic.description}</dd>
-          </>
-        ) : null}
-        <dt>Where it stands</dt>
-        <dd>{topic.toCheck.length ? topic.toCheck.map((issue) => issue.text).join(' ') : `Up to date${topic.verified ? `, checked ${topic.verified}` : ''}.`}</dd>
-      </dl>
-      <div className="rl-row">
-        <Button variant="primary" onClick={onOpen}>
-          Read and edit it
-        </Button>
-        <Button onClick={onCheck}>Quick check</Button>
-        <Button onClick={onResearch}>Research it</Button>
-      </div>
-    </>
-  );
-}
-
-/** Settings: how Relay sits in the window, what is left to set up in this project, what Relay noticed about itself, then the rest. */
-export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onAgent, onTopic, known }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** An agent or a topic picked in its tab: opened in its own section. */ onAgent?(name: string): void; onTopic?(name: string): void; /** The agents and topics that have a page of their own to open. */ known?: { agents: string[]; topics: string[] } }) {
-  const [openFull, setOpenFull] = useState<boolean | undefined>();
+/** Settings: what is left to set up in this project and what Relay noticed about itself; when the owner approves; and the worktrees. Agents, knowledge and usage have sections of their own. */
+export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [review, setReview] = useState<'required' | 'off' | undefined>();
   const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
   useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setOpenFull(answer.value.openFull), setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
+    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
   }, [bridge]);
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
-  const choose = (value: boolean) => (setOpenFull(value), void bridge.host('host.window.setOpenFull', { openFull: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  const [tab, setTab] = useState<SettingsTab>('general');
+  const [tab, setTab] = useState<SettingsTab>('approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useQuery(
     bridge,
     async () => {
-      const [answers, agents, packs, worktrees, usage] = await Promise.all([bridge.request('answers.list', {}), bridge.request('agents.list', {}), bridge.request('knowledge.list', {}), bridge.request('worktrees.list', {}), bridge.request('usage.get', {})]);
-      return { answers: answers.ok ? answers.value : [], agents: agents.ok ? agents.value : [], packs: packs.ok ? packs.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [], usage: usage.ok ? usage.value.limits : [] };
+      const [answers, worktrees] = await Promise.all([bridge.request('answers.list', {}), bridge.request('worktrees.list', {})]);
+      return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
     },
     { tables: 'all' },
   ).value;
   const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>
-      <div className="rl-top">
-        <h1 className="rl-title">Settings</h1>
-      </div>
-      <div className="rl-tabs" role="tablist">
-        {SETTINGS_TABS.map(([id, label]) => (
-          <button type="button" key={id} role="tab" className="rl-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-            {label}
-            {id === 'general' && noted ? <span className="rl-tab-n">{noted}</span> : null}
-          </button>
-        ))}
-      </div>
-      {tab === 'general' ? (
-        <div className="rl-stack rl-narrowcol">
-          <div className="rl-h">
-            <span>Window</span>
-          </div>
-          <div role="radiogroup" aria-label="How Relay opens" className="rl-stack">
-            {(
-              [
-                [true, 'Open Relay filling the window', 'Collapse puts it beside your code.'],
-                [false, 'Open Relay beside your code', 'Open full view fills the window.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={title} className="rl-opt" role="radio" aria-checked={openFull === value} onClick={() => choose(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
+      <PageTitle>Settings</PageTitle>
+      {/* (what is left to set up, and what Relay noticed about itself: said at the top when there is any, whichever tab is open; they are what the count on Settings counts) */}
+      {noted ? (
+        <div className="k-stack rl-narrowcol">
           {todo.length ? (
             <>
-              <div className="rl-h">
+              <div className="k-label">
                 <span>Left to set up in this project</span>
                 <b>{todo.length}</b>
               </div>
               {todo.map((item) => (
-                <div key={item.id} className="rl-box">
+                <div key={item.id} className="k-box">
                   <b>{item.title}</b>
                   <span className="rl-muted">{item.detail}</span>
-                  <div className="rl-row">
+                  <div className="k-line">
                     {item.actions.slice(0, 2).map((action, index) => (
                       <Button key={action.id} variant={index === 0 ? 'primary' : 'secondary'} onClick={() => onSetupFix(action.id)}>
                         {action.label}
@@ -357,7 +265,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
                 </div>
               ))}
               {!setup?.hidden ? (
-                <div className="rl-row">
+                <div className="k-line">
                   <Button variant="link" onClick={onSetupHide}>
                     Not now: stop counting these
                   </Button>
@@ -367,12 +275,12 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           ) : null}
           {health?.now.length ? (
             <>
-              <div className="rl-h">
+              <div className="k-label">
                 <span>Relay noticed about itself</span>
                 <b>{health.now.length}</b>
               </div>
               {health.now.map((finding) => (
-                <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`rl-box${finding.severity === 'problem' ? ' rl-box-bad' : ''}`}>
+                <div key={`${finding.kind}:${finding.ids.join(',')}`} className={`k-box${finding.severity === 'problem' ? ' k-box-bad' : ''}`}>
                   <b>{finding.what}</b>
                   <span className="rl-muted">
                     {finding.count > 1 ? `${finding.count} times · ` : ''}
@@ -380,7 +288,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
                   </span>
                 </div>
               ))}
-              <div className="rl-row">
+              <div className="k-line">
                 <Button onClick={onCopyHealth}>Copy report</Button>
                 <Button variant="link" onClick={onClearHealth}>
                   Dismiss
@@ -390,12 +298,19 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           ) : null}
         </div>
       ) : null}
+      <div className="k-tabs" role="tablist">
+        {SETTINGS_TABS.map(([id, label]) => (
+          <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
       {tab === 'approvals' ? (
-        <div className="rl-stack rl-narrowcol">
-          <div className="rl-h">
+        <div className="k-stack rl-narrowcol">
+          <div className="k-label">
             <span>Do you agree each plan?</span>
           </div>
-          <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="rl-stack">
+          <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="k-stack">
             {(
               [
                 ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
@@ -409,10 +324,10 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
               </button>
             ))}
           </div>
-          <div className="rl-h">
+          <div className="k-label">
             <span>When do you approve?</span>
           </div>
-          <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="rl-stack">
+          <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="k-stack">
             {(
               [
                 ['never', 'Auto', "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself."],
@@ -427,7 +342,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
               </button>
             ))}
           </div>
-          <div className="rl-h">
+          <div className="k-label">
             <span>Things you have allowed</span>
             <b>{data?.answers.length || ''}</b>
           </div>
@@ -436,8 +351,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
             <div className="rl-rows">
               {data.answers.map((answer) => (
                 <div key={answer.key} className="rl-rowline">
-                  <span className="rl-grow">{answer.label}</span>
-                  <span className="rl-chip rl-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
+                  <span className="k-grow">{answer.label}</span>
+                  <span className="k-chip k-chip-quiet">{answer.value === 'allow' ? 'Allowed' : answer.value}</span>
                   <Button variant="link" onClick={() => void bridge.request('answers.remove', { key: answer.key })}>
                     Remove
                   </Button>
@@ -445,90 +360,29 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
               ))}
             </div>
           ) : (
-            <p className="rl-none">Nothing yet.</p>
-          )}
-        </div>
-      ) : null}
-      {tab === 'usage' ? <UsageTable limits={data?.usage} now={Date.now()} onRead={() => void bridge.request('usage.refresh', {})} /> : null}
-      {tab === 'agents' ? (
-        <div className="rl-stack rl-narrowcol">
-          <p className="rl-muted">Who is on the team and what each runs on. Pick one to open it in Agents, where it is read and edited.</p>
-          <div className="rl-rows">
-            {(data?.agents ?? []).map((agent) => {
-              const inside = (
-                <>
-                  <Num round>{agent.name.charAt(0).toUpperCase()}</Num>
-                  <span className="rl-grow rl-rowtext">
-                    <b>{agent.name}</b>
-                    <span className="rl-muted">{agent.description || 'No description.'}</span>
-                  </span>
-                  <span className="rl-chip rl-chip-quiet">{agent.runnerKind}</span>
-                </>
-              );
-              // (one of the team has a page to open; an AI tool listed as itself has none)
-              return onAgent && known?.agents.includes(agent.name) ? (
-                <button type="button" key={agent.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${agent.name}`} onClick={() => onAgent(agent.name)}>
-                  {inside}
-                </button>
-              ) : (
-                <div key={agent.name} className="rl-rowline rl-rowline-top">
-                  {inside}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-      {tab === 'knowledge' ? (
-        <div className="rl-stack rl-narrowcol">
-          <p className="rl-muted">What agents are given to read about this project, by topic. Pick one to open it in Knowledge, where it is read, checked and edited.</p>
-          {data?.packs.length ? (
-            <div className="rl-rows">
-              {data.packs.map((pack) => {
-                const inside = (
-                  <>
-                    <span className="rl-grow rl-rowtext">
-                      <b>{pack.name}</b>
-                      <span className="rl-muted">{pack.summary}</span>
-                    </span>
-                    <span className="rl-chip rl-chip-quiet" title={`${pack.characters.toLocaleString()} characters`}>{sizeOf(pack.characters)}</span>
-                  </>
-                );
-                return onTopic && known?.topics.includes(pack.name) ? (
-                  <button type="button" key={pack.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${pack.name}`} onClick={() => onTopic(pack.name)}>
-                    {inside}
-                  </button>
-                ) : (
-                  <div key={pack.name} className="rl-rowline rl-rowline-top">
-                    {inside}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="rl-none">This project has no knowledge yet, or no chat has been started.</p>
+            <p className="k-empty">Nothing yet.</p>
           )}
         </div>
       ) : null}
       {tab === 'worktrees' ? (
-        <div className="rl-stack rl-narrowcol">
+        <div className="k-stack rl-narrowcol">
           <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged; what is left over is on the Git page.</p>
           {data?.worktrees.length ? (
             <div className="rl-rows">
               {data.worktrees.map((worktree) => (
                 <div key={worktree.id} className="rl-rowline rl-rowline-top">
-                  <span className="rl-grow rl-rowtext">
+                  <span className="k-grow rl-rowtext">
                     <b>
                       <code>{worktree.branch}</code>
                     </b>
                     <span className="rl-muted rl-path">{worktree.path}</span>
                   </span>
-                  <span className={`rl-chip ${worktree.state === 'ready' ? 'rl-chip-work' : 'rl-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
+                  <span className={`k-chip ${worktree.state === 'ready' ? 'k-chip-work' : 'k-chip-quiet'}`}>{worktree.state === 'ready' ? 'In use' : worktree.state}</span>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="rl-none">None: nothing is being built.</p>
+            <p className="k-empty">None: nothing is being built.</p>
           )}
         </div>
       ) : null}
@@ -536,94 +390,46 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   );
 }
 
-type SettingsTab = 'general' | 'approvals' | 'usage' | 'agents' | 'knowledge' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['usage', 'Usage'], ['agents', 'Agents'], ['knowledge', 'Knowledge'], ['worktrees', 'Worktrees']];
+type SettingsTab = 'approvals' | 'worktrees';
+const SETTINGS_TABS: [SettingsTab, string][] = [['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
 
-/** A size a person can weigh: "4.6k characters". */
-const sizeOf = (characters: number) => `${characters >= 1000 ? `${(characters / 1000).toFixed(1)}k` : characters} characters`;
-
-/** How long until a moment, in a few words: "in 3h 20m", "in 6 days", "now". */
-export function untilOf(at: number, now: number): string {
-  const minutes = Math.round((at - now) / 60_000);
-  if (minutes <= 0) {
-    return 'now';
-  }
-  if (minutes < 60) {
-    return `in ${minutes}m`;
-  }
-  if (minutes < 48 * 60) {
-    return `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-  }
-  return `in ${Math.round(minutes / (24 * 60))} days`;
-}
-
-/** Usage, one card per AI tool: each of its limits as a bar, how much is used, and when it starts again. */
-export function UsageTable({ limits, now, onRead }: { limits: { runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null }[] | undefined; now: number; onRead(): void }) {
-  const tools = [...new Set((limits ?? []).map((limit) => limit.runnerKind))];
-  return (
-    <div className="rl-stack rl-narrowcol">
-      <p className="rl-muted">How much of each AI tool's allowance is used, as the tool itself reports it. Amber from 75%, red from 90%. The Usage page, on the left, has more.</p>
-      {tools.map((tool) => (
-        <section key={tool} className="rl-box rl-usage">
-          <b className="rl-usage-tool">{tool}</b>
-          {(limits ?? [])
-            .filter((limit) => limit.runnerKind === tool)
-            .map((limit) => {
-              const used = Math.max(0, Math.min(100, Math.round(limit.usedPercent)));
-              return (
-                <div key={limit.label} className={`rl-meter${used >= 90 ? ' rl-meter-bad' : used >= 75 ? ' rl-meter-warn' : ''}`}>
-                  <span className="rl-meter-name">{limit.label}</span>
-                  <span className="rl-meter-n">{used}%</span>
-                  <span className="rl-track" role="img" aria-label={`${used}% used`}>
-                    <i style={{ width: `${used}%` }} />
-                  </span>
-                  <span className="rl-meter-when">{limit.resetsAt ? `Starts again ${untilOf(limit.resetsAt, now)} · ${new Date(limit.resetsAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'No reset time given'}</span>
-                </div>
-              );
-            })}
-        </section>
-      ))}
-      {!tools.length ? <p className="rl-none">Nothing heard yet. Usage appears after an agent has replied once.</p> : null}
-      <div className="rl-row">
-        <Button onClick={onRead}>Read usage again now</Button>
-      </div>
-    </div>
-  );
-}
 
 /**
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
  * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now, run }: { /** The app's one running state: a milestone that waits for the owner's review can be run from its box before they decide. */ run?: Running; milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
   const record = milestone.record;
-  const done = entries.filter((entry) => entry.phase === 'done').length;
+  const { done } = milestoneProgress(milestone);
+  // (looked at before it is decided on: its work so far, run the same way as from Home, from the same running state)
+  const shown = runToReview(run, milestone.id, { kind: 'milestone', name: 'this milestone', runs: `Runs this milestone's work so far (every slice merged into it), on a copy of your content: it is not merged into your branch yet.`, stops: 'It stops when you approve.' });
+  const stands = milestoneStanding(milestone, milestone.status);
   const into = record?.baseBranch ?? 'your branch';
-  const commitFirst = /^commit first\b/i.test(record?.reason ?? '');
+  const commitFirst = milestoneWaits(milestone) === 'commit';
   // (what can be started now, here as well as on its row in the list)
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   return (
     <>
-      <div className="rl-top">
-        <span className={`rl-badge${record?.state === 'failed' ? (commitFirst ? ' rl-b-needs' : ' rl-b-bad') : record?.state === 'done' ? ' rl-b-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>
-        {record ? <code className="rl-muted">{record.branch}</code> : null}
-        <span className="rl-grow" />
-        {more.deleteMilestone && record?.state !== 'merging' ? (
-          <Button variant="link" title="Removes it from the roadmap with its slice plans, after asking once" onClick={() => more.deleteMilestone?.(milestone.id)}>
-            Delete
-          </Button>
-        ) : null}
-      </div>
-      <div className="rl-head">
-        <Num big>{milestone.id.slice(0, 3).toUpperCase()}</Num>
-        <div>
-          <h1>{milestone.title}</h1>
-          <p>{milestone.summary[0] ?? milestone.hint}</p>
-        </div>
-      </div>
+      <PageTitle>{milestone.title}</PageTitle>
+      {/* (its buttons are all in the bar: build what is ready, or plan its slices; Delete under More unless it is all there is) */}
+      <ActionBar>
+        <BarActions
+          actions={[
+            // (always there: a chat with Lead about this milestone and its slices' plans)
+            more.reviewMilestone ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this milestone: what it is for, its slices and their plans', run: () => more.reviewMilestone?.(milestone.id) } : null,
+            milestone.planning ? { label: 'Open its chat', run: () => actions.openChat(milestone.planning as string) } : null,
+            !entries.length && !milestone.planning && milestone.canPlan ? { label: 'Plan its slices', primary: true, run: () => actions.planMilestone(milestone.id, milestone.title) } : null,
+            ...ready.map((entry, index) => ({ label: `Build slice ${entry.n}`, primary: index === 0, rare: index > 0, title: `Builds ${entry.slice.title} on its own branch, tests it, has it reviewed and merges it into this milestone`, run: () => actions.build(entry.slice.specPath, false) })),
+            more.deleteMilestone && record?.state !== 'merging' ? { label: 'Delete', danger: true, title: 'Removes it from the roadmap with its slice plans, after asking once', run: () => more.deleteMilestone?.(milestone.id) } : null,
+          ]}
+        />
+      </ActionBar>
+      <About chip={<span className={`k-chip k-chip-lg k-chip-accent${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
+        {milestone.summary[0] ?? milestone.hint}
+      </About>
       {entries.length ? (
         <div>
-          <div className="rl-label">Slices done</div>
+          <div className="k-label">Slices done</div>
           <div className="rl-bar">
             <span>
               {done} / {entries.length}
@@ -635,26 +441,18 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
         </div>
       ) : null}
       {!entries.length ? (
-        <section className="rl-box">
+        <section className="k-box">
           <h3>{milestone.planning ? 'Being broken into slices now' : 'Not broken into slices yet'}</h3>
           <p className="rl-muted">Lead and the Architect write its slices, each with what it is for and its checks. They appear here by themselves; nothing is built until you agree a slice and start it.</p>
-          <div className="rl-row">
-            {milestone.planning ? (
-              <Button onClick={() => actions.openChat(milestone.planning as string)}>Open its chat</Button>
-            ) : milestone.canPlan ? (
-              <Button variant="primary" onClick={() => actions.planMilestone(milestone.id, milestone.title)}>
-                Plan its slices
-              </Button>
-            ) : null}
-          </div>
         </section>
       ) : record?.state === 'awaiting' ? (
         <>
           <h2 className="rl-s">Waiting on you</h2>
-          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead">
+          <ReviewCard title="Does the milestone do what you asked?" approve="Approve the milestone" onApprove={() => more.approveMilestone?.(milestone.id)} onChanges={(text) => more.milestoneChanges?.(milestone.id, milestone.title, text)} sendTo="Lead" first={shown?.button}>
             <p className="rl-muted">
-              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence; run the product from this milestone to try it.
+              Every slice is done and merged into <code>{record.branch}</code>. Approving merges the milestone into <code>{into}</code> by itself, once it is brought up to date with it and the tests pass. Asking for changes has Lead plan them as new slices of this milestone. Each slice below has its own evidence.
             </p>
+            {shown?.line}
           </ReviewCard>
         </>
       ) : record?.state === 'failed' ? (
@@ -674,9 +472,9 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
           </FailureCard>
         </>
       ) : (
-        <section className="rl-box">
-          <div className="rl-row">
-            {record?.state === 'done' ? <Dot of="ok" /> : record?.state === 'merging' ? <span className="rl-spin" aria-hidden="true" /> : <Dot of="no" />}
+        <section className="k-box">
+          <div className="k-line">
+            {record?.state === 'done' ? <Dot of="ok" /> : record?.state === 'merging' ? <span className="k-spin" aria-hidden="true" /> : <Dot of="no" />}
             <b>
               {record?.state === 'done' ? (
                 <>
@@ -709,22 +507,18 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
         </section>
       )}
       {ready.length ? (
-        <section className="rl-box">
+        <section className="k-box">
           <h3>{ready.length === 1 ? 'One slice can be built now' : `${ready.length} slices can be built now`}</h3>
           <p className="rl-muted">Its plan is agreed and nothing it waits for is still to come. Each is built on its own branch, tested, reviewed and merged into this milestone by itself.</p>
-          <div className="rl-answers">
-            {ready.map((entry, index) => (
-              <Button key={entry.slice.specPath} variant={index === 0 ? 'primary' : 'secondary'} size="md" onClick={() => actions.build(entry.slice.specPath, false)}>
-                Build {entry.n} {entry.slice.title}
-              </Button>
-            ))}
-          </div>
+          <p className="rl-muted">
+            Ready: {ready.map((entry) => `${entry.n} ${entry.slice.title}`).join(', ')}. Build {ready.length === 1 ? 'it' : 'them'} from the bar above.
+          </p>
         </section>
       ) : null}
       {entries.length ? (
         <>
           <h2 className="rl-s">Its slices</h2>
-          <div className="rl-stack">
+          <div className="k-stack">
             {entries.map((entry) => (
               <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
             ))}
@@ -765,9 +559,7 @@ export function LogView({ bridge }: { bridge: Bridge }) {
   }, { tables: ['product_runs'], everyMs: 2000 }).value;
   return (
     <>
-      <div className="rl-top">
-        <h1 className="rl-title">The log of the running product</h1>
-      </div>
+      <PageTitle>The log of the running product</PageTitle>
       <pre className="rl-log">{log ?? 'Reading it…'}</pre>
     </>
   );
@@ -780,12 +572,8 @@ export function LogView({ bridge }: { bridge: Bridge }) {
 export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
   return (
     <>
-      <div className="rl-head">
-        <div className="rl-grow">
-          <h1>Git</h1>
-          <p>{git?.branch ? `Your branch is ${git.branch}. Relay never commits your own work, and never pushes.` : 'Relay never commits your own work, and never pushes.'}</p>
-        </div>
-      </div>
+      <PageTitle>Git</PageTitle>
+      <About>{git?.branch ? `Your branch is ${git.branch}. Relay never commits your own work, and never pushes.` : 'Relay never commits your own work, and never pushes.'}</About>
       {!git ? (
         <p className="rl-muted">Loading…</p>
       ) : !git.repoRoot ? (
@@ -796,7 +584,7 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits 
           <h2 className="rl-s">Branches</h2>
           <p className="rl-muted">Click a commit to see what it changed.</p>
           <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} />
-          <details className="rl-fold">
+          <details className="k-fold">
             <summary>Everything Relay did with git, step by step</summary>
             <div className="rl-subject">{gitLog(git, now)}</div>
           </details>
@@ -818,14 +606,14 @@ export function CommitSide({ bridge, hash, owner, now }: { bridge: Bridge; hash:
   if (detail === undefined) {
     return (
       <section>
-        <p className="rl-none">Reading it…</p>
+        <p className="k-empty">Reading it…</p>
       </section>
     );
   }
   if (detail === null) {
     return (
       <section>
-        <p className="rl-none">This commit could not be read.</p>
+        <p className="k-empty">This commit could not be read.</p>
       </section>
     );
   }
@@ -834,37 +622,36 @@ export function CommitSide({ bridge, hash, owner, now }: { bridge: Bridge; hash:
   return (
     <>
       <section>
-        <div className="rl-h">
-          <span>{detail.merge ? 'A merge' : 'A commit'}</span>
-          <b>{agoOf(detail.at, now)}</b>
-        </div>
+        <Label end={agoOf(detail.at, now)}>{detail.merge ? 'A merge' : 'A commit'}</Label>
         <b className="rl-commit-subject">{detail.subject}</b>
-        <code className="rl-muted">{detail.hash.slice(0, 7)}</code>
+        <Line>
+          <Code>{detail.hash.slice(0, 7)}</Code>
+        </Line>
         {detail.body ? <p className="rl-commit-body">{detail.body}</p> : null}
         {owner ? (
-          <button type="button" className="rl-btn" onClick={owner.open}>
-            {owner.label}
-          </button>
+          <Line>
+            <Button to onClick={owner.open}>
+              {owner.label}
+            </Button>
+          </Line>
         ) : null}
       </section>
       <section>
-        <div className="rl-h">
-          <span>{detail.merge ? 'What it brought in' : 'What it changed'}</span>
-          <b>{detail.files.length ? `${detail.files.length} file${detail.files.length === 1 ? '' : 's'}` : ''}</b>
-        </div>
+        {/* (lines added and taken away are green and red, here as everywhere) */}
+        <Label end={detail.files.length ? <Delta added={added} removed={removed} /> : undefined}>
+          {detail.merge ? 'What it brought in' : 'What it changed'}
+          {detail.files.length ? ` · ${detail.files.length} file${detail.files.length === 1 ? '' : 's'}` : ''}
+        </Label>
         {detail.files.length ? (
-          <p className="rl-none">
-            <span className="rl-ok-text">+{added}</span> <span className="rl-bad-text">−{removed}</span> lines
-          </p>
+          <Panel title="Files" open>
+            {detail.files.slice(0, 60).map((file) => {
+              const where = movedFrom(file.path);
+              return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? 0} removed={file.removed ?? 0} />;
+            })}
+          </Panel>
         ) : null}
-        {detail.files.slice(0, 60).map((file) => (
-          <div key={file.path} className="rl-task rl-commit-file">
-            <code>{file.path}</code>
-            <span className="rl-muted">{file.added === null ? 'not text' : `+${file.added} −${file.removed}`}</span>
-          </div>
-        ))}
-        {detail.files.length > 60 ? <p className="rl-none">and {detail.files.length - 60} more</p> : null}
-        {!detail.files.length ? <p className="rl-none">No file was changed by it.</p> : null}
+        {detail.files.length > 60 ? <p className="k-empty">and {detail.files.length - 60} more</p> : null}
+        {!detail.files.length ? <p className="k-empty">No file was changed by it.</p> : null}
       </section>
     </>
   );

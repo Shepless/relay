@@ -7,7 +7,7 @@ import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
-import { Mark as NextMark, Pip, statusOfLoop, statusOfWork, type Step } from '../next/status';
+import { LOOP_SAYS, Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
 import { changeCounts, turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
@@ -156,6 +156,9 @@ function Took({ block }: { block: TurnBlock }) {
  * One turn. What was sent in (by the user, by Relay, by another agent) is a message on the right.
  * What came back runs down one line on the left: the agent speaking, then each thing that happened.
  */
+/** A part of a reply that asks the user something. */
+const asks = (part: ReturnType<typeof flowOf>[number]) => part.kind === 'item' && part.item.kind === 'question';
+
 export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemActions }) {
   const ended = turnEndLabel(block.turn);
   const spoke = block.entries.some((item) => item.kind === 'assistant_message' || item.kind === 'tool_call' || item.kind === 'reasoning') || !!block.summary;
@@ -173,7 +176,7 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
               <Took block={block} />
             </div>
           ) : null}
-          {parts.map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
+          {parts.filter((part) => !asks(part)).map((part) => (part.kind === 'steps' ? <Steps key={part.items[0].itemId} items={part.items} actions={actions} /> : <Entry key={part.item.itemId} item={part.item} actions={actions} />))}
           {block.summary ? (
             <div className="summary">
               <Checklist summary={text(block.summary)} actions={actions} />
@@ -181,6 +184,8 @@ export function TurnView({ block, actions }: { block: TurnBlock; actions: ItemAc
             </div>
           ) : null}
           {block.edits.length ? <Edits files={block.edits} actions={actions} /> : null}
+          {/* (what it asks the user is the last thing in its reply, after its summary: it is what there is to do next) */}
+          {parts.filter(asks).map((part) => (part.kind === 'item' ? <Entry key={part.item.itemId} item={part.item} actions={actions} /> : null))}
           {ended && block.turn?.state !== 'queued' ? <div className={`turn-end turn-end-${block.turn?.state}`}>{ended}</div> : null}
         </div>
       ) : null}
@@ -246,8 +251,10 @@ function Opening({ item, queued, actions }: { item: Item; queued: boolean; actio
         </div>
       ) : null}
       {rest ? (
-        <details className="in-more">
-          <summary>the full message</summary>
+        <details className="k-fold in-more">
+          <summary>
+            <b>The full message</b>
+          </summary>
           <div className="in-body">
             <Markdown text={rest} onLink={actions.openLink} />
           </div>
@@ -287,11 +294,11 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
         const methods = Array.isArray(item.payload.methods) ? (item.payload.methods as { id: string; name: string; description?: string }[]) : [];
         return (
           <div className="question question-open" role="alert">
-            <div className="label">Sign in needed</div>
+            <div className="k-label">Sign in needed</div>
             <div className="question-title">This agent's AI tool needs you to sign in before it can work.</div>
             <div className="question-actions">
               {methods.map((method) => (
-                <Button variant="primary" size="md" key={method.id} title={method.description} onClick={() => actions.signIn?.(method.id)}>
+                <Button variant="primary" size="lg" key={method.id} title={method.description} onClick={() => actions.signIn?.(method.id)}>
                   {method.name}
                 </Button>
               ))}
@@ -309,7 +316,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
             <span className="sr-text">
               <b>{String(item.payload.title ?? 'Slice')}:</b> {String(item.payload.text ?? '')}
             </span>
-            <span className={`sr-chip ${failed ? 'sr-chip-failed' : 'sr-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
+            <span className={`k-chip ${failed ? 'k-chip-bad' : 'k-chip-done'}`}>{failed ? 'Failed' : 'Done'}</span>
           </div>
         );
       }
@@ -324,7 +331,7 @@ function Entry({ item, actions }: { item: Item; actions: ItemActions }) {
         }
         const node = actions.nodes?.get(dispatchId);
         return node ? (
-          <div className={`job-card jc-single jc-${statusOfWork(node.state)}`}>
+          <div className={`k-card jc jc-single jc-${statusOfWork(node.state)}`}>
             <HandoverLine node={node} actions={actions} />
           </div>
         ) : (
@@ -422,7 +429,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
   return (
     <div className={`question question-${state}`} role={state === 'open' ? 'alert' : undefined}>
       <div className="question-head">
-        <div className="label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
+        <div className="k-label">{item.payload.questionKind === 'permission' ? 'Permission needed' : 'Question'}</div>
         {state === 'open' && own ? (
           <IconButton icon="close" label="Dismiss this question" onClick={() => actions.answer(questionId, { cancel: true })} />
         ) : null}
@@ -432,7 +439,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
         <div className="question-actions">
           {/* (one main answer, the first; a row of equally loud buttons reads as no recommendation at all) */}
           {options.map((option, index) => (
-            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="md" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+            <Button key={option.id} variant={index === 0 && !option.kind?.startsWith('reject') ? 'primary' : 'secondary'} size="lg" onClick={() => actions.answer(questionId, { optionId: option.id })}>
               {option.label}
             </Button>
           ))}
@@ -452,7 +459,7 @@ export function QuestionCard({ item, actions }: { item: Item; actions: ItemActio
                   }
                 }}
               />
-              <Button variant="primary" size="md" disabled={!typed.trim()} onClick={send}>
+              <Button variant="primary" size="lg" disabled={!typed.trim()} onClick={send}>
                 Answer
               </Button>
             </>
@@ -527,7 +534,8 @@ export function WorkerCard({ item, actions }: { item: Item; actions: ItemActions
 
 /** What a helper's state is called on its line: what it did when it is done, what it is doing while it works. */
 function wordOf(node: WorkNode): string {
-  return node.verdict === 'approved' ? 'Approved' : node.verdict === 'changes_needed' ? 'Asked for changes' : STATE[node.state].word;
+  // (said by the engine, the same as on the job's graph; an agent nobody handed work to has only its state)
+  return node.word ?? STATE[node.state].word;
 }
 
 /**
@@ -536,7 +544,7 @@ function wordOf(node: WorkNode): string {
  */
 export function HandoverLine({ node, actions, open = false }: { node: WorkNode; actions: ItemActions; open?: boolean }) {
   const now = useNow(timing(node));
-  const tone = node.verdict === 'changes_needed' ? 'failed' : STATE[node.state].tone;
+  const tone = node.tone ?? STATE[node.state].tone;
   const end = node.endedAt ?? (timing(node) ? now : null);
   const live = node.state === 'working' || node.state === 'starting' || node.state === 'waiting';
   return (
@@ -548,7 +556,7 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
           {node.agent}
         </span>
         <span className="ev-what">{node.headline}</span>
-        <span className={`pill tone-${tone}`}>{wordOf(node)}</span>
+        <span className={`k-chip tone-${tone}`}>{wordOf(node)}</span>
         {node.startedAt !== null && end !== null ? <span className="tl-time">{elapsed(node.startedAt, end)}</span> : null}
       </summary>
       <div className="ev-more">
@@ -557,7 +565,7 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
         {node.reasons.length ? (
           <div className="tags">
             {node.reasons.map((reason) => (
-              <span key={reason} className="work-pill">
+              <span key={reason} className="k-chip">
                 {reason}
               </span>
             ))}
@@ -582,15 +590,15 @@ export function HandoverLine({ node, actions, open = false }: { node: WorkNode; 
 
 /**
  * A build, check and review as one card that updates in place: its status, title, who is on it and which
- * try, with a pip of each agent's step. Open while it runs; its steps inside.
+ * try, and how it went as one word. Open while it runs; its steps inside.
  */
+
 export function JobCard({ story, actions }: { story: LoopStory; actions: ItemActions }) {
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
   const status = statusOfLoop(story);
   const now = useNow(story.state === 'running');
-  const pip: Step[] = nodes.map((node) => (node.verdict === 'changes_needed' ? 'needs' : statusOfWork(node.state)));
   return (
-    <details className={`job-card jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
+    <details className={`k-card jc jc-${status}`} open={story.state === 'running' || story.state === 'changes_needed' || story.state === 'failed'}>
       <summary>
         <NextMark of={status} />
         <span className="jc-titles">
@@ -600,7 +608,11 @@ export function JobCard({ story, actions }: { story: LoopStory; actions: ItemAct
             {story.maxTries > 1 ? ` · try ${story.tries} of ${story.maxTries}` : ''} · {elapsed(story.startedAt, story.endedAt ?? now)}
           </span>
         </span>
-        {pip.length ? <Pip steps={pip} /> : null}
+        {/* (how it went as one word, the same chip as everywhere) */}
+        <span className={`k-chip${status === 'idle' ? '' : ` k-chip-${status === 'prob' ? 'bad' : status}`}`}>
+          {story.state === 'running' ? <span className="k-spin" aria-hidden="true" /> : null}
+          {LOOP_SAYS[story.state].word}
+        </span>
       </summary>
       <div className="jc-body">
         <LoopLines story={story} actions={actions} />
@@ -620,8 +632,10 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
     return <Markdown text={shortIds(summary)} onLink={actions.openLink} />;
   }
   return (
-    <div className="checklist">
-      <div className="cl-head">Requested → Done</div>
+    <section className="k-box k-box-tight checklist">
+      <div className="k-label">
+        <span>What you asked for, and where it stands</span>
+      </div>
       {rows.map((row, index) => (
         <div key={index} className="cl-row">
           <NextMark of={row.status} />
@@ -630,11 +644,13 @@ export function Checklist({ summary, actions }: { summary: string; actions: Item
           </span>
         </div>
       ))}
-      <details className="cl-full">
-        <summary>The summary as written</summary>
+      <details className="k-fold">
+        <summary>
+          <b>The summary as written</b>
+        </summary>
         <Markdown text={shortIds(summary)} onLink={actions.openLink} />
       </details>
-    </div>
+    </section>
   );
 }
 
@@ -706,7 +722,8 @@ export function LoopLines({ story, actions }: { story: LoopStory; actions: ItemA
   const nodes = [...new Map(story.dispatchIds.map((id) => actions.nodes?.get(id)).filter((node): node is WorkNode => !!node).map((node) => [node.sessionId, node])).values()];
   const earlier = story.lines.filter((line) => line.attempt < story.tries);
   const current = story.lines.find((line) => line.attempt === story.tries);
-  const tone = story.state === 'approved' ? 'done' : story.state === 'running' ? 'working' : 'failed';
+  // (the colour of the job, read from the one table for it: next/status.tsx)
+  const tone = ({ work: 'working', done: 'done', idle: 'idle', prob: 'failed', needs: 'waiting', skip: 'idle' } as const)[statusOfLoop(story)];
   return (
     <>
       {earlier.map((line) => (
@@ -816,7 +833,7 @@ export const opensAsPage = (file: Pick<FileChange, 'path' | 'status'>): boolean 
 export function Edits({ files, actions }: { files: FileChange[]; actions: ItemActions }) {
   return (
     <div className="edits">
-      <div className="label">
+      <div className="k-label">
         {files.length} file{files.length === 1 ? '' : 's'} changed
       </div>
       {files.map((file) => (

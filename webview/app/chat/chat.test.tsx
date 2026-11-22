@@ -11,7 +11,7 @@ import { droppedPaths, fileLink } from '../links';
 import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { Previews, QuestionCard, Steps, TurnView, flowOf, opensAsPage, pagesIn, parseMail, stepTitle, type ItemActions, shortIds } from './Items';
-import { buildTranscript, chatStatus } from './model';
+import { buildTranscript, chatStatus, withOpenQuestionsLast } from './model';
 
 /** Fixed journal fixtures: what the runtime would hand the chat. */
 let ordinal = 0;
@@ -120,7 +120,7 @@ suite('Chat rendering from journal fixtures', () => {
   test('attaching: a button on the message box, the files on the message that carried them, and paths read from a drop', () => {
     const none = undefined as unknown as Parameters<typeof Composer>[0]['bridge'];
     const html = renderToStaticMarkup(<Composer bridge={none} cwd="/work" status={{ busy: false, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }} options={[]} initialDraft="" onDraft={() => undefined} onSend={() => undefined} onStop={() => undefined} onContinue={() => undefined} onResume={() => undefined} onOption={() => undefined} />);
-    assert.match(html, /<button type="button" class="rb-icon rb-icon-plain rb-sm composer-attach" aria-label="Attach files" title="Attach files or pictures[^"]*"[^>]*><span class="codicon codicon-attach"/);
+    assert.match(html, /<button type="button" class="k-btn k-btn-quiet k-btn-icon composer-attach" aria-label="Attach files" title="Attach files or pictures[^"]*"[^>]*><span class="codicon codicon-attach"/);
     const [block] = buildTranscript([turn('t1', 1, 'user', 'ended')], [item('user_message', 't1', { text: 'Read this', files: [{ path: '/work/brief.pdf', name: 'brief.pdf' }] })]);
     assert.match(renderToStaticMarkup(<TurnView block={block} actions={actions} />), /<div class="opening-files"><button type="button" class="composer-file" title="\/work\/brief\.pdf"><span class="codicon codicon-file" aria-hidden="true"><\/span><span class="name">brief\.pdf<\/span><\/button><\/div>/);
     assert.deepEqual(droppedPaths('file:///Users/me/a%20b.pdf\r\nhttps://example.com/x\nfile:///c:/w/x.md\n'), ['/Users/me/a b.pdf', 'c:/w/x.md']);
@@ -136,17 +136,17 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(mine, /<div class="opening opening-user"><div class="in-head"><span class="in-name">You<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Add a parser\.\nKeep it small\.<\/div><\/div>/);
     // A report back from a helper: the same message, under the helper's name, its first line shown and the rest one click away
     const back = draw({ text: '[worker_done] Coder finished: Add the parser\n\nIt is **done**.\n- a.ts', source: 'mail', from: 'Coder' });
-    assert.match(back, /<div class="opening opening-mail"><div class="in-head"><span class="in-name">Coder<\/span><span class="in-what">reported back<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Coder finished: Add the parser<\/div><details class="in-more"><summary>the full message<\/summary><div class="in-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
+    assert.match(back, /<div class="opening opening-mail"><div class="in-head"><span class="in-name">Coder<\/span><span class="in-what">reported back<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Coder finished: Add the parser<\/div><details class="k-fold in-more"><summary><b>The full message<\/b><\/summary><div class="in-body"><div class="md"><p>It is <strong>done<\/strong>\.<\/p>/);
     assert.equal(back.includes('[worker_done]'), false);
     // Then the agent that received it speaks: a speech bubble, its name, and what it said, on the line
     assert.match(back, /<div class="tl"><div class="tl-row tl-say"><span class="tl-mark say" aria-hidden="true" data-i="[A-Z]"><\/span><span class="tl-name">Lead<\/span><\/div><div class="message">/);
     assert.match(draw({ text: '[question] Question about: build it\n\nTabs or spaces?', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="in-what">has a question<\/span>/);
     assert.match(draw({ text: '[escalation] Coder was interrupted: x\n\nThe window closed.', source: 'mail', from: 'Relay' }), /<div class="opening opening-mail alert">.*<span class="in-name">Relay<\/span><span class="in-what">needs your attention<\/span>/);
     // In the helper's own chat, the task it was given reads the same way, from whoever gave it
-    assert.match(draw({ text: 'Add the parser\n\nWrite a.ts', source: 'dispatch', from: 'Lead' }, { agent: 'Coder' }), /<span class="in-name">Lead<\/span><span class="in-what">gave it this task<\/span>.*<div class="opening-text">Add the parser<\/div><details class="in-more">.*Write a\.ts/);
+    assert.match(draw({ text: 'Add the parser\n\nWrite a.ts', source: 'dispatch', from: 'Lead' }, { agent: 'Coder' }), /<span class="in-name">Lead<\/span><span class="in-what">gave it this task<\/span>.*<div class="opening-text">Add the parser<\/div><details class="k-fold in-more">.*Write a\.ts/);
     // What Relay sends on the user's behalf (a build started from the Plan tab) is a message like any other
     const relay = draw({ text: 'Build the roadmap slice specified in .relay/milestones/M1/02.md.\nRead the spec first. A run for it already exists (run: 70f3ab26-05f6-4045-979a-1b6f85a3c519).', source: 'system' });
-    assert.match(relay, /<div class="opening opening-system"><div class="in-head"><span class="in-name">Relay<\/span>.*<div class="opening-text">Build the roadmap slice specified in \.relay\/milestones\/M1\/02\.md\.<\/div><details class="in-more">/);
+    assert.match(relay, /<div class="opening opening-system"><div class="in-head"><span class="in-name">Relay<\/span>.*<div class="opening-text">Build the roadmap slice specified in \.relay\/milestones\/M1\/02\.md\.<\/div><details class="k-fold in-more">/);
     // A plain message with no kind still reads
     assert.match(draw({ text: 'Task 4 is done.', source: 'mail', from: 'Coder' }), /<span class="in-name">Coder<\/span><span class="tl-time">[^<]+<\/span><\/div><div class="opening-text">Task 4 is done\.<\/div><\/div>/);
     assert.deepEqual(parseMail('[answer] Re: x\n\nSpaces.\nAlways.'), { kind: 'answer', subject: 'Re: x', body: 'Spaces.\nAlways.' });
@@ -185,28 +185,27 @@ suite('Chat rendering from journal fixtures', () => {
     assert.deepEqual(pagesIn('Open https://example.com/page.html'), []);
     const seen: string[] = [];
     const can = { ...actions, agent: 'Lead', preview: (page: string) => void seen.push(page) };
-    assert.match(renderToStaticMarkup(<Previews pages={['design/calculator/mockup.html']} actions={can} />), /<div class="previews"><button type="button" class="rb rb-soft rb-sm" title="Show design\/calculator\/mockup\.html as a page">.*Preview calculator\/mockup\.html<\/button><\/div>/);
+    assert.match(renderToStaticMarkup(<Previews pages={['design/calculator/mockup.html']} actions={can} />), /<div class="previews"><button type="button" class="k-btn k-btn-quiet" title="Show design\/calculator\/mockup\.html as a page">.*Preview calculator\/mockup\.html<\/button><\/div>/);
     assert.equal(renderToStaticMarkup(<Previews pages={['a.html']} actions={actions} />), '');
     // Where a helper reports back: the button is on show without opening the report
     const [back] = buildTranscript([turn('t1', 1, 'mail', 'ended')], [item('user_message', 't1', { text: '[worker_done] UIDesigner finished\n\nSee `design/calculator/mockup.html`.', source: 'mail', from: 'UIDesigner' })]);
-    assert.match(renderToStaticMarkup(<TurnView block={back} actions={can} />), /<\/details><div class="previews"><button type="button" class="rb rb-soft rb-sm"/);
+    assert.match(renderToStaticMarkup(<TurnView block={back} actions={can} />), /<\/details><div class="previews"><button type="button" class="k-btn k-btn-quiet"/);
     // In the reply's summary, and under the files a reply changed
     const [told] = buildTranscript([turn('t2', 2, 'user', 'ended')], [item('user_message', 't2', { text: 'go' }), item('summary', 't2', { text: 'Mock-up at design/calculator/mockup.html' }), item('edits', 't2', { files: [{ path: 'design/calculator/mockup.html', status: 'added', added: 40, removed: 0 }, { path: 'old.html', status: 'deleted', added: 0, removed: 3 }, { path: 'a.ts', status: 'modified', added: 1, removed: 1 }] })]);
     const html = renderToStaticMarkup(<TurnView block={told} actions={can} />);
-    assert.equal(count(html, 'class="rb rb-soft rb-sm"'), 2);
+    assert.equal(count(html, 'class="k-btn k-btn-quiet"'), 2);
     assert.equal(html.includes('Preview old.html'), false);
   });
 
-  test('the strip above the message box is the one thing that matters now: what is asked of you, else who is working', () => {
+  test('the strip above the message box says who is working, or which helper waits for you; a question is never there', () => {
     const helper = (agent: string, more: Partial<WorkNode> = {}): WorkNode => ({ sessionId: agent.toLowerCase(), agent, headline: 'Review it', state: 'working', activity: 'Read a.ts', since: 0, reasons: [], result: null, dispatchId: 'd', startedAt: 0, endedAt: null, verdict: null, children: [], ...more });
-    const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} question={undefined} tries="" onAnswer={() => undefined} onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
-    // A question comes first, with its answers as buttons
-    assert.match(strip({ busy: true, working: [helper('Coder')], question: { id: 'q', title: 'Run npm install?\nIt adds a package.', options: [{ id: 'once', label: 'Allow once' }, { id: 'no', label: 'Refuse' }] } }), /<div class="now-strip ask now-question" role="status"><span class="now-text"><b>Lead<\/b> asked: Run npm install\?<\/span><span class="now-answers"><button type="button" class="rb rb-primary rb-md">Allow once<\/button><button type="button" class="rb rb-secondary rb-md">Refuse<\/button><\/span><\/div>/);
-    assert.match(strip({ question: { id: 'q', title: 'Which name?', options: [] } }), /Answer it above\./);
+    const strip = (props: Partial<Parameters<typeof NowStrip>[0]>) => renderToStaticMarkup(<NowStrip agent="Lead" busy={false} working={[]} needing={[]} tries="" onOpen={() => undefined} onStop={() => undefined} now={158_000} {...props} />);
+    // (a question the agent asks is not here: it is in the chat itself, the last thing in its reply)
+    assert.doesNotMatch(strip({ busy: true, working: [helper('Coder')] }), /asked:|now-question/);
     // A helper that is waiting for the user, then this agent working, then its helpers working
     assert.match(strip({ needing: [helper('Coder', { state: 'waiting', activity: 'Waiting for you: Run npm test?' })] }), /<b>Coder<\/b> is waiting for you: Run npm test\?<\/span>.*Open Coder&#x27;s chat/);
     assert.match(strip({ busy: true, working: [helper('Coder')] }), /<div class="now-strip" role="status">.*<b>Lead<\/b> is working<\/span><\/div>/);
-    assert.match(strip({ working: [helper('Reviewer')], tries: 'try 1 of 3' }), /<b>Reviewer<\/b> is working<\/span><span class="hint">try 1 of 3 · 2m 38s · Read a\.ts<\/span>.*Open Reviewer&#x27;s chat<\/button><button type="button" class="rb rb-secondary rb-sm">Stop<\/button>/);
+    assert.match(strip({ working: [helper('Reviewer')], tries: 'try 1 of 3' }), /<b>Reviewer<\/b> is working<\/span><span class="hint">try 1 of 3 · 2m 38s · Read a\.ts<\/span>.*Open Reviewer&#x27;s chat<\/button><button type="button" class="k-btn">Stop<\/button>/);
     assert.match(strip({ working: [helper('Coder'), helper('Critic')] }), /<b>Coder and Critic<\/b> are working/);
     // Nothing to say: nothing shown
     assert.equal(strip({}), '');
@@ -235,7 +234,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.deepEqual([idle.includes('Interrupt'), idle.includes('>Send<')], [false, true]);
     // While a reply is under way: stop it, interrupt it with this message, or have the message sent when it ends
     const busy = box({ status: { busy: true, queued: 0, openQuestions: 0, held: false, needsResume: false, closed: false }, onInterrupt: () => undefined });
-    assert.match(busy, />\s*Stop\s*<\/button><button type="button" class="rb rb-secondary rb-md" disabled="" title="Stops the reply where it is and gives the agent this message now\. It keeps its work and carries on from there\.">Interrupt<\/button><button type="button" class="rb rb-primary rb-md" disabled="" title="Sent when the reply under way ends">Send next<\/button>/);
+    assert.match(busy, />\s*Stop\s*<\/button><button type="button" class="k-btn k-btn-lg" disabled="" title="Stops the reply where it is and gives the agent this message now\. It keeps its work and carries on from there\.">Interrupt<\/button><button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="" title="Sent when the reply under way ends">Send next<\/button>/);
     assert.match(box({}), /placeholder="Message the agent \(@ for agents, # for files\)"/);
   });
 
@@ -269,8 +268,16 @@ suite('Chat rendering from journal fixtures', () => {
   test('an open question shows its options; an answered one shows the answer and no buttons', () => {
     const question = { questionId: 'q1', questionKind: 'permission', title: 'Run npm test', options: [{ id: 'allow', label: 'Allow', kind: 'allow_once' }, { id: 'reject', label: 'Reject', kind: 'reject_once' }] };
     const open = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'open' })])[0]} actions={actions} />);
-    assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
-    assert.match(open, /<button type="button" class="rb rb-primary rb-md">Allow<\/button><button type="button" class="rb rb-secondary rb-md">Reject<\/button>/);
+    assert.match(open, /<div class="question question-open" role="alert"><div class="question-head"><div class="k-label">Permission needed<\/div><\/div><div class="question-title">Run npm test<\/div>/);
+    assert.match(open, /<button type="button" class="k-btn k-btn-primary k-btn-lg">Allow<\/button><button type="button" class="k-btn k-btn-lg">Reject<\/button>/);
+    // What it asks is the last thing in its reply: after what it said and after its closing summary, whatever order they were written in
+    const last = renderToStaticMarkup(<TurnView block={buildTranscript([turn('t9', 1, 'user', 'ended')], [item('question', 't9', { ...question, state: 'open' }), item('assistant_message', 't9', { text: 'Here is what I found.' }), item('summary', 't9', { text: 'Requested → Done\n- look into it → done' })])[0]} actions={actions} />);
+    assert.ok(last.indexOf('Here is what I found.') < last.indexOf('What you asked for, and where it stands') && last.indexOf('What you asked for, and where it stands') < last.indexOf('class="question question-open"'), 'said, then the summary, then the question');
+    // A question still open when something else arrives after it is moved to the end of the chat; one that is answered stays where it was asked
+    const later = withOpenQuestionsLast(buildTranscript([turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'mail', 'ended')], [item('question', 't1', { ...question, state: 'open' }), item('assistant_message', 't2', { text: 'Noted.' })]));
+    assert.deepEqual(later.map((block) => block.entries.map((entry) => entry.kind)), [[], ['assistant_message', 'question']]);
+    const settled = withOpenQuestionsLast(buildTranscript([turn('t1', 1, 'user', 'ended'), turn('t2', 2, 'mail', 'ended')], [item('question', 't1', { ...question, state: 'answered', answer: 'reject' }), item('assistant_message', 't2', { text: 'Noted.' })]));
+    assert.deepEqual(settled.map((block) => block.entries.map((entry) => entry.kind)), [['question'], ['assistant_message']]);
     const answered = renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { ...question, state: 'answered', answer: 'reject' })])[0]} actions={actions} />);
     assert.match(answered, /<div class="question-result">Answered: Reject<\/div>/);
     assert.equal(count(answered, '<button'), 0);
@@ -282,9 +289,9 @@ suite('Chat rendering from journal fixtures', () => {
     const draw = (payload: Record<string, unknown>) => renderToStaticMarkup(<TurnView block={buildTranscript([], [item('question', null, { questionId: 'q1', questionKind: 'text', origin: 'runtime', title: 'Which port?', options: [], state: 'open', ...payload })])[0]} actions={actions} />);
     const free = draw({});
     assert.match(free, /title="Dismiss this question"/);
-    assert.match(free, /<textarea class="question-input" rows="2" placeholder="Type your answer" aria-label="Your answer"><\/textarea><button type="button" class="rb rb-primary rb-md" disabled="">Answer<\/button><span class="hint">Or just reply in the chat below\.<\/span>/);
+    assert.match(free, /<textarea class="question-input" rows="2" placeholder="Type your answer" aria-label="Your answer"><\/textarea><button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="">Answer<\/button><span class="hint">Or just reply in the chat below\.<\/span>/);
     const choice = draw({ questionKind: 'choice', options: [{ id: 'a', label: 'A' }] });
-    assert.match(choice, /<button type="button" class="rb rb-primary rb-md">A<\/button><span class="hint">Or reply in the chat below to set this aside\.<\/span>/);
+    assert.match(choice, /<button type="button" class="k-btn k-btn-primary k-btn-lg">A<\/button><span class="hint">Or reply in the chat below to set this aside\.<\/span>/);
     assert.equal(choice.includes('<textarea'), false);
     // A decision on a job is not the agent's to drop: no dismiss
     assert.equal(draw({ questionKind: 'choice', gateId: 'g1', options: [{ id: 'yes', label: 'yes' }] }).includes('Dismiss'), false);
@@ -306,8 +313,8 @@ suite('Chat rendering from journal fixtures', () => {
     const html = renderToStaticMarkup(<TurnView block={block} actions={actions} />);
     assert.match(html, /<details class="reasoning"><summary>Thinking<\/summary><div class="reasoning-text">hmm<\/div><\/details><div class="summary">/);
     // ("Requested → Done" is a checklist, the summary as written one click away)
-    assert.match(html, /<div class="summary"><div class="checklist"><div class="cl-head">Requested → Done<\/div><div class="cl-row"><span class="mk mk-done"[^>]*>.*?<\/span><span class="cl-text"><div class="md"><p>do it → done<\/p><\/div><\/span><\/div><details class="cl-full"><summary>The summary as written<\/summary>/);
-    assert.match(html, /<div class="label">2 files changed<\/div>/);
+    assert.match(html, /<div class="summary"><section class="k-box k-box-tight checklist"><div class="k-label"><span>What you asked for, and where it stands<\/span><\/div><div class="cl-row"><span class="mk mk-done"[^>]*>.*?<\/span><span class="cl-text"><div class="md"><p>do it → done<\/p><\/div><\/span><\/div><details class="k-fold"><summary><b>The summary as written<\/b><\/summary>/);
+    assert.match(html, /<div class="k-label">2 files changed<\/div>/);
     assert.match(html, /<span class="edit-path">src\/a\.ts<\/span><span class="edit-status"><\/span><span class="edit-counts">\+3 −1<\/span>/);
     assert.match(html, /<span class="edit-path">pic\.png<\/span><span class="edit-status">added<\/span><span class="edit-counts">binary<\/span>/);
     assert.match(html, /<div class="turn-end turn-end-stopped">Stopped<\/div>/);
@@ -322,7 +329,7 @@ suite('Chat rendering from journal fixtures', () => {
     const html = renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, workers, openChat: () => undefined }} />);
     assert.match(html, /<details class="worker worker-failed"><summary><span class="dot dot-failed" aria-hidden="true"><\/span><span class="worker-agent">Coder<\/span><span class="worker-title">Add the parser<\/span><span class="tool-state">Failed<\/span><\/summary>/);
     assert.match(html, /<p>The tests do <strong>not<\/strong> pass\.<\/p>/);
-    assert.match(html, /<button type="button" class="rb rb-link">Open its chat<\/button>/);
+    assert.match(html, /<button type="button" class="k-btn k-btn-quiet">Open its chat<\/button>/);
     // A failed worker never reads as done
     assert.equal(html.includes('Done'), false);
     const waiting = renderToStaticMarkup(<TurnView block={block} actions={{ ...actions, workers: new Map([['d1', { ...workers.get('d1')!, dispatchState: 'ready', sessionState: 'needs_user' }]]) }} />);
@@ -355,7 +362,7 @@ suite('Chat rendering from journal fixtures', () => {
     const html = draw();
     assert.match(html, /<h1>What do you want to do\?<\/h1>/);
     assert.match(html, /placeholder="Describe the work\. Lead plans it and brings in the right agents\."/);
-    assert.match(html, /<span class="hint">Starts with Lead, on Claude Code · fable · medium<\/span>.*<button type="button" class="rb rb-primary rb-md">Start without a message<\/button>/);
+    assert.match(html, /<span class="hint">Starts with Lead, on Claude Code · fable · medium<\/span>.*<button type="button" class="k-btn k-btn-primary k-btn-lg">Start without a message<\/button>/);
     // Agents and AI tools are separate groups; an agent's card says what it runs on
     assert.match(html, /<h2>Start with an agent<\/h2>.*Lead.*<span class="start-agent-on">Claude Code · fable · medium<\/span>.*Coder.*<h2>Or chat with an AI tool directly<\/h2>.*class="start-agent plain">.*codicon-plug.*Claude Code/);
     // An agent brings its own model: nothing to pick. A plain chat with a tool lets the user pick model and effort
@@ -365,11 +372,11 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
-    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);
+    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Open<\/span>.*<span class="node-time">3 h ago<\/span>/);
     // One folder: nothing to choose. With a message, the button just says Start
     assert.equal(html.includes('<select'), false);
-    assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="rb rb-primary rb-md">Start<\/button>/);
-    assert.match(draw({ folders: [], folder: '' }), /Open a folder first.*<button type="button" class="rb rb-primary rb-md" disabled="">/);
+    assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="k-btn k-btn-primary k-btn-lg">Start<\/button>/);
+    assert.match(draw({ folders: [], folder: '' }), /Open a folder first.*<button type="button" class="k-btn k-btn-primary k-btn-lg" disabled="">/);
   });
 
   test('a tab that is hidden and shown again goes back to the chat it had', () => {

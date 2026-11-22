@@ -73,6 +73,10 @@ export const hostRequests = {
    * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
    */
   'host.plan.build': { params: z.object({ specPath: z.string().min(1), agree: z.boolean() }), result: z.object({ problem: z.string().nullable(), needsAgreement: z.enum(['draft', 'drifted']).nullable() }) },
+  /** "Review plan" on a milestone: opens a chat with the agent in charge about the milestone and its slices' plans. Nothing is built. */
+  'host.plan.reviewMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Review plan" on a slice: opens a chat with the agent in charge about its plan, to talk it through or change it. Nothing is built. */
+  'host.plan.refine': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Has a slice's spec reviewed before anything is built. */
   'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Ticks a slice off as done in its milestone's list, or back on. */
@@ -125,16 +129,14 @@ export const hostRequests = {
   /** What happened to a slice and when, oldest first (its timeline). */
   'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
   /**
-   * Relay's place in the window. `openFull`: it opens filling the window (the setting). `show`: a chat the
+   * Relay's place in the window (it always opens filling it). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.
    */
-  'host.window.get': { params: z.object({}), result: z.object({ openFull: z.boolean(), show: z.string().nullable(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
+  'host.window.get': { params: z.object({}), result: z.object({ show: z.string().nullable(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
   /** Whether the owner agrees each slice's plan before it is built. */
   'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
-  /** Whether Relay opens filling the window. */
-  'host.window.setOpenFull': { params: z.object({ openFull: z.boolean() }), result: z.object({}) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
   'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -164,8 +166,6 @@ export const hostRequests = {
   'host.plan.milestone': { params: z.object({ id: z.string().min(1), title: z.string() }), result: z.object({ problem: z.string().nullable() }) },
   /** Starts a roadmap for a project that has none. */
   'host.plan.roadmap': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
-  /** Opens the roadmap as a map in its own tab: every milestone, with one opened to its slices when `id` names it. */
-  'host.plan.map': { params: z.object({ id: z.string(), title: z.string() }), result: z.object({}) },
   'host.team.map': { params: z.object({ name: z.string().optional() }), result: z.object({}) },
   /** Opens a roadmap file, a spec or a job report from the project's .relay folder. */
   'host.plan.open': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },

@@ -25,8 +25,8 @@ export const planSliceSchema = z.object({
   unlocks: z.array(z.string()),
   /** The slices it needs first that are not done yet, by title. */
   blockedOn: z.array(z.string()),
-  /** How many acceptance items it has, and how many its last job report shows as met. */
-  acceptance: z.object({ total: z.number(), met: z.number().nullable() }),
+  /** How many acceptance items it has. */
+  acceptance: z.object({ total: z.number() }),
   /** Its last job report, when it has one. */
   report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
   /** Where its finished work stands on its way into the project (a project in git): waiting to be added, being added, or stopped and why. Null when there is nothing to add. */

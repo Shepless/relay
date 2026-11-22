@@ -5,6 +5,8 @@
 export interface Migration {
   version: number;
   sql: string;
+  /** Columns this version makes sure of: each is added only where it is not there already. */
+  columns?: readonly { table: string; name: string; type: string }[];
 }
 
 export const MIGRATIONS: readonly Migration[] = [
@@ -523,5 +525,16 @@ ALTER TABLE reviews ADD COLUMN said TEXT;
 ALTER TABLE checks ADD COLUMN tail TEXT;
 ALTER TABLE milestones ADD COLUMN detail_json TEXT;
 `,
+  },
+  {
+    // Version 21 was changed after it had first been run: a store that ran it early has what a reviewer said, but
+    // not the end of a failed test run's output or a milestone's failure detail. Both are made sure of here, so
+    // every store ends the same whichever version 21 it met. A version, once run anywhere, is never changed again.
+    version: 22,
+    sql: '',
+    columns: [
+      { table: 'checks', name: 'tail', type: 'TEXT' },
+      { table: 'milestones', name: 'detail_json', type: 'TEXT' },
+    ],
   },
 ];
