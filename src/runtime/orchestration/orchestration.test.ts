@@ -317,7 +317,7 @@ suite('Orchestration', function () {
       'slice_mark',
       'slice_send_back',
       'product_run',
-      'slice_check',
+      'tests_run',
       'git_status',
       'knowledge_status',
       'relay_health',

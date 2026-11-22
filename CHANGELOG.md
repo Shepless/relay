@@ -6,7 +6,7 @@
   change a milestone or a slice, delete one (you confirm first), start a build, try a failed item again, send
   back a slice that waits for your review, and say by hand that a slice is done or not done when Relay has it
   wrong, with its reason kept in the slice's History. It can also start and stop the product, run the tests on
-  a slice's work, and read what the Git and Knowledge screens and "Relay noticed about itself" show. Approving,
+  a slice, a milestone or the project, and read what the Git and Knowledge screens and "Relay noticed about itself" show. Approving,
   merging and committing your own changes stay yours. Each of these is the same action as its button, so a
   chat and a screen cannot disagree, and what an agent asked for shows in History with its name and its chat.
 

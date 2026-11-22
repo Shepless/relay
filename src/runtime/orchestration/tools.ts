@@ -293,10 +293,10 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
   }),
   tool({
-    name: 'slice_check',
+    name: 'tests_run',
     audience: 'chat',
-    description: 'Have Relay run the project\'s tests on a slice\'s work as it is now, in its own folder. Returns at once; the result arrives as a message.',
-    input: z.object({ slice: id(SLICE) }),
+    description: 'Have Relay run the project\'s tests: on a slice\'s work as it is now (slice), on a milestone\'s combined work so far (milestone), or, with neither, on the project as it is in the user\'s own folder. Returns at once; the result arrives as a message.',
+    input: z.object({ slice: z.string().min(1).optional().describe(SLICE), milestone: z.string().min(1).optional().describe(MILESTONE) }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.check(who, args)),
   }),
   tool({
@@ -447,10 +447,10 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'slice_check']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'write_report', 'propose_note', 'propose_knowledge', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
-const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'slice_check', 'knowledge_status']);
+const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'slice_send_back', 'product_run', 'tests_run', 'knowledge_status']);
 /** A call to one of them that only reads: what is running and its log, the knowledge topics as they stand. */
 const relayReads = (name: string, args: Record<string, unknown>): boolean => (name === 'product_run' && (args.do === 'status' || args.do === 'log')) || (name === 'knowledge_status' && args.refresh === undefined);
 

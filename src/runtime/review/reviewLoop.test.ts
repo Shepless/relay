@@ -767,6 +767,28 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.sliceRecords.history(repo, spec).map((event) => [event.kind, event.text]).at(-1), ['asked', 'Lead, in the chat "Fix parser", asked for it to be tried again']);
   });
 
+  test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: '1 failing' }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const mail = () => runtime.orchestration.inbox(lead.id, {}).map((message) => message.subject);
+    // Nothing of its own to test: said, and nothing is run
+    assert.equal(runtime.checkFor(lead.id, repo, { slice: '.relay/milestones/v1/none.md' }), 'it has never been built, so there is no work of its own to test');
+    assert.equal(runtime.checkFor(lead.id, repo, { milestone: 'v9' }), 'this milestone has no work of its own yet: none of its slices has been merged into it');
+    // The project as it is: a short job of the chat's own, closed when the tests have run
+    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
+    await waitFor('the result to arrive', () => mail().includes('Project check of the project as it is: passed'));
+    const job = runtime.orchestration.listRuns().find((run) => run.objective === 'The tests of the project as it is');
+    await waitFor('its job to close', () => runtime.orchestration.getRun(job?.id ?? '')?.state === 'completed');
+    assert.equal(runtime.orchestration.listChecks(job?.id ?? '').at(-1)?.state, 'passed');
+    // A failing run says so, with the end of its output
+    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
+    await waitFor('the second result to arrive', () => mail().includes('Project check of the project as it is: failed'));
+    assert.match(runtime.orchestration.inbox(lead.id, {}).at(-1)?.body ?? '', /The end of its output:\n\n1 failing/);
+    await settle(lead);
+  });
+
   test('approved work that was never merged (merging was off, or the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';

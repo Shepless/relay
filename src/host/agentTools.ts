@@ -234,12 +234,19 @@ export function agentTools(runtime: Runtime, plan: ReturnType<typeof planHost>, 
     },
     async check(who, input) {
       const root = rootOf();
-      const found = find(input.slice);
-      if (!root || !found) {
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      const found = input.slice ? find(input.slice) : undefined;
+      if (input.slice && !found) {
         return noSlice(input.slice);
       }
-      const problem = runtime.checkSlice(who.sessionId, root, found.slice.specPath);
-      return problem ? refused(problem) : said('The tests are running on its work. End your turn; the result arrives as a message.');
+      const milestones = plan.get().milestones;
+      if (!found && input.milestone && !milestones.some((candidate) => candidate.id === input.milestone)) {
+        return refused(`there is no milestone "${input.milestone}". Milestones: ${milestones.map((candidate) => candidate.id).join(', ') || 'none'}`);
+      }
+      const problem = runtime.checkFor(who.sessionId, root, found ? { slice: found.slice.specPath } : { milestone: input.milestone });
+      return problem ? refused(problem) : said(`The tests are running on ${found ? 'its work' : input.milestone ? 'the milestone\'s combined work' : 'the project as it is'}. End your turn; the result arrives as a message.`);
     },
     async git(_who, input) {
       const root = rootOf();

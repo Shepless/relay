@@ -47,7 +47,7 @@ export interface RelayActions {
   mark(who: Who, input: { slice: string; as: 'done' | 'not_done'; reason: string }): Promise<Said>;
   sendBack(who: Who, input: { slice: string; changes: string }): Promise<Said>;
   product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'log'; target?: string }): Promise<Said>;
-  check(who: Who, input: { slice: string }): Promise<Said>;
+  check(who: Who, input: { slice?: string; milestone?: string }): Promise<Said>;
   git(who: Who, input: { slice?: string }): Promise<Said>;
   knowledge(who: Who, input: { refresh?: string }): Promise<Said>;
   health(who: Who): Promise<Said>;

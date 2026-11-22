@@ -114,7 +114,7 @@ read with them, not change anything.
 | `slice_build`, `try_again` | Starts a build; tries a failed slice or milestone again. The same refusals as the buttons (a plan not agreed, another slice needed first, too many builds). |
 | `slice_mark` | Says by hand that a slice is done (it failed, but its work is in) or not done (it is done, but does not work), with a reason. See below. |
 | `slice_send_back` | Sends a slice that waits for the owner's review back to its builder with the owner's changes. |
-| `product_run`, `slice_check` | Starts, stops and reads the running product (the one running state every Run button shows); runs the project's tests on a slice's work. |
+| `product_run`, `tests_run` | Starts, stops and reads the running product (the one running state every Run button shows); runs the project's tests on a slice's work, on a milestone's combined work, or on the project as it is. |
 | `git_status`, `knowledge_status`, `relay_health` | Read what the Git screen, the Knowledge screen and "Relay noticed about itself" show. `knowledge_status` can also have a topic brought up to date. |
 
 Approving, merging and committing the owner's own changes are never offered: an agent asks the owner.
