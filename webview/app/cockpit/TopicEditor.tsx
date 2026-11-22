@@ -1,12 +1,13 @@
 import { Button, IconButton } from '../Button';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
-import { ActionBar, InsideRelay } from '../inside';
+import { ActionBar, InsideRelay, PageTitle } from '../inside';
+import { About, BarActions, Panel } from '../kit';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
 import { Choice, Field, YesNo } from '../team/AgentEditor';
-import { Icon, RelayMark } from '../ui';
+import { Icon } from '../ui';
 
 type Settings = TopicEdit['settings'];
 const REVIEW = [
@@ -24,18 +25,19 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
   const toggle = (agent: string) => set('reviewers', settings.reviewers.includes(agent) ? settings.reviewers.filter((name) => name !== agent) : [...settings.reviewers, agent]);
   return (
     <>
-      <section className="form-section">
-        <h2>What it is</h2>
+      <Panel title="What it is" open>
+        <div className="form-body">
         <Field label="Name">
           <input type="text" value={settings.title} onChange={(event) => set('title', event.target.value)} />
         </Field>
         <Field label="What it covers" hint="One line. Agents read this to decide whether the topic applies to their task.">
           <input type="text" value={settings.description} placeholder="For example: how card payments are taken and refunded" onChange={(event) => set('description', event.target.value)} />
         </Field>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>When agents are given it</h2>
+      <Panel title="When agents are given it" open>
+        <div className="form-body">
         <div className="field">
           <span className="k-field-name">Parts of the project it covers</span>
           <div className="path-rows">
@@ -70,10 +72,11 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
           )}
           <span className="hint">An agent that has a topic as its own starts every task with it. Set this on the agent, under "What it knows".</span>
         </div>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>Keeping it right</h2>
+      <Panel title="Keeping it right" open>
+        <div className="form-body">
         <Field label="Confirm it is still correct" hint="When the time is up, Relay researches the topic again by itself.">
           <Choice label="Confirm it is still correct" value={settings.reviewEvery} options={REVIEW} empty="Only when something it points to changes" onChange={(value) => set('reviewEvery', value)} />
         </Field>
@@ -93,10 +96,11 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
         <Field label="Least effort for work that touches it" hint="For parts where a quick answer is not good enough.">
           <Choice label="Least effort" value={settings.minEffort} options={EFFORT} empty="No minimum" free={false} onChange={(value) => set('minEffort', value)} />
         </Field>
-      </section>
+        </div>
+      </Panel>
 
-      <section className="form-section">
-        <h2>Its files</h2>
+      <Panel title="Its files" open>
+        <div className="form-body">
         <span className="hint">This is the knowledge itself. Each file opens in the editor, to be written like any other file; Relay keeps the topic's contents page up to date.</span>
         {topic.files.length ? (
           topic.files.map((file) => (
@@ -113,7 +117,8 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
         <Button onClick={onAddFile}>
           <Icon name="new-file" /> Add a file
         </Button>
-      </section>
+        </div>
+      </Panel>
     </>
   );
 }
@@ -157,19 +162,22 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
   const busy = topic.upkeep.state === 'running';
   return (
     <div className="agent-editor">
-      <header className="run-head">
-        <h1>{settings.title || topic.name}</h1>
-        <span className="agent-source">{topic.scope === 'shared' ? 'Shared by all your projects' : 'This project'}</span>
-        {busy ? (
-          <span className="k-chip tone-working">
-            <RelayMark /> {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
-          </span>
-        ) : topic.upkeep.state === 'waiting' ? (
-          <span className="k-chip tone-idle" title={topic.upkeep.why}>
-            {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Quick check waiting'}
-          </span>
-        ) : null}
-      </header>
+      <PageTitle>{settings.title || topic.name}</PageTitle>
+      <About
+        chip={
+          busy ? (
+            <span className="k-chip k-chip-lg tone-working">
+              <span className="k-spin" aria-hidden="true" />
+              {topic.upkeep.kind === 'deep' ? 'Being researched' : 'Being checked'}
+            </span>
+          ) : topic.upkeep.state === 'waiting' ? (
+            <span className="k-chip k-chip-lg tone-idle" title={topic.upkeep.why}>
+              {topic.upkeep.kind === 'deep' ? 'Waiting for deep research' : 'Quick check waiting'}
+            </span>
+          ) : undefined
+        }
+        where={topic.scope === 'shared' ? 'Shared by all your projects' : 'This project'}
+      />
       <Feedback said={feedback.said} />
       <TopicForm
         topic={topic}
@@ -180,23 +188,14 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
         onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
       />
       <ActionBar>
-        <Button variant="primary" size="lg" onClick={() => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.'))}>
-          Save
-        </Button>
-        {topic.scope === 'project' ? (
-          <>
-            <Button size="lg" disabled={busy} title="An agent confirms or corrects what is flagged, on a fast model. A few minutes." onClick={() => refresh('quick')}>
-              <Icon name="zap" /> Quick check
-            </Button>
-            <Button size="lg" disabled={busy} title="An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance." onClick={() => refresh('deep')}>
-              <Icon name="telescope" /> Research in depth
-            </Button>
-          </>
-        ) : null}
-        <span className="spacer" />
-        <Button size="lg" onClick={() => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true))}>
-          <Icon name="trash" /> Delete this topic
-        </Button>
+        <BarActions
+          actions={[
+            topic.scope === 'project' ? { label: 'Quick check', icon: 'zap', disabled: busy, title: 'An agent confirms or corrects what is flagged, on a fast model. A few minutes.', run: () => refresh('quick') } : null,
+            { label: 'Save', primary: true, run: () => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.')) },
+            topic.scope === 'project' ? { label: 'Research in depth', rare: true, disabled: busy, title: 'An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance.', run: () => refresh('deep') } : null,
+            { label: 'Delete this topic', danger: true, run: () => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true)) },
+          ]}
+        />
       </ActionBar>
     </div>
   );

@@ -17,8 +17,8 @@ You ──► Lead               plans the work and decides who does what
 ## Getting started
 
 1. Install Relay (see [Install](#install)).
-2. Open the **Relay** icon in the activity bar. Relay opens filling the window. **Collapse**, at the foot of its
-   rail, puts it beside your code.
+2. Open the **Relay** icon in the activity bar. Relay always opens filling the window. **Collapse**, at the foot of
+   its rail, puts it beside your code until you open it again.
 3. Open **Subscriptions** and check your AI tools are connected and signed in.
 4. Press **New chat**, pick an agent, and say what you need.
 
@@ -43,7 +43,7 @@ Nothing opens in a VS Code tab of its own.
 | **Agents**, **Knowledge** | The team and what it knows about your project. |
 | **Subscriptions** | Your AI tools, one panel each, and how much of each allowance is used. |
 | **Git** | The branches as a picture, what each commit changed, and what Relay did. |
-| **Settings** | When you approve, access, agents, knowledge and worktrees. |
+| **Settings** | What is left to set up, when you approve, and worktrees. |
 
 One status language everywhere: **needs you** (amber), **being worked on** (blue, turning), **done** (green),
 **went wrong** (red), **still to come** (grey). **⌘K** (Ctrl+K) opens the command bar.
@@ -155,7 +155,6 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
 | `relay.continueAfterRestart` | on | After the window closes mid-work, carry on by itself when it is back. |
 | `relay.fallbacks.switchAtPercent` | 95 | Switch an agent to its next fallback when its allowance is this full. |
 | `relay.review.outcome` | `never` | When you approve: Auto, each slice and each milestone, or each milestone. |
-| `relay.openFull` | on | Open Relay filling the window. |
 | `relay.plan.buildAtOnce` | 3 | How many slices may be built at the same time. |
 | `relay.plan.addWhenChecked` | on | Merge a slice by itself when it is tested and approved. |
 | `relay.plan.tickWhenDone` | on | Tick a slice in its milestone's list when its work is in your project. |

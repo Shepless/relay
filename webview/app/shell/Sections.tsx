@@ -272,25 +272,23 @@ export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: Knowl
   );
 }
 
-/** Settings: how Relay sits in the window, what is left to set up in this project, what Relay noticed about itself, then the rest. */
-export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth, onAgent, onTopic, known }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void; /** An agent or a topic picked in its tab: opened in its own section. */ onAgent?(name: string): void; onTopic?(name: string): void; /** The agents and topics that have a page of their own to open. */ known?: { agents: string[]; topics: string[] } }) {
-  const [openFull, setOpenFull] = useState<boolean | undefined>();
+/** Settings: what is left to set up in this project and what Relay noticed about itself; when the owner approves; and the worktrees. Agents, knowledge and usage have sections of their own. */
+export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide, onCopyHealth, onClearHealth }: { bridge: Bridge; setup: ProjectSetup | undefined; health: HealthReport | undefined; onSetupFix(id: string): void; onSetupHide(): void; onCopyHealth(): void; onClearHealth(): void }) {
   const [review, setReview] = useState<'required' | 'off' | undefined>();
   const [outcome, setOutcome] = useState<'never' | 'slice' | 'milestone' | undefined>();
   useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setOpenFull(answer.value.openFull), setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
+    void bridge.host('host.window.get', {}).then((answer) => answer.ok && (setReview(answer.value.planReview), setOutcome(answer.value.outcomeReview)));
   }, [bridge]);
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
-  const choose = (value: boolean) => (setOpenFull(value), void bridge.host('host.window.setOpenFull', { openFull: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   const [tab, setTab] = useState<SettingsTab>('general');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useQuery(
     bridge,
     async () => {
-      const [answers, agents, packs, worktrees, usage] = await Promise.all([bridge.request('answers.list', {}), bridge.request('agents.list', {}), bridge.request('knowledge.list', {}), bridge.request('worktrees.list', {}), bridge.request('usage.get', {})]);
-      return { answers: answers.ok ? answers.value : [], agents: agents.ok ? agents.value : [], packs: packs.ok ? packs.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [], usage: usage.ok ? usage.value.limits : [] };
+      const [answers, worktrees] = await Promise.all([bridge.request('answers.list', {}), bridge.request('worktrees.list', {})]);
+      return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
     },
     { tables: 'all' },
   ).value;
@@ -308,23 +306,6 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
       </div>
       {tab === 'general' ? (
         <div className="k-stack rl-narrowcol">
-          <div className="k-label">
-            <span>Window</span>
-          </div>
-          <div role="radiogroup" aria-label="How Relay opens" className="k-stack">
-            {(
-              [
-                [true, 'Open Relay filling the window', 'Collapse puts it beside your code.'],
-                [false, 'Open Relay beside your code', 'Open full view fills the window.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={title} className="rl-opt" role="radio" aria-checked={openFull === value} onClick={() => choose(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
           {todo.length ? (
             <>
               <div className="k-label">
@@ -437,67 +418,6 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
           )}
         </div>
       ) : null}
-      {tab === 'usage' ? <UsageTable limits={data?.usage} now={Date.now()} onRead={() => void bridge.request('usage.refresh', {})} /> : null}
-      {tab === 'agents' ? (
-        <div className="k-stack rl-narrowcol">
-          <p className="rl-muted">Who is on the team and what each runs on. Pick one to open it in Agents, where it is read and edited.</p>
-          <div className="rl-rows">
-            {(data?.agents ?? []).map((agent) => {
-              const inside = (
-                <>
-                  <Num round>{agent.name.charAt(0).toUpperCase()}</Num>
-                  <span className="k-grow rl-rowtext">
-                    <b>{agent.name}</b>
-                    <span className="rl-muted">{agent.description || 'No description.'}</span>
-                  </span>
-                  <span className="k-chip k-chip-quiet">{agent.runnerKind}</span>
-                </>
-              );
-              // (one of the team has a page to open; an AI tool listed as itself has none)
-              return onAgent && known?.agents.includes(agent.name) ? (
-                <button type="button" key={agent.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${agent.name}`} onClick={() => onAgent(agent.name)}>
-                  {inside}
-                </button>
-              ) : (
-                <div key={agent.name} className="rl-rowline rl-rowline-top">
-                  {inside}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-      {tab === 'knowledge' ? (
-        <div className="k-stack rl-narrowcol">
-          <p className="rl-muted">What agents are given to read about this project, by topic. Pick one to open it in Knowledge, where it is read, checked and edited.</p>
-          {data?.packs.length ? (
-            <div className="rl-rows">
-              {data.packs.map((pack) => {
-                const inside = (
-                  <>
-                    <span className="k-grow rl-rowtext">
-                      <b>{pack.name}</b>
-                      <span className="rl-muted">{pack.summary}</span>
-                    </span>
-                    <span className="k-chip k-chip-quiet" title={`${pack.characters.toLocaleString()} characters`}>{sizeOf(pack.characters)}</span>
-                  </>
-                );
-                return onTopic && known?.topics.includes(pack.name) ? (
-                  <button type="button" key={pack.name} className="rl-rowline rl-rowline-top rl-rowline-pick" title={`Open ${pack.name}`} onClick={() => onTopic(pack.name)}>
-                    {inside}
-                  </button>
-                ) : (
-                  <div key={pack.name} className="rl-rowline rl-rowline-top">
-                    {inside}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="k-empty">This project has no knowledge yet, or no chat has been started.</p>
-          )}
-        </div>
-      ) : null}
       {tab === 'worktrees' ? (
         <div className="k-stack rl-narrowcol">
           <p className="rl-muted">Each slice and each milestone is built in a folder of its own, on its own branch, so nothing touches your project until it is merged. They are removed by themselves once merged; what is left over is on the Git page.</p>
@@ -524,60 +444,9 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   );
 }
 
-type SettingsTab = 'general' | 'approvals' | 'usage' | 'agents' | 'knowledge' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['usage', 'Usage'], ['agents', 'Agents'], ['knowledge', 'Knowledge'], ['worktrees', 'Worktrees']];
+type SettingsTab = 'general' | 'approvals' | 'worktrees';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
 
-/** A size a person can weigh: "4.6k characters". */
-const sizeOf = (characters: number) => `${characters >= 1000 ? `${(characters / 1000).toFixed(1)}k` : characters} characters`;
-
-/** How long until a moment, in a few words: "in 3h 20m", "in 6 days", "now". */
-export function untilOf(at: number, now: number): string {
-  const minutes = Math.round((at - now) / 60_000);
-  if (minutes <= 0) {
-    return 'now';
-  }
-  if (minutes < 60) {
-    return `in ${minutes}m`;
-  }
-  if (minutes < 48 * 60) {
-    return `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-  }
-  return `in ${Math.round(minutes / (24 * 60))} days`;
-}
-
-/** Usage, one card per AI tool: each of its limits as a bar, how much is used, and when it starts again. */
-export function UsageTable({ limits, now, onRead }: { limits: { runnerKind: string; label: string; usedPercent: number; resetsAt?: number | null }[] | undefined; now: number; onRead(): void }) {
-  const tools = [...new Set((limits ?? []).map((limit) => limit.runnerKind))];
-  return (
-    <div className="k-stack rl-narrowcol">
-      <p className="rl-muted">How much of each AI tool's allowance is used, as the tool itself reports it. Amber from 75%, red from 90%. The Usage page, on the left, has more.</p>
-      {tools.map((tool) => (
-        <section key={tool} className="k-box rl-usage">
-          <b className="rl-usage-tool">{tool}</b>
-          {(limits ?? [])
-            .filter((limit) => limit.runnerKind === tool)
-            .map((limit) => {
-              const used = Math.max(0, Math.min(100, Math.round(limit.usedPercent)));
-              return (
-                <div key={limit.label} className={`rl-meter${used >= 90 ? ' rl-meter-bad' : used >= 75 ? ' rl-meter-warn' : ''}`}>
-                  <span className="rl-meter-name">{limit.label}</span>
-                  <span className="rl-meter-n">{used}%</span>
-                  <span className="rl-track" role="img" aria-label={`${used}% used`}>
-                    <i style={{ width: `${used}%` }} />
-                  </span>
-                  <span className="rl-meter-when">{limit.resetsAt ? `Starts again ${untilOf(limit.resetsAt, now)} · ${new Date(limit.resetsAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'No reset time given'}</span>
-                </div>
-              );
-            })}
-        </section>
-      ))}
-      {!tools.length ? <p className="k-empty">Nothing heard yet. Usage appears after an agent has replied once.</p> : null}
-      <div className="k-line">
-        <Button onClick={onRead}>Read usage again now</Button>
-      </div>
-    </div>
-  );
-}
 
 /**
  * A milestone's own page: what it is for, its branch and how far it is, the one step when something is

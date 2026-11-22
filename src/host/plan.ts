@@ -922,6 +922,19 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       changed();
       return problem ?? null;
     },
+    /** "Edit with agent": a chat with the agent in charge about one slice's plan. The owner says what to change; the agent edits the file. */
+    refine(specPath: string): Promise<string | null> {
+      const root = rootOf();
+      const title = (root && findSlice(load(root).roadmap, specPath)?.slice.title) || specPath;
+      return ask(
+        [
+          `I want to change the plan of the slice "${title}", at ${specPath}. Read it first.`,
+          'Ask me what I want changed, in one short question, then make the change in that file. Keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
+          'Do not build anything, and do not start a build. When the plan is changed, tell me in a sentence or two what is different. I agree it and build it from Relay myself.',
+        ].join('\n\n'),
+        `Plan: ${title}`,
+      );
+    },
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */
     review: (specPath: string) =>
       ask(

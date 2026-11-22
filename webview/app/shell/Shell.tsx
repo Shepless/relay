@@ -311,6 +311,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
     fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
     settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
+    refine: (specPath) => void bridge.host('host.plan.refine', { specPath }).then((answer) => feedback.tell(answer)),
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
@@ -443,7 +444,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
             plan={plan.plan}
             actions={planActions}
             more={roadmap}
-            selected={picked?.kind === 'slice' ? picked.specPath : picked?.kind === 'milestone' ? picked.id : undefined}
+            // (what is shown in the middle is what is marked here, even when it was opened from a milestone's page and not from this list)
+            selected={view?.kind === 'slice' ? view.specPath : view?.kind === 'milestone' ? view.id : picked?.kind === 'slice' ? picked.specPath : picked?.kind === 'milestone' ? picked.id : undefined}
             opened={openMilestones}
             onToggle={(id) => setOpenMilestones((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]))}
             onSlice={(chosen) => pick({ kind: 'slice', specPath: chosen.specPath, tab: 'overview' })}
@@ -480,10 +482,6 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
-          // (an agent or a topic picked here opens where it lives: in its own section, with its page and its side pane)
-          onAgent={agents.length ? (name) => (agents.some((agent) => agent.name === name) ? setPlace((current) => go.jump(current, 'agents', { kind: 'agent', name })) : undefined) : undefined}
-          onTopic={(name) => (topics.some((topic) => topic.name === name) ? setPlace((current) => go.jump(current, 'knowledge', { kind: 'topic', name })) : undefined)}
-          known={{ agents: agents.map((agent) => agent.name), topics: topics.map((topic) => topic.name) }}
         />;
       }
       const nothing: Partial<Record<Section, string>> = {

@@ -35,6 +35,8 @@ export interface SliceActions {
   fix?(specPath: string): void;
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
+  /** "Edit with agent": a chat with the agent in charge about this slice's plan, to change it. */
+  refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
   setAside?(specPath: string): void;
 }
@@ -562,16 +564,26 @@ function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceE
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (the plan itself, as it is written: its outcome, its checks and its tasks) */}
-      <div className="k-label">
-        <span>The plan</span>
-      </div>
-      {slice.hasSpec ? (
-        <div className="rl-mini rl-spec">
-          <SpecText bridge={bridge} specPath={slice.specPath} />
-        </div>
-      ) : (
-        <p className="rl-muted">Its plan is not written yet.</p>
-      )}
+      <Panel
+        title="The plan"
+        open
+        // (changing a plan is a conversation with the agent in charge, who edits the file: nothing is edited by hand here)
+        bar={
+          slice.hasSpec && act.refine && phase !== 'done' ? (
+            <Button size="sm" icon="comment-discussion" title="Opens a chat with Lead about this plan. Say what you want changed and Lead edits it" onClick={() => act.refine?.(slice.specPath)}>
+              Edit with agent
+            </Button>
+          ) : null
+        }
+      >
+        {slice.hasSpec ? (
+          <div className="rl-plan-text">
+            <SpecText bridge={bridge} specPath={slice.specPath} />
+          </div>
+        ) : (
+          <p className="k-empty">Its plan is not written yet.</p>
+        )}
+      </Panel>
     </>
   );
 }

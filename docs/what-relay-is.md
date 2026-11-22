@@ -145,7 +145,7 @@ not asked to allow each step. Set to `ask`, each permission an agent asks for is
 
 ## The screens
 
-Relay opens filling the VS Code window. A rail on the left picks a section: Home, Roadmap, Chats, Agents, Subscriptions,
+Relay always opens filling the VS Code window. A rail on the left picks a section: Home, Roadmap, Chats, Agents, Subscriptions,
 Knowledge and Git, with Settings at the bottom. Home is what needs you, what is being worked on, what is up next
 and what is done. How the screens look and how they speak is in [how Relay should look and feel](look-and-feel.md).
 

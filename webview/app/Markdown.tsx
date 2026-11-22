@@ -46,7 +46,8 @@ function block(token: Token, key: number, onLink: LinkHandler): ReactNode {
       const list = token as Tokens.List;
       const items = list.items.map((item, index) => (
         <li key={index}>
-          {item.task ? <input type="checkbox" checked={!!item.checked} readOnly /> : null}
+          {/* (a sign, not a control: nobody ticks it by hand here) */}
+          {item.task ? <span className={`md-tick${item.checked ? ' md-ticked' : ''}`} role="img" aria-label={item.checked ? 'Done' : 'Not done'} /> : null}
           {blocks(item.tokens, onLink)}
         </li>
       ));

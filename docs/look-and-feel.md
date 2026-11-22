@@ -31,7 +31,7 @@ Every piece, in every state, on one page. It is what the owner signs off, and wh
 
 ## The layout
 
-Relay fills the window with four columns. "Collapse" puts it beside the code as one column.
+Relay always opens filling the window, with four columns. "Collapse" puts it beside the code as one column until it is opened again. There is no setting for this.
 
 | Column | What it holds |
 | --- | --- |
@@ -67,6 +67,8 @@ for itself:
 | --- | --- | --- |
 | Knowledge topic | Quick check, **Read and edit it** | Research it |
 | Agent | Show on the team map, **Edit this agent** | |
+| Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
+| Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
 | Slice, plan to agree | Open its chat, **Agree the plan** | Open its plan file, Delete |
 | Slice, being built | Open its plan file, Open its chat | |
 | Slice, done or failed | Open its chat | Open its plan file, Its receipt, Delete |
@@ -88,7 +90,7 @@ Under the bar: how it stands and where it belongs, its outcome in a sentence, th
 
 | Tab | What it shows |
 | --- | --- |
-| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written. |
+| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel with "Edit with agent" at the right of its heading: a plan is changed by talking to the agent in charge, never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
 | Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
 | History | Its story one revision at a time, newest first. Each revision is a timeline, oldest step first: built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged. Then where its work is in git. |
 

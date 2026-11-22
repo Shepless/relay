@@ -92,7 +92,7 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
   const pickedComplete = complete.some((milestone) => milestone.id === selected || milestone.slices.some((slice) => slice.specPath === selected));
   const showComplete = shown || pickedComplete;
   const card = (milestone: PlanMilestone) => (
-    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
+    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) || milestone.slices.some((slice) => slice.specPath === selected) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
   );
   return (
     <div className="roadmap-list">

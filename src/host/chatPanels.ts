@@ -301,6 +301,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
+    'host.plan.refine': async ({ specPath }: { specPath: string }) => ({ problem: await plan.refine(specPath) }),
     'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
     'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
     'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
@@ -340,7 +341,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
-      return { openFull: settings.openFull(), show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
+      return { show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
     },
     'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
       await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
@@ -348,10 +349,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
-    'host.window.setOpenFull': async ({ openFull }: { openFull: boolean }) => {
-      await vscode.workspace.getConfiguration('relay').update('openFull', openFull, vscode.ConfigurationTarget.Global);
-      return {};
-    },
     'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
     'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
     'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
@@ -847,12 +844,11 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     }
     return null;
   }
-  /** Relay is opened: filling the window, when that is how it opens. */
+  /** Relay is opened: it fills the window. */
   const openRelay = async () => {
     await vscode.commands.executeCommand('relay.cockpit.focus');
-    if (settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
-      await setFull(true, false);
-    }
+    // (always: it fills the window whenever it is opened. Collapse puts it beside the code until it is opened again)
+    await setFull(true, false);
   };
   /** A chat started for something done in Relay is shown in Relay, not in a tab of its own. */
   async function showChat(sessionId: string): Promise<void> {
@@ -871,7 +867,7 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
           badge();
           const wired = wire(view.webview, { route: 'cockpit' }, undefined, cockpitRoots);
           // (put back by VS Code at start-up, showing: it fills the window as it does when opened)
-          if (view.visible && settings.openFull() && !context.workspaceState.get<boolean>(COLLAPSED)) {
+          if (view.visible) {
             void setFull(true, false);
           }
           view.onDidDispose(() => {

@@ -6444,3 +6444,51 @@ body.vscode-high-contrast .gg-l1 {
   gap: 8px;
   padding: 10px 16px 0;
 }
+
+/* A task's box in written text (a plan's checks and tasks): a sign of whether it is done, never something to click */
+.md-tick {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 1.5px solid var(--muted);
+  border-radius: var(--k-r-pill);
+  box-sizing: border-box;
+}
+.md-ticked {
+  border-color: var(--done);
+  background: var(--done);
+  box-shadow: inset 0 0 0 2px var(--vscode-editor-background);
+}
+.md li:has(> .md-tick) {
+  list-style: none;
+  margin-left: -18px;
+}
+/* (the plan on a slice's Overview: the panel is its only border) */
+.rl-plan-text {
+  padding: 12px 14px;
+  font-size: var(--k-t-md);
+  overflow-wrap: anywhere;
+}
+.rl-plan-text .pb-spec {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  max-height: none;
+  overflow: visible;
+}
+
+/* An editor (an agent's, a knowledge topic's): its sections are panels, one under another, with no box round them all */
+.agent-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 0;
+}
+.form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}

@@ -9,8 +9,9 @@ import { chatNeeds } from '../next/Needs';
 import { GitGraphView, layoutGraph, ownersOf, plainSubject } from '../next/GitGraph';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, markOf, sliceAction } from '../next/Roadmap';
-import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, UsageTable, movedFrom, untilOf } from './Sections';
+import { AgentList, AgentPage, AgentSide, ChatList, MilestonePage, TopicList, TopicSide, movedFrom } from './Sections';
 import { FileRow, splitActions } from '../kit';
+import { Markdown } from '../Markdown';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
 import { agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
@@ -38,7 +39,7 @@ const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state']
 const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
 const node = (id: string, kind: 'lead' | 'agent' | 'tests', agent: string, title: string, word: string, tone: 'done' | 'working' | 'waiting' | 'failed' | 'idle', activity = '') => ({ id, kind, agent, title, role: 'build', state: 'working', word, tone, attempt: 1, loopId: null, sessionId: null, startedAt: 0, endedAt: null, activity, detail: {} }) as never;
 const job = { runId: 'r', title: 'Job queue', nodes: [node('n0', 'lead', 'Lead', '', 'Working', 'working'), node('n1', 'agent', 'Coder', 'Build the queue', 'Built', 'done'), node('n2', 'tests', '', 'npm test', 'Checked', 'done'), { ...(node('n3', 'agent', 'Critic', 'Review the queue', 'Reviewing', 'working', 'Reading queue.service.ts') as object), role: 'review' }], edges: [] } as unknown as JobView;
-const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop, fix: noop, settle: noop, setAside: noop };
+const sliceAct = { agree: noop, retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, approve: noop, requestChanges: noop, fix: noop, settle: noop, setAside: noop, refine: noop };
 const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 suite('The full layout: where a slice is', () => {
@@ -112,16 +113,10 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
   });
 });
 
-suite('Settings: usage as bars', () => {
-  test('one card per AI tool, each limit with how much is used and when it starts again; amber from 75%, red from 90%', () => {
-    const html = renderToStaticMarkup(<UsageTable now={NOW} onRead={noop} limits={[{ runnerKind: 'claude', label: 'Weekly limit', usedPercent: 16.4, resetsAt: NOW + 200 * MIN }, { runnerKind: 'claude', label: 'Weekly Fable limit', usedPercent: 78, resetsAt: NOW + 6 * 24 * 60 * MIN }, { runnerKind: 'codex', label: '30-day limit', usedPercent: 93, resetsAt: null }]} />);
-    const meters = [...html.matchAll(/<div class="rl-meter( rl-meter-\w+)?"><span class="rl-meter-name">(.*?)<\/span><span class="rl-meter-n">(\d+%)<\/span>.*?<span class="rl-meter-when">(.*?)<\/span>/g)].map((m) => [m[2], m[3], (m[1] ?? '').trim(), m[4].split(' · ')[0]]);
-    assert.deepEqual(meters, [['Weekly limit', '16%', '', 'Starts again in 3h 20m'], ['Weekly Fable limit', '78%', 'rl-meter-warn', 'Starts again in 6 days'], ['30-day limit', '93%', 'rl-meter-bad', 'No reset time given']]);
-    assert.deepEqual([...html.matchAll(/<b class="rl-usage-tool">(\w+)<\/b>/g)].map((m) => m[1]), ['claude', 'codex']);
-    assert.deepEqual([untilOf(NOW - 1, NOW), untilOf(NOW + 5 * MIN, NOW), untilOf(NOW + 120 * MIN, NOW)], ['now', 'in 5m', 'in 2h']);
+suite('Toasts', () => {
+  test('a toast is read and then goes: a few seconds, more for a problem and for more words, never more than twenty', () => {
     // A toast is read and then goes: a few seconds, more for a problem and for more words, never more than twenty
     assert.deepEqual([toastMs({ text: 'Plan agreed.', bad: false }), toastMs({ text: 'Plan agreed.', bad: true }), toastMs({ text: 'x'.repeat(1000), bad: true })], [5480, 9480, 20000]);
-    assert.match(renderToStaticMarkup(<UsageTable now={NOW} onRead={noop} limits={[]} />), /Nothing heard yet/);
   });
 });
 
@@ -293,7 +288,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(html, /Merging into <code>milestone\/v1<\/code>: settling a clash in index\.ts, then the tests again/);
     assert.doesNotMatch(html, /Waiting on you/);
     // (its plan, as written, is on its Overview: there is no separate tab to go and read it)
-    assert.match(html, /<span>The plan<\/span>/);
+    assert.match(html, /<section class="k-panel" aria-label="The plan" data-open="true">/);
     assert.doesNotMatch(html, /On the way here|See the checks/);
   });
 
@@ -414,7 +409,10 @@ suite('The plan: outcome, checks and tasks', () => {
   test('its outcome is under its title; Overview counts its plan\'s tasks and its checks; a failed slice names the checks not met', () => {
     const html = at(planned({}), 'overview');
     assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
-    assert.match(html, /<span>The plan<\/span><\/div><div class="rl-mini rl-spec">/);
+    // (its plan is one panel, with "Edit with agent" at the right of its heading; its task boxes are signs, not controls)
+    assert.match(html, /<section class="k-panel" aria-label="The plan" data-open="true"><div class="k-ph"><span class="k-ph-title">The plan<\/span><button type="button" class="k-btn k-btn-sm"[^>]*>.*?Edit with agent<\/button><\/div><div class="k-pb"><div class="rl-plan-text">/);
+    assert.equal(renderToStaticMarkup(<Markdown text={'- [x] done\n- [ ] not yet'} />).includes('<input'), false);
+    assert.match(renderToStaticMarkup(<Markdown text={'- [x] done\n- [ ] not yet'} />), /<span class="md-tick md-ticked" role="img" aria-label="Done"><\/span>.*<span class="md-tick" role="img" aria-label="Not done"><\/span>/);
     const failed = at(planned({ record: { ...(slices[2].record as object) } as never }), 'overview', 'needs');
     assert.match(failed, /2 of its checks are not met: &quot;A failed job says why&quot;, &quot;Nothing else broke&quot;\./);
     assert.deepEqual(checksOf(planned({})), { met: 1, total: 3, ruled: true });
