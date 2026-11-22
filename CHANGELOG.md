@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-11-22)
 
 - **A slice's page has a Knowledge tab.** It lists which knowledge topics each agent that worked on the slice
   was given: who (in charge, built it, checked it, reviewed it), whether the whole topic or only its contents
