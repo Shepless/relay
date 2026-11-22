@@ -9,7 +9,8 @@ import { outlineOf } from '../chat/ChatView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { JobGitSections, byDay, gitSubject } from './GitPanel';
 import type { GitAction, GitActivityView, GitJob } from '../../../src/shared/contracts/git';
-import { RoadmapList, isComplete, markOf, stepOf } from './Roadmap';
+import { RoadmapList, isComplete } from './Roadmap';
+import { entriesOf, markOf, phaseOf } from '../shell/model';
 import type { PlanActions } from '../cockpit/Plan';
 import { RunControl, runLine } from './RunControl';
 import type { ProductView } from '../../../src/shared/contracts/product';
@@ -109,15 +110,16 @@ suite('The roadmap: one slice, one status line', () => {
       ['done', 'Core backend', 'Done (done) · Merged into milestone/v1 as 3f2a91c', null],
       ['merging', 'Job queue', 'Merging (work) · Settling a clash in index.ts, then the tests again', null],
       ['failed', 'Scrapbook grid', 'Failed (bad) · The tests still fail after 3 tries (npm test)', 'See why'],
-      ['planned', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
+      ['plan', 'Prompts', 'Planned · agreed (agreed) · Ready to build', 'Build'],
       // (a plan to agree is read and agreed on its page: its row has no button)
-      ['planned', 'Arcs', 'Planned · not agreed (needs)', null],
-      ['planned', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
+      ['plan', 'Arcs', 'Planned · not agreed (needs)', null],
+      ['plan', 'Voices', 'Planned · agreed (agreed) · Waits for Prompts', null],
     ]);
     assert.match(html, /When all 6 are done and the tests pass, this milestone is merged into <code>main<\/code> by itself\./);
-    assert.deepEqual([stepOf(slices[0]), markOf(slices[2]), markOf(slices[4]), markOf(slices[5])], ['done', 'prob', 'needs', 'idle']);
+    const listed = entriesOf(plan(milestone()));
+    assert.deepEqual([phaseOf(slices[0]), markOf(listed[2]), markOf(listed[4]), markOf(listed[5])], ['done', 'prob', 'needs', 'idle']);
     // A slice ticked off before slices had records is done
-    assert.equal(stepOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
+    assert.equal(phaseOf(slice('00', 'Old', 'Done', { checked: true })), 'done');
   });
 
   test('the list is what is left to do; complete milestones are folded away until asked for, or until one of them is what is open', () => {
@@ -140,7 +142,7 @@ suite('The roadmap: one slice, one status line', () => {
   });
 
   test('a finished milestone that cannot be merged says why, with the one step: commit first, or retry', () => {
-    const waiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null } });
+    const waiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } });
     const html = renderToStaticMarkup(<RoadmapList plan={plan(waiting)} actions={planActions} more={more} onSlice={noop} />);
     assert.match(html, /Every slice is done, but it is not merged into <code>main<\/code> yet\. Commit first: your uncommitted changes to notes\.txt are in the way\./);
     assert.match(html, /Commit and carry on/);

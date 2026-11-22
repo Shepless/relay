@@ -62,7 +62,8 @@ export function activate(context: vscode.ExtensionContext): RelayExtensionApi {
   let timer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     status,
-    { dispose: runtime.onChange((event) => (event.table === 'sessions' || event.table === 'items') && (timer ??= setTimeout(() => ((timer = undefined), void refresh()), 1000))) },
+    // (whatever changed: a slice, a milestone or a decision can need the owner as well as a chat, and Home re-reads on all of them)
+    { dispose: runtime.onChange(() => (timer ??= setTimeout(() => ((timer = undefined), void refresh()), 1000))) },
     // Start a roadmap slice: a coordinator's chat, a run for the spec, and the kickoff
     vscode.commands.registerCommand('relay.slice.start', async (specPath?: string) => {
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;

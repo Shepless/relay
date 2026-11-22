@@ -2,8 +2,8 @@ import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboar
 import type { Session } from '../../../src/shared/contracts/journal';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import type { SliceEvent } from '../../../src/shared/contracts/slices';
-import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
+import { PHASE_WORD, type SliceEvent } from '../../../src/shared/contracts/slices';
+import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, slicePhase, sliceWaits, type Need } from '../../../src/shared/needs';
 import { chatTitle } from '../../../src/shared/title';
 
 /**
@@ -15,7 +15,8 @@ export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' |
 export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
 /** The phases a slice goes through: with the owner's own review in its place when they review each slice. */
 export const pathFor = (reviewed: boolean): Exclude<Phase, 'failed'>[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
-export const PHASE_NAME: Record<Phase, string> = { plan: 'Plan', build: 'Build', test: 'Test', review: 'Code Review', yours: 'Your Review', merging: 'Merging', done: 'Done', failed: 'Failed' };
+/** (the words themselves are the engine's, said once: PHASE_WORD in src/shared/contracts/slices.ts) */
+export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, build: PHASE_WORD.building, test: PHASE_WORD.checking, review: PHASE_WORD.reviewing, yours: PHASE_WORD.awaiting, merging: PHASE_WORD.merging, done: PHASE_WORD.done, failed: PHASE_WORD.failed };
 export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
@@ -336,8 +337,10 @@ export interface ChatRow {
 
 /** Every conversation the owner started, newest first: slice chats and free ones. */
 export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined, /** What needs the owner (src/shared/needs.ts): a chat "needs you" when, and only when, something in that list is asked in it. */ needs: Need[]): ChatRow[] {
+  // (a chat stands one way, here and at the top of its own page: src/shared/needs.ts. A slice's own question is
+  // asked in its chat, so the list of what needs the owner is read too)
   const asks = chatsAsking(needs);
-  const working = new Set((dashboard?.now ?? []).map((work) => work.sessionId));
+  const works = new Map([...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])].map((work) => [work.sessionId, work]));
   return sessions
     .filter((session) => !session.parentSessionId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -348,7 +351,7 @@ export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: 
       agent: session.agentName,
       at: session.updatedAt,
       slice: entries.find((entry) => (entry.slice.chatId ?? entry.slice.sessionId) === session.id),
-      state: asks.has(session.id) ? 'needs' : working.has(session.id) || session.state === 'working' || session.state === 'starting' ? 'work' : session.doneAt ? 'done' : 'open',
+      state: asks.has(session.id) ? 'needs' : chatStanding(works.get(session.id), session),
     }));
 }
 
@@ -362,7 +365,7 @@ export function oldChats(rows: ChatRow[], now: number): string[] {
 /** The chats an agent is at work in right now, by title. */
 export function worksOn(dashboard: Dashboard | undefined, agent: string): string[] {
   const has = (node: WorkNode): boolean => (node.agent === agent && (node.state === 'working' || node.state === 'starting' || node.state === 'waiting')) || node.children.some(has);
-  return (dashboard?.now ?? []).filter((work) => has(work.root)).map((work) => work.title);
+  return [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? [])].filter((work) => has(work.root)).map((work) => work.title);
 }
 
 /** What deleting several chats did, in words. */
@@ -376,6 +379,12 @@ export function deletedSaid(result: { deleted: number; kept: string[]; problem: 
   const deleted = result.deleted ? `Deleted ${result.deleted} chat${result.deleted === 1 ? '' : 's'}.` : '';
   const kept = result.kept.length ? ` Not deleted: ${result.kept.map((line) => line.replace(/\.?$/, '.')).join(' ')}` : '';
   return { text: `${deleted}${kept}`.trim(), bad: result.kept.length > 0 };
+}
+
+/** A slice's one mark, from how it stands: the same mark on every list, never decided a second way. */
+export function markOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'question'>): 'done' | 'prob' | 'needs' | 'work' | 'idle' {
+  const { tone } = standingOf(entry);
+  return tone === 'done' ? 'done' : tone === 'bad' ? 'prob' : tone === 'needs' ? 'needs' : tone === 'work' ? 'work' : 'idle';
 }
 
 /** How a slice stands, as one word and a colour, said the same on every list: done, failed, being worked on, or planned (agreed or not). */
@@ -416,6 +425,10 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       if (!slice.hasSpec) {
         return { word: 'No plan yet', tone: 'quiet' };
       }
-      return slice.status === 'drifted' ? { word: 'Planned · changed since agreed', tone: 'needs' } : slice.status === 'draft' ? { word: 'Planned · not agreed', tone: 'needs' } : { word: 'Planned · agreed', tone: 'agreed' };
+      // (a plan that is not agreed needs the owner only when they agree plans: the one rule, read from where it is listed)
+      if (slice.status === 'drifted' || slice.status === 'draft') {
+        return entry.group === 'needs' ? { word: slice.status === 'drifted' ? 'Planned · changed since agreed' : 'Planned · not agreed', tone: 'needs' } : { word: 'Planned', tone: 'quiet' };
+      }
+      return { word: 'Planned · agreed', tone: 'agreed' };
   }
 }

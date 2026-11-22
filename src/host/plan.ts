@@ -1,3 +1,4 @@
+import { milestoneProgress, sliceWaits, milestoneStanding as standingForAll } from '../shared/needs';
 import { openToRead } from './openFile';
 import { settings } from './settings';
 import { gitText } from '../runtime/git/Git';
@@ -320,7 +321,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               ready.push(slice);
             }
           }
-          return {
+          const made = {
             id: milestone.id,
             title: milestone.title,
             status: standing.label,
@@ -403,6 +404,10 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
               };
             }),
           };
+          // How far it is and how it stands are said one way, for every screen (src/shared/needs.ts): from its slices'
+          // records, where done means merged. What the roadmap's files say only names one with no slices yet
+          const stands = standingForAll(made, standing.label);
+          return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
   };
 
   let starting: Promise<unknown> = Promise.resolve();
@@ -574,7 +579,8 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         }
         started++;
       }
-      const unagreed = milestone.slices.filter((slice) => (slice.status === 'draft' || slice.status === 'drifted') && slice.hasSpec && !slice.blockedOn.length && !slice.checked).length;
+      // (what waits for the owner to agree is decided in one place: src/shared/needs.ts. With plan review off, nothing does)
+      const unagreed = milestone.slices.filter((slice) => sliceWaits(slice, settings.planReview()) === 'agree' && !slice.blockedOn.length).length;
       const left = milestone.ready.length - started;
       const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : '', unagreed ? `${unagreed} ${unagreed === 1 ? 'is' : 'are'} waiting for you to agree ${unagreed === 1 ? 'its spec' : 'their specs'}.` : ''].filter(Boolean).join(' ');
       return { problem, said: said || null };

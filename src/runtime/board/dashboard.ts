@@ -210,7 +210,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
    * the user's turn, until they mark it done, or it has sat untouched for long enough with nothing
    * asked of them. A stage is never guessed from what an agent wrote; only the line shown is.
    */
-  const stageOf = (session: Session, root: WorkNode, all: NeedsYou[], touched: number): { stage: Work['stage']; why: string; asks: boolean } => {
+  const stageOf = (session: Session, root: WorkNode, all: NeedsYou[], touched: number): { stage: Work['stage']; why: string; asks: boolean; asking: string[] } => {
     for (const need of all) {
       need.chatId = session.id;
     }
@@ -224,8 +224,10 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     for (const need of all.filter((candidate) => !needs.includes(candidate))) {
       dismissed.add(need);
     }
+    // (who in it asks, and whether anything is asked, are read off what is listed as needing the owner: never a second way)
+    const asking = [...new Set(needs.map((need) => need.sessionId))];
     if (anyWorking(root)) {
-      return { stage: 'working', why: '', asks: false };
+      return { stage: 'working', why: '', asks: needs.length > 0, asking };
     }
     const first = needs[0];
     const asked = lastQuestion(saidLast.get(session.id) ?? '');
@@ -241,7 +243,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         ? `${session.agentName} asked you: ${asked}`
         : `${session.agentName} finished. It is waiting for your next message.`;
     const idleTooLong = !needs.length && limits.doneAfterMs !== undefined && limits.doneAfterMs > 0 && nowMs - touched > limits.doneAfterMs;
-    return { stage: (doneAt && !askedSince) || idleTooLong ? 'done' : 'your_turn', why, asks: needs.length > 0 };
+    return { stage: (doneAt && !askedSince) || idleTooLong ? 'done' : 'your_turn', why, asks: needs.length > 0, asking };
   };
   const works: Work[] = sessions
     .filter((session) => !session.parentSessionId)

@@ -4653,8 +4653,8 @@ button.composer-file {
 .rm-failed .rm-slice-line {
   color: var(--failed);
 }
-.rm-building .rm-slice-line,
-.rm-checking .rm-slice-line,
+.rm-build .rm-slice-line,
+.rm-test .rm-slice-line,
 .rm-merging .rm-slice-line {
   color: var(--vscode-foreground);
 }

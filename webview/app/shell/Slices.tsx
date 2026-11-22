@@ -198,7 +198,6 @@ export function Num({ children, bad, big, round }: { children: ReactNode; bad?: 
   return <span className={`rl-ico${bad ? ' rl-bad' : ''}${big ? ' rl-big' : ''}${round ? ' rl-round' : ''}`}>{children}</span>;
 }
 
-export const badgeOf = (phase: Phase, needs: boolean) => (phase === 'failed' ? ' k-chip-bad' : phase === 'done' ? ' k-chip-done' : needs ? ' k-chip-needs' : '');
 
 /** The receipt of a slice: one per slice, beside the project's other reports. */
 export function receiptOf(specPath: string): string {
@@ -916,6 +915,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
   const { slice, milestone, phase } = entry;
   const chat = slice.chatId ?? slice.sessionId;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
+  const stands = standingOf(entry);
   return (
     <>
       <PageTitle>{slice.title}</PageTitle>
@@ -933,8 +933,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         />
       </ActionBar>
       <About
-        // (asked something by its own job: it says that, not where its record stopped)
-        chip={<span className={`k-chip k-chip-lg k-chip-accent${entry.question && phase !== 'done' ? ' k-chip-needs' : badgeOf(phase, entry.group === 'needs')}`}>{entry.question && phase !== 'done' ? 'Waits for your answer' : PHASE_NAME[phase]}</span>}
+        // (how it stands, in the same word and colour as its row in every list: one reading, standingOf)
+        chip={<span className={`k-chip k-chip-lg k-chip-accent${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
         where={
           <>
             Slice {entry.n} of {milestone.title} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}

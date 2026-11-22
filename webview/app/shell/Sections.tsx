@@ -1,3 +1,4 @@
+import { CHAT_WORD, milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
@@ -25,7 +26,6 @@ import { agoOf, type ChatRow, type SliceEntry } from './model';
 /** How many chats are "Recent" in the Chats list. */
 export const RECENT_CHATS = 10;
 
-const CHAT_WORD: Record<ChatRow['state'], string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: '' };
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
 export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
@@ -48,7 +48,7 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
       <span className="rl-ago">{agoOf(row.at, now)}</span>
       {/* (how it stands is a chip, the same word and colour as everywhere else) */}
       <span className="rl-sub rl-sub-line">
-        {CHAT_WORD[row.state] ? (
+        {row.state !== 'open' ? (
           <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
             {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
             {CHAT_WORD[row.state]}
@@ -456,9 +456,10 @@ const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approv
  */
 export function MilestonePage({ milestone, entries, actions, more, onSlice, now }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; now: number }) {
   const record = milestone.record;
-  const done = entries.filter((entry) => entry.phase === 'done').length;
+  const { done } = milestoneProgress(milestone);
+  const stands = milestoneStanding(milestone, milestone.status);
   const into = record?.baseBranch ?? 'your branch';
-  const commitFirst = /^commit first\b/i.test(record?.reason ?? '');
+  const commitFirst = milestoneWaits(milestone) === 'commit';
   // (what can be started now, here as well as on its row in the list)
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   return (
@@ -477,7 +478,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
           ]}
         />
       </ActionBar>
-      <About chip={<span className={`k-chip k-chip-lg k-chip-accent${record?.state === 'failed' ? (commitFirst ? ' k-chip-needs' : ' k-chip-bad') : record?.state === 'done' ? ' k-chip-done' : ''}`}>{record?.state === 'done' ? 'Merged' : record?.state === 'merging' ? 'Merging' : record?.state === 'failed' ? (commitFirst ? 'Commit first' : 'Not merged') : milestone.status}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
+      <About chip={<span className={`k-chip k-chip-lg k-chip-accent${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
         {milestone.summary[0] ?? milestone.hint}
       </About>
       {entries.length ? (

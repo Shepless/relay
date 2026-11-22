@@ -30,7 +30,7 @@ import { AgentList, AgentPage, AgentSide, ChatList, CommitSide, FileView, GitSec
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
-import { agentsAsking, milestoneWaits, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, milestoneProgress, milestoneWaits, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -386,7 +386,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       return specPath ? { kind: 'slice', specPath, tab: 'overview' } : undefined;
     }
     if (place.section === 'roadmap') {
-      const milestone = plan.plan?.milestones.find((candidate) => candidate.record?.state !== 'done' && candidate.tone !== 'done') ?? plan.plan?.milestones[0];
+      const milestone = plan.plan?.milestones.find((candidate) => !milestoneProgress(candidate).complete) ?? plan.plan?.milestones[0];
       return milestone ? { kind: 'milestone', id: milestone.id } : undefined;
     }
     if (place.section === 'agents') {
@@ -454,6 +454,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         {plan.plan ? (
           <RoadmapList
             plan={plan.plan}
+            entries={entries}
             actions={planActions}
             more={roadmap}
             // (what is shown in the middle is what is marked here, even when it was opened from a milestone's page and not from this list)

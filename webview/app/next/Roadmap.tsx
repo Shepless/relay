@@ -1,30 +1,11 @@
 import { useState } from 'react';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { PHASE_WORD } from '../../../src/shared/contracts/slices';
+import { milestoneProgress, milestoneWaits } from '../../../src/shared/needs';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
-import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
+import { detailOf, entriesOf, markOf, phaseOf, standingOf, type SliceEntry } from '../shell/model';
 import { Panel, useHolding } from '../kit/Panel';
-import { Mark, type Status } from './status';
-
-/** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
-export type SliceStep = 'planned' | 'building' | 'checking' | 'reviewing' | 'awaiting' | 'merging' | 'done' | 'failed';
-
-
-export function stepOf(slice: Pick<PlanSlice, 'record' | 'checked'>): SliceStep {
-  return slice.record?.state ?? (slice.checked ? 'done' : 'planned');
-}
-
-/** The one mark of a slice, from where it is. */
-export function markOf(slice: Pick<PlanSlice, 'record' | 'checked' | 'status' | 'hasSpec'>): Status {
-  const step = stepOf(slice);
-  return step === 'done' ? 'done' : step === 'failed' ? 'prob' : step === 'awaiting' ? 'needs' : step === 'planned' ? (slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? 'needs' : 'idle') : 'work';
-}
-
-/** A slice's one status line, the same wherever it is shown. */
-export function lineOf(slice: Pick<PlanSlice, 'line' | 'record' | 'checked'>): string {
-  return slice.line ?? PHASE_WORD[stepOf(slice)];
-}
+import { Mark } from './status';
 
 /** What the roadmap's buttons do, beyond the Plan's own. */
 export interface RoadmapActions {
@@ -46,33 +27,32 @@ export interface RoadmapActions {
 
 /** The one thing to do about a slice from its row, when there is one: see why it failed, review it, or build a ready one. */
 export function sliceAction(slice: PlanSlice, milestone: PlanMilestone, act: Pick<PlanActions, 'build'> & Pick<RoadmapActions, 'retry'>, open: () => void): { label: string; run(): void } | null {
-  const step = stepOf(slice);
-  if (step === 'failed') {
+  const phase = phaseOf(slice);
+  if (phase === 'failed') {
     // (why it failed, what was tried and what can be done are on its page: a bare Retry says none of it)
     return { label: 'See why', run: open };
   }
   // (approved by the reviewers and waiting for the owner: reviewed on its page, from its evidence)
-  if (step === 'awaiting') {
+  if (phase === 'yours') {
     return { label: 'Review', run: open };
   }
-  if (step !== 'planned') {
+  if (phase !== 'plan') {
     return null;
   }
   // (a plan to agree is read and agreed on its page, opened by its row: it has no button of its own)
   return milestone.ready.includes(slice.specPath) ? { label: 'Build', run: () => act.build(slice.specPath, false) } : null;
 }
 
-const doneIn = (milestone: PlanMilestone) => milestone.slices.filter((slice) => stepOf(slice) === 'done').length;
-const isCommitFirst = (reason: string | null | undefined) => /^commit first\b/i.test(reason ?? '');
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
 
 /**
  * The roadmap: each milestone with its branch and how far it is, and under it one row per slice with
  * one status line and, at most, one button. Everything else about a slice is on its own page.
  */
-export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected, opened, onToggle }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string; /** As a list: each milestone is closed until asked for; these are the ones open. */ opened?: ReadonlySet<string>; onToggle?(id: string): void }) {
+export function RoadmapList({ plan, entries: given, actions, more, onSlice, onMilestone, selected, opened, onToggle }: { plan: Plan; /** Its slices as Home lists them (with what their jobs ask): a slice is marked the same here as there. Read from the plan when not given. */ entries?: SliceEntry[]; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string; /** As a list: each milestone is closed until asked for; these are the ones open. */ opened?: ReadonlySet<string>; onToggle?(id: string): void }) {
   const [shown, setShown] = useState(false);
   const holding = useHolding(selected);
+  const entries = given ?? entriesOf(plan);
   if (!plan.hasRoadmap || !plan.milestones.length) {
     return (
       <div className="pb-empty">
@@ -95,7 +75,7 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
   // (a milestone is opened for the slice that is shown beside the list; it can still be closed)
   const holds = (milestone: PlanMilestone) => milestone.slices.some((slice) => slice.specPath === selected);
   const card = (milestone: PlanMilestone) => (
-    <MilestoneCard key={milestone.id} milestone={milestone} review={plan.planReview ?? 'required'} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? holding.isOpen(milestone.id, !opened.has(milestone.id), holds(milestone)) : true} onToggle={opened && onToggle ? () => holding.toggle(milestone.id, !opened.has(milestone.id), holds(milestone), () => onToggle(milestone.id)) : undefined} />
+    <MilestoneCard key={milestone.id} milestone={milestone} entries={entries.filter((entry) => entry.milestone.id === milestone.id)} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? holding.isOpen(milestone.id, !opened.has(milestone.id), holds(milestone)) : true} onToggle={opened && onToggle ? () => holding.toggle(milestone.id, !opened.has(milestone.id), holds(milestone), () => onToggle(milestone.id)) : undefined} />
   );
   return (
     <div className="roadmap-list">
@@ -137,17 +117,18 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
 
 /** A milestone with nothing left to do: every slice done, and merged where it is one Relay merges. One that waits to be merged, or for the owner, is still to do. */
 export function isComplete(milestone: PlanMilestone): boolean {
-  return milestone.slices.length > 0 && doneIn(milestone) === milestone.slices.length && (!milestone.record || milestone.record.state === 'done');
+  return milestoneProgress(milestone).complete;
 }
 
-function MilestoneCard({ milestone, review, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; /** Whether the owner agrees each plan (the setting): a slice is marked as needing them by the same rule as on Home. */ review: 'required' | 'off'; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
-  const done = doneIn(milestone);
-  const total = milestone.slices.length;
+function MilestoneCard({ milestone, entries, actions, more, onSlice, onMilestone, selected, open, onToggle }: { milestone: PlanMilestone; /** Its slices, as Home lists them. */ entries: SliceEntry[]; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice): void; onMilestone?(milestone: PlanMilestone): void; selected?: string; open: boolean; onToggle?(): void }) {
+  const { done, total } = milestoneProgress(milestone);
   const record = milestone.record;
   const into = record?.baseBranch ?? 'your branch';
-  // What is going on in it, said on the card itself: its slices are folded away most of the time
-  const working = milestone.slices.filter((slice) => ['building', 'checking', 'reviewing', 'merging'].includes(stepOf(slice))).length + (record?.state === 'merging' ? 1 : 0);
-  const waiting = milestone.slices.filter((slice) => stepOf(slice) === 'failed' || stepOf(slice) === 'awaiting').length + (record?.state === 'failed' || record?.state === 'awaiting' ? 1 : 0);
+  // What is going on in it, said on the card itself: its slices are folded away most of the time. What waits for the
+  // owner is what the one list says waits for them (src/shared/needs.ts): the same slices as on Home
+  const working = entries.filter((entry) => entry.group === 'active').length + (record?.state === 'merging' ? 1 : 0);
+  const waiting = entries.filter((entry) => entry.group === 'needs').length + (milestoneWaits(milestone) ? 1 : 0);
+  const commitFirst = milestoneWaits(milestone) === 'commit';
   return (
     <Panel
       title={milestone.title}
@@ -183,12 +164,12 @@ function MilestoneCard({ milestone, review, actions, more, onSlice, onMilestone,
       {milestone.slices.map((slice) => {
         const action = sliceAction(slice, milestone, { build: actions.build, retry: more.retry }, () => onSlice(slice));
         // How it stands as one coloured word, the same word and colour as on Home
-        const entry = { slice, phase: phaseOf(slice), group: groupOf(slice, milestone, review) };
+        const entry = entries.find((candidate) => candidate.slice.specPath === slice.specPath) as SliceEntry;
         const standing = standingOf(entry);
         const detail = detailOf(entry);
         return (
-          <div key={slice.specPath} className={`rm-slice rm-${stepOf(slice)}${selected === slice.specPath ? ' rm-current' : ''}`}>
-            <Mark of={markOf(slice)} />
+          <div key={slice.specPath} className={`rm-slice rm-${entry.phase}${selected === slice.specPath ? ' rm-current' : ''}`}>
+            <Mark of={markOf(entry)} />
             <button type="button" className="rm-slice-main" onClick={() => onSlice(slice)} title="Open this slice">
               <span className="rm-slice-title">{slice.title}</span>
               <span className="rm-slice-line">
@@ -197,7 +178,7 @@ function MilestoneCard({ milestone, review, actions, more, onSlice, onMilestone,
               </span>
             </button>
             {action ? (
-              <Button variant={stepOf(slice) === 'failed' ? 'primary' : 'secondary'} onClick={action.run}>
+              <Button variant={entry.phase === 'failed' ? 'primary' : 'secondary'} onClick={action.run}>
                 {action.label}
               </Button>
             ) : null}
@@ -214,12 +195,12 @@ function MilestoneCard({ milestone, review, actions, more, onSlice, onMilestone,
           ) : null}
         </div>
       ) : record?.state === 'failed' ? (
-        <div className={`rm-foot ${isCommitFirst(record.reason) ? 'rm-foot-needs' : 'rm-foot-prob'}`}>
-          <Mark of={isCommitFirst(record.reason) ? 'needs' : 'prob'} />
+        <div className={`rm-foot ${commitFirst ? 'rm-foot-needs' : 'rm-foot-prob'}`}>
+          <Mark of={commitFirst ? 'needs' : 'prob'} />
           <span>
             Every slice is done, but it is not merged into <code>{into}</code> yet. {sentence(record.reason ?? 'it could not be merged')}
           </span>
-          {isCommitFirst(record.reason) ? (
+          {commitFirst ? (
             <Button variant="primary" title="Asks for a commit message, commits your uncommitted changes with it, and the merge carries on by itself" onClick={more.commitFirst}>
               Commit and carry on
             </Button>

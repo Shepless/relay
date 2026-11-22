@@ -1005,7 +1005,8 @@ export class Runtime {
         if (!top) {
           return undefined;
         }
-        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)) });
+        // (read with the same limits as the Dashboard: a chat's own page and the lists can never differ on whether it is done)
+        const all = buildDashboard(journal, orchestration, [], { recent: Number.MAX_SAFE_INTEGER, only: new Set(chatTree(this.core, top.id)), doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
         const works = [...all.now, ...all.yourTurn, ...all.recent];
         const own = works.find((work) => work.sessionId === params.sessionId);
         if (own) {

@@ -372,7 +372,7 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
-    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Idle<\/span>.*<span class="node-time">3 h ago<\/span>/);
+    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Open<\/span>.*<span class="node-time">3 h ago<\/span>/);
     // One folder: nothing to choose. With a message, the button just says Start
     assert.equal(html.includes('<select'), false);
     assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="k-btn k-btn-primary k-btn-lg">Start<\/button>/);

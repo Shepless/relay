@@ -34,7 +34,8 @@ export function liveStates(dashboard: Dashboard | undefined): Map<string, WorkSt
     }
     node.children.forEach(walk);
   };
-  dashboard?.now.forEach((work) => walk(work.root));
+  // (every chat that is not done: an agent that asks the owner something, with nothing else at work, is live too)
+  [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? [])].forEach((work) => walk(work.root));
   return live;
 }
 

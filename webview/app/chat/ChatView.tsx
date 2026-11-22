@@ -1,3 +1,4 @@
+import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { Menu } from '../kit';
@@ -274,6 +275,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
   const running = work?.loops.filter((story) => story.state === 'running').at(-1);
 
   // In a narrow window the job strip is the tabs: the title and the strip stay put, what is under them changes
+  // (a reply being written right now is work even before the engine's reading catches up)
+  const stands = status.busy && !session.doneAt ? (chatStanding(work, session) === 'needs' ? 'needs' : 'work') : chatStanding(work, session);
   const tabbed = !!open && narrow && !!job && !embedded && !session.parentSessionId;
   const chat = (
     <div className={`chat${embedded ? ' embedded' : ''}${tabbed ? ' tabbed' : ''}`} hidden={!!open && narrow && !tabbed}>
@@ -283,9 +286,10 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
           <PageTitle
             after={
               <>
-                <span className={`k-chip tone-${session.doneAt ? 'done' : status.busy ? 'working' : (HEAD_TONE[session.state] ?? 'idle')}`}>
-                  {status.busy && !session.doneAt ? <span className="k-spin" aria-hidden="true" /> : null}
-                  {session.doneAt ? 'Done' : status.busy ? 'Working' : (STATE_LABEL[session.state] ?? 'Open')}
+                {/* (how it stands, in the same word and colour as its row in the Chats list: one rule, src/shared/needs.ts) */}
+                <span className={`k-chip${stands === 'open' ? '' : ` k-chip-${stands}`}`}>
+                  {stands === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
+                  {CHAT_WORD[stands]}
                 </span>
                 <span className="k-hint">{[session.agentName, session.runner?.access === 'read' ? 'read only' : session.runner?.access === 'ask' ? 'asks first' : ''].filter(Boolean).join(' · ')}</span>
               </>
@@ -363,7 +367,7 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
             ) : null
           ) : null}
           {/* (while work is under way the strip above the message box says so; the title only says what that cannot) */}
-          {status.busy || waitingOn.length || session.state === 'idle' ? null : <span className={`k-chip tone-${HEAD_TONE[session.state] ?? 'idle'}`}>{STATE_LABEL[session.state] ?? session.state}</span>}
+          {stands === 'needs' || stands === 'done' ? <span className={`k-chip k-chip-${stands}`}>{CHAT_WORD[stands]}</span> : null}
         </header>
       )}
       {job && !embedded && !session.parentSessionId && !inside?.context ? (
@@ -443,7 +447,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
         agent={session.agentName}
         busy={status.busy}
         working={helpers.filter((node) => node.state === 'working' || node.state === 'starting')}
-        needing={helpers.filter((node) => node.state === 'waiting')}
+        // (who waits for the owner is who the engine lists as asking them: the same list Home is drawn from)
+        needing={helpers.filter((node) => (work?.asking ?? []).includes(node.sessionId))}
         tries={running ? `try ${running.tries} of ${running.maxTries}` : ''}
         onOpen={(id) => actions.openChat?.(id)}
         onStop={(id) => actions.stop?.(id)}
@@ -695,18 +700,6 @@ const CAREFUL = 'relay:careful';
 export const SHOWN = 150;
 /** The latest `count` replies of a chat, in order. */
 export const latest = <T,>(blocks: T[], count: number): T[] => (blocks.length > count ? blocks.slice(blocks.length - count) : blocks);
-const HEAD_TONE: Record<string, string> = { starting: 'working', working: 'working', needs_user: 'waiting', failed: 'failed', interrupted: 'failed' };
-
-const STATE_LABEL: Record<string, string> = {
-  starting: 'Starting',
-  idle: 'Idle',
-  working: 'Working',
-  needs_user: 'Waiting for you',
-  stopped: 'Closed',
-  failed: 'Problem',
-  interrupted: 'Cut off',
-};
-
 /** The new-chat screen itself, drawn from what it is given: say what you want, pick who starts, go. */
 export function StartForm(props: {
   agents: AgentInfo[];
@@ -834,7 +827,7 @@ export function StartForm(props: {
               <Icon name="comment" />
               <span className="hist-title">{chatTitle(session) ?? 'Untitled chat'}</span>
               <span className="hint">
-                {session.agentName} · {STATE_LABEL[session.state] ?? session.state}
+                {session.agentName} · {CHAT_WORD[chatStanding(undefined, session)]}
               </span>
               <span className="spacer" />
               <span className="node-time">{ago(session.updatedAt, props.now)}</span>

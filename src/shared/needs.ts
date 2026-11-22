@@ -43,7 +43,7 @@ export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpe
     return 'review';
   }
   if (phase === 'merging') {
-    return /^waiting for you/.test(slice.record?.detail ?? '') ? 'merge' : null;
+    return slice.record?.mergeWaits ? 'merge' : null;
   }
   // (with plan review off, a plan is taken as written: nothing waits on the owner)
   return phase === 'plan' && review === 'required' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') ? 'agree' : null;
@@ -52,7 +52,44 @@ export function sliceWaits(slice: Pick<PlanSlice, 'record' | 'checked' | 'hasSpe
 /** Why a milestone waits on the owner, or null: it is theirs to review, a commit is needed first, or it could not be merged. */
 export function milestoneWaits(milestone: Pick<PlanMilestone, 'record'>): 'review' | 'commit' | 'failed' | null {
   const state = milestone.record?.state;
-  return state === 'awaiting' ? 'review' : state === 'failed' ? (/^commit first\b/i.test(milestone.record?.reason ?? '') ? 'commit' : 'failed') : null;
+  return state === 'awaiting' ? 'review' : state === 'failed' ? (milestone.record?.failure?.owner === 'commit' ? 'commit' : 'failed') : null;
+}
+
+/**
+ * How far a milestone is, counted one way for every screen: a slice is done when it is merged (or was ticked off
+ * before slices had records). It is complete when every slice is done and its own merge, if it has a record, is done.
+ */
+export function milestoneProgress(milestone: Pick<PlanMilestone, 'slices' | 'record'>): { done: number; total: number; complete: boolean } {
+  const total = milestone.slices.length;
+  const done = milestone.slices.filter((slice) => slicePhase(slice) === 'done').length;
+  return { done, total, complete: total > 0 && done === total && (!milestone.record || milestone.record.state === 'done') };
+}
+
+/**
+ * How a milestone stands, as one word and a colour, the same on every screen. `unplanned` is what to say of one
+ * with no slices yet (the roadmap's own word for it: "Later", "Up next", "Needs planning").
+ */
+export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'record'>, unplanned = 'Not planned yet'): { word: string; tone: 'done' | 'needs' | 'bad' | 'work' | 'quiet' } {
+  const { done, total, complete } = milestoneProgress(milestone);
+  const state = milestone.record?.state;
+  if (state === 'done' || complete) {
+    return { word: state === 'done' ? 'Merged' : 'Done', tone: 'done' };
+  }
+  if (state === 'merging') {
+    return { word: 'Merging', tone: 'work' };
+  }
+  const waits = milestoneWaits(milestone);
+  if (waits) {
+    return waits === 'review' ? { word: 'Ready for your review', tone: 'needs' } : waits === 'commit' ? { word: 'Commit first', tone: 'needs' } : { word: 'Not merged', tone: 'bad' };
+  }
+  if (!total) {
+    return { word: unplanned, tone: 'quiet' };
+  }
+  const phases = milestone.slices.map(slicePhase);
+  if (phases.some((phase) => phase === 'build' || phase === 'test' || phase === 'review' || phase === 'merging')) {
+    return { word: 'Being built', tone: 'work' };
+  }
+  return done ? { word: 'In progress', tone: 'work' } : { word: 'Ready to build', tone: 'quiet' };
 }
 
 /** The key of something an agent asks: the same in the list and on every row made from it. */
@@ -114,6 +151,20 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   }
   return needs;
 }
+
+/**
+ * How a chat stands, said one way on its row in the list and at the top of its own page: something in it is asked
+ * of the owner, an agent in it is working, it is done, or it is simply open. `work` is the engine's reading of
+ * the chat (the Dashboard's); a chat too old to be in it stands by its own record.
+ */
+export type ChatStanding = 'needs' | 'work' | 'done' | 'open';
+export function chatStanding(work: { stage: 'working' | 'your_turn' | 'done'; asks: boolean } | undefined, session: { state: string; doneAt?: number | null }): ChatStanding {
+  if (work) {
+    return work.asks && work.stage !== 'done' ? 'needs' : work.stage === 'working' ? 'work' : work.stage === 'done' ? 'done' : 'open';
+  }
+  return session.state === 'working' || session.state === 'starting' ? 'work' : session.doneAt ? 'done' : 'open';
+}
+export const CHAT_WORD: Record<ChatStanding, string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: 'Open' };
 
 /** The chats the owner started in which something is asked of them. */
 export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : [])));

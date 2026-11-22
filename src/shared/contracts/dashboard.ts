@@ -91,6 +91,8 @@ export const workSchema = z.object({
   why: z.string(),
   /** True when it asks something of the user or has a problem: what the badge counts. */
   asks: z.boolean(),
+  /** The agents in it (by their chat) that ask something of the user right now: the same ones as in `needsYou`. */
+  asking: z.array(z.string()).optional(),
   /** When the first thing was asked in this chat, and when the work came to rest (null while it is under way). */
   startedAt: z.number(),
   endedAt: z.number().nullable(),
