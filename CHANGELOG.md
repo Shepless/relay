@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1 (2026-11-22)
+
+- **Checking what a chat changed is fast in a large project.** Each check made git re-read every file in the
+  project, which took 1.5 to 2 seconds in a large one and showed up under "Relay noticed about itself" as a
+  screen waiting for session.changes. Relay now keeps its record of the folder between checks, so only the
+  files that changed since the last one are read. The first check after Relay starts is still the slow one.
+
 ## 0.10.0 (2026-11-22)
 
 **One look, one rule for every status, and you can run what you are asked to approve.**
