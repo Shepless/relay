@@ -176,7 +176,7 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     assert.deepEqual([markOf(waiting), sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop)?.label], ['needs', 'Review']);
   });
 
-  test('its page asks one thing, with Approve and Ask for changes; the evidence is under it on Plan & Evidence', () => {
+  test('its page asks one thing, with Approve and Ask for changes; the evidence is under it on Evidence', () => {
     const overview = render('overview');
     assert.match(overview, /Waiting on you<\/h2><section class="k-box rl-review">.*?Ready for your review<\/span>.*?<h3>Does it do what you asked\?<\/h3><p class="rl-outcome">Presets can be saved and loaded\.<\/p>.*?2 of 2 checks met\. Approving merges it\. Asking for changes sends it back to Build with your words\./);
     assert.match(overview, /<button[^>]*>Approve R1<\/button><button[^>]*>Ask for changes<\/button><button[^>]*>See the evidence<\/button>/);

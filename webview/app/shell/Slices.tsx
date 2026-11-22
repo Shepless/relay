@@ -162,7 +162,7 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
       sendTo="its builder"
       more={onEvidence ? <Button variant="link" onClick={onEvidence}>See the evidence</Button> : null}
     >
-      {/* (on Plan & Evidence the outcome is just below, with the checks) */}
+      {/* (on Evidence the checks are just below) */}
       {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
       <p className="rl-muted">
         {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving merges it. Asking for changes sends it back to Build with your words.

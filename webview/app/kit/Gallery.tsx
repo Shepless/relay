@@ -300,7 +300,7 @@ export function Gallery({ data }: { data: GalleryData }) {
 
       <Piece name="Tabs" what="The views of one thing: a slice's Overview, Plan and History; the sections of Settings.">
         <Case says="A slice">
-          <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Plan & Evidence' }, { id: 'history', label: 'History', n: 2 }]} value="overview" onChange={noop} />
+          <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History', n: 2 }]} value="overview" onChange={noop} />
         </Case>
         <Case says="Settings">
           <Tabs tabs={['General', 'Approvals', 'Usage', 'Agents', 'Knowledge', 'Worktrees'].map((label) => ({ id: label, label }))} value="Approvals" onChange={noop} />
@@ -385,7 +385,7 @@ export function Gallery({ data }: { data: GalleryData }) {
               <About chip={<Chip tone="needs">Plan · to agree</Chip>} where={`Slice ${pick(1).n} of ${last.title}`}>
                 What this slice is for, in a sentence. It scrolls away with the rest; the name and the buttons stay.
               </About>
-              <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Plan & Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />
+              <Tabs tabs={[{ id: 'overview', label: 'Overview' }, { id: 'plan', label: 'Evidence' }, { id: 'history', label: 'History' }]} value="plan" onChange={noop} />
               <Box tone="needs" title="Are these the right checks?">
                 <p>Agreeing does not start anything: you start the build from the Roadmap.</p>
               </Box>
