@@ -11,6 +11,15 @@ const COLUMNS = `id, project, spec_path AS specPath, state, reason, run_id AS ru
 const STARTING_MS = 3 * 60_000;
 
 const norm = (specPath: string) => specPath.replace(/\\/g, '/');
+/** A slice marked by hand: as what, why, by whom, and for which of its jobs. */
+interface Marked {
+  as: 'done' | 'failed';
+  reason: string;
+  by: string;
+  at: number;
+  runId: string;
+}
+const markedLine = (marked: Marked) => `marked ${marked.as === 'done' ? 'done' : 'not done'} by ${marked.by || 'an agent'}: ${marked.reason}`;
 const plain = (text: string) => {
   const trimmed = text.trim().replace(/\.$/, '');
   return trimmed ? trimmed.charAt(0).toLowerCase() + trimmed.slice(1) : trimmed;
@@ -313,7 +322,7 @@ export class SliceRecords {
       // (its evidence and its revisions are kept: evidence from older code is shown as older, and the next approval is the next revision)
       core.run('DELETE FROM slice_checks WHERE slice_id = ?', existing.id);
       core.run('DELETE FROM slice_tasks WHERE slice_id = ?', existing.id);
-      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
+      core.run('UPDATE slices SET run_id = ?, state = ?, reason = NULL, marked_json = NULL, updated_at = ? WHERE id = ?', run.id, 'building', now, existing.id);
     } else {
       core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', core.ids.next(), project, specPath, 'building', run.id, now, now);
     }
@@ -335,7 +344,7 @@ export class SliceRecords {
     }
     const { core, store } = this.deps;
     // A second build of a slice that is done, still at work when the first was merged, is cleared away once it has come to rest
-    for (const done of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000)) {
+    for (const done of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND marked_json IS NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000)) {
       this.deps.supersede(done.project, done.specPath, done.runId as string);
     }
     for (const record of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state != 'done' AND run_id IS NOT NULL`)) {
@@ -381,6 +390,49 @@ export class SliceRecords {
     this.sync();
   }
 
+  /** An agent in a chat asked Relay for something to be done with a slice (built, tried again, sent back): kept in its history, with who. */
+  asked(project: string, specPath: string, text: string): void {
+    const record = this.get(project, specPath);
+    if (record) {
+      this.note(record, 'asked', null, text);
+      this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });
+    }
+  }
+
+  /** What a slice was marked as by hand, for the job it has now. */
+  private markOf(record: SliceRecord): Marked | undefined {
+    const row = this.deps.core.get<{ marked: string | null }>('SELECT marked_json AS marked FROM slices WHERE id = ?', record.id);
+    if (!row?.marked) {
+      return undefined;
+    }
+    try {
+      const marked = JSON.parse(row.marked) as Marked;
+      return marked.runId === record.runId ? marked : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Marks a slice by hand, with who says so and why. Done: for one that failed although its work is in (it was
+   * finished outside its job). Not done: for one that is done although what was merged does not work; trying it
+   * again then builds it again. Nothing else can be marked: a slice at work says where it is by itself.
+   * Returns why it was refused, or null.
+   */
+  mark(project: string, specPath: string, input: { as: 'done' | 'failed'; reason: string; by: string }): string | null {
+    const record = this.get(project, specPath);
+    if (!record?.runId) {
+      return 'it has never been built, so it has no status to mark';
+    }
+    if (input.as === 'done' ? record.state !== 'failed' : record.state !== 'done') {
+      return input.as === 'done' ? `only a slice that failed can be marked done, and this one is ${record.state}` : `only a slice that is done can be marked not done, and this one is ${record.state}`;
+    }
+    const marked: Marked = { as: input.as, reason: plain(input.reason), by: input.by, at: this.deps.core.clock.now(), runId: record.runId };
+    this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
+    this.set(record, input.as, input.as === 'failed' ? markedLine(marked) : null);
+    return null;
+  }
+
   /**
    * Retry of a failed slice. One whose work is approved and still in its worktree is merged again
    * ('merge'); anything else has to be built again, which is the caller's to start ('build').
@@ -407,6 +459,7 @@ export class SliceRecords {
     const phase = (loop?.config.progress as { phase?: string } | undefined)?.phase;
     const check = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
     const sentBack = record.runId ? this.sentBack(record.runId) : [];
+    const marked = this.markOf(record);
     // (a later try says so in every phase, with what it is for: it has not simply gone back a few steps)
     const again = loop && loop.round > 1 ? `try ${loop.round} of ${loop.maxRounds}` : '';
     const fixing = sentBack.at(-1)?.state === 'fixing' ? (sentBack.at(-1)?.why === 'tests' ? ', fixing the failing tests' : ', fixing what the review asked for') : '';
@@ -432,9 +485,11 @@ export class SliceRecords {
                 ? ''
                 : 'waiting for you: merging by itself is turned off'
             : record.state === 'done'
-              ? record.mergeCommit
-                ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}`
-                : 'merged'
+              ? marked?.as === 'done'
+                ? markedLine(marked)
+                : record.mergeCommit
+                  ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}`
+                  : 'merged'
               : '';
     // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
     const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
@@ -515,7 +570,8 @@ export class SliceRecords {
   }
 
   private retryOf(record: SliceRecord): 'merge' | 'build' {
-    return record.runId && this.loopOf(record.runId)?.state === 'approved' && this.deps.holdsWork(record.runId) ? 'merge' : 'build';
+    // (marked not done by hand: what was merged does not work, so it is built again)
+    return this.markOf(record) ? 'build' : record.runId && this.loopOf(record.runId)?.state === 'approved' && this.deps.holdsWork(record.runId) ? 'merge' : 'build';
   }
 
   private loopOf(runId: string): Loop | undefined {
@@ -531,6 +587,11 @@ export class SliceRecords {
     const runId = record.runId as string;
     const run = store.getRun(runId);
     const failed = (reason: string) => ({ state: 'failed' as const, reason });
+    // Marked by hand: what was said of it stands, whatever its job's facts say, until it is built again
+    const marked = this.markOf(record);
+    if (marked) {
+      return marked.as === 'done' ? { state: 'done', reason: null } : failed(markedLine(marked));
+    }
     if (!run) {
       return failed('its job was deleted before it was merged');
     }
@@ -580,7 +641,8 @@ export class SliceRecords {
       }
       const now = this.get(record.project, record.specPath) as SliceRecord;
       const merged = state === 'done' && now.mergeCommit ? `merged into ${now.mergedInto ?? 'your branch'} as ${now.mergeCommit}` : '';
-      this.note(record, 'state', state, reason ?? (merged || this.sentBackText(record, state)));
+      const marked = state === 'done' ? this.markOf(now) : undefined;
+      this.note(record, 'state', state, reason ?? (marked ? markedLine(marked) : merged || this.sentBackText(record, state)));
     }
     // (a revision is put up the moment its build is approved: for the owner to review, or to be merged)
     if ((state === 'merging' || state === 'awaiting') && record.state !== 'merging' && record.state !== 'awaiting' && record.runId) {
@@ -588,7 +650,8 @@ export class SliceRecords {
     }
     core.emit({ table: 'slices', op: 'update', id: record.id, ...(record.runId ? { runId: record.runId } : {}) });
     this.deps.log.info('slice.state', { sliceId: record.id, runId: record.runId, from: record.state, to: state, ...(reason ? { reason } : {}) });
-    if (state === 'done' && record.runId) {
+    // (marked done by hand: nothing was merged, so no earlier build's work is replaced by it)
+    if (state === 'done' && record.runId && !this.markOf(record)) {
       this.deps.supersede(record.project, record.specPath, record.runId);
     }
     if (state === 'done' || state === 'failed') {

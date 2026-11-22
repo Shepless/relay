@@ -139,6 +139,9 @@ export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
       if (event.kind === 'retry') {
         return { ...entry, title: 'Retried', detail: sentence(event.text), tone: 'plain' };
       }
+      if (event.kind === 'asked') {
+        return { ...entry, title: 'Asked for by an agent', detail: sentence(event.text), tone: 'plain' };
+      }
       // (the owner's own verdict on a revision: "you approved the outcome of R1", "you asked for changes to R1: …")
       if (event.kind === 'review') {
         const approved = /^you approved/.test(event.text);

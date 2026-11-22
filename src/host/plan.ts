@@ -10,6 +10,8 @@ import type { Runtime } from '../runtime/Runtime';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, shouldTickSlice, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
+import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
@@ -675,7 +677,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
      * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
      * once; refused while it is being built or merged. What was already merged stays in the project.
      */
-    async deleteSlice(specPath: string): Promise<string | null> {
+    async deleteSlice(specPath: string, by?: string): Promise<string | null> {
       const root = rootOf();
       const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
       if (!root || !found) {
@@ -685,7 +687,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging') {
         return 'It is being worked on. Stop its chat first, then delete it.';
       }
-      const answer = await vscode.window.showWarningMessage(`Delete the slice "${found.slice.title}"?`, { modal: true, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}` }, 'Delete');
+      const answer = await vscode.window.showWarningMessage(`${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, { modal: true, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}` }, 'Delete');
       if (answer !== 'Delete') {
         return null;
       }
@@ -708,7 +710,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       return null;
     },
     /** Deletes a milestone the owner no longer wants: its entry in the roadmap, and its folder with every slice plan in it. */
-    async deleteMilestone(id: string): Promise<string | null> {
+    async deleteMilestone(id: string, by?: string): Promise<string | null> {
       const root = rootOf();
       const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
       if (!root || !milestone) {
@@ -718,7 +720,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if (busy) {
         return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
       }
-      const answer = await vscode.window.showWarningMessage(`Delete the milestone "${milestone.title}"?`, { modal: true, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.` }, 'Delete');
+      const answer = await vscode.window.showWarningMessage(`${by ? `${by} asks to delete` : 'Delete'} the milestone "${milestone.title}"${by ? '. Delete it?' : '?'}`, { modal: true, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.` }, 'Delete');
       if (answer !== 'Delete') {
         return null;
       }
@@ -742,6 +744,58 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       changed();
       return null;
     },
+    /** Adds a milestone to the roadmap, or changes one, for an agent's tool (see RoadmapEdit): saved, committed, and on the screens at once. */
+    async saveMilestone(input: MilestoneInput, by: string): Promise<{ problem: string | null; id?: string; added?: boolean }> {
+      const root = rootOf();
+      if (!root) {
+        return { problem: 'Open a project folder first.' };
+      }
+      const saved = saveMilestoneFiles(root, input);
+      if ('problem' in saved) {
+        return { problem: saved.problem };
+      }
+      await runtime.worktrees?.commitOwn(root, saved.touched, `Relay: ${by} ${saved.added ? 'added' : 'changed'} the milestone ${saved.id}`).catch(() => undefined);
+      changed();
+      return { problem: null, id: saved.id, added: saved.added };
+    },
+    /**
+     * Adds a slice to a milestone, or changes one, for an agent's tool. A plan is not changed under a slice that
+     * is being worked on, nor on one that is done.
+     */
+    async saveSlice(input: SliceInput, by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; toAgree?: boolean }> {
+      const root = rootOf();
+      if (!root) {
+        return { problem: 'Open a project folder first.' };
+      }
+      const saved = saveSliceFiles(root, load(root).roadmap, input, (specPath) => runtime.sliceRecords.get(root, specPath)?.state);
+      if ('problem' in saved) {
+        return { problem: saved.problem };
+      }
+      await runtime.worktrees?.commitOwn(root, saved.touched, `Relay: ${by} ${saved.added ? 'added' : 'changed'} the slice ${saved.title}`).catch(() => undefined);
+      changed();
+      const now = findSlice(load(root).roadmap, saved.specPath)?.slice;
+      return { problem: null, specPath: saved.specPath, added: saved.added, toAgree: settings.planReview() === 'required' && (now?.status === 'draft' || now?.status === 'drifted') };
+    },
+    /**
+     * A slice marked done or not done by hand, for an agent's tool, with who says so and why. One that was never
+     * built has no record: its tick in its milestone's list is what says it is done.
+     */
+    mark(specPath: string, as: 'done' | 'not_done', reason: string, by: string): string | null {
+      const root = rootOf();
+      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
+      if (!root || !found) {
+        return `${specPath} is not a slice of this project's roadmap.`;
+      }
+      if (!runtime.sliceRecords.get(root, found.slice.specPath)?.runId) {
+        if (found.slice.checked === (as === 'done')) {
+          return `it is already ${as === 'done' ? 'done' : 'not done'}`;
+        }
+        return this.tick(found.slice.specPath, as === 'done');
+      }
+      const problem = runtime.sliceRecords.mark(root, found.slice.specPath, { as: as === 'done' ? 'done' : 'failed', reason, by });
+      changed();
+      return problem;
+    },
     /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
     async retry(specPath: string): Promise<string | null> {
       const root = rootOf();
@@ -753,7 +807,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
         return 'This slice has not failed, so there is nothing to retry.';
       }
       changed();
-      return tried.value.did === 'build' ? ((await this.build(specPath, false)).problem ?? null) : null;
+      if (tried.value.did !== 'build') {
+        return null;
+      }
+      // (built again from its plan: one that is not agreed as it stands is the owner's to agree first, and that is said)
+      const built = await this.build(specPath, false);
+      return built.problem ?? (built.needsAgreement ? 'Its plan is not agreed as it stands now, so it was not built again. Agree its plan on the Roadmap, then build it.' : null);
     },
     /** The owner approves the outcome of a slice that waits for their review: it is merged. */
     async approveSlice(specPath: string): Promise<string | null> {

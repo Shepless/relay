@@ -34,6 +34,13 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). The user decides whether to keep it.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
 - When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
+Relay keeps the project's roadmap, and you can work it from a chat with the user as they do from their screens (an agent given a task by another agent can read these, not change them):
+- Read: roadmap_status for the whole roadmap; roadmap_item for one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in). Read the item before you change or fix it.
+- Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these, not an edit of the files under .relay/ by hand: your folder may be a copy of the project, where an edit by hand never reaches the user's Roadmap. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
+- Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_send_back when the user has told you what to change in a slice that waits for their review. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
+- Approving a slice or a milestone, merging, and committing the user's own changes are the user's. Ask them (ask_user); never work around it.
+- The running product: product_run. The project's tests on a slice's work: slice_check. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
+When the user asks for something these tools do ("add a slice for X", "that one is fixed, try it again", "run it"), do it with the tool and say in a line what you did. Do not ask them to click a button you can press.
 If your instructions mention handoff, handoff_parallel, handoff_wait, review_loop, consult, signoff_spec or submit_result, those are gone: use the tools above (spec_signoff_start for a spec sign-off).
 End every turn with a short "Requested → Done" summary.
 </relay-tools>`;

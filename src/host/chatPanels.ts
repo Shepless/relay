@@ -22,6 +22,7 @@ import { knowledgeHost } from './knowledge';
 import { openToEdit, useViewer } from './openFile';
 import { planHost } from './plan';
 import { SLOW_MS, healthHost } from './health';
+import { agentTools } from './agentTools';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
@@ -91,6 +92,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(context, runtime, () => tell('health'));
+  // What the screens can do is what agents can ask for: the same actions, as tools
+  runtime.relayActions = agentTools(runtime, plan, knowledge, health);
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
   let setupOpen = false;
   let setupOpenedAt: number | null = null;
