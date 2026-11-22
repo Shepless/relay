@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-11-22)
 
 - **Agents can work the roadmap from a chat.** An agent you talk to can now do what the buttons do: add or
   change a milestone or a slice, delete one (you confirm first), start a build, try a failed item again, send
