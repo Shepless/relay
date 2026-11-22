@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A slice's page has a Knowledge tab.** It lists which knowledge topics each agent that worked on the slice
+  was given: who (in charge, built it, checked it, reviewed it), whether the whole topic or only its contents
+  page, when, and how large. It covers every build of the slice, and a topic opens its page.
+
 ## 0.11.0 (2026-11-22)
 
 - **Agents can work the roadmap from a chat.** An agent you talk to can now do what the buttons do: add or

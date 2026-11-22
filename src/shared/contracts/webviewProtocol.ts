@@ -5,7 +5,7 @@ import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
-import { sliceEventSchema } from './slices';
+import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
 import { productViewSchema } from './product';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
@@ -128,6 +128,8 @@ export const hostRequests = {
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
   /** What happened to a slice and when, oldest first (its timeline). */
   'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },
+  /** The knowledge given to the agents that worked on a slice, each with its topic's title. */
+  'host.plan.knowledge': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceKnowledgeSchema) },
   /**
    * Relay's place in the window (it always opens filling it). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.

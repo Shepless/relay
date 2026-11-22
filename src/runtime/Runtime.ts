@@ -3,6 +3,7 @@ import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
+import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
@@ -1045,6 +1046,15 @@ export class Runtime {
       'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
       'slice.checks': (params) => this.sliceRecords.checks(params.project, params.specPath),
       'slice.tasksDone': (params) => this.sliceRecords.tasksDone(params.project, params.specPath),
+      'slice.knowledge': (params) => {
+        const specPath = params.specPath.replace(/\\/g, '/');
+        // (every build of the slice in this project, oldest first: a build's project is its chat's folder, as its record has it)
+        const runs = this.orchestration
+          .listRuns()
+          .filter((run) => run.specPath?.replace(/\\/g, '/') === specPath && this.journal.getSession(run.coordinatorSessionId)?.cwd === params.project)
+          .sort((a, b) => a.createdAt - b.createdAt);
+        return sliceKnowledge(this.core, runs, this.sliceRecords.get(params.project, specPath)?.runId ?? null);
+      },
       'slice.retry': (params) => {
         // (the owner's Retry of a slice held by a late check: merged as it is)
         const held = this.sliceRecords.get(params.project, params.specPath)?.runId;
