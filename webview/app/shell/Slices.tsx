@@ -7,7 +7,7 @@ import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, PaneBar } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
-import { Chevron, Panel } from '../kit/Panel';
+import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
@@ -35,7 +35,7 @@ export interface SliceActions {
   fix?(specPath: string): void;
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
-  /** "Edit with agent": a chat with the agent in charge about this slice's plan, to change it. */
+  /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
   setAside?(specPath: string): void;
@@ -256,12 +256,14 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
   const [own, setOwn] = useState<ReadonlySet<string>>(() => new Set(HOME_CLOSED));
   const shut = closed ?? own;
   const toggle = (id: string) => (onToggle ? onToggle(id) : setOwn((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id])));
-  // (what is open beside the list is always in it: a done slice that is picked shows the done ones)
-  const isOpen = (id: string, list: SliceEntry[]) => !shut.has(id) || (!need && list.some((entry) => entry.slice.specPath === selected));
+  // (a group is opened for the slice that is open beside the list, so it can be seen there; it can still be closed)
+  const holding = useHolding(need ? undefined : selected);
+  const holds = (list: SliceEntry[]) => !need && list.some((entry) => entry.slice.specPath === selected);
+  const isOpen = (id: string, list: SliceEntry[]) => holding.isOpen(id, shut.has(id), holds(list));
   const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
   const problems = others.filter((row) => row.status === 'prob').length;
   const group = (id: string, title: string, ring: 'needs' | 'work' | 'next' | 'done', list: SliceEntry[], hint: string, none: string, more?: ReactNode) => (
-    <Panel title={title} mark={<span className={`k-mark k-mark-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => toggle(id)} hint={hint}>
+    <Panel title={title} mark={<span className={`k-mark k-mark-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => holding.toggle(id, shut.has(id), holds(list), () => toggle(id))} hint={hint}>
       {list.map(item)}
       {more}
       {!list.length && !more ? <p className="k-empty">{none}</p> : null}
@@ -563,18 +565,10 @@ function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceE
       <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
-      {/* (the plan itself, as it is written: its outcome, its checks and its tasks) */}
+      {/* (the plan itself, as it is written: its outcome, its checks and its tasks. It is changed by talking to Lead: "Review plan", in the bar) */}
       <Panel
         title="The plan"
         open
-        // (changing a plan is a conversation with the agent in charge, who edits the file: nothing is edited by hand here)
-        bar={
-          slice.hasSpec && act.refine && phase !== 'done' ? (
-            <Button size="sm" icon="comment-discussion" title="Opens a chat with Lead about this plan. Say what you want changed and Lead edits it" onClick={() => act.refine?.(slice.specPath)}>
-              Edit with agent
-            </Button>
-          ) : null
-        }
       >
         {slice.hasSpec ? (
           <div className="rl-plan-text">
@@ -924,9 +918,10 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
       <ActionBar>
         <BarActions
           actions={[
+            // (always there: a chat with Lead about this slice's plan, to talk it through or have it changed)
+            slice.hasSpec && act.refine ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
             chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
             phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
-            slice.hasSpec && { label: 'Open its plan file', rare: true, run: () => act.openFile(slice.specPath) },
             (phase === 'done' || phase === 'failed') && !!slice.record && { label: 'Its receipt', rare: true, run: () => act.openFile(receiptOf(slice.specPath)) },
             (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
           ]}

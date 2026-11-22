@@ -4,7 +4,7 @@ import { PHASE_WORD } from '../../../src/shared/contracts/slices';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { detailOf, groupOf, phaseOf, standingOf } from '../shell/model';
-import { Panel } from '../kit/Panel';
+import { Panel, useHolding } from '../kit/Panel';
 import { Mark, type Status } from './status';
 
 /** Where a slice is: its record's state, or planned (never started). A slice ticked off before slices had records is done. */
@@ -36,6 +36,8 @@ export interface RoadmapActions {
   /** The owner's own review of a finished milestone that waits for it: approve it (it is merged), or ask for changes in their words. */
   approveMilestone?(id: string): void;
   milestoneChanges?(id: string, title: string, text: string): void;
+  /** "Review plan": a chat with the agent in charge about this milestone and its slices' plans. */
+  reviewMilestone?(id: string): void;
   /** "Fix it with Lead": a milestone that could not be merged is handed to the agent in charge, then merged again by itself. */
   fixMilestone?(id: string): void;
   /** The owner settles what was theirs to settle (switch back to its branch, allow the tests); then it is merged again. */
@@ -72,6 +74,7 @@ const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(
  */
 export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selected, opened, onToggle }: { plan: Plan; actions: PlanActions; more: RoadmapActions; onSlice(slice: PlanSlice, milestone: PlanMilestone): void; /** A milestone's own page is opened. */ onMilestone?(milestone: PlanMilestone): void; /** What is open beside the list: a slice's spec path, or a milestone's id. */ selected?: string; /** As a list: each milestone is closed until asked for; these are the ones open. */ opened?: ReadonlySet<string>; onToggle?(id: string): void }) {
   const [shown, setShown] = useState(false);
+  const holding = useHolding(selected);
   if (!plan.hasRoadmap || !plan.milestones.length) {
     return (
       <div className="pb-empty">
@@ -91,8 +94,10 @@ export function RoadmapList({ plan, actions, more, onSlice, onMilestone, selecte
   // (what is open beside the list is always in it: a complete milestone that is picked shows the complete ones)
   const pickedComplete = complete.some((milestone) => milestone.id === selected || milestone.slices.some((slice) => slice.specPath === selected));
   const showComplete = shown || pickedComplete;
+  // (a milestone is opened for the slice that is shown beside the list; it can still be closed)
+  const holds = (milestone: PlanMilestone) => milestone.slices.some((slice) => slice.specPath === selected);
   const card = (milestone: PlanMilestone) => (
-    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? opened.has(milestone.id) || milestone.slices.some((slice) => slice.specPath === selected) : true} onToggle={opened && onToggle ? () => onToggle(milestone.id) : undefined} />
+    <MilestoneCard key={milestone.id} milestone={milestone} actions={actions} more={more} onSlice={(slice) => onSlice(slice, milestone)} onMilestone={onMilestone} selected={selected} open={opened ? holding.isOpen(milestone.id, !opened.has(milestone.id), holds(milestone)) : true} onToggle={opened && onToggle ? () => holding.toggle(milestone.id, !opened.has(milestone.id), holds(milestone), () => onToggle(milestone.id)) : undefined} />
   );
   return (
     <div className="roadmap-list">

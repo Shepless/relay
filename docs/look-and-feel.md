@@ -69,11 +69,11 @@ for itself:
 | Agent | Show on the team map, **Edit this agent** | |
 | Editing an agent | Edit the file, **Save** | Reset to default, Delete this agent |
 | Editing a knowledge topic | Quick check, **Save** | Research in depth, Delete this topic |
-| Slice, plan to agree | Open its chat, **Agree the plan** | Open its plan file, Delete |
-| Slice, being built | Open its plan file, Open its chat | |
-| Slice, done or failed | Open its chat | Open its plan file, Its receipt, Delete |
-| Milestone with a slice ready | **Build slice 04** | The other ready slices, Delete |
-| Milestone to plan | **Plan its slices** | Delete |
+| Slice, plan to agree | Review plan, **Agree the plan** | Open its chat, Delete |
+| Slice, being built | Review plan, Open its chat | |
+| Slice, done or failed | Review plan, Open its chat | Its receipt, Delete |
+| Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
+| Milestone to plan | Review plan, **Plan its slices** | Delete |
 | Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
 | Chat | Outline, **Mark as done** | Rename |
 | A question, Git, Settings | Open its chat, or nothing | |
@@ -90,7 +90,7 @@ Under the bar: how it stands and where it belongs, its outcome in a sentence, th
 
 | Tab | What it shows |
 | --- | --- |
-| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel with "Edit with agent" at the right of its heading: a plan is changed by talking to the agent in charge, never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
+| Overview | What waits on the owner, or how it stands. What sent it back, while it is being worked on. Then the plan itself, as written, in one panel. A plan is changed by talking to the agent in charge ("Review plan", in the bar), never by hand here. Its task and check boxes are signs, not controls; agents tick them. |
 | Evidence | Each check the plan lists, how it stands and what shows it. The owner's own review is asked above it when the slice waits for them. |
 | History | Its story one revision at a time, newest first. Each revision is a timeline, oldest step first: built, tested, reviewed, sent back and what each reviewer asked for, put up, the owner's review, merged. Then where its work is in git. |
 
@@ -139,7 +139,8 @@ Rules that go with them:
 - **Panels are never nested.** One level only.
 - **A path is never wrapped.** A file shows its name first and its folder quietly under it.
 - **Lines added and removed are always green and red**, wherever they appear.
-- **A closed panel that holds what is open is opened.** "Needs you" opens by itself when something new arrives.
+- **A closed panel that holds what is open is opened for it, and can still be closed.** It stays closed until something else in it is opened. "Needs you" opens by itself when something new arrives.
+- **"Review plan" is always in the bar of a slice and of a milestone.** It opens a chat with Lead about that plan, to talk it through or have it changed. Nothing is built from it.
 
 ## Sizes and colours
 

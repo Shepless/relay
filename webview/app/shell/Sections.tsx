@@ -17,7 +17,7 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard } from './Slices';
-import { Panel } from '../kit/Panel';
+import { Panel, useHolding } from '../kit/Panel';
 import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
@@ -34,6 +34,8 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
   const older = rows.slice(RECENT_CHATS);
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set(['older']));
   const toggle = (id: string) => setShut((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]));
+  // (Older is opened for the chat that is open beside the list; it can still be closed)
+  const holding = useHolding(selected);
   const said = (list: ChatRow[]) => {
     const needs = list.filter((row) => row.state === 'needs').length;
     const work = list.filter((row) => row.state === 'work').length;
@@ -73,7 +75,7 @@ export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld 
         </Panel>
       ) : null}
       {older.length ? (
-        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={!shut.has('older') || older.some((row) => row.id === selected)} onToggle={() => toggle('older')} hint={`${older.length} more`}>
+        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={holding.isOpen('older', shut.has('older'), older.some((row) => row.id === selected))} onToggle={() => holding.toggle('older', shut.has('older'), older.some((row) => row.id === selected), () => toggle('older'))} hint={`${older.length} more`}>
           {older.map(item)}
         </Panel>
       ) : null}
@@ -466,6 +468,8 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now 
       <ActionBar>
         <BarActions
           actions={[
+            // (always there: a chat with Lead about this milestone and its slices' plans)
+            more.reviewMilestone ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this milestone: what it is for, its slices and their plans', run: () => more.reviewMilestone?.(milestone.id) } : null,
             milestone.planning ? { label: 'Open its chat', run: () => actions.openChat(milestone.planning as string) } : null,
             !entries.length && !milestone.planning && milestone.canPlan ? { label: 'Plan its slices', primary: true, run: () => actions.planMilestone(milestone.id, milestone.title) } : null,
             ...ready.map((entry, index) => ({ label: `Build slice ${entry.n}`, primary: index === 0, rare: index > 0, title: `Builds ${entry.slice.title} on its own branch, tests it, has it reviewed and merges it into this milestone`, run: () => actions.build(entry.slice.specPath, false) })),

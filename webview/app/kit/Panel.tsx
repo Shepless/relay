@@ -97,3 +97,31 @@ export function usePanels(closedAtFirst: string[] = []): { closed: ReadonlySet<s
     open: (id) => setClosed((current) => (current.has(id) ? new Set([...current].filter((other) => other !== id)) : current)),
   };
 }
+
+/**
+ * A closed panel that holds what is open beside the list is opened for it, so the thing can be seen where it
+ * lives. It is not held open: closing it works, and it stays closed until something else in it is opened.
+ * `selected` is what is open beside the list.
+ */
+export function useHolding(selected: string | undefined): { isOpen(id: string, closed: boolean, holds: boolean): boolean; toggle(id: string, closed: boolean, holds: boolean, flip: () => void): void } {
+  // (the panel the owner closed over what it holds, and for which thing: opening something else forgets it)
+  const [letGo, setLetGo] = useState<string | undefined>();
+  const key = (id: string) => `${id}\n${selected ?? ''}`;
+  const isOpen = (id: string, closed: boolean, holds: boolean) => !closed || (holds && letGo !== key(id));
+  return {
+    isOpen,
+    toggle: (id, closed, holds, flip) => {
+      if (isOpen(id, closed, holds)) {
+        if (!closed) {
+          flip();
+        }
+        if (holds) {
+          setLetGo(key(id));
+        }
+      } else {
+        flip();
+        setLetGo(undefined);
+      }
+    },
+  };
+}

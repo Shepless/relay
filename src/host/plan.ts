@@ -922,17 +922,33 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       changed();
       return problem ?? null;
     },
-    /** "Edit with agent": a chat with the agent in charge about one slice's plan. The owner says what to change; the agent edits the file. */
+    /** "Review plan" on a slice: a chat with the agent in charge about its plan. The owner talks it through, or says what to change and the agent edits the file. */
     refine(specPath: string): Promise<string | null> {
       const root = rootOf();
       const title = (root && findSlice(load(root).roadmap, specPath)?.slice.title) || specPath;
       return ask(
         [
-          `I want to change the plan of the slice "${title}", at ${specPath}. Read it first.`,
-          'Ask me what I want changed, in one short question, then make the change in that file. Keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
-          'Do not build anything, and do not start a build. When the plan is changed, tell me in a sentence or two what is different. I agree it and build it from Relay myself.',
+          `I want to go over the plan of the slice "${title}", at ${specPath}. Read it first.`,
+          'Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, make it in that file and keep its form: an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.',
+          'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I agree it and build it from Relay myself.',
         ].join('\n\n'),
         `Plan: ${title}`,
+      );
+    },
+    /** "Review plan" on a milestone: a chat with the agent in charge about the milestone, its slices and their plans. */
+    reviewMilestone(id: string): Promise<string | null> {
+      const root = rootOf();
+      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
+      if (!milestone) {
+        return Promise.resolve('That milestone is no longer in the plan.');
+      }
+      return ask(
+        [
+          `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it, and use roadmap_status for where each stands.`,
+          'Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), make it in those files, in the same form as the slices already there, and leave slices that are built or being built as they are unless I say otherwise.',
+          'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I agree and build them there.',
+        ].join('\n\n'),
+        `Plan: ${milestone.title || id}`,
       );
     },
     /** Has the spec reviewed before anything is built: the agent in charge asks the reviewers, and an approval marks the spec as agreed. */

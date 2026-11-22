@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react';
  * of sizes and colours. A screen that needs a box, a row, a badge, a tab, a field or a heading takes it from
  * here; it does not style its own. The gallery (Gallery.tsx) shows every piece in every state.
  */
-export { Panel, Chevron, usePanels } from './Panel';
+export { Panel, Chevron, usePanels, useHolding } from './Panel';
 export { Button, IconButton } from './Button';
 import { Button, IconButton } from './Button';
 

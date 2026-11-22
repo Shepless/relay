@@ -73,7 +73,9 @@ export const hostRequests = {
    * is set: the answer says which, so the tab can offer to agree it, have it reviewed, or stop.
    */
   'host.plan.build': { params: z.object({ specPath: z.string().min(1), agree: z.boolean() }), result: z.object({ problem: z.string().nullable(), needsAgreement: z.enum(['draft', 'drifted']).nullable() }) },
-  /** "Edit with agent": opens a chat with the agent in charge about a slice's plan, to change it with the owner. Nothing is built. */
+  /** "Review plan" on a milestone: opens a chat with the agent in charge about the milestone and its slices' plans. Nothing is built. */
+  'host.plan.reviewMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** "Review plan" on a slice: opens a chat with the agent in charge about its plan, to talk it through or change it. Nothing is built. */
   'host.plan.refine': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Has a slice's spec reviewed before anything is built. */
   'host.plan.review': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
