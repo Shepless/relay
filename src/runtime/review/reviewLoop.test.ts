@@ -12,7 +12,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
-import { sliceLine, type SliceEvent, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
+import { sliceLine, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
@@ -765,6 +765,40 @@ suite('Review loop, checks and receipts', function () {
     // What an agent asked for is in its history, with who
     runtime.sliceRecords.asked(repo, spec, 'Lead, in the chat "Fix parser", asked for it to be tried again');
     assert.deepEqual(runtime.sliceRecords.history(repo, spec).map((event) => [event.kind, event.text]).at(-1), ['asked', 'Lead, in the chat "Fix parser", asked for it to be tried again']);
+  });
+
+  test('the knowledge given to the agents that worked on a slice is listed by agent: its chat from the build\'s start on, and each agent given a task', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    runtime = await world.start();
+    const lead = await open();
+    const spec = '.relay/milestones/v1/parser.md';
+    const given = async () => value((await runtime.request('slice.knowledge', { project: repo, specPath: spec })) as Outcome<SliceKnowledge[]>);
+    assert.deepEqual(await given(), []);
+    // (what its chat was given before the build began is not the build's)
+    runtime.orchestration.recordKnowledgeDelivery({ sessionId: lead.id, packName: 'before', packHash: 'h0', characters: 100 });
+    world.time += 1000;
+    const { loopId, runId } = start(lead, { specPath: spec });
+    await ended(loopId);
+    await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done');
+    const workers = runtime.orchestration.listTasks(runId).map((task) => ({ role: task.role, sessionId: runtime.orchestration.listDispatches(task.id).at(-1)?.sessionId as string }));
+    const builder = workers.find((worker) => worker.role === 'build') as { sessionId: string };
+    const reviewer = workers.find((worker) => worker.role === 'review') as { sessionId: string };
+    runtime.orchestration.recordKnowledgeDelivery({ sessionId: lead.id, packName: 'parser#contents', packHash: 'h1', characters: 400 });
+    world.time += 1000;
+    runtime.orchestration.recordKnowledgeDelivery({ sessionId: builder.sessionId, packName: 'parser', packHash: 'h1', characters: 8000 });
+    // (asked for again, unchanged: not sent a second time, and that is counted)
+    runtime.orchestration.recordKnowledgeDelivery({ sessionId: builder.sessionId, packName: 'parser', packHash: 'h1', characters: 8000 });
+    world.time += 1000;
+    runtime.orchestration.recordKnowledgeDelivery({ sessionId: reviewer.sessionId, packName: 'parser', packHash: 'h1', characters: 8000 });
+    assert.deepEqual((await given()).map((row) => [row.agent, row.role, row.topic, row.full, row.characters, row.notResent, row.current, row.runId === runId]), [
+      [lead.agentName, 'lead', 'parser', false, 400, 0, true, true],
+      [runtime.journal.getSession(builder.sessionId)?.agentName, 'build', 'parser', true, 8000, 1, true, true],
+      [runtime.journal.getSession(reviewer.sessionId)?.agentName, 'review', 'parser', true, 8000, 0, true, true],
+    ]);
+    // Another project's slice of the same path is not this one's
+    assert.deepEqual(value((await runtime.request('slice.knowledge', { project: '/elsewhere', specPath: spec })) as Outcome<SliceKnowledge[]>), []);
   });
 
   test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {

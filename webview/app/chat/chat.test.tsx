@@ -338,24 +338,21 @@ suite('Chat rendering from journal fixtures', () => {
   });
 
 
-  test('a new chat is one screen: say what you want, see who starts, and go; recent chats are one click away', () => {
+  test('a new chat is one screen: say what you want, see who starts, and go; a large box for the message, and nothing else to read', () => {
     const draw = (more: Partial<Parameters<typeof StartForm>[0]> = {}) =>
       renderToStaticMarkup(
         <StartForm
           agents={[{ name: 'Lead', runnerKind: 'claude', description: 'Plans the work', icon: 'compass', isDefault: true, runsOn: 'Claude Code · fable · medium' }, { name: 'Coder', runnerKind: 'claude', description: 'Writes code' }, { name: 'Claude Code', runnerKind: 'claude', plain: true }]}
           folders={[{ name: 'app', path: '/work/app' }]}
-          recent={[{ ...session('idle'), id: 'old', updatedAt: 0, runner: { autoTitle: 'Fix the parser' } }]}
           agent="Lead"
           folder="/work/app"
           text=""
           starting={false}
           problem={undefined}
-          now={3 * 60 * 60_000}
           onAgent={() => undefined}
           onFolder={() => undefined}
           onText={() => undefined}
           onStart={() => undefined}
-          onOpen={() => undefined}
           {...more}
         />,
       );
@@ -372,7 +369,9 @@ suite('Chat rendering from journal fixtures', () => {
     assert.equal(plain.includes('Starts with'), false);
     assert.match(html, /<button type="button" role="radio" aria-checked="true" class="start-agent selected">.*codicon-compass.*<span class="node-agent">Lead<\/span><span class="start-agent-desc">Plans the work<\/span>/);
     assert.match(html, /<button type="button" role="radio" aria-checked="false" class="start-agent">.*codicon-person.*Coder/);
-    assert.match(html, /Or carry on with a recent chat<\/h2><button type="button" class="hist-row">.*<span class="hist-title">Fix the parser<\/span><span class="hint">Lead · Open<\/span>.*<span class="node-time">3 h ago<\/span>/);
+    // (no line under a heading, and no list of recent chats: those are in the Chats list)
+    assert.equal(/start-hint|Or carry on|hist-row/.test(html), false);
+    assert.match(html, /<textarea rows="8"/);
     // One folder: nothing to choose. With a message, the button just says Start
     assert.equal(html.includes('<select'), false);
     assert.match(draw({ text: 'Add a parser', agent: 'Coder' }), /placeholder="Tell Coder what you need\."[^>]*>Add a parser<\/textarea>.*class="k-btn k-btn-primary k-btn-lg">Start<\/button>/);

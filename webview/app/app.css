@@ -503,12 +503,21 @@ button.file-ref:hover {
 
 /* New chat: say what you want, pick who starts */
 .start {
-  max-width: 640px;
+  /* (it fills the pane it is in, up to a width that still reads well; a short pane scrolls, it never squeezes the box) */
+  width: 100%;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 8vh var(--s-5) var(--s-5);
+  padding: var(--s-5) var(--s-4) var(--s-5);
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
+  overflow-y: auto;
+}
+.start > * {
+  flex: none;
+}
+.start .k-compose textarea {
+  min-height: 9.5em;
 }
 .start-hero {
   display: flex;
@@ -1293,10 +1302,6 @@ body.vscode-high-contrast {
 }
 
 /* New chat: agents, then AI tools */
-.start-hint {
-  margin: -4px 0 var(--s-2);
-  font-size: var(--k-t-sm);
-}
 .start-agent-on {
   font-size: var(--k-t-xs);
   color: var(--muted);

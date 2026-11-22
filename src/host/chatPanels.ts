@@ -343,6 +343,13 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.run.setup': async () => ({ problem: await plan.runSetup() }),
     'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
+    'host.plan.knowledge': async ({ specPath }: { specPath: string }) => {
+      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const given = root ? await runtime.request('slice.knowledge', { project: root, specPath }) : undefined;
+      // (named as the Knowledge screen names it; one since removed keeps its own name and cannot be opened)
+      const titles = new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title]));
+      return given?.ok ? given.value.map((row) => ({ ...row, title: titles.get(row.topic) ?? row.topic, known: titles.has(row.topic) })) : [];
+    },
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;

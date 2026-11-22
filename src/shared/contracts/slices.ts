@@ -178,3 +178,31 @@ export function sliceLine(view: Pick<SliceView, 'state' | 'detail' | 'reason'> |
   const more = view.state === 'failed' ? (view.reason ?? '') : view.detail;
   return more ? `${PHASE_WORD[view.state]} · ${more}` : PHASE_WORD[view.state];
 }
+
+/**
+ * One knowledge topic given to one agent that worked on a slice: who (and what it was doing), which topic, whether
+ * in full or only its contents page, when, and how large. From the engine's record of what was delivered.
+ */
+export const sliceKnowledgeSchema = z.object({
+  sessionId: z.string(),
+  agent: z.string(),
+  /** What the agent was doing: in charge of the build (its chat), or given a task to build, check, review or help. */
+  role: z.enum(['lead', 'build', 'check', 'review', 'other']),
+  /** The task it was given, by title. Null for the agent in charge. */
+  task: z.string().nullable(),
+  runId: z.string(),
+  /** Given during the build the slice is at now (false: an earlier build of it). */
+  current: z.boolean(),
+  topic: z.string(),
+  /** The whole topic; false when only its contents page was given, for the agent to read what it needs. */
+  full: z.boolean(),
+  hash: z.string(),
+  at: z.number(),
+  characters: z.number(),
+  /** Times the agent asked for it again unchanged and was not sent it a second time. */
+  notResent: z.number(),
+  /** The topic's title, and whether it is still in the project's knowledge (so it can be opened). Added by the host. */
+  title: z.string().optional(),
+  known: z.boolean().optional(),
+});
+export type SliceKnowledge = z.infer<typeof sliceKnowledgeSchema>;

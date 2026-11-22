@@ -16,7 +16,7 @@ import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
-import { Inline, NeedPage, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, receiptOf } from './Slices';
+import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
 import { listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
@@ -84,6 +84,16 @@ suite('The full layout: a slice\'s history, tasks and agents', () => {
       ['Moved to Code Review', 'plain', ''],
       ['Moved to Test', 'plain', ''],
       ['Moved to Build', 'plain', ''],
+    ]);
+    // What an agent in a chat asked Relay to do with it is told, with who
+    assert.deepEqual(timelineOf([event(1, 'asked', null, 'Lead, in the chat "Fix parser", asked for it to be tried again', 1)]).map((item) => [item.title, item.detail]), [['Asked for by an agent', 'Lead, in the chat "Fix parser", asked for it to be tried again.']]);
+    // The slice page's tabs, and the knowledge its agents were given, one group for each agent of each build
+    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Overview', 'Evidence', 'History', 'Git', 'Knowledge']);
+    const given = (sessionId: string, agent: string, topic: string, runId = 'r2') => ({ sessionId, agent, role: 'build' as const, task: null, runId, current: runId === 'r2', topic, full: true, hash: 'h', at: 1, characters: 400, notResent: 0 });
+    assert.deepEqual(knowledgeByAgent([given('s1', 'Coder', 'old', 'r1'), given('s2', 'Coder', 'queue'), given('s3', 'Reviewer', 'queue'), given('s2', 'Coder', 'media')]).map((group) => [group.agent, group.current, group.rows.map((row) => row.topic)]), [
+      ['Coder', false, ['old']],
+      ['Coder', true, ['queue', 'media']],
+      ['Reviewer', true, ['queue']],
     ]);
     assert.deepEqual(timelineOf([event(1, 'state', 'building', 'built again', 1), event(2, 'clash', null, 'a clash in a.ts could not be settled', 0)]).map((item) => [item.title, item.tone]), [['Clash not settled', 'bad'], ['Build started again', 'plain']]);
     assert.deepEqual(timelineOf([]), []);
@@ -340,11 +350,11 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   const page = (n: string, tab: Parameters<typeof SlicePage>[0]['tab'] = 'overview', events: SliceEvent[] = [], view: JobView | undefined = undefined) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={entry(n)} tab={tab} onTab={noop} act={sliceAct} history={events} job={view} now={NOW} />);
 
-  test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its three tabs', () => {
+  test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its tabs', () => {
     const html = page('02', 'overview', history, job);
     assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn">Open its chat<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-lg k-chip-accent k-chip-work">Merging<\/span><span class="k-hint">Slice 02 of Foundation <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'History:false', 'Git:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Evidence:false', 'History:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);

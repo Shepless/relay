@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 (2026-11-22)
+
+- **A slice's page has a Knowledge tab.** It lists which knowledge topics each agent that worked on the slice
+  was given: who (in charge, built it, checked it, reviewed it), whether the whole topic or only its contents
+  page, when, and how large. It covers every build of the slice, and a topic opens its page.
+- **The new chat screen has a large message box and uses the width it has.** The box was being squeezed to one
+  line, with its Start button cut off, whenever the screen was taller than its pane; it now keeps its size and
+  the screen scrolls. The lines under the headings and the list of recent chats are gone (your chats are in the
+  Chats list).
+
 ## 0.11.0 (2026-11-22)
 
 - **Agents can work the roadmap from a chat.** An agent you talk to can now do what the buttons do: add or

@@ -2,11 +2,11 @@ import { sliceTarget } from '../../../src/shared/contracts/product';
 import type { Running } from '../next/RunControl';
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
-import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
+import type { Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Code, Facts, Mark, PaneBar, Spinner } from '../kit';
+import { About, BarActions, Code, Empty, Facts, Hint, Mark, PaneBar, Row, Spinner } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
@@ -16,9 +16,9 @@ import { useQuery } from '../query';
 import { Icon } from '../ui';
 import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
-/** A slice's page has three views: what waits on the owner with its plan, what shows its checks are met, and what happened to it. */
-export type SliceTab = 'overview' | 'evidence' | 'history' | 'git';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['history', 'History'], ['git', 'Git']];
+/** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what happened to it, where its work is in git, and the knowledge its agents were given. */
+export type SliceTab = 'overview' | 'evidence' | 'history' | 'git' | 'knowledge';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['history', 'History'], ['git', 'Git'], ['knowledge', 'Knowledge']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -28,6 +28,8 @@ export interface SliceActions {
   openChat(sessionId: string): void;
   openFile(path: string): void;
   openAgent(name: string): void;
+  /** Opens a knowledge topic's page. */
+  openTopic?(name: string): void;
   /** Deletes the slice, after asking once. */
   remove(specPath: string): void;
   /** The owner's own review of a slice that waits for it: approve the outcome (it is merged), or ask for changes in their words. */
@@ -966,6 +968,66 @@ function RevisionsTab({ entry, history, now }: { entry: SliceEntry; history: Sli
   );
 }
 
+/** What an agent was doing for the slice when it was given knowledge, in a few words. */
+const ROLE_SAYS: Record<SliceKnowledge['role'], string> = { lead: 'in charge of the build', build: 'built it', check: 'checked it', review: 'reviewed it', other: 'helped' };
+/** A size in tokens, counted roughly (four characters to a token), as the Knowledge screen counts. */
+const tokensOf = (characters: number) => {
+  const tokens = Math.round(characters / 4);
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 10_000 ? 0 : 1)}k tokens` : `${tokens} tokens`;
+};
+
+/** One agent's share of the knowledge given during a slice's work: the topics it was given, in the order they were. */
+export function knowledgeByAgent(given: SliceKnowledge[]): { key: string; agent: string; role: SliceKnowledge['role']; task: string | null; current: boolean; rows: SliceKnowledge[] }[] {
+  const groups = new Map<string, { key: string; agent: string; role: SliceKnowledge['role']; task: string | null; current: boolean; rows: SliceKnowledge[] }>();
+  for (const row of given) {
+    const key = `${row.runId}:${row.sessionId}`;
+    const group = groups.get(key) ?? { key, agent: row.agent, role: row.role, task: row.task, current: row.current, rows: [] };
+    group.rows.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Knowledge: which topics each agent that worked on the slice was given, whether in full or only the contents
+ * page, when, and how large. From the engine's record of what was sent, over every build of the slice.
+ */
+function KnowledgeTab({ bridge, entry, act, now }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number }) {
+  const specPath = entry.slice.specPath;
+  const given = useQuery(bridge, async () => {
+    const answer = await bridge.host('host.plan.knowledge', { specPath });
+    return answer.ok ? answer.value : undefined;
+  }, { tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'], key: [specPath] }).value;
+  if (!given) {
+    return <Spinner label="Reading what its agents were given" />;
+  }
+  if (!given.length) {
+    return <Empty>{entry.slice.record ? 'No knowledge was given to the agents that worked on this slice.' : 'Nothing yet. Knowledge is given to agents when the slice is built, and what each was given shows here.'}</Empty>;
+  }
+  const groups = knowledgeByAgent(given);
+  const topics = new Set(given.map((row) => row.topic)).size;
+  return (
+    <div className="k-stack">
+      <Hint>
+        {topics} topic{topics === 1 ? '' : 's'} given to {groups.length} agent{groups.length === 1 ? '' : 's'}, about {tokensOf(given.reduce((sum, row) => sum + row.characters, 0))} in all.
+      </Hint>
+      {groups.map((group) => (
+        <Panel key={group.key} title={`${group.agent || 'An agent'}, ${ROLE_SAYS[group.role]}${group.current ? '' : ' (an earlier build)'}`} open>
+          {group.rows.map((row) => (
+            <Row
+              key={`${row.topic}:${row.hash}:${row.full}`}
+              title={row.title ?? row.topic}
+              when={agoOf(row.at, now)}
+              sub={`${row.full ? 'In full' : 'Its contents page only'} · ${tokensOf(row.characters)}${row.notResent ? ` · asked for again ${row.notResent === 1 ? 'once' : `${row.notResent} times`}, unchanged, so not sent again` : ''}${row.known === false ? ' · no longer in the project\'s knowledge' : ''}`}
+              onClick={row.known !== false && act.openTopic ? () => act.openTopic?.(row.topic) : undefined}
+            />
+          ))}
+        </Panel>
+      ))}
+    </div>
+  );
+}
+
 /** The slice page: where it is, its title and its one line, and its tabs. */
 export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
   const { slice, milestone, phase } = entry;
@@ -1015,6 +1077,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
           <RevisionsTab entry={entry} history={history} now={now} />
         </div>
       ) : null}
+      {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} entry={entry} act={act} now={now} /> : null}
       {/* (Git: where it merges, then where its work is in git, each part a panel) */}
       {tab === 'git' ? (
         <div className="k-stack">

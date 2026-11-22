@@ -316,6 +316,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     openChat: showChat,
     openFile: (path) => open({ kind: 'file', path }),
     openAgent: (name) => open({ kind: 'agent', name }),
+    openTopic: (name) => open({ kind: 'topic', name }),
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
     approve: (specPath) => void bridge.host('host.plan.approveSlice', { specPath }).then((answer) => feedback.tell(answer, 'Approved. It is being merged.')),
     requestChanges: (specPath, text) => void bridge.host('host.plan.requestChanges', { specPath, text }).then((answer) => feedback.tell(answer, 'Sent to its builder. It is back in Build.')),
