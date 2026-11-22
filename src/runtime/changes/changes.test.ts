@@ -40,6 +40,45 @@ suite('Changes from git', function () {
   });
   teardown(() => world.shutdown());
 
+  test('a later snapshot reads only what changed since, and is still right after edits, a commit and a checkout', async () => {
+    const ran: string[][] = [];
+    const real = new NodeGitRunner();
+    const counted = new Changes({ run: (cwd, args, options) => (ran.push(args), real.run(cwd, args, options)) }, silentLog);
+    const fresh = () => new Changes(real, silentLog).snapshot(repo);
+    const first = await counted.snapshot(repo);
+    assert.equal(first, git('rev-parse', 'HEAD^{tree}').trim());
+    // (the index is kept: HEAD is read into it once, not before every snapshot)
+    ran.length = 0;
+    assert.equal(await counted.snapshot(repo), first);
+    assert.equal(ran.some((args) => args[0] === 'read-tree'), false);
+
+    write('a.txt', 'one\ntwo\nthree\n');
+    write('new.txt', 'new\n');
+    fs.rmSync(path.join(repo, 'gone.txt'));
+    const edited = await counted.snapshot(repo);
+    assert.equal(edited, await fresh());
+    assert.deepEqual((await counted.diff(repo, String(first), String(edited))).map((file) => `${file.status} ${file.path}`), ['modified a.txt', 'deleted gone.txt', 'added new.txt']);
+
+    git('add', '-A');
+    git('commit', '-q', '-m', 'more');
+    assert.equal(await counted.snapshot(repo), edited);
+    git('checkout', '-q', 'HEAD~1');
+    assert.equal(await counted.snapshot(repo), first);
+  });
+
+  test('snapshots asked for together share one look at the folder', async () => {
+    const ran: string[][] = [];
+    const real = new NodeGitRunner();
+    const counted = new Changes({ run: (cwd, args, options) => (ran.push(args), real.run(cwd, args, options)) }, silentLog);
+    const trees = await Promise.all([counted.snapshot(repo), counted.snapshot(repo), counted.snapshot(repo), counted.snapshot(repo)]);
+    assert.equal(new Set(trees).size, 1);
+    assert.match(String(trees[0]), /^[0-9a-f]{40}$/);
+    // (the first begins at once; the three that came while it had not begun share the next)
+    assert.equal(ran.filter((args) => args[0] === 'add').length, 1);
+    write('late.txt', 'late\n');
+    assert.notEqual(await counted.snapshot(repo), trees[0]);
+  });
+
   test('a folder that is not in git gets the same snapshots, from a record Relay keeps outside the folder', async () => {
     const plain = path.join(world.dir, 'plain');
     const home = path.join(world.dir, 'records');
