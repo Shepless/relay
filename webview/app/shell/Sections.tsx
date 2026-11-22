@@ -143,12 +143,11 @@ const listed = (title: string, items: string[], none: string) => (
 );
 
 /** Beside an agent: what it is working on now, who it hands work to, and what it knows. */
-export function AgentSide({ agent, working }: { agent: TeamAgent; working: string[] }) {
+export function AgentSide({ working }: { working: string[] }) {
   return (
     <>
+      {/* (who it hands work to and what it knows are on its page, in the middle: here is only what it is doing now) */}
       {listed('Working on', working, 'Nothing right now.')}
-      {listed('Hands work to', agent.handoffs, 'Nobody.')}
-      {listed('Knows', agent.knowledge, 'No topic of its own.')}
     </>
   );
 }
@@ -157,10 +156,9 @@ export function AgentSide({ agent, working }: { agent: TeamAgent; working: strin
 export function TopicSide({ topic }: { topic: KnowledgeTopic }) {
   return (
     <>
-      {listed('Given to', topic.everyone ? ['Every agent'] : topic.owners, 'Agents whose task touches what it covers.')}
+      {/* (who it is given to and what it covers are on its page, in the middle: here is how much it is used, and where it is kept) */}
       {listed('Used', [`${topic.given} time${topic.given === 1 ? '' : 's'}`, `${topic.files} file${topic.files === 1 ? '' : 's'}`], '')}
       {listed('Kept in', [topic.scope === 'project' ? 'This project' : 'Every project'], '')}
-      {listed('Covers', topic.covers, 'No paths named.')}
     </>
   );
 }
@@ -216,34 +214,6 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
           </div>
         </div>
       ))}
-    </>
-  );
-}
-
-export function TopicPage({ topic, onOpen, onCheck, onResearch }: { topic: KnowledgeTopic; onOpen(): void; onCheck(): void; onResearch(): void }) {
-  return (
-    <>
-      <PageTitle>{topic.title}</PageTitle>
-      <ActionBar>
-        <BarActions
-          actions={[
-            { label: 'Quick check', title: 'Looks for files this topic points to that are gone or changed. No AI is used', run: onCheck },
-            { label: 'Read and edit it', primary: true, run: onOpen },
-            { label: 'Research it', rare: true, title: 'An agent researches this topic and rewrites it', run: onResearch },
-          ]}
-        />
-      </ActionBar>
-      <About>{topicLine(topic)}</About>
-      <dl className="k-facts">
-        {topic.description ? (
-          <>
-            <dt>What it covers</dt>
-            <dd>{topic.description}</dd>
-          </>
-        ) : null}
-        <dt>Where it stands</dt>
-        <dd>{topic.toCheck.length ? topic.toCheck.map((issue) => issue.text).join(' ') : `Up to date${topic.verified ? `, checked ${topic.verified}` : ''}.`}</dd>
-      </dl>
     </>
   );
 }

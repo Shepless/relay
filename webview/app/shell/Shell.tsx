@@ -27,7 +27,7 @@ import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
-import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicPage, TopicSide } from './Sections';
+import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
@@ -557,13 +557,11 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         );
       case 'topic': {
         const topic = topics.find((candidate) => candidate.name === view.name);
+        // (a topic's page is one page: read until Edit is pressed, then the same page as a form)
         return topic ? (
-          <TopicPage
-            topic={topic}
-            onOpen={() => open({ kind: 'topicEdit', name: topic.name })}
-            onCheck={() => void bridge.host('host.knowledge.refresh', { name: topic.name, kind: 'quick' }).then((answer) => feedback.tell(answer, 'A quick check has started.'))}
-            onResearch={() => void bridge.host('host.knowledge.refresh', { name: topic.name, kind: 'deep' }).then((answer) => feedback.tell(answer, 'Deep research has started.'))}
-          />
+          <div className="rl-embed">
+            <TopicEditor key={`read:${topic.name}`} bridge={bridge} topicName={topic.name} start="read" standing={topic.toCheck.length ? `Out of date: ${topic.toCheck.map((issue) => issue.text).join(' ')}` : topicLine(topic)} />
+          </div>
         ) : (
           <p className="rl-muted rl-mid">Loading…</p>
         );
@@ -614,7 +612,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const sideBody = sideEntry ? (
     <SliceSide entry={sideEntry} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
   ) : agentShown ? (
-    <AgentSide agent={agentShown} working={worksOn(dashboard, agentShown.name)} />
+    <AgentSide working={worksOn(dashboard, agentShown.name)} />
   ) : topicShown ? (
     <TopicSide topic={topicShown} />
   ) : place.section === 'git' && !view && commit ? (
@@ -623,7 +621,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={sideEntry ? 'Agents and timeline' : agentShown ? 'How it works with others' : topicShown ? 'Who it is given to' : 'A commit'} />
+      <PaneBar title={sideEntry ? 'Agents and timeline' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
       {sideBody}
     </>
   ) : null;

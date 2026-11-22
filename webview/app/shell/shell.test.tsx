@@ -744,10 +744,14 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.match(list, /<span class="rl-ico">2<\/span><b>Suggested by agents<\/b>.*aria-current="true"><span class="rl-ico">Q<\/span><b>Queue and jobs<\/b>.*Up to date · checked 2026-11-20.*<span class="rl-sub rl-needs-text">Out of date: prompts\.ts changed\.<\/span>/);
     assert.doesNotMatch(renderToStaticMarkup(<TopicList topics={topics} selected={undefined} onPick={noop} onNew={noop} suggestions={0} />), /Suggested by agents/);
     // Their context is beside them, on the right: what an agent is working on and hands work to; who a topic is given to
-    const lead = { name: 'Lead', description: 'Plans the work', runsOn: 'Antigravity', model: 'Gemini 4 Carbon', effort: null, access: null, readOnly: false, fallbacks: [], handoffs: ['Coder', 'Critic'], knowledge: [] } as never;
     // (an agent's own page is the same page read and edited: see the team's tests, AgentRead)
-    assert.match(renderToStaticMarkup(<AgentSide agent={lead} working={['Work in s1']} />), /<span>Working on<\/span><b>1<\/b>.*Work in s1.*<span>Hands work to<\/span><b>2<\/b>.*Coder.*Critic.*<span>Knows<\/span>.*No topic of its own\./);
-    assert.match(renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />), /<span>Given to<\/span><b>1<\/b>.*Coder.*12 times.*3 files.*This project.*No paths named\./);
+    // (beside them is only what the middle does not say: what an agent is doing now; how much a topic is used and where it is kept)
+    const agentSide = renderToStaticMarkup(<AgentSide working={['Work in s1']} />);
+    assert.match(agentSide, /<span>Working on<\/span><b>1<\/b>.*Work in s1/);
+    assert.doesNotMatch(agentSide, /Hands work to|Knows/);
+    const topicSide = renderToStaticMarkup(<TopicSide topic={{ everyone: false, owners: ['Coder'], given: 12, files: 3, scope: 'project', covers: [] } as never} />);
+    assert.match(topicSide, /12 times.*3 files.*This project/);
+    assert.doesNotMatch(topicSide, /Given to|Covers/);
   });
 });
 

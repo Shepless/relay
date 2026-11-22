@@ -6,7 +6,7 @@ import { TurnView, type ItemActions } from '../chat/Items';
 import { chatTitle, titleFrom } from '../../../src/shared/title';
 import type { Subscription } from '../../../src/shared/contracts/subscriptions';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
-import { TopicForm } from './TopicEditor';
+import { TopicForm, TopicRead } from './TopicEditor';
 import { VersionBlock, tightest } from './Subscriptions';
 import type { JobNode, JobView } from '../../../src/shared/contracts/jobView';
 import { Inspector, JobGraph } from '../board/JobGraph';
@@ -59,6 +59,13 @@ suite('Cockpit and agent cards', () => {
     assert.match(html, /<input type="checkbox"\/>Coder<\/label><label class="check"><input type="checkbox" checked=""\/>Security<\/label><label class="check"><input type="checkbox" checked=""\/>Gone \(not found\)<\/label>/);
     assert.match(html, /<button type="button" class="topic-file" title="Open this file">.*<span class="file-ref">overview\.md<\/span><span class="topic-file-heading">How it works<\/span><span class="node-time">about 1\.5k tokens<\/span><\/button>.*Add a file<\/button>/);
     assert.match(renderToStaticMarkup(<TopicForm topic={{ ...topic, files: [], owners: [] }} settings={{ ...topic.settings, covers: [] }} onChange={none} onOpenFile={none} onAddFile={none} onOpenAgent={none} />), /No files yet\./);
+    // Read, it is the same four panels with what each setting is, and nothing to change but the files to open and its agents to go to
+    const read = renderToStaticMarkup(<TopicRead topic={topic} settings={topic.settings} onOpenFile={none} onOpenAgent={none} />);
+    assert.deepEqual([...read.matchAll(/<section class="k-panel" aria-label="([^"]+)" data-open="true">/g)].map((m) => m[1]), ['What it is', 'When agents are given it', 'Keeping it right', 'Its files']);
+    assert.doesNotMatch(read, /<input|<select|<textarea|Add a path|Add a file/);
+    const fact = (label: string) => new RegExp(`<dt>${label}</dt><dd>(.*?)</dd>`).exec(read)?.[1];
+    assert.deepEqual(['Name', 'What it covers', 'Give its essentials to every agent', 'Confirm it is still correct', 'Who must review changes to what it covers', 'Least effort for work that touches it'].map(fact), ['Payments', 'How cards are taken', 'No', 'Every 90 days', 'Security, Gone', '<span class="k-hint">No minimum</span>']);
+    assert.match(read, /<code class="k-code">src\/pay<\/code>.*<button type="button" class="k-chip k-chip-go" title="Open Coder">Coder<\/button>.*<span class="file-ref">overview\.md<\/span>/);
   });
 
   test('a chat is listed by its title: the name the user gave it, else what was first asked', () => {

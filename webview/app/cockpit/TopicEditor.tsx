@@ -2,7 +2,7 @@ import { Button, IconButton } from '../Button';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { About, BarActions, Panel } from '../kit';
+import { About, BarActions, Facts, Panel } from '../kit';
 import type { TopicEdit } from '../../../src/shared/contracts/knowledge';
 import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
@@ -20,6 +20,81 @@ const EFFORT = ['low', 'medium', 'high'].map((id) => ({ id, label: id }));
 const tokens = (count: number) => (count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count));
 
 /** The form itself, drawn from the topic and what is typed so far; it holds no file knowledge of its own. */
+/** The files of a topic: the knowledge itself. Each opens to be read (and written, like any other file). */
+function TopicFiles({ topic, onOpenFile }: { topic: TopicEdit; onOpenFile(rel: string): void }) {
+  return topic.files.length ? (
+    <>
+      {topic.files.map((file) => (
+        <button type="button" key={file.rel} className="topic-file" title="Open this file" onClick={() => onOpenFile(file.rel)}>
+          <Icon name="file" />
+          <span className="file-ref">{file.rel}</span>
+          <span className="topic-file-heading">{file.heading}</span>
+          <span className="node-time">about {tokens(file.tokens)} tokens</span>
+        </button>
+      ))}
+    </>
+  ) : (
+    <span className="hint">No files yet.</span>
+  );
+}
+
+/**
+ * A topic, read: the same four panels as the form, in the same order, with what each setting is and nothing to
+ * change. It is what the topic's page shows until Edit is pressed; Edit turns the same page into the form.
+ */
+export function TopicRead({ topic, settings, onOpenFile, onOpenAgent }: { topic: TopicEdit; settings: Settings; onOpenFile(rel: string): void; onOpenAgent(name: string): void }) {
+  const quiet = (text: string) => <span className="k-hint">{text}</span>;
+  return (
+    <>
+      <Panel title="What it is" open>
+        <div className="form-body">
+          <Facts rows={[['Name', settings.title || topic.name], ['What it covers', settings.description || quiet('Not said')]]} />
+        </div>
+      </Panel>
+      <Panel title="When agents are given it" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              ['Parts of the project it covers', settings.covers.filter(Boolean).length ? settings.covers.filter(Boolean).map((covered) => <div key={covered}><code className="k-code">{covered}</code></div>) : quiet('None: it is given only when a task or an agent names it')],
+              ['Give its essentials to every agent', settings.everyone ? 'Yes' : 'No'],
+              [
+                'Agents that have it as their own',
+                topic.owners.length ? (
+                  <span className="tags">
+                    {topic.owners.map((owner) => (
+                      <button type="button" key={owner} className="k-chip k-chip-go" title={`Open ${owner}`} onClick={() => onOpenAgent(owner)}>
+                        {owner}
+                      </button>
+                    ))}
+                  </span>
+                ) : (
+                  quiet('None')
+                ),
+              ],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="Keeping it right" open>
+        <div className="form-body">
+          <Facts
+            rows={[
+              ['Confirm it is still correct', REVIEW.find((choice) => choice.id === settings.reviewEvery)?.label ?? (settings.reviewEvery || quiet('Only when something it points to changes'))],
+              ['Who must review changes to what it covers', settings.reviewers.length ? settings.reviewers.join(', ') : quiet('Nobody extra')],
+              ['Least effort for work that touches it', settings.minEffort || quiet('No minimum')],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="Its files" open>
+        <div className="form-body">
+          <TopicFiles topic={topic} onOpenFile={onOpenFile} />
+        </div>
+      </Panel>
+    </>
+  );
+}
+
 export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, onOpenAgent }: { topic: TopicEdit; settings: Settings; onChange(next: Settings): void; onOpenFile(rel: string): void; onAddFile(): void; onOpenAgent(name: string): void }) {
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => onChange({ ...settings, [key]: value });
   const toggle = (agent: string) => set('reviewers', settings.reviewers.includes(agent) ? settings.reviewers.filter((name) => name !== agent) : [...settings.reviewers, agent]);
@@ -102,18 +177,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
       <Panel title="Its files" open>
         <div className="form-body">
         <span className="hint">This is the knowledge itself. Each file opens in the editor, to be written like any other file; Relay keeps the topic's contents page up to date.</span>
-        {topic.files.length ? (
-          topic.files.map((file) => (
-            <button type="button" key={file.rel} className="topic-file" title="Open this file" onClick={() => onOpenFile(file.rel)}>
-              <Icon name="file" />
-              <span className="file-ref">{file.rel}</span>
-              <span className="topic-file-heading">{file.heading}</span>
-              <span className="node-time">about {tokens(file.tokens)} tokens</span>
-            </button>
-          ))
-        ) : (
-          <span className="hint">No files yet.</span>
-        )}
+        <TopicFiles topic={topic} onOpenFile={onOpenFile} />
         <Button onClick={onAddFile}>
           <Icon name="new-file" /> Add a file
         </Button>
@@ -123,8 +187,12 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
   );
 }
 
-/** A knowledge topic's page: what it is, when agents get it, how it is kept right, and its files. */
-export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: string }) {
+/**
+ * A knowledge topic's page: what it is, when agents get it, how it is kept right, and its files. It opens read
+ * (see TopicRead); Edit turns the same page into the form, and Save or Cancel turn it back.
+ */
+export function TopicEditor({ bridge, topicName, start = 'edit', standing }: { bridge: Bridge; topicName: string; /** How it opens: read, or as the form. */ start?: 'read' | 'edit'; /** Where it stands (up to date, or what is out of date), said under its name. */ standing?: string }) {
+  const [editing, setEditing] = useState(start === 'edit');
   const [settings, setSettings] = useState<Settings | undefined>();
   const inside = useContext(InsideRelay);
   const feedback = useFeedback();
@@ -147,10 +215,11 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
     return () => window.removeEventListener('input', mark);
   }, []);
   useEffect(() => {
-    if (topic && (!typed.current || !settings)) {
+    // (while it is only read, what is shown is always what the files hold)
+    if (topic && (!editing || !typed.current || !settings)) {
       setSettings(topic.settings);
     }
-  }, [topic]);
+  }, [topic, editing]);
 
   if (gone) {
     return <p className="empty">This topic is no longer there. You can close this tab.</p>;
@@ -177,24 +246,38 @@ export function TopicEditor({ bridge, topicName }: { bridge: Bridge; topicName: 
           ) : undefined
         }
         where={topic.scope === 'shared' ? 'Shared by all your projects' : 'This project'}
-      />
+      >
+        {standing}
+      </About>
       <Feedback said={feedback.said} />
-      <TopicForm
-        topic={topic}
-        settings={settings}
-        onChange={setSettings}
-        onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })}
-        onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName }).then((answer) => feedback.tell(answer))}
-        onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
-      />
+      {editing ? (
+        <TopicForm
+          topic={topic}
+          settings={settings}
+          onChange={setSettings}
+          onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })}
+          onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName }).then((answer) => feedback.tell(answer))}
+          onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
+        />
+      ) : (
+        <TopicRead topic={topic} settings={settings} onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })} onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))} />
+      )}
       <ActionBar>
         <BarActions
-          actions={[
-            topic.scope === 'project' ? { label: 'Quick check', icon: 'zap', disabled: busy, title: 'An agent confirms or corrects what is flagged, on a fast model. A few minutes.', run: () => refresh('quick') } : null,
-            { label: 'Save', primary: true, run: () => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.')) },
-            topic.scope === 'project' ? { label: 'Research in depth', rare: true, disabled: busy, title: 'An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance.', run: () => refresh('deep') } : null,
-            { label: 'Delete this topic', danger: true, run: () => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true)) },
-          ]}
+          actions={
+            editing
+              ? [
+                  // (back to reading, with nothing kept)
+                  { label: 'Cancel', run: () => (typed.current = false, setSettings(topic.settings), feedback.clear(), setEditing(false)) },
+    { label: 'Save', primary: true, run: () => void bridge.host('host.knowledge.save', { name: topicName, settings }).then((answer) => feedback.tell(answer, 'Saved.', 'It could not be saved.') && (typed.current = false, setEditing(false))) },
+    { label: 'Delete this topic', danger: true, run: () => void bridge.host('host.knowledge.remove', { name: topicName }).then((answer) => answer.ok && answer.value.removed && setGone(true)) },
+                ]
+              : [
+    topic.scope === 'project' ? { label: 'Quick check', icon: 'zap', disabled: busy, title: 'An agent confirms or corrects what is flagged, on a fast model. A few minutes.', run: () => refresh('quick') } : null,
+                  { label: 'Edit this topic', primary: true, run: () => setEditing(true) },
+    topic.scope === 'project' ? { label: 'Research in depth', rare: true, disabled: busy, title: 'An agent reads the code this topic covers and rewrites the topic properly, on a strong model. Takes longer and uses more of your allowance.', run: () => refresh('deep') } : null,
+                ]
+          }
         />
       </ActionBar>
     </div>
