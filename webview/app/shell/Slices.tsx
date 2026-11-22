@@ -4,7 +4,7 @@ import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contract
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, PaneBar } from '../kit';
+import { About, BarActions, Code, Facts, PaneBar } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
@@ -867,14 +867,18 @@ function RevisionsTab({ entry, history, now }: { entry: SliceEntry; history: Sli
   return (
     <div className="k-stack">
       {stories.map((story) => (
-        <section key={story.n ?? 'next'} className="k-box k-box-tight">
-          <div className="k-line">
-            <span className={`k-chip${story.n === null ? ' k-chip-work' : ' k-chip-accent'}`}>{story.n === null ? 'Next' : `R${story.n}`}</span>
-            <b>{story.n === null ? 'Being worked on, not put up yet' : story.current ? 'Current' : `Replaced by R${story.n + 1}`}</b>
-            <span className="k-grow" />
-            {story.commit ? <code className="k-code">{story.commit}</code> : null}
-            <span className="rl-ago">{agoOf(story.at, now)}</span>
-          </div>
+        <Panel
+          key={story.n ?? 'next'}
+          title={story.n === null ? 'Next revision · being worked on, not put up yet' : `R${story.n} · ${story.current ? 'current' : `replaced by R${story.n + 1}`}`}
+          open
+          bar={
+            <>
+              {story.commit ? <code className="k-code">{story.commit}</code> : null}
+              <span className="rl-ago">{agoOf(story.at, now)}</span>
+            </>
+          }
+        >
+          <div className="rl-story">
           {story.steps.map((step, index) => (
             <div key={step.key} className="rl-tl">
               <Dot of={step.tone === 'bad' ? 'bd' : step.tone === 'ok' ? 'ok' : 'num'}>{index + 1}</Dot>
@@ -900,7 +904,8 @@ function RevisionsTab({ entry, history, now }: { entry: SliceEntry; history: Sli
               <span className="rl-w" />
             </div>
           ) : null}
-        </section>
+          </div>
+        </Panel>
       ))}
     </div>
   );
@@ -951,20 +956,18 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
       {/* (History: its revisions, then where its work is in git) */}
       {tab === 'history' ? (
         <div className="k-stack">
-          <div className="k-label">
-            <span>Revisions</span>
-            <b>{slice.revisions?.length || ''}</b>
-          </div>
+          {/* (its story, one revision at a time; then where its work is in git, each part a panel) */}
           <RevisionsTab entry={entry} history={history} now={now} />
-          <div className="k-label">
-            <span>Git</span>
-          </div>
-          <dl className="k-facts">
-            <dt>Merges into</dt>
-            <dd>{milestone.record ? <><code>{milestone.record.branch}</code>, then <code>{milestone.record.baseBranch ?? 'your branch'}</code> with the milestone</> : "Its milestone's branch, made when its first slice starts"}</dd>
-            <dt>Merged</dt>
-            <dd>{slice.record?.mergeCommit ? <>Into <code>{slice.record.mergedInto ?? 'your branch'}</code> as <code>{slice.record.mergeCommit}</code></> : phase === 'done' ? 'Yes' : 'Not yet'}</dd>
-          </dl>
+          <Panel title="Where it merges" open>
+            <div className="git-body">
+              <Facts
+                rows={[
+                  ['Merges into', milestone.record ? <><Code>{milestone.record.branch}</Code>, then <Code>{milestone.record.baseBranch ?? 'your branch'}</Code> with the milestone</> : "Its milestone's branch, made when its first slice starts"],
+                  ['Merged', slice.record?.mergeCommit ? <>Into <Code>{slice.record.mergedInto ?? 'your branch'}</Code> as <Code>{slice.record.mergeCommit}</Code></> : phase === 'done' ? 'Yes' : 'Not yet'],
+                ]}
+              />
+            </div>
+          </Panel>
           {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or worktree yet: they are made when it is built.</p>}
         </div>
       ) : null}

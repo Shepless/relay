@@ -228,14 +228,17 @@ suite('Git: what Relay did with git', () => {
     };
     const shown: string[] = [];
     const html = renderToStaticMarkup(<JobGitSections job={job} now={now} show={(file) => shown.push(file)} />);
-    assert.match(html, /<code>relay\/build-78cfcb<\/code>/);
+    // Each part is a panel; a branch, a commit and a file are the kit's own pieces
+    assert.match(html, /<section class="k-panel" aria-label="Its own copy" data-open="true">.*<code class="k-code">relay\/build-78cfcb<\/code>/);
     assert.match(html, /no new commits since/);
     assert.match(html, /Its work · 1 commit · 1 file/);
-    assert.match(html, /\+51 −7/);
+    assert.match(html, /<span class="k-file-name" title="backend\/src\/index\.ts">index\.ts<\/span><span class="k-delta"[^>]*><span class="k-delta-add">\+51<\/span><span class="k-delta-del">−7<\/span><\/span><span class="k-file-dir">backend\/src<\/span>/);
     assert.match(html, /backend\/node_modules<\/code> · a link Relay made, left out/);
-    assert.match(html, /npm test<\/code> passed at .* on exactly these files/);
+    // (whether its tests passed is its Evidence, not said again here)
+    assert.doesNotMatch(html, /on exactly these files|Tested/);
     assert.match(html, /1 file you edited <span class="sp-note">combine cleanly; yours go back on top/);
     assert.match(html, /daemon\.md<\/code> <span class="sp-note">you both changed the same lines/);
+    assert.equal((html.match(/<section class="k-panel"/g) ?? []).length, 4);
   });
 
   test('the panel: what was left behind, then every action by day, each tagged with where it happened', () => {

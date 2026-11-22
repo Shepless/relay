@@ -10,7 +10,7 @@ import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { GitGraph } from '../next/GitGraph';
-import { leftBehind, gitLog, type GitActions } from '../next/GitPanel';
+import { leftBehind, gitLog, movedFrom, type GitActions } from '../next/GitPanel';
 import type { RoadmapActions } from '../next/Roadmap';
 import type { GitActivityView, GitCommit } from '../../../src/shared/contracts/git';
 import { useQuery } from '../query';
@@ -644,17 +644,6 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits 
       )}
     </>
   );
-}
-
-/** A path as git writes a move ("a/{old => new}/b", or "old => new"): where the file is now, and where it was. */
-export function movedFrom(path: string): { path: string; from?: string } {
-  const braced = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(path);
-  const tidy = (text: string) => text.replace(/\/\/+/g, '/');
-  if (braced) {
-    return { path: tidy(`${braced[1]}${braced[3]}${braced[4]}`), from: tidy(`${braced[1]}${braced[2]}${braced[4]}`) };
-  }
-  const plain = /^(.+) => (.+)$/.exec(path);
-  return plain ? { path: plain[2], from: plain[1] } : { path };
 }
 
 /**

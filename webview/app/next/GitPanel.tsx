@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { GitAction, GitActivityView, GitJob, GitLeftover } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
+import { Code, Delta, Empty, Facts, FileRow, Hint, Panel } from '../kit';
 import type { useFeedback } from '../feedback';
 import { useQuery } from '../query';
 import { PanelSection, type PanelSubject } from './SidePanel';
@@ -175,154 +176,142 @@ export function gitSubject(view: GitActivityView | undefined, act: GitActions, n
  * A job's git in its side panel: its own copy, its work, what its tests passed on, a dry run of adding
  * it to your project, and what Relay did. Kept fresh while the panel is open.
  */
-export function JobGit({ bridge, runId, now, folded }: { bridge: Pick<Bridge, 'host'>; runId: string; now: number; /** On the slice page: what changed and the checks are shown, the rest is under "Git details", closed until asked for. */ folded?: boolean }) {
+export function JobGit({ bridge, runId, now }: { bridge: Pick<Bridge, 'host'>; runId: string; now: number }) {
   const job = useQuery(bridge as Bridge, async () => {
     const answer = await bridge.host('host.git.job', { runId });
     return answer.ok ? (answer.value ?? null) : undefined;
   }, { tables: ['git_actions', 'worktrees', 'checks'], everyMs: 4000 }).value;
-  return job ? <JobGitSections job={job} now={now} folded={folded} show={(file) => void bridge.host('host.git.showOverlap', { worktreeId: job.worktreeId, path: file })} /> : null;
+  return job ? <JobGitSections job={job} now={now} show={(file) => void bridge.host('host.git.showOverlap', { worktreeId: job.worktreeId, path: file })} /> : null;
 }
 
-/** The sections, from one job's git (separate, so they can be drawn from data alone). */
-export function JobGitSections({ job, now, show, folded }: { job: GitJob; now: number; show?(file: string): void; folded?: boolean }) {
+/**
+ * Where a job's work is in git, each part a panel: its own copy, its work (its commits, then each file with its
+ * name first and what changed in green and red), how it goes into the project, and what Relay did with git for it.
+ * Whether its tests passed is not here: that is its Evidence.
+ */
+export function JobGitSections({ job, now, show }: { job: GitJob; now: number; show?(file: string): void }) {
   const combines = job.preview.filter((file) => file.state === 'combines');
   const overlaps = job.preview.filter((file) => file.state === 'overlaps');
   const same = job.preview.filter((file) => file.state === 'same');
-  const copy = (
+  const added = job.files.reduce((sum, file) => sum + (file.added ?? 0), 0);
+  const removed = job.files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
+  return (
     <>
-      <PanelSection title="Its own copy">
-        <dl className="git-kv">
-          <dt>Branch</dt>
-          <dd>
-            <code>{job.branch}</code>
-          </dd>
-          <dt>Folder</dt>
-          <dd>
-            <code>{job.path}</code>
-          </dd>
-          <dt>Started from</dt>
-          <dd>
-            <code>{job.startedFrom.sha}</code> {job.startedFrom.subject}
-          </dd>
-          <dt>Your branch</dt>
-          <dd>
-            {job.yourBranch ? <code>{job.yourBranch}</code> : 'no branch checked out'}: {job.behind ? `${job.behind} new commit${job.behind === 1 ? '' : 's'} since; brought in and tested again before adding` : 'no new commits since'}
-          </dd>
-        </dl>
-      </PanelSection>
-    </>
-  );
-  const rest = (
-    <>
-      <PanelSection title="Adding it to your project">
-        <p className="sp-note">
-          One merge commit on {job.yourBranch ? <code>{job.yourBranch}</code> : 'your branch'}. Checked against your uncommitted edits just now; nothing was touched.
-        </p>
-        {job.preview.length ? (
-          <ul className="git-preview">
-            {combines.length ? (
-              <li>
-                <Mark of="done" />
-                <span>
-                  {combines.length} file{combines.length === 1 ? '' : 's'} you edited <span className="sp-note">combine cleanly; yours go back on top</span>
-                </span>
-              </li>
-            ) : null}
-            {same.length ? (
-              <li>
-                <Mark of="done" />
-                <span>
-                  {same.length} file{same.length === 1 ? '' : 's'} <span className="sp-note">already the same as the job's</span>
-                </span>
-              </li>
-            ) : null}
-            {overlaps.map((file) => (
-              <li key={file.path}>
-                <Mark of="needs" />
-                <span>
-                  <code>{file.path}</code> <span className="sp-note">you both changed the same lines</span>
-                  {show ? (
-                    <>
-                      {' '}
-                      <Button variant="link" onClick={() => show(file.path)}>
-                        Compare
-                      </Button>
-                    </>
-                  ) : null}
-                </span>
-              </li>
+      <Panel title="Its own copy" open>
+        <div className="git-body">
+          <Facts
+            rows={[
+              ['Branch', <Code key="b">{job.branch}</Code>],
+              ['Folder', <Code key="f">{job.path}</Code>],
+              ['Started from', <><Code>{job.startedFrom.sha}</Code> {job.startedFrom.subject}</>],
+              ['Your branch', <>{job.yourBranch ? <Code>{job.yourBranch}</Code> : 'no branch checked out'}: {job.behind ? `${job.behind} new commit${job.behind === 1 ? '' : 's'} since; brought in and tested again before adding` : 'no new commits since'}</>],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title={`Its work · ${job.commits.length} commit${job.commits.length === 1 ? '' : 's'} · ${job.files.length} file${job.files.length === 1 ? '' : 's'}`} open bar={job.files.length ? <Delta added={added} removed={removed} /> : null}>
+        {job.commits.map((commit) => (
+          <div key={commit.sha} className="k-file">
+            <span className="codicon codicon-git-commit" aria-hidden="true" />
+            <span className="k-file-name" title={commit.subject}>
+              {commit.subject}
+            </span>
+            <Code>{commit.sha}</Code>
+            <span className="k-file-dir">{commit.author}</span>
+          </div>
+        ))}
+        {job.files.slice(0, 12).map((file) => {
+          const where = movedFrom(file.path);
+          return <FileRow key={file.path} path={where.path} from={where.from} added={file.added ?? 0} removed={file.removed ?? 0} />;
+        })}
+        {job.uncommitted || job.files.length > 12 || job.links.length ? (
+          <div className="git-body">
+            {job.files.length > 12 ? <Hint>and {job.files.length - 12} more files</Hint> : null}
+            {job.uncommitted ? <Hint>{job.uncommitted} file{job.uncommitted === 1 ? '' : 's'} not committed yet: Relay commits them in its copy before adding.</Hint> : null}
+            {job.links.map((link) => (
+              <Hint key={link}>
+                <Code>{link}</Code> · a link Relay made, left out
+              </Hint>
             ))}
-          </ul>
-        ) : (
-          <p className="sp-note">None of your uncommitted edits are in its files.</p>
-        )}
-      </PanelSection>
+          </div>
+        ) : null}
+        {!job.commits.length && !job.files.length ? <Empty>Nothing has been changed in it yet.</Empty> : null}
+      </Panel>
+      <Panel title="Adding it to your project" open>
+        <div className="git-body">
+          <Hint>
+            One merge commit on {job.yourBranch ? <Code>{job.yourBranch}</Code> : 'your branch'}. Checked against your uncommitted edits just now; nothing was touched.
+          </Hint>
+          {job.preview.length ? (
+            <ul className="git-preview">
+              {combines.length ? (
+                <li>
+                  <Mark of="done" />
+                  <span>
+                    {combines.length} file{combines.length === 1 ? '' : 's'} you edited <span className="sp-note">combine cleanly; yours go back on top</span>
+                  </span>
+                </li>
+              ) : null}
+              {same.length ? (
+                <li>
+                  <Mark of="done" />
+                  <span>
+                    {same.length} file{same.length === 1 ? '' : 's'} <span className="sp-note">already the same as the job's</span>
+                  </span>
+                </li>
+              ) : null}
+              {overlaps.map((file) => (
+                <li key={file.path}>
+                  <Mark of="needs" />
+                  <span>
+                    <Code>{file.path}</Code> <span className="sp-note">you both changed the same lines</span>
+                    {show ? (
+                      <>
+                        {' '}
+                        <Button size="sm" onClick={() => show(file.path)}>
+                          Compare
+                        </Button>
+                      </>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Hint>None of your uncommitted edits are in its files.</Hint>
+          )}
+        </div>
+      </Panel>
       {job.actions.length ? (
-        <PanelSection title="What Relay did with git">
-          <ol className="git-events">
-            {job.actions.map((action) => (
-              <li key={action.id} className="git-event">
-                <span className="git-when">{dayOf(action.at, now) === 'Today' ? TIME.format(action.at) : dayOf(action.at, now)}</span>
-                <Mark of={statusOf(action)} />
-                <span className="git-what">
-                  {action.text}
-                  {action.ref ? <code className="git-ref">{action.ref.length === 40 ? action.ref.slice(0, 7) : action.ref}</code> : null}
-                  {action.detail ? <span className="git-detail">{action.detail}</span> : null}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </PanelSection>
+        <Panel title="What Relay did with git" open>
+          <div className="git-body">
+            <ol className="git-events">
+              {job.actions.map((action) => (
+                <li key={action.id} className="git-event">
+                  <span className="git-when">{dayOf(action.at, now) === 'Today' ? TIME.format(action.at) : dayOf(action.at, now)}</span>
+                  <Mark of={statusOf(action)} />
+                  <span className="git-what">
+                    {action.text}
+                    {action.ref ? <code className="git-ref">{action.ref.length === 40 ? action.ref.slice(0, 7) : action.ref}</code> : null}
+                    {action.detail ? <span className="git-detail">{action.detail}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </Panel>
       ) : null}
     </>
   );
-  return (
-    <>
-      {folded ? null : copy}
-      <PanelSection title={folded ? `What changed · ${job.files.length} file${job.files.length === 1 ? '' : 's'}` : `Its work · ${job.commits.length} commit${job.commits.length === 1 ? '' : 's'} · ${job.files.length} file${job.files.length === 1 ? '' : 's'}`}>
-        {job.commits.length ? (
-          <ul className="git-commits">
-            {job.commits.map((commit) => (
-              <li key={commit.sha}>
-                <code className="git-ref">{commit.sha}</code> {commit.subject} <span className="sp-note">· {commit.author}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {job.uncommitted ? <p className="sp-note">{job.uncommitted} file{job.uncommitted === 1 ? '' : 's'} not committed yet: Relay commits them in its copy before adding.</p> : null}
-        <ul className="git-files">
-          {job.files.slice(0, 12).map((file) => (
-            <li key={file.path}>
-              <code>{file.path}</code>
-              <span className="sp-note">{file.added === null ? 'new or binary' : `+${file.added} −${file.removed}`}</span>
-            </li>
-          ))}
-          {job.files.length > 12 ? <li className="sp-note">and {job.files.length - 12} more</li> : null}
-          {job.links.map((link) => (
-            <li key={link} className="sp-note">
-              <code>{link}</code> · a link Relay made, left out
-            </li>
-          ))}
-        </ul>
-      </PanelSection>
-      <PanelSection title={folded ? 'Checks' : 'Tested'}>
-        {job.tested ? (
-          <span className="git-tested">
-            <Mark of={job.tested.passed ? 'done' : 'prob'} /> <code>{job.tested.command}</code> {job.tested.passed ? 'passed' : 'failed'} at {TIME.format(job.tested.at)} on exactly these files <span className="sp-note">(snapshot <code>{job.tested.stamp.slice(0, 7)}</code>). Any change since means testing again before adding.</span>
-          </span>
-        ) : (
-          <span className="sp-note">Not tested yet. Relay runs the tests on exactly what goes in, before adding it.</span>
-        )}
-      </PanelSection>
-      {folded ? (
-        <details className="k-fold">
-          <summary>Git details</summary>
-          {copy}
-          {rest}
-        </details>
-      ) : (
-        rest
-      )}
-    </>
-  );
+}
+
+/** A path as git writes a move ("a/{old => new}/b", or "old => new"): where the file is now, and where it was. */
+export function movedFrom(path: string): { path: string; from?: string } {
+  const braced = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(path);
+  const tidy = (text: string) => text.replace(/\/\/+/g, '/');
+  if (braced) {
+    return { path: tidy(`${braced[1]}${braced[3]}${braced[4]}`), from: tidy(`${braced[1]}${braced[2]}${braced[4]}`) };
+  }
+  const plain = /^(.+) => (.+)$/.exec(path);
+  return plain ? { path: plain[2], from: plain[1] } : { path };
 }

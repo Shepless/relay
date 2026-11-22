@@ -103,7 +103,8 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
     return phase === 'merging' && /^waiting for you/.test(slice.record?.detail ?? '') ? 'needs' : 'active';
   }
   // (with plan review off, a plan is taken as written: nothing waits on the owner)
-  if (review === 'required' && toAgree(slice) && !slice.blockedOn.length) {
+  // (a plan to agree waits on the owner whether or not it also waits for another slice: agreeing it now is what lets it start when its turn comes)
+  if (review === 'required' && toAgree(slice)) {
     return 'needs';
   }
   return milestone.ready.includes(slice.specPath) ? 'next' : 'later';

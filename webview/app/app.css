@@ -6496,3 +6496,12 @@ body.vscode-high-contrast .gg-l1 {
 .chat-about:empty {
   display: none;
 }
+
+/* Inside a panel of the slice's History: a revision's steps, and git's facts */
+.rl-story,
+.git-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
