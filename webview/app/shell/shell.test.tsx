@@ -168,6 +168,24 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
   const made = entriesOf({ ...plan(milestone({ slices: [waiting] })), outcomeReview: 'slice' })[0];
   const render = (tab: 'overview' | 'evidence' | 'history' | 'git', act = sliceAct) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab={tab} onTab={noop} act={act} history={[event(1, 'state', 'building', '', 30), event(2, 'state', 'reviewing', '', 10), event(3, 'state', 'awaiting', '', 2)]} job={undefined} now={NOW} />);
 
+  test('a slice in Your Review can be run before it is decided on: Run this slice comes first, and while it runs the box says what is running', () => {
+    const key = `slice:${made.slice.specPath}`;
+    const view = (run: Record<string, unknown> | null, targets = [{ key: 'main', title: 'main (what is merged)' }, { key, title: 'x (your review)' }]) => ({ recipe: { start: 'npm start', stop: 'npm stop' }, problem: null, targets, run }) as never;
+    const started: string[] = [];
+    const page = (product: unknown) => renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="evidence" onTab={noop} act={{ ...sliceAct, run: { view: product as never, start: (target) => void started.push(target), stop: noop, open: noop } }} history={[]} job={undefined} now={NOW} />);
+    // Not running: the way to look at it comes before Approve
+    assert.match(page(view(null)), /<div class="k-line"><button type="button" class="k-btn"[^>]*title="Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet\."[^>]*>.*?Run this slice<\/button><button type="button" class="k-btn k-btn-primary">Approve R1<\/button><button type="button" class="k-btn">Ask for changes<\/button>/);
+    // Running: where, that it is not merged, and that deciding stops it; Open it and Stop take the button's place
+    const running = page(view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
+    assert.match(running, /Running slice \d+ at http:\/\/localhost:5173 · not merged yet · on a copy of your content\. It stops when you approve or ask for changes\./);
+    assert.match(running, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
+    // Something else is running: starting this one says it stops that first
+    assert.match(page(view({ target: 'main', state: 'running', url: null, reason: null, copied: false, startedAt: NOW })), /What is running now is stopped first\./);
+    // No recipe, or its copy is gone: nothing is offered that cannot work
+    assert.doesNotMatch(page(view(null, [{ key: 'main', title: 'main' }])), /Run this slice/);
+    assert.doesNotMatch(page({ recipe: null, problem: null, targets: [], run: null }), /Run this slice/);
+  });
+
   test('a slice the reviewers approved, when the owner reviews each slice, is in Your Review: it needs them, and says so the same way everywhere', () => {
     assert.deepEqual([made.phase, made.group, made.reviewed, standingOf(made)], ['yours', 'needs', true, { word: 'Ready for your review', tone: 'needs' }]);
     assert.deepEqual([markOf(made), sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop)?.label], ['needs', 'Review']);

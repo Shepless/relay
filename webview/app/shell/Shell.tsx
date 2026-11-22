@@ -1,3 +1,4 @@
+import { sliceTarget } from '../../../src/shared/contracts/product';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { useLive } from '../board/BoardView';
@@ -304,7 +305,10 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   };
   // (the plan's own actions, with chats and files opened here and not in a tab)
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
+  // (a slice that can be run is called by its number and title, here and in Home's Run)
+  const runNames = new Map(planned.map((entry) => [sliceTarget(entry.slice.specPath), `Slice ${entry.n}: ${entry.slice.title} (your review)`]));
   const sliceAct: SliceActions = {
+    run: { view: product, ...runActions(bridge, feedback.tell) },
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
     agree: (specPath) => void bridge.host('host.plan.agree', { specPath }).then((answer) => feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.')),
     retry: roadmap.retry,
@@ -441,7 +445,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         closed={panels.closed}
         onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
-        top={<RunControl view={product} actions={{ ...runActions(bridge, feedback.tell), log: () => open({ kind: 'log' }) }} />}
+        top={<RunControl view={product} names={runNames} actions={{ ...runActions(bridge, feedback.tell), log: () => open({ kind: 'log' }) }} />}
         others={others}
         need={picked?.kind === 'need' ? picked.key : picked?.kind === 'milestone' ? `milestone:${picked.id}` : undefined}
         onNeed={(key) => pick(key.startsWith('milestone:') ? { kind: 'milestone', id: key.slice('milestone:'.length) } : { kind: 'need', key })}

@@ -1,10 +1,11 @@
+import { sliceTarget, type ProductView } from '../../../src/shared/contracts/product';
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Failure, SentBack, SliceEvent } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Code, Facts, PaneBar } from '../kit';
+import { About, BarActions, Code, Facts, Mark, PaneBar, Spinner } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
@@ -35,6 +36,8 @@ export interface SliceActions {
   fix?(specPath: string): void;
   /** The owner settles a failure that was theirs to settle (allow the tests); then it is tried again. */
   settle?(specPath: string, action: 'switch' | 'allow'): void;
+  /** Running the product, for a slice the owner reviews: what can be run and what is running, with start, stop and open. */
+  run?: { view: ProductView | undefined; start(target: string): void; stop(): void; open(): void };
   /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
@@ -117,7 +120,7 @@ export function FailureCard({ reason, failure, children, onAgain, onFix, onSettl
  * The owner's own review of an outcome, for a slice or a milestone: what is asked of them, then Approve, or
  * "Ask for changes" with their own words. They judge what it does from the evidence; nobody asks them to read code.
  */
-export function ReviewCard({ title, children, approve, onApprove, onChanges, sendTo, more }: { title: string; children?: ReactNode; /** The Approve button's words. */ approve: string; onApprove(): void; onChanges(text: string): void; /** Who the owner's words go to. */ sendTo: string; more?: ReactNode }) {
+export function ReviewCard({ title, children, approve, onApprove, onChanges, sendTo, more, first }: { /** What comes before Approve: a way to look at it first. */ first?: ReactNode; title: string; children?: ReactNode; /** The Approve button's words. */ approve: string; onApprove(): void; onChanges(text: string): void; /** Who the owner's words go to. */ sendTo: string; more?: ReactNode }) {
   const [asking, setAsking] = useState(false);
   const [text, setText] = useState('');
   return (
@@ -139,6 +142,7 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
         </>
       ) : (
         <div className="k-line">
+          {first}
           <Button variant="primary" onClick={onApprove}>
             {approve}
           </Button>
@@ -150,11 +154,51 @@ export function ReviewCard({ title, children, approve, onApprove, onChanges, sen
   );
 }
 
+/**
+ * Looking at a slice before deciding on it: Relay runs its own copy (its milestone so far with this slice on top,
+ * on a copy of the owner's content), since it is merged nowhere yet. The button, and the line that says what is running.
+ */
+function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: ReactNode; line: ReactNode } | undefined {
+  const view = run?.view;
+  const key = sliceTarget(entry.slice.specPath);
+  if (!run || !view?.recipe || !view.targets.some((target) => target.key === key)) {
+    return undefined;
+  }
+  const mine = view.run?.target === key ? view.run : undefined;
+  const live = mine?.state === 'running' || mine?.state === 'starting';
+  const other = !mine && (view.run?.state === 'running' || view.run?.state === 'starting');
+  return {
+    button: live ? (
+      <>
+        {mine?.state === 'running' && mine.url ? (
+          <Button to onClick={run.open}>
+            Open it
+          </Button>
+        ) : null}
+        <Button onClick={run.stop}>Stop running it</Button>
+      </>
+    ) : (
+      <Button icon="play" title={`Runs this slice from its own copy, on a copy of your content: it is not merged anywhere yet.${other ? ' What is running now is stopped first.' : ''}`} onClick={() => run.start(key)}>
+        Run this slice
+      </Button>
+    ),
+    line: mine && mine.state !== 'stopped' ? (
+      <p className="k-line">
+        {mine.state === 'starting' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
+        <span className="k-hint">
+          {mine.state === 'starting' ? 'Starting this slice…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running slice ${entry.n}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. It stops when you approve or ask for changes.`}
+        </span>
+      </p>
+    ) : null,
+  };
+}
+
 /** The review of a slice that waits for the owner: its outcome, how its checks stand, and the two things they can say. */
 function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: SliceActions; /** Shown where the evidence is not already on the page. */ onEvidence?(): void }) {
   const { slice } = entry;
   const checks = checksOf(slice);
   const revision = (slice.revisions ?? []).at(-1)?.n ?? 1;
+  const shown = runOfSlice(entry, act.run);
   return (
     <ReviewCard
       title="Does it do what you asked?"
@@ -162,10 +206,12 @@ function SliceReview({ entry, act, onEvidence }: { entry: SliceEntry; act: Slice
       onApprove={() => act.approve(slice.specPath)}
       onChanges={(text) => act.requestChanges(slice.specPath, text)}
       sendTo="its builder"
+      first={shown?.button}
       more={onEvidence ? <Button variant="link" onClick={onEvidence}>See the evidence</Button> : null}
     >
       {/* (on Evidence the checks are just below) */}
       {slice.outcome && onEvidence ? <p className="rl-outcome">{slice.outcome}</p> : null}
+      {shown?.line}
       <p className="rl-muted">
         {checks.total ? `${checks.met} of ${checks.total} checks met. ` : ''}Approving merges it. Asking for changes sends it back to Build with your words.
       </p>

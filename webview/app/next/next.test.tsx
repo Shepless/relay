@@ -196,6 +196,11 @@ suite('Run the product', () => {
     );
     // A milestone that was running and is now merged (no longer offered): main is picked
     assert.match(renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets: [targets[0]], run: run('stopped') }} actions={actions} />), /<option value="main" selected="">/);
+    // A slice that waits for the owner's review can be picked too, by its number and title; running, it says it is not merged
+    const sliced = { recipe, problem: null, targets: [targets[0], { key: 'slice:a/10-dark.md', title: '10-dark (your review)', kind: 'slice' as const, specPath: 'a/10-dark.md' }], run: run('running', { target: 'slice:a/10-dark.md', copied: true }) };
+    const names = new Map([['slice:a/10-dark.md', 'Slice 10: Dark theme (your review)']]);
+    assert.match(renderToStaticMarkup(<RunControl view={sliced} actions={actions} names={names} />), /<option value="slice:a\/10-dark\.md" selected="">Slice 10: Dark theme \(your review\)<\/option>/);
+    assert.match(runLine(sliced, names), / · Slice 10: Dark theme, not merged yet · on a copy of your content$/);
   });
 });
 

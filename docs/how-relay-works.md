@@ -84,7 +84,7 @@ The screens say "slice" and "merged". The code has older words underneath. A rea
 | `slices/SliceRuns.ts`, `SliceReceipt.ts` | Starting a slice's job, and the one-line result and receipt it ends with. |
 | `changes/Changes.ts` | Takes tree stamps and compares them, to say what a job changed. |
 | `git/GitActivity.ts` | A record of everything Relay did with git, for the Git screen. |
-| `product/ProductRuns.ts` | Starts and stops the project's own product for the owner to try, from the project or from a milestone's work so far. |
+| `product/ProductRuns.ts` | Starts and stops the project's own product for the owner to try: from the project, from a milestone's work so far, or from the copy of a slice that waits for their review (it is merged nowhere yet, so this is how they look at it before deciding). A trial run works on a copy of their content. A slice's run stops when they approve it or ask for changes. |
 | `health/Health.ts` | Relay watching itself. See "Restarts and health". |
 | `processes/ProcessRegistry.ts` | Records every process Relay starts, so none is left behind. |
 | `knowledge/Upkeep.ts`, `workflows/Workflows.ts`, `usage/UsageService.ts` | Keeping knowledge up to date, running workflows in stages, and reading each AI tool's usage limits. |

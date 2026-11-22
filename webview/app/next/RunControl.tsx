@@ -32,8 +32,12 @@ export function runActions(bridge: Bridge, tell: ReturnType<typeof useFeedback>[
   };
 }
 
-/** What is said under the control: whether it runs, where, and on what content. */
-export function runLine(view: ProductView): string {
+/** What a target is called: a slice by its number and title when the roadmap knows it, else as the engine names it. */
+export type TargetNames = ReadonlyMap<string, string>;
+export const targetName = (view: ProductView, key: string, names?: TargetNames): string => names?.get(key) ?? view.targets.find((entry) => entry.key === key)?.title ?? key;
+
+/** What is said under the control: whether it runs, where, what it is when it is not merged yet, and on what content. */
+export function runLine(view: ProductView, names?: TargetNames): string {
   const run = view.run;
   if (!run || run.state === 'stopped') {
     return 'Not running.';
@@ -45,15 +49,17 @@ export function runLine(view: ProductView): string {
     return `It did not start: ${run.reason ?? 'no reason was given'}.`;
   }
   const content = run.target === MAIN_TARGET ? 'on your own content' : run.copied ? 'on a copy of your content' : 'starting empty: Relay does not know where this project keeps its content';
-  return `${run.url ? `Running at ${run.url}` : 'Running'} · ${content}`;
+  // (a slice under review is not merged anywhere: said, so it is never taken for the product as it is)
+  const what = run.target.startsWith('slice:') ? ` · ${targetName(view, run.target, names).replace(/ \(your review\)$/, '')}, not merged yet` : '';
+  return `${run.url ? `Running at ${run.url}` : 'Running'}${what} · ${content}`;
 }
 
 /**
- * Home's "Run the product": pick what to run (main, or a milestone's work so far), start it, stop
+ * Home's "Run the product": pick what to run (main, a milestone's work so far, or a slice that waits for your review), start it, stop
  * it. One thing runs at a time. Until the project has a run recipe, the one step is to have Lead
  * work it out.
  */
-export function RunControl({ view, actions }: { view: ProductView | undefined; actions: RunActions }) {
+export function RunControl({ view, actions, names }: { view: ProductView | undefined; actions: RunActions; /** Slices by their number and title. */ names?: TargetNames }) {
   const running = view?.run && (view.run.state === 'running' || view.run.state === 'starting') ? view.run : undefined;
   const [picked, setPicked] = useState<string | undefined>();
   // What is running is what is picked; a milestone that is gone (merged) falls back to main
@@ -91,7 +97,7 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
           <select className="k-input" aria-label="What to run" value={target} disabled={!!running} onChange={(event) => setPicked(event.target.value)}>
             {offered.map((entry) => (
               <option key={entry.key} value={entry.key}>
-                {entry.title}
+                {names?.get(entry.key) ?? entry.title}
               </option>
             ))}
           </select>
@@ -107,7 +113,7 @@ export function RunControl({ view, actions }: { view: ProductView | undefined; a
       {quiet ? null : (
         <Line>
           {state === 'starting' ? <Spinner /> : <Mark of={state === 'running' ? 'done' : state === 'failed' ? 'bad' : 'next'} />}
-          <span className="k-hint k-grow">{runLine(view)}</span>
+          <span className="k-hint k-grow">{runLine(view, names)}</span>
         </Line>
       )}
       {quiet ? null : (

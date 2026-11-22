@@ -819,8 +819,21 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(sliceLine(runtime.sliceRecords.view(slice() as SliceRecord)), 'Your Review · R1 waits for you');
     assert.deepEqual(runtime.sliceRecords.revisions(repo, spec).map((revision) => [revision.n, revision.outcome ?? null]), [[1, null]]);
 
+    // Before they decide they can look at it: it is merged nowhere, so Relay runs it from the copy it was built in,
+    // on a copy of their content. It is offered only while it waits for them
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5173' }));
+    const product = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
+    const copy = runtime.worktrees?.list().find((worktree) => worktree.runId === runId)?.path as string;
+    assert.deepEqual((await product()).targets.filter((target) => target.kind === 'slice'), [{ key: `slice:${spec}`, title: '01-parser (your review)', kind: 'slice', specPath: spec }]);
+    const shown = value((await runtime.request('product.start', { project: repo, target: `slice:${spec}` })) as Outcome<ProductView>);
+    assert.deepEqual([shown.run?.state, shown.run?.target], ['running', `slice:${spec}`]);
+    assert.deepEqual((world.commands as ScriptedCommands).calls.at(-1), { cwd: copy, command: 'npm start' });
+
     // The owner asks for changes, in their words: the same builder gets them, on the same job
     assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'The button is too small.' })) as Outcome<{ problem: string | null }>), { problem: null });
+    // (what was shown for the review is stopped: its builder works in that copy again, and it is no longer offered)
+    await waitFor('the slice that was run to be stopped', () => runtime.product.view(repo).run?.state === 'stopped', 20000);
+    assert.ok((world.commands as ScriptedCommands).calls.some((call) => call.cwd === copy && call.command === 'npm stop'));
     const again = runtime.orchestration.listLoops(runId).at(-1);
     assert.match(again?.title ?? '', /\(changes you asked for\)$/);
     await waitFor('its builder to be given the owner\'s words', () => runtime.orchestration.listTasks(runId).some((task) => task.role === 'build' && task.spec.includes('The button is too small.')), 20000);
@@ -1247,8 +1260,8 @@ suite('Review loop, checks and receipts', function () {
     await ended(loopId);
     await waitFor('the slice to be done', () => runtime.sliceRecords.get(repo, spec)?.state === 'done', 20000);
     assert.deepEqual((await get()).targets, [
-      { key: 'main', title: 'main (what is merged)' },
-      { key: 'v1', title: 'Version one (in progress)' },
+      { key: 'main', title: 'main (what is merged)', kind: 'main' },
+      { key: 'v1', title: 'Version one (in progress)', kind: 'milestone' },
     ]);
     const before = commands.calls.length;
     const trial = value((await runtime.request('product.start', { project: repo, target: 'v1' })) as Outcome<ProductView>);
