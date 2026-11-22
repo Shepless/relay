@@ -250,7 +250,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
           name: area.name,
           scope: area.scope,
           settings: topicSettings(area),
-          files: topicFileRows(area).map(({ rel, heading, tokens }) => ({ rel, heading, tokens })),
+          files: topicFileRows(area).map(({ rel, heading, tokens, path: file }) => ({ rel, heading, tokens, path: file })),
           owners: areaOwners().get(area.name) ?? [],
           agents: Object.values(getAgentConfigs()).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.name] : [])),
           upkeep: upkeepOf(name),

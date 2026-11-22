@@ -663,7 +663,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // One way back, at the top of the middle: to what was shown before; narrow, with nothing before it, to the list
   const back = (label: string) => <IconButton icon="arrow-left" label={label} onClick={() => setPlace(go.back)} />;
   const centre = (
-    <InsideRelay.Provider value={{ actions: actionsSlot, title: titleSlot, openAgent: (name) => open({ kind: 'agentEdit', name }) }}>
+    <InsideRelay.Provider value={{ actions: actionsSlot, title: titleSlot, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
       {/* (the page bar: the way back, the name of what is open, and its buttons, put there by the page itself. It stays put while the page scrolls; with nothing in it, it takes no room) */}
       <header className="k-pagebar">
         {isOver ? back('Back') : narrow && hasList ? back('Back to the list') : null}

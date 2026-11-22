@@ -176,7 +176,7 @@ export function TopicForm({ topic, settings, onChange, onOpenFile, onAddFile, on
 
       <Panel title="Its files" open>
         <div className="form-body">
-        <span className="hint">This is the knowledge itself. Each file opens in the editor, to be written like any other file; Relay keeps the topic's contents page up to date.</span>
+        <span className="hint">This is the knowledge itself. Each file opens here, in the middle of Relay, with Back to this page; Relay keeps the topic's contents page up to date.</span>
         <TopicFiles topic={topic} onOpenFile={onOpenFile} />
         <Button onClick={onAddFile}>
           <Icon name="new-file" /> Add a file
@@ -229,6 +229,11 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing }: { b
   }
   const refresh = (kind: 'quick' | 'deep') => void bridge.host('host.knowledge.refresh', { name: topicName, kind }).then((answer) => feedback.tell(answer, kind === 'quick' ? 'A quick check has started. It shows on the Dashboard.' : 'Deep research has started. It shows on the Dashboard.', 'It could not be started.'));
   const busy = topic.upkeep.state === 'running';
+  // A file of the topic opens in the middle of Relay, with Back to this page; in a tab of its own only where there is no Relay around it
+  const openFile = (rel: string) => {
+    const file = topic.files.find((candidate) => candidate.rel === rel);
+    return inside?.openFile && file?.path ? inside.openFile(file.path) : void bridge.host('host.knowledge.openFile', { name: topicName, rel });
+  };
   return (
     <div className="agent-editor">
       <PageTitle>{settings.title || topic.name}</PageTitle>
@@ -255,12 +260,12 @@ export function TopicEditor({ bridge, topicName, start = 'edit', standing }: { b
           topic={topic}
           settings={settings}
           onChange={setSettings}
-          onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })}
+          onOpenFile={openFile}
           onAddFile={() => void bridge.host('host.knowledge.addFile', { name: topicName }).then((answer) => feedback.tell(answer))}
           onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))}
         />
       ) : (
-        <TopicRead topic={topic} settings={settings} onOpenFile={(rel) => void bridge.host('host.knowledge.openFile', { name: topicName, rel })} onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))} />
+        <TopicRead topic={topic} settings={settings} onOpenFile={openFile} onOpenAgent={(name) => (inside?.openAgent ? inside.openAgent(name) : void bridge.host('host.openAgent', { name, scope: 'shared' }))} />
       )}
       <ActionBar>
         <BarActions

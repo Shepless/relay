@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
  * and not in a tab of its own: where its buttons go (the row at the top of the middle pane, beside Back),
  * and how it opens another thing in place.
  */
-export const InsideRelay = createContext<{ actions: HTMLElement | null; /** Where a page's name goes: the bar at the top of the middle pane. */ title?: HTMLElement | null; openAgent?(name: string): void } | undefined>(undefined);
+export const InsideRelay = createContext<{ actions: HTMLElement | null; /** Where a page's name goes: the bar at the top of the middle pane. */ title?: HTMLElement | null; openAgent?(name: string): void; /** Opens a file in the middle pane, with Back to where it was opened from. */ openFile?(path: string): void } | undefined>(undefined);
 
 /**
  * The name of what is open. Inside Relay it is in the bar at the top of the middle pane, which stays put while the

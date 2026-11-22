@@ -58,7 +58,8 @@ export const topicEditSchema = z.object({
     minEffort: z.string(),
     reviewers: z.array(z.string()),
   }),
-  files: z.array(z.object({ rel: z.string(), heading: z.string(), tokens: z.number() })),
+  /** Its files: each with where it is on disk, so it can be opened in place. */
+  files: z.array(z.object({ rel: z.string(), heading: z.string(), tokens: z.number(), path: z.string().optional() })),
   owners: z.array(z.string()),
   /** Every agent, for the "who must review" choices. */
   agents: z.array(z.string()),
