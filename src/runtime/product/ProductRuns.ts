@@ -37,6 +37,8 @@ export interface ProductRunsDeps {
 export class ProductRuns {
   /** One start or stop at a time per project. */
   private readonly busy = new Map<string, Promise<unknown>>();
+  /** The projects whose product is being started or stopped right now, by this Relay. */
+  private readonly working = new Set<string>();
 
   constructor(private readonly deps: ProductRunsDeps) {}
 
@@ -74,7 +76,11 @@ export class ProductRuns {
   }
 
   view(project: string): ProductView {
-    const row = this.row(project);
+    let row = this.row(project);
+    // Left as starting or stopping by a Relay that was closed in the middle of it: nothing is doing that now, so it is not said to be
+    if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
+      row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
+    }
     return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null };
   }
 
@@ -144,6 +150,10 @@ export class ProductRuns {
     if (!row || (row.state !== 'running' && row.state !== 'starting' && row.state !== 'failed')) {
       return;
     }
+    // (said while its stop command runs: stopping can take a while, and a Start that waits on it would look like nothing happened)
+    if (row.state !== 'failed') {
+      this.save(project, { target: row.target, folder: row.folder, state: 'stopping', url: row.url, reason: null, log: row.log, copied: row.copied });
+    }
     // (a failed start may have left part of it up: stopped all the same; its folder may be gone with its milestone)
     const result = fs.existsSync(row.folder) ? await this.deps.commands.run({ cwd: row.folder, command: recipe.stop, timeoutMs: RUN_MS }) : { code: 0, tail: '', timedOut: false };
     this.save(project, { target: row.target, folder: row.folder, state: 'stopped', url: row.url, reason: null, log: result.tail || row.log, copied: row.copied });
@@ -209,7 +219,15 @@ export class ProductRuns {
   }
 
   private inTurn<T>(project: string, work: () => Promise<T>): Promise<T> {
-    const next = (this.busy.get(project) ?? Promise.resolve()).then(work, work);
+    const run = async () => {
+      this.working.add(project);
+      try {
+        return await work();
+      } finally {
+        this.working.delete(project);
+      }
+    };
+    const next = (this.busy.get(project) ?? Promise.resolve()).then(run, run);
     this.busy.set(
       project,
       next.catch(() => undefined),

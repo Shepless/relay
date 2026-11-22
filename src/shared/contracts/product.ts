@@ -28,7 +28,8 @@ export type RunTarget = z.infer<typeof runTargetSchema>;
 /** What is running for a project now, or how the last start went. */
 export const productRunSchema = z.object({
   target: z.string(),
-  state: z.enum(['starting', 'running', 'stopped', 'failed']),
+  /** `starting` and `stopping` are said while its start or stop command runs: either can take a while, and the owner is shown that it is under way. */
+  state: z.enum(['starting', 'running', 'stopping', 'stopped', 'failed']),
   url: z.string().nullable(),
   /** Why it did not start, in a line. */
   reason: z.string().nullable(),

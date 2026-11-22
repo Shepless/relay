@@ -165,12 +165,18 @@ function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: Reac
     return undefined;
   }
   const mine = view.run?.target === key ? view.run : undefined;
-  const live = mine?.state === 'running' || mine?.state === 'starting';
-  const other = !mine && (view.run?.state === 'running' || view.run?.state === 'starting');
+  const live = mine?.state === 'running';
+  // (a start or a stop is under way, of this slice or of what was running before it: said, and nothing else can be asked meanwhile)
+  const moving = view.run?.state === 'starting' || view.run?.state === 'stopping' ? view.run.state : undefined;
+  const other = !mine && view.run?.state === 'running';
   return {
-    button: live ? (
+    button: moving ? (
+      <Button disabled>
+        <Spinner /> {moving === 'starting' && mine ? 'Starting…' : moving === 'stopping' && mine ? 'Stopping…' : 'Stopping what was running…'}
+      </Button>
+    ) : live ? (
       <>
-        {mine?.state === 'running' && mine.url ? (
+        {mine?.url ? (
           <Button to onClick={run.open}>
             Open it
           </Button>
@@ -184,9 +190,9 @@ function runOfSlice(entry: SliceEntry, run: SliceActions['run']): { button: Reac
     ),
     line: mine && mine.state !== 'stopped' ? (
       <p className="k-line">
-        {mine.state === 'starting' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
+        {mine.state === 'starting' || mine.state === 'stopping' ? <Spinner /> : <Mark of={mine.state === 'running' ? 'done' : 'bad'} />}
         <span className="k-hint">
-          {mine.state === 'starting' ? 'Starting this slice…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running slice ${entry.n}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. It stops when you approve or ask for changes.`}
+          {mine.state === 'starting' ? 'Starting this slice. It can take a moment…' : mine.state === 'stopping' ? 'Stopping it…' : mine.state === 'failed' ? `It did not start: ${mine.reason ?? 'no reason was given'}. The log is on Home, under Run.` : `Running slice ${entry.n}${mine.url ? ` at ${mine.url}` : ''} · not merged yet · ${mine.copied ? 'on a copy of your content' : 'starting empty'}. It stops when you approve or ask for changes.`}
         </span>
       </p>
     ) : null,

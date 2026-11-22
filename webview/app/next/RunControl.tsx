@@ -42,8 +42,8 @@ export function runLine(view: ProductView, names?: TargetNames): string {
   if (!run || run.state === 'stopped') {
     return 'Not running.';
   }
-  if (run.state === 'starting') {
-    return 'Starting…';
+  if (run.state === 'starting' || run.state === 'stopping') {
+    return `${run.state === 'starting' ? 'Starting' : 'Stopping'} ${targetName(view, run.target, names).replace(/ \((your review|in progress|what is merged)\)$/, '')}…`;
   }
   if (run.state === 'failed') {
     return `It did not start: ${run.reason ?? 'no reason was given'}.`;
@@ -60,7 +60,15 @@ export function runLine(view: ProductView, names?: TargetNames): string {
  * work it out.
  */
 export function RunControl({ view, actions, names }: { view: ProductView | undefined; actions: RunActions; /** Slices by their number and title. */ names?: TargetNames }) {
-  const running = view?.run && (view.run.state === 'running' || view.run.state === 'starting') ? view.run : undefined;
+  const running = view?.run && (view.run.state === 'running' || view.run.state === 'starting' || view.run.state === 'stopping') ? view.run : undefined;
+  // What was just clicked, said at once: the engine's own word for it (starting, stopping) follows a moment later
+  const [asked, setAsked] = useState<'start' | 'stop' | undefined>();
+  useEffect(() => setAsked(undefined), [view?.run?.state, view?.run?.target, view?.run?.startedAt]);
+  useEffect(() => {
+    // (an answer that changed nothing, a prompt that was declined: the button comes back)
+    const timer = asked ? setTimeout(() => setAsked(undefined), 8000) : undefined;
+    return () => clearTimeout(timer);
+  }, [asked]);
   const [picked, setPicked] = useState<string | undefined>();
   // What is running is what is picked; a milestone that is gone (merged) falls back to main
   const offered = view?.targets ?? [];
@@ -88,13 +96,15 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
   }
   // One line until there is something to say: what to run, and Start. Its state, its address and its log are
   // shown while it runs, and after a run that failed
-  const quiet = !running && view.run?.state !== 'failed';
   const state = view.run?.state ?? 'stopped';
+  // (under way: its start or stop command is running, or was just asked for)
+  const moving: 'start' | 'stop' | undefined = state === 'starting' ? 'start' : state === 'stopping' ? 'stop' : asked;
+  const quiet = !running && view.run?.state !== 'failed' && !moving;
   return (
     <Box tight>
       <Line>
         <Field name="Run" inline>
-          <select className="k-input" aria-label="What to run" value={target} disabled={!!running} onChange={(event) => setPicked(event.target.value)}>
+          <select className="k-input" aria-label="What to run" value={target} disabled={!!running || !!moving} onChange={(event) => setPicked(event.target.value)}>
             {offered.map((entry) => (
               <option key={entry.key} value={entry.key}>
                 {names?.get(entry.key) ?? entry.title}
@@ -102,18 +112,22 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
             ))}
           </select>
         </Field>
-        {running ? (
-          <Button onClick={actions.stop}>Stop</Button>
+        {moving ? (
+          <Button disabled>
+            <Spinner /> {moving === 'start' ? 'Starting…' : 'Stopping…'}
+          </Button>
+        ) : running ? (
+          <Button onClick={() => (setAsked('stop'), actions.stop())}>Stop</Button>
         ) : (
-          <Button variant="primary" onClick={() => actions.start(target)}>
+          <Button variant="primary" onClick={() => (setAsked('start'), actions.start(target))}>
             Start
           </Button>
         )}
       </Line>
       {quiet ? null : (
         <Line>
-          {state === 'starting' ? <Spinner /> : <Mark of={state === 'running' ? 'done' : state === 'failed' ? 'bad' : 'next'} />}
-          <span className="k-hint k-grow">{runLine(view, names)}</span>
+          {moving ? <Spinner /> : <Mark of={state === 'running' ? 'done' : state === 'failed' ? 'bad' : 'next'} />}
+          <span className="k-hint k-grow">{moving && state !== 'starting' && state !== 'stopping' ? (moving === 'start' ? `Starting ${names?.get(target) ?? targetName(view, target, names)}…`.replace(/ \((your review|in progress|what is merged)\)…$/, '…') : 'Stopping…') : runLine(view, names)}</span>
         </Line>
       )}
       {quiet ? null : (
@@ -123,7 +137,7 @@ export function RunControl({ view, actions, names }: { view: ProductView | undef
               Open it
             </Button>
           ) : null}
-          {view.run && view.run.state !== 'starting' ? (
+          {view.run && !moving ? (
             <Button variant="quiet" size="sm" icon="output" onClick={actions.log}>
               Show the log
             </Button>

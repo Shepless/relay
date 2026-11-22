@@ -166,7 +166,7 @@ suite('Run the product', () => {
   const actions = { start: (target: string) => did.push(`start:${target}`), stop: () => did.push('stop'), open: noop, log: noop, setup: () => did.push('setup') };
   const recipe = { start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5173' };
   const targets = [{ key: 'main', title: 'main (what is merged)' }, { key: 'v1', title: 'Foundation (in progress)' }];
-  const run = (state: 'starting' | 'running' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
+  const run = (state: 'starting' | 'running' | 'stopping' | 'stopped' | 'failed', extra: Partial<NonNullable<ProductView['run']>> = {}) => ({ target: 'v1', state, url: recipe.url, reason: null, copied: true, startedAt: 1, ...extra });
 
   test('until the project has a run recipe, the one step is to have Lead work it out', () => {
     const html = renderToStaticMarkup(<RunControl view={{ recipe: null, problem: null, targets: [], run: null }} actions={actions} />);
@@ -185,15 +185,22 @@ suite('Run the product', () => {
     assert.match(running, /<select class="k-input" aria-label="What to run" disabled="">.*<option value="v1" selected="">/);
     assert.match(running, />Stop<\/button>.*Running at http:\/\/localhost:5173 · on a copy of your content.*Open it.*Show the log/);
     assert.deepEqual(
-      [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
+      [run('running', { target: 'main', copied: false }), run('running', { copied: false }), run('starting'), run('stopping'), run('failed', { reason: 'Error: port 5173 is already allocated' }), run('stopped')].map((state) => runLine({ recipe, problem: null, targets, run: state })),
       [
         'Running at http://localhost:5173 · on your own content',
         'Running at http://localhost:5173 · starting empty: Relay does not know where this project keeps its content',
-        'Starting…',
+        'Starting Foundation…',
+        'Stopping Foundation…',
         'It did not start: Error: port 5173 is already allocated.',
         'Not running.',
       ],
     );
+    // While its start or stop command runs it says so: a turning ring, the word on a button that cannot be pressed, and nothing else to click
+    for (const [state, word] of [['starting', 'Starting'], ['stopping', 'Stopping']] as const) {
+      const moving = renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets, run: run(state) }} actions={actions} />);
+      assert.match(moving, new RegExp(`<select class="k-input" aria-label="What to run" disabled="">.*<button type="button" class="k-btn" disabled="">.*${word}…</button>.*${word} Foundation…`));
+      assert.doesNotMatch(moving, />Stop<|>Start<|Open it|Show the log/);
+    }
     // A milestone that was running and is now merged (no longer offered): main is picked
     assert.match(renderToStaticMarkup(<RunControl view={{ recipe, problem: null, targets: [targets[0]], run: run('stopped') }} actions={actions} />), /<option value="main" selected="">/);
     // A slice that waits for the owner's review can be picked too, by its number and title; running, it says it is not merged

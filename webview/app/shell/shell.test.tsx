@@ -179,6 +179,12 @@ suite('Your Review: the owner\'s own review of an outcome', () => {
     const running = page(view({ target: key, state: 'running', url: 'http://localhost:5173', reason: null, copied: true, startedAt: NOW }));
     assert.match(running, /Running slice \d+ at http:\/\/localhost:5173 · not merged yet · on a copy of your content\. It stops when you approve or ask for changes\./);
     assert.match(running, />Open it<span[^>]*><\/span><\/button><button type="button" class="k-btn">Stop running it<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
+    // Starting or stopping takes a while and is said: a button that cannot be pressed, and a line with a turning ring
+    const starting = page(view({ target: key, state: 'starting', url: null, reason: null, copied: true, startedAt: NOW }));
+    assert.match(starting, /Starting this slice\. It can take a moment….*<button type="button" class="k-btn" disabled="">.*Starting…<\/button><button type="button" class="k-btn k-btn-primary">Approve R1</);
+    assert.match(page(view({ target: key, state: 'stopping', url: null, reason: null, copied: true, startedAt: NOW })), /Stopping it….*disabled="">.*Stopping…<\/button>/);
+    // (what ran before is being stopped to make way for it)
+    assert.match(page(view({ target: 'main', state: 'stopping', url: null, reason: null, copied: false, startedAt: NOW })), /disabled="">.*Stopping what was running…<\/button>/);
     // Something else is running: starting this one says it stops that first
     assert.match(page(view({ target: 'main', state: 'running', url: null, reason: null, copied: false, startedAt: NOW })), /What is running now is stopped first\./);
     // No recipe, or its copy is gone: nothing is offered that cannot work
