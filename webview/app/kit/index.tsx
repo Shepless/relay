@@ -311,26 +311,38 @@ export function Delta({ added, removed }: { added: number; removed: number }) {
 
 /**
  * One changed file: its name, what changed, and its folder quietly under it. A path is never wrapped over
- * several lines. A file that was moved says where from.
+ * several lines. A file that was moved says where from; one added or deleted says so by its icon (and a deleted
+ * one is struck through); a file whose lines cannot be counted (a picture) says "binary". `end` is buttons of its
+ * own beside it (Keep, Undo), outside what a click on the row opens.
  */
-export function FileRow({ path, added, removed, from, onClick }: { path: string; added: number; removed: number; /** Where it was, when it was moved or renamed. */ from?: string; onClick?(): void }) {
+export function FileRow({ path, added, removed, from, status, onClick, title, end }: { path: string; added: number | null; removed: number | null; /** Where it was, when it was moved or renamed. */ from?: string; status?: 'added' | 'deleted' | 'modified'; onClick?(): void; title?: string; end?: ReactNode }) {
   const cut = path.lastIndexOf('/');
+  const binary = added === null || removed === null;
+  const icon = from ? 'arrow-right' : status === 'deleted' || (!status && !binary && removed && !added) ? 'trash' : status === 'added' || (!status && !binary && !removed && added) ? 'file-add' : 'file';
   const inside = (
     <>
-      <span className={`codicon codicon-${from ? 'arrow-right' : removed && !added ? 'trash' : !removed && added ? 'file-add' : 'file'}`} aria-hidden="true" />
-      <span className="k-file-name" title={path}>
+      <span className={`codicon codicon-${icon}`} aria-hidden="true" />
+      <span className={`k-file-name${status === 'deleted' ? ' k-file-gone' : ''}`} title={path}>
         {path.slice(cut + 1)}
       </span>
-      <Delta added={added} removed={removed} />
+      {binary ? <span className="k-delta k-delta-none">binary</span> : <Delta added={added} removed={removed} />}
       <span className="k-file-dir">{from ? `moved from ${from}` : cut > 0 ? path.slice(0, cut) : 'in the project folder'}</span>
     </>
   );
-  return onClick ? (
-    <button type="button" className="k-file" onClick={onClick}>
+  const row = onClick ? (
+    <button type="button" className="k-file" title={title} onClick={onClick}>
       {inside}
     </button>
   ) : (
     <div className="k-file">{inside}</div>
+  );
+  return end ? (
+    <div className="k-file-with">
+      {row}
+      <span className="k-file-end">{end}</span>
+    </div>
+  ) : (
+    row
   );
 }
 

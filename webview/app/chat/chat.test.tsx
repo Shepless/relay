@@ -318,8 +318,9 @@ suite('Chat rendering from journal fixtures', () => {
     // ("Requested → Done" is a checklist, the summary as written one click away)
     assert.match(html, /<div class="summary"><section class="k-box k-box-tight checklist"><div class="k-label"><span>What you asked for, and where it stands<\/span><\/div><div class="cl-row"><span class="mk mk-done"[^>]*>.*?<\/span><span class="cl-text"><div class="md"><p>do it → done<\/p><\/div><\/span><\/div><details class="k-fold"><summary><b>The summary as written<\/b><\/summary>/);
     assert.match(html, /<div class="k-label">2 files changed<\/div>/);
-    assert.match(html, /<span class="edit-path">src\/a\.ts<\/span><span class="edit-status"><\/span><span class="edit-counts">\+3 −1<\/span>/);
-    assert.match(html, /<span class="edit-path">pic\.png<\/span><span class="edit-status">added<\/span><span class="edit-counts">binary<\/span>/);
+    // (each file is the kit's own row, as on the Git screen: its name, what changed, its folder under it)
+    assert.match(html, /<div class="k-files"><button type="button" class="k-file"[^>]*><span class="codicon codicon-file" aria-hidden="true"><\/span><span class="k-file-name" title="src\/a\.ts">a\.ts<\/span><span class="k-delta"[^>]*><span class="k-delta-add">\+3<\/span><span class="k-delta-del">−1<\/span><\/span><span class="k-file-dir">src<\/span><\/button>/);
+    assert.match(html, /<span class="codicon codicon-file-add" aria-hidden="true"><\/span><span class="k-file-name" title="pic\.png">pic\.png<\/span><span class="k-delta k-delta-none">binary<\/span><span class="k-file-dir">in the project folder<\/span>/);
     assert.match(html, /<div class="turn-end turn-end-stopped">Stopped<\/div>/);
   });
 

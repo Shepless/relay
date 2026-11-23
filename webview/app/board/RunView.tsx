@@ -1,10 +1,10 @@
 import { Button } from '../Button';
+import { FileRow } from '../kit';
 import { useEffect, useState } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
-import { changeCounts } from '../chat/model';
 import { useLive } from './BoardView';
 import { JobGraph } from './JobGraph';
 
@@ -137,13 +137,9 @@ export function RunView({ bridge, runId }: { bridge: Bridge; runId: string }) {
             {data.worktree.state === 'creating' ? ` Setting the copy up: ${data.worktree.step}.` : data.worktree.state === 'ready' ? '' : ` (${data.worktree.state})`}
           </p>
           {files?.length ? (
-            <div className="edits">
+            <div className="k-files">
               {files.map((file) => (
-                <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => void bridge.host('host.openFile', { path: file.path, cwd: data.worktree?.path })} title="Open the file in the job's copy">
-                  <span className="edit-path">{file.path}</span>
-                  <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
-                  <span className="edit-counts">{changeCounts(file)}</span>
-                </button>
+                <FileRow key={file.path} path={file.path} added={file.added} removed={file.removed} status={file.status} onClick={() => void bridge.host('host.openFile', { path: file.path, cwd: data.worktree?.path })} title="Open the file in the job's copy" />
               ))}
             </div>
           ) : (

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.3 (2026-11-23)
+
+- **Changed files in a chat look like changed files everywhere else.** The list under an agent's reply, the
+  files left to keep or undo, and a job's changes used a plain list of their own. They now use the same file
+  row as the Git screen: the file's name, what changed in green and red, and its folder under it. An added
+  file has its own icon, a deleted one is struck through, and a picture says "binary".
+
 ## 0.13.2 (2026-11-23)
 
 - **The job strip above a chat reads left to right with clear arrows.** The yellow "back" arrow before a second
