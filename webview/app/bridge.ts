@@ -20,6 +20,8 @@ export interface Bridge {
   onRefresh(listener: () => void): () => void;
   /** Called when the host asks this view to show a chat. */
   onShow(listener: (sessionId: string) => void): () => void;
+  /** Called when the host asks this view to show a file (an agent has something for the owner to look at). */
+  onShowFile(listener: (path: string, sessionId?: string) => void): () => void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
@@ -35,6 +37,7 @@ export function connect(): Bridge {
   const topicListeners = new Set<{ topics: ReadonlySet<UpdateTopic>; listener: () => void }>();
   const refreshListeners = new Set<() => void>();
   const showListeners = new Set<(sessionId: string) => void>();
+  const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -59,6 +62,10 @@ export function connect(): Bridge {
     } else if (message.value.type === 'show') {
       for (const listener of [...showListeners]) {
         listener(message.value.sessionId);
+      }
+    } else if (message.value.type === 'showFile') {
+      for (const listener of [...showFileListeners]) {
+        listener(message.value.path, message.value.sessionId);
       }
     } else {
       for (const listener of [...listeners]) {
@@ -95,6 +102,10 @@ export function connect(): Bridge {
     onShow(listener) {
       showListeners.add(listener);
       return () => showListeners.delete(listener);
+    },
+    onShowFile(listener) {
+      showFileListeners.add(listener);
+      return () => showFileListeners.delete(listener);
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

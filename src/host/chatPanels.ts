@@ -2,7 +2,7 @@ import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
 import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
-import { clean, findPage, inlineAssets, sealedPage } from './previewPage';
+import { PAGE_GUARD, clean, findPage, inlineAssets, sealedPage } from './previewPage';
 import { describe, kindOf } from './viewer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -23,6 +23,7 @@ import { openToEdit, useViewer } from './openFile';
 import { planHost } from './plan';
 import { SLOW_MS, healthHost } from './health';
 import { agentTools } from './agentTools';
+import { PageServer } from './pageServer';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
 import type { SetupItem } from '../shared/contracts/projectSetup';
 import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
@@ -92,6 +93,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(context, runtime, () => tell('health'));
+  /** A file an agent asked to show the owner while Relay's window was not up: shown when it is. */
+  let showFileNext: { path: string; sessionId: string } | undefined;
   // What the screens can do is what agents can ask for: the same actions, as tools
   runtime.relayActions = agentTools(runtime, plan, knowledge, health, async (target, sessionId) => {
     const cleaned = clean(target);
@@ -99,8 +102,12 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     if (!file) {
       return `there is no file ${cleaned}. Looked in: ${looked.join(', ') || 'nowhere, as no folder is open'}. Give its full path.`;
     }
-    viewerLooked.delete(file);
-    openViewer(file, { sessionId });
+    // Shown in the middle of Relay's own window, never in a tab: the window is brought forward first
+    showFileNext = { path: file, sessionId };
+    await vscode.commands.executeCommand('relay.cockpit.focus');
+    if (cockpit && (await cockpit.webview.postMessage({ type: 'showFile', path: file, sessionId } satisfies HostToWebview))) {
+      showFileNext = undefined;
+    }
     return null;
   });
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
@@ -127,6 +134,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(reading) });
+  const pageServer = new PageServer();
+  context.subscriptions.push(pageServer);
   /** What the owner typed and sent in this project, kept for the message box's Up and Down. */
   const SAID = 'relay.said';
   const host: HostHandlers = {
@@ -337,10 +346,10 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       } else {
         viewerLooked.set(cleaned, looked);
       }
-      // A web page is shown live, its own scripts running: that stays a tab of its own
+      // A web page is shown live, its own scripts running, in a sealed frame inside Relay: fetched from Relay's own
+      // page server, as its window may run no script but its own (see pageServer.ts)
       if (file && kindOf(file) === 'html') {
-        showPreview(file, sessionId);
-        return { file: shown, src: '', pdfWorker: '', external: true };
+        return { file: shown, src: '', pdfWorker: '', external: false, page: await pageServer.urlFor(file) };
       }
       if (!cockpit) {
         return undefined;
@@ -364,7 +373,9 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
-      return { show, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
+      const showFile = showFileNext ?? null;
+      showFileNext = undefined;
+      return { show, showFile, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
     },
     'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
       await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
@@ -762,7 +773,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const rules = `default-src 'none'; img-src ${source} data: blob:; style-src ${source} 'unsafe-inline'; font-src ${source} data:; media-src ${source} data: blob:; script-src ${source} 'unsafe-inline'; connect-src 'none'; form-action 'none'`;
       const head = `<meta http-equiv="Content-Security-Policy" content="${rules}; frame-src 'none'"><base href="${panel.webview.asWebviewUri(dir).toString()}/">`;
       // Nothing leaves it: no web links followed, no windows opened, no page reloading itself somewhere else
-      const guard = `<script>document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')||'')){e.preventDefault();}},true);window.open=function(){return null;};</script>`;
+      const guard = PAGE_GUARD;
       // (its own files go in with it: a sealed frame can load nothing from outside itself)
       const inner = sealedPage(
         inlineAssets(page, path.dirname(file), (asset) => {
@@ -1011,6 +1022,8 @@ function html(webview: vscode.Webview, media: vscode.Uri, icons: vscode.Uri, boo
     `style-src ${webview.cspSource}${viewer ? " 'unsafe-inline'" : ''}`,
     `font-src ${webview.cspSource}${viewer ? ' data:' : ''}`,
     `script-src 'nonce-${nonce}'${viewer ? ` ${webview.cspSource}` : ''}`,
+    // (an agent's web page, shown live in a sealed frame: fetched from Relay's own page server on this computer)
+    `frame-src http://127.0.0.1:*`,
     ...(viewer ? [`media-src ${webview.cspSource}`, `connect-src ${webview.cspSource}`, `worker-src ${webview.cspSource} blob:`] : []),
   ].join('; ');
   const version = String((vscode.extensions.getExtension('shepless.relay')?.packageJSON as { version?: string } | undefined)?.version ?? '');

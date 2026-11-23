@@ -145,7 +145,7 @@ export type View =
   | { kind: 'topic'; name: string }
   | { kind: 'suggestions' }
   | { kind: 'topicEdit'; name: string }
-  | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number }
+  | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number; /** When it was asked to be shown: asked again, it is read again. */ at?: number }
   | { kind: 'job'; runId: string }
   | { kind: 'log' };
 
@@ -260,8 +260,19 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   // A chat the host started for something done here (planning a milestone, working out how to run the product) opens here, in place
   const showChat = (sessionId: string) => open({ kind: 'chat', id: sessionId });
   useEffect(() => {
-    void bridge.host('host.window.get', {}).then((answer) => answer.ok && answer.value.show && showChat(answer.value.show));
-    return bridge.onShow(showChat);
+    // (and a file an agent has for the owner to look at: a mock-up, a picture. Shown here, in the middle, never in a tab)
+    const showFile = (path: string, sessionId?: string) => open({ kind: 'file', path, sessionId, at: Date.now() });
+    void bridge.host('host.window.get', {}).then((answer) => {
+      if (answer.ok && answer.value.show) {
+        showChat(answer.value.show);
+      }
+      if (answer.ok && answer.value.showFile) {
+        showFile(answer.value.showFile.path, answer.value.showFile.sessionId);
+      }
+    });
+    const offChat = bridge.onShow(showChat);
+    const offFile = bridge.onShowFile(showFile);
+    return () => (offChat(), offFile());
   }, [bridge]);
   // "Set up this project" was asked for: its steps are under Settings
   useEffect(() => {
@@ -576,7 +587,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
           </div>
         );
       case 'file':
-        return <FileView key={`${view.path}:${view.cwd ?? ''}`} bridge={bridge} path={view.path} cwd={view.cwd} sessionId={view.sessionId} line={view.line} onFile={inside.openFile} />;
+        return <FileView key={`${view.path}:${view.cwd ?? ''}:${view.at ?? ''}`} bridge={bridge} path={view.path} cwd={view.cwd} sessionId={view.sessionId} line={view.line} onFile={inside.openFile} />;
       case 'job':
         return (
           <div className="rl-embed">

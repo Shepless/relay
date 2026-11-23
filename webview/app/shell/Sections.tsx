@@ -541,13 +541,36 @@ export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridg
   if (found === null) {
     return <p className="rl-muted rl-mid">{path} could not be opened.</p>;
   }
-  if (found.external) {
-    return <p className="rl-muted rl-mid">{path} is a web page: it is shown live, in a tab of its own.</p>;
+  if (found.page) {
+    return <PageView bridge={bridge} file={found.file} page={found.page} sessionId={sessionId} />;
   }
   return (
     <div className="rl-embed rl-embed-fill">
       <Viewer bridge={bridge} file={found.file} src={found.src} line={line} sessionId={sessionId} pdfWorker={found.pdfWorker} onFile={onFile} />
     </div>
+  );
+}
+
+/**
+ * A web page an agent made (a mock-up), shown live in the middle of Relay: in a sealed frame, its own scripts
+ * running, with nothing from the network. Reload reads it again as it is now.
+ */
+function PageView({ bridge, file, page, sessionId }: { bridge: Bridge; file: string; page: string; sessionId?: string }) {
+  const [again, setAgain] = useState(0);
+  const name = file.split('/').pop() ?? file;
+  return (
+    <>
+      <PageTitle>{name}</PageTitle>
+      <ActionBar>
+        <BarActions
+          actions={[
+            { label: 'Reload', icon: 'refresh', title: 'Reads the page again, as it is now', run: () => setAgain((n) => n + 1) },
+            { label: 'Open in browser', icon: 'link-external', title: 'Opens it in your web browser', run: () => void bridge.host('host.viewer.act', { file, action: 'browser', ...(sessionId ? { sessionId } : {}) }) },
+          ]}
+        />
+      </ActionBar>
+      <iframe key={again} className="rl-page" title={name} sandbox="allow-scripts allow-modals" src={`${page}&r=${again}`} />
+    </>
   );
 }
 

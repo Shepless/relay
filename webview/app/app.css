@@ -4576,6 +4576,15 @@ body.vscode-high-contrast .rl-linkish {
   min-height: 0;
   border-top: 1px solid var(--line);
 }
+/* An agent's web page, live, filling the middle (white behind it, as a browser has: a page that sets no background expects that) */
+.rl-centre-fill > .rl-page {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: #fff;
+}
 .rl-chat > .chat-split,
 .rl-chat > .chat,
 .rl-chat > .start {

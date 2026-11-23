@@ -264,7 +264,8 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
     ...helping,
     stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
     openJob: (runId) => (inside || embedded || !job ? openJobFull(runId) : setPane('job')),
-    preview: (path) => void bridge.host('host.preview', { sessionId, path }),
+    // (inside Relay a page is shown in its middle, live; a chat in a tab of its own shows it beside itself)
+    preview: (path) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, sessionId }) : void bridge.host('host.preview', { sessionId, path })),
   };
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
   // The tool's own mode is Relay's to pick, from what the agent may do: it is not offered here
