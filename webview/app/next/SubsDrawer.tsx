@@ -55,7 +55,7 @@ export function SubsList({ subs, selected, onPick, onAdd, reading }: { subs: Sub
               {sub.working || sub.version.trying || (sub.version.kind === 'fixed' && sub.version.available) ? (
                 <div className="k-line">
                   {sub.working ? <Chip tone="work" spin>{sub.working} working</Chip> : null}
-                  {sub.version.trying ? <Chip tone="work" spin>Updating</Chip> : sub.version.kind === 'fixed' && sub.version.available ? <Chip tone="needs">Update available</Chip> : null}
+                  {sub.version.trying ? <Chip tone="work" spin>Updating</Chip> : sub.version.kind === 'fixed' && sub.version.available ? <Chip tone="needs">Update to connector</Chip> : null}
                 </div>
               ) : null}
               {sub.limits.length ? [...sub.limits].sort((a, b) => b.usedPercent - a.usedPercent).map((row) => <LimitBar key={row.label} row={row} />) : <Empty>{sub.usageSupported ? (reading ? 'Reading…' : 'Usage not read yet.') : `${sub.name} does not tell Relay how much is used.`}</Empty>}
