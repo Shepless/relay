@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.3 (2026-11-23)
 
 - **Changed files in a chat look like changed files everywhere else.** The list under an agent's reply, the
   files left to keep or undo, and a job's changes used a plain list of their own. They now use the same file
