@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (2026-11-23)
 
 - **Agents open what they made for you, instead of giving you a command to run.** An agent you talk to has a
   new tool that opens a file in the middle of Relay's own window (a mock-up, a page, a picture, a document),
