@@ -202,6 +202,26 @@ select {
   background: none;
   padding: 0;
 }
+/* A block of code with its Copy button: shown when the pointer is over the block, or the button has the keyboard */
+.md-code {
+  position: relative;
+  margin: 0 0 var(--s-2);
+}
+.md-code pre {
+  margin: 0;
+}
+.md-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--line);
+}
+.md-code:hover .md-copy,
+.md-copy:focus-visible {
+  opacity: 1;
+}
 .md blockquote {
   border-left: 3px solid var(--line);
   padding-left: var(--s-3);

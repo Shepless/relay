@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Agents open what they made for you, instead of giving you a command to run.** An agent you talk to has a
+  new tool that opens a file in Relay in front of you (a mock-up, a page, a picture, a document), and is told
+  to use it and never to hand you an `open ...` command or a path to find.
+- **Code blocks in a chat have a Copy button.** It shows when the pointer is over the block.
+- **Up and Down in the message box go back through what you said before**, as a terminal does: Up on the first
+  line shows the message before, Down on the last line the one after, and past the newest you get back what
+  you were typing. It works in a chat and on the new chat screen, across all chats of the project, and starts
+  from the messages you send from now on.
+
 ## 0.12.0 (2026-11-22)
 
 - **A slice's page has a Knowledge tab.** It lists which knowledge topics each agent that worked on the slice

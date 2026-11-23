@@ -2,7 +2,7 @@ import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { Menu } from '../kit';
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -11,6 +11,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import type { AgentInfo } from '../../../src/shared/contracts/runtimeApi';
 import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
+import { useRecall } from './recall';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, RelayMark, TitleEdit, elapsed, useNow } from '../ui';
@@ -719,6 +720,8 @@ export function StartForm(props: {
   onFolder(path: string): void;
   onText(text: string): void;
   onStart(): void;
+  /** Up and Down in the box go back through what was said before: true when the key was taken. */
+  onRecall?(event: KeyboardEvent<HTMLTextAreaElement>): boolean;
   /** Files and pictures attached to the first message: what is attached, the button, and the box as somewhere to drop them. */
   attach?: { chips: ReactNode; onPick(): void; dragging: boolean; handlers: Record<string, (event: DragEvent<HTMLElement>) => void>; onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void; attachedAny?: boolean; busy?: boolean };
 }) {
@@ -743,6 +746,9 @@ export function StartForm(props: {
           onChange={(event) => props.onText(event.target.value)}
           onPaste={props.attach?.onPaste}
           onKeyDown={(event) => {
+            if (props.onRecall?.(event)) {
+              return;
+            }
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && ready && !props.attach?.busy) {
               event.preventDefault();
               props.onStart();
@@ -855,8 +861,10 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
     return off;
   }, [bridge]);
 
+  const recall = useRecall(bridge, text, setText);
   const start = async () => {
     setStarting(true);
+    recall.sent(text);
     setProblem(undefined);
     const plain = agents.find((candidate) => candidate.name === agent)?.plain === true;
     const answer = await bridge.request('session.open', { agentName: agent, cwd: folder, ...(plain && model ? { model } : {}), ...(plain && effort ? { effort } : {}) });
@@ -923,7 +931,8 @@ function Start({ bridge, onStarted }: { bridge: Bridge; onStarted(sessionId: str
         dragging: attached.dragging,
         handlers: attached.dragHandlers as unknown as Record<string, (event: DragEvent<HTMLElement>) => void>,
       }}
-      onText={setText}
+      onText={(next) => (recall.typed(), setText(next))}
+      onRecall={recall.onKey}
       onStart={() => void start()}
     />
   );

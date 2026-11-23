@@ -32,6 +32,7 @@ const RELAY_STEPS: Record<string, string> = {
   git_status: 'Read what git holds',
   knowledge_status: 'Read how the knowledge stands',
   relay_health: 'Read what Relay noticed about itself',
+  show_file: 'Opened a file for you to see',
   propose_note: 'Suggested a note for the knowledge',
   propose_knowledge: 'Suggested a knowledge topic',
   write_report: 'Saved a report',

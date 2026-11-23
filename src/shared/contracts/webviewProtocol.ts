@@ -48,6 +48,9 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** What the owner typed and sent in this project, oldest first, for a message box to go back through with Up and Down. Only what they typed: never what Relay sent for them. */
+  'host.said.get': { params: z.object({}), result: z.object({ messages: z.array(z.string()) }) },
+  'host.said.add': { params: z.object({ text: z.string().min(1) }), result: z.object({}) },
   /** The project's roadmap: its milestones and slices, with where each slice stands. */
   'host.plan.get': { params: z.object({}), result: planSchema },
   /** The Relay Viewer: a file to show, read and described. */

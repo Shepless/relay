@@ -5,6 +5,7 @@ import type { Item, Session, Turn } from '../../../src/shared/contracts/journal'
 import { rememberedSession } from '../bridge';
 import { Markdown } from '../Markdown';
 import { JobStrip, NowStrip, SHOWN, StartForm, latest } from './ChatView';
+import { NOT_RECALLING, recallStep } from './recall';
 import { factsOf, fingerprintOf } from '../failures';
 import { Composer } from './Composer';
 import { droppedPaths, fileLink } from '../links';
@@ -337,6 +338,33 @@ suite('Chat rendering from journal fixtures', () => {
     assert.match(waiting, /<span class="tool-state">Needs you<\/span>/);
   });
 
+
+  test('Up and Down in the message box go back through what was said before, and come back to what was being typed', () => {
+    const said = ['first', 'second\nline two', 'third'];
+    const at = (n: number) => ({ start: n, end: n });
+    // Up from what is being typed: the newest, with the typing kept; again: the one before
+    const one = recallStep('ArrowUp', NOT_RECALLING, said, 'half typed', at(4));
+    assert.deepEqual(one, { state: { at: 2, draft: 'half typed' }, text: 'third' });
+    const two = recallStep('ArrowUp', one!.state, said, 'third', at(5));
+    assert.deepEqual(two, { state: { at: 1, draft: 'half typed' }, text: 'second\nline two' });
+    // In a message of several lines the arrows move the caret first: Up only from its first line, Down only from its last
+    assert.equal(recallStep('ArrowUp', two!.state, said, 'second\nline two', at(15)), undefined);
+    assert.equal(recallStep('ArrowDown', two!.state, said, 'second\nline two', at(3)), undefined);
+    assert.deepEqual(recallStep('ArrowUp', two!.state, said, 'second\nline two', at(3))?.text, 'first');
+    // Nothing older than the oldest; Down past the newest gives back what was being typed
+    assert.equal(recallStep('ArrowUp', { at: 0, draft: '' }, said, 'first', at(0)), undefined);
+    assert.deepEqual(recallStep('ArrowDown', two!.state, said, 'second\nline two', at(15)), { state: { at: 2, draft: 'half typed' }, text: 'third' });
+    assert.deepEqual(recallStep('ArrowDown', one!.state, said, 'third', at(5)), { state: NOT_RECALLING, text: 'half typed' });
+    // Down while typing, selected text, or nothing said yet: the key is left alone
+    assert.equal(recallStep('ArrowDown', NOT_RECALLING, said, 'typing', at(6)), undefined);
+    assert.equal(recallStep('ArrowUp', NOT_RECALLING, said, 'typing', { start: 0, end: 3 }), undefined);
+    assert.equal(recallStep('ArrowUp', NOT_RECALLING, [], '', at(0)), undefined);
+  });
+
+  test('a block of code or a command has a Copy button', () => {
+    const html = renderToStaticMarkup(<Markdown text={'Run this:\n\n```sh\nopen design/mockup.html\n```\n'} />);
+    assert.match(html, /<div class="md-code"><pre data-lang="sh"><code>open design\/mockup\.html<\/code><\/pre><button type="button" class="k-btn k-btn-quiet k-btn-icon md-copy" aria-label="Copy" title="Copy"><span class="codicon codicon-copy" aria-hidden="true"><\/span><\/button><\/div>/);
+  });
 
   test('a new chat is one screen: say what you want, see who starts, and go; a large box for the message, and nothing else to read', () => {
     const draw = (more: Partial<Parameters<typeof StartForm>[0]> = {}) =>

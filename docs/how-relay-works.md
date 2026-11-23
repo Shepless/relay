@@ -115,6 +115,7 @@ read with them, not change anything.
 | `slice_mark` | Says by hand that a slice is done (it failed, but its work is in) or not done (it is done, but does not work), with a reason. See below. |
 | `slice_send_back` | Sends a slice that waits for the owner's review back to its builder with the owner's changes. |
 | `product_run`, `tests_run` | Starts, stops and reads the running product (the one running state every Run button shows); runs the project's tests on a slice's work, on a milestone's combined work, or on the project as it is. |
+| `show_file` | Opens a file in Relay's viewer in front of the owner (a mock-up, a page, a picture), so an agent never asks them to run a command to see it. |
 | `git_status`, `knowledge_status`, `relay_health` | Read what the Git screen, the Knowledge screen and "Relay noticed about itself" show. `knowledge_status` can also have a topic brought up to date. |
 
 Approving, merging and committing the owner's own changes are never offered: an agent asks the owner.

@@ -93,7 +93,16 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(context, runtime, () => tell('health'));
   // What the screens can do is what agents can ask for: the same actions, as tools
-  runtime.relayActions = agentTools(runtime, plan, knowledge, health);
+  runtime.relayActions = agentTools(runtime, plan, knowledge, health, async (target, sessionId) => {
+    const cleaned = clean(target);
+    const { file, looked } = await resolveFile(cleaned, { sessionId });
+    if (!file) {
+      return `there is no file ${cleaned}. Looked in: ${looked.join(', ') || 'nowhere, as no folder is open'}. Give its full path.`;
+    }
+    viewerLooked.delete(file);
+    openViewer(file, { sessionId });
+    return null;
+  });
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
   let setupOpen = false;
   let setupOpenedAt: number | null = null;
@@ -118,6 +127,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(reading) });
+  /** What the owner typed and sent in this project, kept for the message box's Up and Down. */
+  const SAID = 'relay.said';
   const host: HostHandlers = {
     'host.openFile': async ({ path: target, cwd, line, sessionId }: { path: string; cwd?: string; line?: number; sessionId?: string }) => {
       await view(target, { cwd, line, sessionId });
@@ -501,6 +512,15 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
       const discarded = await runtime.request('worktree.remove', { worktreeId, discard: true });
       return { problem: discarded.ok ? null : (discarded.error.issues[0] ?? 'It could not be removed.') };
+    },
+    'host.said.get': async () => ({ messages: context.workspaceState.get<string[]>(SAID) ?? [] }),
+    'host.said.add': async ({ text }: { text: string }) => {
+      const said = context.workspaceState.get<string[]>(SAID) ?? [];
+      // (the same message twice in a row is one; the last 200 are kept)
+      if (said.at(-1) !== text) {
+        await context.workspaceState.update(SAID, [...said, text.slice(0, 20_000)].slice(-200));
+      }
+      return {};
     },
     'host.folders': async () => ({ folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => ({ name: folder.name, path: folder.uri.fsPath })) }),
   };
