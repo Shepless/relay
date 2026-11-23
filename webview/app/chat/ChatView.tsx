@@ -554,11 +554,11 @@ export function JobStrip({ view, tries, onPick, chosen, extra }: { view: JobView
     <div className="job-strip" role="group" aria-label="The job at a glance">
       {steps.map((node, index) => {
         const before = steps[index - 1];
-        // (a later try starts where the line turns back)
+        // (a later try: the line carries on to the right like any other step, and says on hover that it was sent back)
         const back = !!before && node.attempt > before.attempt;
         return (
           <span key={node.id} className="job-step-wrap">
-            {index ? back ? <span className="job-back" title="Sent back for another try">↩</span> : <span className="job-join" /> : null}
+            {index ? <span className="job-join codicon codicon-arrow-right" aria-hidden="true" title={back ? 'Sent back for another try' : undefined} /> : null}
             <button type="button" aria-pressed={chosen?.(node) ?? undefined} className={`job-step${node.attempt < last && node.kind !== 'lead' ? ' was' : ''}${chosen?.(node) ? ' chosen' : ''}`} title={`${node.agent}: ${node.word}${node.attempt > 1 ? ` (try ${node.attempt})` : ''}`} onClick={() => onPick(node)}>
               {node.kind === 'lead' ? <span className="tl-mark say" aria-hidden="true" /> : <span className={`tl-mark st-${node.tone}`} aria-hidden="true" />}
               {node.agent}

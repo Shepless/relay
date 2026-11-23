@@ -217,9 +217,11 @@ suite('Chat rendering from journal fixtures', () => {
     const view: JobView = { runId: 'r1', title: 'Ship it', edges: [], timeline: [], nodes: [step('lead', 'Lead', { kind: 'lead', role: 'lead', word: 'In charge', tone: 'working' }), step('b1', 'Coder'), step('c1', 'Tests', { kind: 'tests', word: 'Failed (2)', tone: 'failed', sessionId: null }), step('b2', 'Coder', { attempt: 2, word: 'Fixed' }), step('r2', 'Reviewer', { attempt: 2, word: 'Reviewing', tone: 'working' })] };
     const html = renderToStaticMarkup(<JobStrip view={view} tries="try 2 of 3" onPick={() => undefined} />);
     assert.match(html, /<div class="job-strip" role="group" aria-label="The job at a glance"><span class="job-step-wrap"><button type="button" class="job-step" title="Lead: In charge"><span class="tl-mark say" aria-hidden="true"><\/span>Lead<\/button>/);
-    assert.match(html, /<span class="job-join"><\/span><button type="button" class="job-step was" title="Coder: Built"><span class="tl-mark st-done" aria-hidden="true"><\/span>Coder<\/button>.*<button type="button" class="job-step was" title="Tests: Failed \(2\)"><span class="tl-mark st-failed"/);
-    assert.match(html, /<span class="job-back" title="Sent back for another try">↩<\/span><button type="button" class="job-step" title="Coder: Fixed \(try 2\)">.*<button type="button" class="job-step" title="Reviewer: Reviewing \(try 2\)"><span class="tl-mark st-working" aria-hidden="true"><\/span>Reviewer<\/button><\/span><span class="job-tries">try 2 of 3<\/span>/);
-    assert.equal(count(html, 'job-back'), 1);
+    assert.match(html, /<span class="job-join codicon codicon-arrow-right" aria-hidden="true"><\/span><button type="button" class="job-step was" title="Coder: Built"><span class="tl-mark st-done" aria-hidden="true"><\/span>Coder<\/button>.*<button type="button" class="job-step was" title="Tests: Failed \(2\)"><span class="tl-mark st-failed"/);
+    assert.match(html, /<span class="job-join codicon codicon-arrow-right" aria-hidden="true" title="Sent back for another try"><\/span><button type="button" class="job-step" title="Coder: Fixed \(try 2\)">.*<button type="button" class="job-step" title="Reviewer: Reviewing \(try 2\)"><span class="tl-mark st-working" aria-hidden="true"><\/span>Reviewer<\/button><\/span><span class="job-tries">try 2 of 3<\/span>/);
+    // (a later try is one more step to the right, joined by the same arrow: no arrow of its own turning back)
+    assert.equal(count(html, 'job-back'), 0);
+    assert.equal(count(html, 'Sent back for another try'), 1);
     // Working as tabs: the step being shown is marked, and only that one
     const tabs = renderToStaticMarkup(<JobStrip view={view} tries="" onPick={() => undefined} chosen={(node) => node.id === 'r2'} extra={<button type="button">open</button>} />);
     assert.match(tabs, /<button type="button" aria-pressed="true" class="job-step chosen" title="Reviewer: Reviewing \(try 2\)">/);

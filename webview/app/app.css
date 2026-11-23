@@ -2128,12 +2128,9 @@ body.vscode-high-contrast {
   margin: -1px -2px;
 }
 .job-join {
-  width: 12px;
-  height: 2px;
-  background: var(--line);
-}
-.job-back {
-  color: var(--waiting);
+  /* (an arrow from one step to the next, plain enough to read at a glance) */
+  color: var(--muted);
+  flex: none;
 }
 .job-tries {
   margin-left: auto;
