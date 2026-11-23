@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import type { ReactNode } from 'react';
 
@@ -16,6 +16,50 @@ export function Markdown({ text, onLink, imagesFrom }: { text: string; onLink?: 
 
 type LinkHandler = ((href: string) => void) | undefined;
 
+/** Puts text on the clipboard; where the page may not, by selecting it and copying as a person would. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const done = document.execCommand('copy');
+    area.remove();
+    return done;
+  }
+}
+
+/** A block of code or a command, as written, with a Copy button that shows when the pointer is over it. */
+function CodeBlock({ text, lang }: { text: string; lang?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="md-code">
+      <pre data-lang={lang || undefined}>
+        <code>{text}</code>
+      </pre>
+      <button
+        type="button"
+        className="k-btn k-btn-quiet k-btn-icon md-copy"
+        aria-label="Copy"
+        title={copied ? 'Copied' : 'Copy'}
+        onClick={() =>
+          void copyText(text).then((done) => {
+            setCopied(done);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        <span className={`codicon codicon-${copied ? 'check' : 'copy'}`} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 function blocks(tokens: Token[], onLink: LinkHandler): ReactNode[] {
   return tokens.map((token, index) => block(token, index, onLink));
 }
@@ -32,11 +76,7 @@ function block(token: Token, key: number, onLink: LinkHandler): ReactNode {
       return <p key={key}>{inline((token as Tokens.Paragraph).tokens, onLink)}</p>;
     case 'code': {
       const code = token as Tokens.Code;
-      return (
-        <pre key={key} data-lang={code.lang || undefined}>
-          <code>{code.text}</code>
-        </pre>
-      );
+      return <CodeBlock key={key} text={code.text} lang={code.lang} />;
     }
     case 'blockquote':
       return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, onLink)}</blockquote>;

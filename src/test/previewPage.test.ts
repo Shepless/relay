@@ -1,4 +1,10 @@
 import * as assert from 'assert';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { PageServer } from '../host/pageServer';
 import { clean, findPage, inlineAssets, sealedPage, type PageFinder } from '../host/previewPage';
 
 /** A pretend disk: file paths and when each last changed. */
@@ -67,5 +73,70 @@ suite('Preview finds the page a chat names', () => {
     assert.match(out, /<link rel="icon" href="logo\.svg">/);
     assert.match(out, /<img src="data:image\/svg\+xml;base64,PHN2Zy8\+" alt="l"><img src="gone\.png">/);
     assert.match(out, /<script>if \(a<\\\/script>b\) go\(\);<\/script><script src="https:\/\/cdn\.test\/x\.js"><\/script>/);
+  });
+});
+
+suite('A web page shown inside Relay', function () {
+  this.timeout(30000);
+  let dir: string;
+  let server: PageServer;
+  const get = (url: string, headers: Record<string, string> = {}, method = 'GET') =>
+    new Promise<{ status: number; body: string; csp: string }>((resolve, reject) => {
+      const request = http.request(url, { method, headers }, (response) => {
+        let body = '';
+        response.on('data', (chunk) => (body += String(chunk)));
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body, csp: String(response.headers['content-security-policy'] ?? '') }));
+      });
+      request.on('error', reject);
+      request.end();
+    });
+
+  setup(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-page-'));
+    fs.writeFileSync(path.join(dir, 'look.css'), 'body { color: teal; }');
+    fs.writeFileSync(path.join(dir, 'mockup.html'), '<!doctype html><html><head><link rel="stylesheet" href="look.css"></head><body><button id="b" onclick="parent.postMessage({ clicked: true }, \'*\')">Go</button><script>parent.postMessage({ ran: true }, "*"); document.getElementById("b").click();</script></body></html>');
+    server = new PageServer();
+  });
+  teardown(() => {
+    server.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('is served on this computer only, behind an address made for it, sealed, with its own files inside it and read again each time', async () => {
+    const file = path.join(dir, 'mockup.html');
+    const url = await server.urlFor(file);
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/\?v=\d+$/);
+    assert.equal((await server.urlFor(file)).split('?')[0], url.split('?')[0]);
+    const page = await get(url);
+    assert.equal(page.status, 200);
+    assert.match(page.csp, /^default-src 'none'; .*connect-src 'none'; form-action 'none'; frame-src 'none'/);
+    assert.match(page.body, /<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'[^"]*"><script>document\.addEventListener\('click'/);
+    assert.match(page.body, /<style>body \{ color: teal; \}<\/style>/);
+    // Changed on disk: the same address gives it as it is now
+    fs.writeFileSync(file, '<p>second look</p>');
+    assert.match((await get(url)).body, /<p>second look<\/p>/);
+    // Nothing else is here: another path, another file, a request made through another site's name, or anything but a read
+    const base = url.slice(0, url.indexOf('/', 8));
+    assert.equal((await get(`${base}/`)).status, 404);
+    assert.equal((await get(`${base}/${'0'.repeat(48)}/`)).status, 404);
+    assert.equal((await get(`${url.split('?')[0]}look.css`)).status, 404);
+    assert.equal((await get(url, { host: 'evil.test' })).status, 404);
+    assert.equal((await get(url, {}, 'POST')).status, 404);
+  });
+
+  test('runs live in a sealed frame inside a window that itself may run no script but its own', async () => {
+    const url = await server.urlFor(path.join(dir, 'mockup.html'));
+    const panel = vscode.window.createWebviewPanel('relay.test', 'page', vscode.ViewColumn.One, { enableScripts: true });
+    const got: Record<string, unknown>[] = [];
+    panel.webview.onDidReceiveMessage((message) => got.push(message as Record<string, unknown>));
+    // (the rules of Relay's own window: its own script by a nonce, and frames from Relay's page server)
+    panel.webview.html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-n1'; frame-src http://127.0.0.1:*"></head><body>
+<iframe sandbox="allow-scripts allow-modals" src="${url}&r=0"></iframe>
+<script nonce="n1">const api = acquireVsCodeApi(); window.addEventListener('message', (event) => api.postMessage(event.data));</script></body></html>`;
+    for (let waited = 0; waited < 15000 && got.length < 2; waited += 200) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    panel.dispose();
+    assert.deepStrictEqual(got, [{ ran: true }, { clicked: true }]);
   });
 });

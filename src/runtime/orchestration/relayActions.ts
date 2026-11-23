@@ -51,4 +51,6 @@ export interface RelayActions {
   git(who: Who, input: { slice?: string }): Promise<Said>;
   knowledge(who: Who, input: { refresh?: string }): Promise<Said>;
   health(who: Who): Promise<Said>;
+  /** Opens a file in Relay in front of the owner: a mock-up, a page, a picture, a document. */
+  show(who: Who, input: { path: string }): Promise<Said>;
 }

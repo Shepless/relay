@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.0 (2026-11-23)
+
+- **Agents open what they made for you, instead of giving you a command to run.** An agent you talk to has a
+  new tool that opens a file in the middle of Relay's own window (a mock-up, a page, a picture, a document),
+  never in a VS Code tab, and is told to use it and never to hand you an `open ...` command or a path to find.
+- **A web page is shown live inside Relay.** A mock-up, or any page a chat names, used to open in a tab of its
+  own. It now shows in the middle of Relay with Back, Reload and Open in browser, its own scripts running in a
+  sealed frame with nothing from the network. Relay serves it to its own window from this computer only.
+- **Code blocks in a chat have a Copy button.** It shows when the pointer is over the block.
+- **Up and Down in the message box go back through what you said before**, as a terminal does: Up on the first
+  line shows the message before, Down on the last line the one after, and past the newest you get back what
+  you were typing. It works in a chat and on the new chat screen, across all chats of the project, and starts
+  from the messages you send from now on.
+
 ## 0.12.0 (2026-11-22)
 
 - **A slice's page has a Knowledge tab.** It lists which knowledge topics each agent that worked on the slice

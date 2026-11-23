@@ -74,6 +74,7 @@ suite('Host wiring', function () {
       // the tool, the host answers (here, that this window has no project open)
       const { callTool } = await import('../runtime/orchestration/tools');
       assert.deepStrictEqual(await callTool(runtime.tools, sessionId, 'roadmap_item', { milestone: 'M1' }), { text: 'Refused: no project folder is open', isError: true });
+      assert.match((await callTool(runtime.tools, sessionId, 'show_file', { path: 'nowhere/mockup.html' })).text, /^Refused: there is no file nowhere\/mockup\.html\. Looked in: /);
       assert.deepStrictEqual(await callTool(runtime.tools, sessionId, 'relay_health', {}), { text: 'Relay has noticed nothing wrong with itself.', isError: false });
 
       // The chat opens in a tab, and it is at rest

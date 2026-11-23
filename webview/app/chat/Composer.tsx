@@ -4,6 +4,7 @@ import type { Bridge } from '../bridge';
 import type { ChatStatus } from './model';
 import { Icon } from '../ui';
 import { droppedPaths } from '../links';
+import { useRecall } from './recall';
 
 /** The choices kept in reach beside the message box, with the icon that says what each is. */
 const MAIN_OPTIONS: Record<string, string> = { model: 'sparkle', effort: 'dashboard' };
@@ -60,6 +61,8 @@ export function Composer(props: {
   const [agents, setAgents] = useState<string[]>([]);
   const input = useRef<HTMLTextAreaElement>(null);
   const searching = useRef(0);
+  // Up and Down go back through what the owner said before, as a terminal does
+  const recall = useRecall(props.bridge, value, (text) => (setValue(text), props.onDraft(text), setSuggest(undefined)));
 
   useEffect(() => {
     void props.bridge.request('agents.list', {}).then((answer) => answer.ok && setAgents(answer.value.map((agent) => agent.name)));
@@ -75,6 +78,7 @@ export function Composer(props: {
   }, [value]);
 
   const change = (next: string, caret: number) => {
+    recall.typed();
     setValue(next);
     props.onDraft(next);
     // A trigger counts at the start or after a space, and runs until the caret with no space in it
@@ -131,6 +135,7 @@ export function Composer(props: {
       return;
     }
     const kept = { value, images, files };
+    recall.sent(text);
     searching.current++;
     const sent = now && props.onInterrupt ? props.onInterrupt(text, images, files) : props.onSend(text, images, files);
     // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
@@ -168,6 +173,9 @@ export function Composer(props: {
         event.preventDefault();
         return setSuggest(undefined);
       }
+    }
+    if (recall.onKey(event)) {
+      return;
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();

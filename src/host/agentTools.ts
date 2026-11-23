@@ -18,7 +18,14 @@ const section = (title: string, lines: string[]) => (lines.length ? ['', `${titl
  * Relay's own actions as agents are given them (see relayActions.ts): each one is what a button on a screen
  * does, called here with who asked. What an agent reads is the same picture the screens show, said in words.
  */
-export function agentTools(runtime: Runtime, plan: ReturnType<typeof planHost>, knowledge: ReturnType<typeof knowledgeHost>, health: ReturnType<typeof healthHost>): RelayActions {
+export function agentTools(
+  runtime: Runtime,
+  plan: ReturnType<typeof planHost>,
+  knowledge: ReturnType<typeof knowledgeHost>,
+  health: ReturnType<typeof healthHost>,
+  /** Opens a file in Relay's viewer for a chat; says why not when the file is nowhere. */
+  showFile: (file: string, sessionId: string) => Promise<string | null>,
+): RelayActions {
   const rootOf = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const norm = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
   const find = (slice: string): { milestone: PlanMilestone; slice: PlanSlice } | undefined => {
@@ -311,6 +318,10 @@ export function agentTools(runtime: Runtime, plan: ReturnType<typeof planHost>, 
               .join('\n')
           : 'This project has no knowledge topics.',
       );
+    },
+    async show(who, input) {
+      const problem = await showFile(input.path, who.sessionId);
+      return problem ? refused(problem) : said('It is open in Relay in front of the user. Tell them in a line what they are looking at and what you want to know from them.');
     },
     async health() {
       const report = health.get();

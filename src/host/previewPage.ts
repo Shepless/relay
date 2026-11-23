@@ -154,3 +154,6 @@ export function inlineAssets(page: string, dir: string, read: (file: string) => 
   out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_tag, open: string, text: string, close: string) => `${open}${css(text, dir)}${close}`);
   return out;
 }
+
+/** Put first in a page shown sealed off: no web links followed, no windows opened. */
+export const PAGE_GUARD = `<script>document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[href]');if(a&&!/^#/.test(a.getAttribute('href')||'')){e.preventDefault();}},true);window.open=function(){return null;};</script>`;

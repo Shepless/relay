@@ -48,6 +48,9 @@ export const hostRequests = {
   'host.searchFiles': { params: z.object({ query: z.string(), cwd: z.string().optional() }), result: z.object({ paths: z.array(z.string()) }) },
   /** The folders a new chat can run in. */
   'host.folders': { params: z.object({}), result: z.object({ folders: z.array(z.object({ name: z.string(), path: z.string() })) }) },
+  /** What the owner typed and sent in this project, oldest first, for a message box to go back through with Up and Down. Only what they typed: never what Relay sent for them. */
+  'host.said.get': { params: z.object({}), result: z.object({ messages: z.array(z.string()) }) },
+  'host.said.add': { params: z.object({ text: z.string().min(1) }), result: z.object({}) },
   /** The project's roadmap: its milestones and slices, with where each slice stands. */
   'host.plan.get': { params: z.object({}), result: planSchema },
   /** The Relay Viewer: a file to show, read and described. */
@@ -117,11 +120,11 @@ export const hostRequests = {
   'host.run.logText': { params: z.object({}), result: z.object({ log: z.string() }) },
   /**
    * A file to show inside Relay's own panel, not in a tab: where it is now, and the address the panel loads it
-   * from. `external`: it was opened outside (a web page is shown live, in its own tab).
+   * from. A web page has `page` instead: the address its sealed frame loads it from, live (see pageServer.ts).
    */
   'host.viewer.inRelay': {
     params: z.object({ path: z.string().min(1), cwd: z.string().optional(), sessionId: z.string().optional() }),
-    result: z.object({ file: z.string(), src: z.string(), pdfWorker: z.string(), external: z.boolean() }),
+    result: z.object({ file: z.string(), src: z.string(), pdfWorker: z.string(), external: z.boolean(), /** For a web page: the address its sealed frame loads it from, live. */ page: z.string().optional() }),
   },
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
@@ -134,7 +137,7 @@ export const hostRequests = {
    * Relay's place in the window (it always opens filling it). `show`: a chat the
    * host was asked to show while the panel was not there to be told, given once.
    */
-  'host.window.get': { params: z.object({}), result: z.object({ show: z.string().nullable(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
+  'host.window.get': { params: z.object({}), result: z.object({ show: z.string().nullable(), /** A file an agent asked to show the owner, waiting for the window. */ showFile: z.object({ path: z.string(), sessionId: z.string() }).nullable().optional(), planReview: z.enum(['required', 'off']), outcomeReview: z.enum(['never', 'slice', 'milestone']) }) },
   /** Whether the owner agrees each slice's plan before it is built. */
   'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
@@ -260,5 +263,7 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('refresh') }),
   /** Relay's panel is asked to show a chat (one the host started for something done in the panel). */
   z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
+  /** Relay's panel is asked to show a file in its middle (an agent has something for the owner to look at). */
+  z.object({ type: z.literal('showFile'), path: z.string().min(1), sessionId: z.string().optional() }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;
