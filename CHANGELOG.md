@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2 (2026-11-23)
+
+- **The job strip above a chat reads left to right with clear arrows.** The yellow "back" arrow before a second
+  try is gone: the order already shows the work went back to its builder. The joins between steps were faint
+  lines; they are now arrows you can see.
+
 ## 0.13.1 (2026-11-23)
 
 - **The chip on a subscription says "Update to connector".** It said "Update available", which read as an
