@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1 (2026-11-23)
+
+- **The chip on a subscription says "Update to connector".** It said "Update available", which read as an
+  update to the AI tool's own command-line program. It is the package Relay starts the tool through that has
+  a newer version.
+
 ## 0.13.0 (2026-11-23)
 
 - **Agents open what they made for you, instead of giving you a command to run.** An agent you talk to has a
