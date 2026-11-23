@@ -287,6 +287,14 @@ export function Gallery({ data }: { data: GalleryData }) {
             <FileRow path=".relay/knowledge/ltx-2-5/03-run3-plan.md" added={0} removed={130} onClick={noop} />
           </Panel>
         </Case>
+        <Case says="In a chat: what an agent changed in one reply, and what is left to keep or undo (deleted is struck through; a picture is binary)">
+          <div className="k-files">
+            <FileRow path="frontend/src/components/characters/characterSliderDna.config.ts" added={82} removed={4} status="modified" onClick={noop} />
+            <FileRow path="frontend/src/components/characters/old.config.ts" added={0} removed={40} status="deleted" onClick={noop} />
+            <FileRow path="frontend/public/plate.png" added={null} removed={null} status="added" onClick={noop} />
+            <FileRow path="frontend/scripts/body-stop.test.ts" added={76} removed={0} status="added" onClick={noop} end={<><Button>Keep</Button><Button>Undo</Button></>} />
+          </div>
+        </Case>
         <Case says="Counts on their own, wherever they appear">
           <Line>
             <Delta added={47} removed={39} />

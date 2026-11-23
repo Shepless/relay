@@ -811,6 +811,35 @@ button.k-file:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.k-file-gone {
+  text-decoration: line-through;
+}
+/* A file with buttons of its own beside it (Keep, Undo): the row, then the buttons */
+.k-file-with {
+  display: flex;
+  align-items: center;
+}
+.k-file-with > .k-file {
+  flex: 1;
+  min-width: 0;
+}
+.k-file-end {
+  display: inline-flex;
+  gap: var(--k-s-1);
+  padding-right: var(--k-s-3);
+  flex: none;
+}
+.k-file-with + .k-file-with,
+.k-file + .k-file-with,
+.k-file-with + .k-file {
+  border-top: 1px solid var(--k-line);
+}
+/* A list of changed files: one card, a row each */
+.k-files {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  overflow: hidden;
+}
 .k-file-dir {
   grid-column: 2 / -1;
   font-family: var(--k-mono);

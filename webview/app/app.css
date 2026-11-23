@@ -182,8 +182,7 @@ select {
 .md code,
 .md pre,
 .tool-detail,
-.file-ref,
-.edit-path {
+.file-ref {
   font-family: var(--code-font);
   font-size: var(--code-size);
 }
@@ -393,44 +392,19 @@ button.file-ref:hover {
   flex-direction: column;
   gap: 2px;
 }
-.edit {
+.pending-head {
   display: flex;
-  gap: var(--s-2);
   align-items: baseline;
-  text-align: left;
-  padding: 2px var(--s-2);
+  gap: var(--s-2);
 }
-.edit:hover {
-  background: var(--vscode-list-hoverBackground);
-}
-.edit-path {
+.pending-head .k-label {
   flex: 1;
-  overflow-wrap: anywhere;
-}
-.edit-status,
-.edit-counts {
-  font-size: var(--k-t-xs);
-  color: var(--muted);
-  white-space: nowrap;
-}
-.edit-deleted .edit-path {
-  text-decoration: line-through;
 }
 .pending {
   border-top: 1px solid var(--line);
   padding: var(--s-2) var(--s-4);
   max-height: 30%;
   overflow-y: auto;
-}
-.pending-head,
-.pending-file {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-2);
-}
-.pending-head .k-label,
-.pending-file .file-ref {
-  flex: 1;
 }
 .pending-note,
 .problem {
@@ -4810,6 +4784,22 @@ body.vscode-high-contrast .rl .tl-mark.say {
   border: 1px solid var(--line);
   border-radius: var(--k-r-md);
   background: var(--rl-panel);
+}
+/* (the box is the card: its file rows sit straight in it, under its heading, with no second border) */
+.rl .tl .edits {
+  overflow: hidden;
+  gap: 0;
+}
+.rl .tl .edits > .k-label {
+  padding: var(--k-s-2) var(--k-s-3) var(--k-s-1);
+}
+.rl .tl .edits > .k-files {
+  border: 0;
+  border-top: 1px solid var(--k-line);
+  border-radius: 0;
+}
+.pending > .k-files {
+  margin-top: var(--s-2);
 }
 .rl .slice-result {
   border-radius: var(--k-r-md);

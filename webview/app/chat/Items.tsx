@@ -1,4 +1,5 @@
 import { Button, IconButton } from '../Button';
+import { FileRow } from '../kit';
 import { stepTitle } from '../../../src/shared/steps';
 import { useState } from 'react';
 import type { FileChange } from '../../../src/shared/contracts/changes';
@@ -8,7 +9,7 @@ import type { Item } from '../../../src/shared/contracts/journal';
 import { Markdown } from '../Markdown';
 import { Icon, RelayMark, STATE, elapsed, safeDecode, timing, useNow } from '../ui';
 import { LOOP_SAYS, Mark as NextMark, statusOfLoop, statusOfWork } from '../next/status';
-import { changeCounts, turnEndLabel, type TurnBlock } from './model';
+import { turnEndLabel, type TurnBlock } from './model';
 
 /** What the items can ask of the view around them. */
 export interface ItemActions {
@@ -836,13 +837,11 @@ export function Edits({ files, actions }: { files: FileChange[]; actions: ItemAc
       <div className="k-label">
         {files.length} file{files.length === 1 ? '' : 's'} changed
       </div>
-      {files.map((file) => (
-        <button type="button" key={file.path} className={`edit edit-${file.status}`} onClick={() => (file.status === 'deleted' ? actions.openDiff(file.path) : actions.openFile(file.path))} title={file.status === 'deleted' ? 'What it was' : 'Open it in the Viewer (its changes are a button there)'}>
-          <span className="edit-path">{file.path}</span>
-          <span className="edit-status">{file.status === 'modified' ? '' : file.status}</span>
-          <span className="edit-counts">{changeCounts(file)}</span>
-        </button>
-      ))}
+      <div className="k-files">
+        {files.map((file) => (
+          <FileRow key={file.path} path={file.path} added={file.added} removed={file.removed} status={file.status} onClick={() => (file.status === 'deleted' ? actions.openDiff(file.path) : actions.openFile(file.path))} title={file.status === 'deleted' ? 'What it was' : 'Open it in the Viewer (its changes are a button there)'} />
+        ))}
+      </div>
       <Previews pages={files.filter((file) => file.status !== 'deleted' && viewable.test(file.path)).map((file) => file.path)} actions={actions} />
     </div>
   );

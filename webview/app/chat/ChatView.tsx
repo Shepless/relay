@@ -1,7 +1,7 @@
 import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { Menu } from '../kit';
+import { FileRow, Menu } from '../kit';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { fileLink, isWebLink } from '../links';
 import { Feedback, useFeedback } from '../feedback';
@@ -19,7 +19,7 @@ import { AttachButton, AttachedFiles, Composer, useAttachments, type RunnerOptio
 import { Mark as NextMark, statusOfLoop, type Status } from '../next/status';
 import type { TurnBlock } from './model';
 import { TurnView, type ItemActions, type WorkerView } from './Items';
-import { buildTranscript, changeCounts, chatStatus, withOpenQuestionsLast } from './model';
+import { buildTranscript, chatStatus, withOpenQuestionsLast } from './model';
 
 interface Data {
   session: Session;
@@ -429,20 +429,25 @@ export function ChatView({ bridge, sessionId: initial, embedded = false, inside 
               Keep all
             </Button>
           </summary>
-          {pending.files.map((file) => (
-            <div key={file.path} className="pending-file">
-              <button type="button" className="file-ref" onClick={() => actions.openDiff(file.path)} title="Open the diff">
-                {file.path}
-              </button>
-              <span className="edit-counts">{file.status === 'modified' ? changeCounts(file) : `${file.status} ${changeCounts(file)}`}</span>
-              <Button variant="link" onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
-                Keep
-              </Button>
-              <Button variant="link" onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>
-                Undo
-              </Button>
-            </div>
-          ))}
+          <div className="k-files">
+            {pending.files.map((file) => (
+              <FileRow
+                key={file.path}
+                path={file.path}
+                added={file.added}
+                removed={file.removed}
+                status={file.status}
+                title="Open the diff"
+                onClick={() => actions.openDiff(file.path)}
+                end={
+                  <>
+                    <Button onClick={() => void bridge.request('session.keep', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>Keep</Button>
+                    <Button onClick={() => void bridge.request('session.undo', { sessionId, path: file.path }).then((answer) => (say(answer), loadPending()))}>Undo</Button>
+                  </>
+                }
+              />
+            ))}
+          </div>
         </details>
       ) : null}
       <NowStrip
