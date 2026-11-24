@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **No more false "Work to add" cards.** When Lead merged a job's work itself, Relay's knowledge check could
+  then stamp a topic's "verified" date in the job's copy, and that one line made the whole job look unadded.
+  The cards counted every file the job ever changed, and the copies were never tidied away. Now only what is
+  really not in your project counts: Relay's own leftover files go in by themselves (or, for a stale stamp, are
+  let go), and the copy is removed.
+- A "Work to add" card is named after the job ("Front plate: make several draws and pick one"), not its chat,
+  and says plainly how many changed files are not in your project yet.
+- Agents are told the truth about knowledge notes: one is added at once, with nothing for anyone to accept.
+
 ## 0.14.0 (2026-11-24)
 
 - **A chat that is not part of a slice is part of Relay's workflow.** Work started from a plain chat used to be
