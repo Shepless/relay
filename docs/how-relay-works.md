@@ -363,6 +363,7 @@ added to a screen.
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | A plain chat's job copy: at work, or holding work not in the project | `chatCopies` in `src/runtime/board/chatCopies.ts` (the dashboard's `copies`) | `workToAdd` (Needs you), the Git picture's branches |
+| What a copy still holds that is not in the project (with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, `landOwnFiles` (Relay's own files left over go in by themselves; knowledge stamps that cannot are let go), removing a copy |
 | Which chats are at work, for Home | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice) | Home's Active |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
