@@ -724,7 +724,7 @@ suite('The full layout: chats, agents and knowledge', () => {
   test('what needs the owner besides slices: what agents ask, problems first, then a plain chat\'s work to add (never a slice\'s, which Relay merges)', () => {
     const calls: string[] = [];
     const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : (a as { runId?: string })?.runId ?? '…')).join(',')}`) }) as never;
-    const copy = (runId: string, files: number, working = false) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files, working, at: NOW });
+    const copy = (runId: string, files: number, working = false) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, job: `Job ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files, working, at: NOW });
     const rows = chatNeeds(
       {
         dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never], copies: [copy('free-job', 2), copy('still-working', 3, true), copy('nothing-in-it', 0)] }),
@@ -734,9 +734,9 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(rows.map((row) => [row.key, row.status, row.title, row.actions.map((a) => a.label)]), [
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
-      ['add:free-job', 'needs', 'Work to add: Chat free-job', ['Add to project', 'Throw away']],
+      ['add:free-job', 'needs', 'Job free-job', ['Add to project', 'Throw away']],
     ]);
-    assert.equal(rows[2].meta, 'Lead changed 2 files in its own copy, on the branch relay/lead-free-job. It reaches your project only when you add it.');
+    assert.equal(rows[2].meta, '2 changed files not in your project yet, from the chat Chat free-job');
     assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1', runId: null, asks: true });
     rows[1].actions[0].run();
     rows[1].open?.();

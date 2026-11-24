@@ -1,6 +1,6 @@
 import type { ChatCopy } from '../../shared/contracts/dashboard';
 import type { Run } from '../../shared/contracts/orchestration';
-import { chatTitle } from '../../shared/title';
+import { chatTitle, titleFrom } from '../../shared/title';
 import type { JournalStore } from '../store/JournalStore';
 import type { Worktrees } from '../worktrees/Worktrees';
 
@@ -44,18 +44,21 @@ export function chatCopies(deps: ChatCopiesDeps, keepMs = 2000): () => Promise<C
       }
       const working = deps.busy(run.id) || ['working', 'starting'].includes(journal.getSession(run.coordinatorSessionId)?.state ?? '');
       // (only what is not in the project counts: a copy with nothing of its own has nothing to add)
-      if (!(await worktrees.hasUnmergedWork(copy.id))) {
+      const left = await worktrees.unmerged(copy.id);
+      if (!left || (!left.commits && !left.files.length)) {
         if (working) {
           out.push({ runId: run.id, worktreeId: copy.id, chatId: chat.id, title: chatTitle(chat) ?? run.objective.split('\n')[0], agent: chat.agentName, branch: copy.branch, files: 0, working: true, at: run.updatedAt });
         }
         continue;
       }
-      const changed = working ? undefined : await worktrees.diff(copy.id);
+      // (with its branch already in the project, only what was left after counts; otherwise all it changed)
+      const changed = working ? undefined : left.commits ? await worktrees.diff(copy.id) : { ok: true as const, value: left.files };
       out.push({
         runId: run.id,
         worktreeId: copy.id,
         chatId: chat.id,
         title: chatTitle(chat) ?? run.objective.split('\n')[0],
+        job: titleFrom(run.objective),
         agent: chat.agentName,
         branch: copy.branch,
         files: changed?.ok ? changed.value.length : 0,

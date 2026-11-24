@@ -1615,16 +1615,32 @@ export class Runtime {
       if (!run || run.specPath || this.sliceRecords.ofRun(runId) || this.activity.busy(runId) || this.chatBusy(run.coordinatorSessionId)) {
         continue;
       }
-      const changed = await this.worktrees.diff(worktree.id);
-      if (!changed.ok || !changed.value.length || !changed.value.every((file) => file.path.replace(/\\/g, '/').startsWith('.relay/'))) {
+      // What is still to add: everything since the job began, or, when its branch is already in the project (an
+      // agent merged it itself, and a knowledge check stamped a topic after), only what was left after that
+      const left = await this.worktrees.unmerged(worktree.id);
+      const changed = left && left.commits === 0 ? left.files : await this.worktrees.diff(worktree.id).then((diff) => (diff.ok ? diff.value.map((file) => file.path) : []));
+      if (!changed.length || !changed.every((file) => file.replace(/\\/g, '/').startsWith('.relay/'))) {
         continue;
       }
       this.ownLanded.add(runId);
       // The same files, changed in the project's own folder and not committed (an earlier knowledge update, say),
       // would be in the way. They are Relay's own too: committed first, on their own, as they are
-      await this.worktrees.commitOwn(worktree.repoRoot, changed.value.map((file) => file.path), "Relay: its own files, as they were before a job's update").catch(() => []);
+      await this.worktrees.commitOwn(worktree.repoRoot, changed, "Relay: its own files, as they were before a job's update").catch(() => []);
       const result = await this.land(runId, { ownFiles: true }).catch(() => undefined);
-      this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.value.length });
+      this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.length });
+      // Left behind after its work went in, and not addable as it is (the project's own copy of a topic has moved on,
+      // stamped by another job's check): the job is over and these are Relay's notes to itself, so they are let go
+      // with the copy rather than held up as work to add. Knowledge health checks those topics again as usual
+      if (left?.commits === 0 && changed.every((file) => file.replace(/\\/g, '/').startsWith('.relay/knowledge/')) && result?.state !== 'added' && result?.state !== 'nothing' && this.worktrees.get(worktree.id)?.state === 'ready') {
+        const gone = await this.worktrees.remove(worktree.id, { discard: true }).catch(() => undefined);
+        if (gone?.ok) {
+          // (its receipts go into the project's history, as when work is added)
+          const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
+          await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${titleFrom(run.objective)}`).catch(() => []);
+          this.orchestration.markLanded(runId);
+          this.core.log.info('own_files.let_go', { runId, files: changed.length });
+        }
+      }
     }
     await this.keepOwnFiles();
   }

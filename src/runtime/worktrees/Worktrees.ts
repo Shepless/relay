@@ -235,19 +235,37 @@ export class Worktrees {
 
   /** True when the worktree holds work that is not in the checkout it came from: uncommitted changes, or commits not merged. */
   async hasUnmergedWork(id: string): Promise<boolean> {
+    const left = await this.unmerged(id);
+    return !!left && (left.commits > 0 || left.files.length > 0);
+  }
+
+  /**
+   * What a copy holds that is not in the checkout it came from: its uncommitted files (Relay's own links, such
+   * as node_modules, are not work) and how many of its commits are not merged. With no commits left, its branch
+   * is in the project (merged by an agent, say) and the files are all that is still to add. Asked of git directly
+   * rather than by snapshotting the copy: this is asked every few seconds while Relay tidies up.
+   */
+  async unmerged(id: string): Promise<{ files: string[]; commits: number } | undefined> {
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
-      return false;
+      return undefined;
     }
-    // Uncommitted changes in the copy (Relay's own links, such as node_modules, are not work). Asked of git
-    // directly rather than by snapshotting the copy: this is asked every few seconds while Relay tidies up
-    const links = new Set(this.links(worktree));
-    const dirty = await this.deps.git.run(worktree.path, ['status', '--porcelain']);
-    if (dirty.stdout.split('\n').some((line) => line.trim() && !links.has(line.slice(3).trim().replace(/\/$/, '')))) {
-      return true;
+    const links = this.links(worktree);
+    const dirty = await this.deps.git.run(worktree.path, ['status', '--porcelain', '-z', '--untracked-files=all']);
+    const entries = dirty.stdout.split('\0').filter(Boolean);
+    const files: string[] = [];
+    for (let at = 0; at < entries.length; at++) {
+      const file = entries[at].slice(3).replace(/\\/g, '/');
+      // (a rename or copy is followed by its old name, which is not a file of its own)
+      if (/^[RC]/.test(entries[at])) {
+        at++;
+      }
+      if (!links.some((link) => file === link || file.startsWith(`${link.replace(/\/$/, '')}/`))) {
+        files.push(file);
+      }
     }
     const ahead = await this.deps.git.run(this.into(worktree), ['rev-list', '--count', `HEAD..${worktree.branch}`]);
-    return ahead.code === 0 && Number(ahead.stdout.trim()) > 0;
+    return { files, commits: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0 };
   }
 
   /**
