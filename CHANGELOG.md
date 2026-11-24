@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.1 (2026-11-24)
 
 - **No more false "Work to add" cards.** When Lead merged a job's work itself, Relay's knowledge check could
   then stamp a topic's "verified" date in the job's copy, and that one line made the whole job look unadded.
