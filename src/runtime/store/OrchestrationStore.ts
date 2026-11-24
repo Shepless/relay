@@ -143,6 +143,19 @@ export class OrchestrationStore {
     return row?.landingJson ? (JSON.parse(row.landingJson) as RunLanding) : null;
   }
 
+  /**
+   * Opens again a job that was closed as completed before its work was added (a slice's job its agent closed while
+   * the slice waited for the owner's review), so the changes the owner asks for can go back to it. Only that: a job
+   * whose work is in, or that failed or was stopped, stays as it is. False when nothing changed.
+   */
+  reopenRun(runId: string): boolean {
+    const changed = this.core.run(`UPDATE runs SET state = 'active', ended_at = NULL, updated_at = ? WHERE id = ? AND state = 'completed' AND landed_at IS NULL`, this.core.clock.now(), runId);
+    if (changed.changes > 0) {
+      this.core.emit({ table: 'runs', op: 'update', id: runId, runId });
+    }
+    return changed.changes > 0;
+  }
+
   /** When the job's work was added to the project; null when it has not been. */
   landedAt(runId: string): number | null {
     return this.core.get<{ landedAt: number | null }>('SELECT landed_at AS landedAt FROM runs WHERE id = ?', runId)?.landedAt ?? null;

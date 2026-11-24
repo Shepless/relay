@@ -346,6 +346,31 @@ export class Runtime {
     this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
       this.worktrees.activity = this.git;
+      // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
+      // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
+      this.worktrees.reword = async ({ folder, message, refusal }) => {
+        const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
+        const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
+        if (!agent) {
+          return undefined;
+        }
+        const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: folder, internal: true, lookOnly: true });
+        if (!opened.ok) {
+          return undefined;
+        }
+        try {
+          this.sessions.send(opened.value.id, { source: 'system', from: 'Relay', text: rewordAsk(message, refusal) });
+          await this.sessions.settled(opened.value.id);
+          const said = this.journal
+            .listItems(opened.value.id)
+            .filter((item) => item.kind === 'assistant_message')
+            .map((item) => String(item.payload.text ?? ''))
+            .join('\n');
+          return commitLineOf(said);
+        } finally {
+          await this.sessions.close(opened.value.id);
+        }
+      };
     }
     this.milestones = new Milestones({
       core: this.core,
@@ -1358,6 +1383,10 @@ export class Runtime {
     if (!asked) {
       return 'This slice is not waiting for your review.';
     }
+    // (its job closed early, by its agent, while it waited for the owner: it is opened again, its work still in its copy)
+    if (run.state === 'completed' && this.orchestration.reopenRun(run.id)) {
+      this.core.log.info('run.reopened', { runId: run.id });
+    }
     const started = this.reviewLoop.start(run.coordinatorSessionId, {
       runId: run.id,
       title: `${last.title.replace(/ \(changes you asked for\)$/, '')} (changes you asked for)`,
@@ -1987,4 +2016,24 @@ export class Runtime {
   close(): void {
     this.core.close();
   }
+}
+
+/** What an agent is asked when the project's own rule refuses a commit message of Relay's. */
+function rewordAsk(message: string, refusal: string): string {
+  return [
+    "Relay is about to commit in this project, and the project's own rule for commit messages (its commit-msg hook) refuses the message it would use. Write a message that follows the rule and says the same thing.",
+    'You may read the files that define the rule (the hook, and any script it runs). Change nothing.',
+    `The message:\n${message}`,
+    `What the rule said:\n${refusal}`,
+    'Reply with the commit message only, as one line, and nothing else: no quotes, no explanation.',
+  ].join('\n\n');
+}
+
+/** The one line of a commit message in an agent's reply: its last line that is not empty, without quotes or code marks. */
+export function commitLineOf(reply: string): string | undefined {
+  const lines = reply
+    .split('\n')
+    .map((line) => line.trim().replace(/^```\w*$/, '').replace(/^[`"']+|[`"']+$/g, '').trim())
+    .filter(Boolean);
+  return lines.at(-1);
 }

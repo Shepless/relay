@@ -182,6 +182,43 @@ suite('Worktrees', function () {
     assert.equal(git(repo, 'worktree', 'list').trim().split('\n').length, 1);
   });
 
+  test('a project\'s own rule for commit messages: Relay\'s message it refuses is reworded by an agent before anything is committed, in the copy and in the merge; one that cannot be reworded is refused in the rule\'s words, with nothing half done', async () => {
+    // The project's rule, in a hooks folder of its own (as core.hooksPath sets): a subject must start with "feat: "
+    write('.githooks/commit-msg', '#!/bin/sh\nhead -n 1 "$1" | grep -Eq "^feat: " || { echo "commit-check: not a feat: subject" >&2; exit 1; }\n');
+    fs.chmodSync(path.join(repo, '.githooks/commit-msg'), 0o755);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'feat: a rule for messages');
+    git(repo, 'config', 'core.hooksPath', '.githooks');
+    const asked: { message: string; refusal: string }[] = [];
+    trees().reword = async ({ message, refusal }) => (asked.push({ message, refusal }), `feat: ${message.toLowerCase()}`);
+    const lead = await open('Lead');
+    const one = startRun(lead, 'Tidy');
+    await done(one.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(one.runId)?.worktreeId as string);
+    assert.ok(copy);
+    const merged = value(await trees().merge(copy.id, 'Add the tidy step'));
+    assert.equal(merged.merged, true);
+    // Asked once, told what the rule said; the same message is not asked for again
+    assert.deepEqual(asked.map((one) => [one.message, /not a feat: subject/.test(one.refusal)]), [['Add the tidy step', true]]);
+    assert.deepEqual(git(repo, 'log', '--format=%s', '-2').trim().split('\n'), ['feat: add the tidy step', 'feat: add the tidy step']);
+
+    // No agent can write one that passes: nothing is committed, and the reason is the rule's own
+    trees().reword = async () => 'still wrong';
+    const two = startRun(lead, 'Again');
+    await done(two.taskId);
+    await runtime.orchestrator.quiet();
+    const other = trees().get(runtime.orchestration.getRun(two.runId)?.worktreeId as string);
+    assert.ok(other);
+    const before = git(repo, 'rev-parse', 'HEAD');
+    const refused = await trees().merge(other.id, 'Something else');
+    assert.match(refused.ok ? '' : refused.detail, /the project's own rule for commit messages \(\.githooks\/commit-msg\) refused it.*not a feat: subject/s);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), before);
+    // (and nothing committed in its copy either: its work is left as it was, to add once a message passes)
+    assert.equal(git(other.path, 'rev-parse', 'HEAD'), before);
+    assert.notEqual(git(other.path, 'status', '--porcelain').trim(), '');
+  });
+
   test('a folder Relay linked into a copy (node_modules) is never part of the job\'s work, even where .gitignore does not cover a link; one committed by an older Relay is taken out', async () => {
     write('node_modules/dep/index.js', 'module.exports = 1;\n');
     write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));

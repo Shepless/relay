@@ -267,8 +267,13 @@ export class Milestones {
       return 'This project is not in git.';
     }
     const problem = await (this.deps.worktrees() as Worktrees).exclusive(repoRoot, async () => {
+      // (held to the project's own rule for messages, as every commit Relay makes is)
+      const said = await (this.deps.worktrees() as Worktrees).messageFor(repoRoot, message.trim() || 'Changes before merging a milestone');
+      if (!said.ok) {
+        return `git would not commit: ${said.detail}`;
+      }
       await git.run(repoRoot, ['add', '-A']);
-      const committed = await git.run(repoRoot, ['commit', '-m', message.trim() || 'Changes before merging a milestone']);
+      const committed = await git.run(repoRoot, ['commit', '-m', said.value]);
       if (committed.code !== 0 && (await git.run(repoRoot, ['status', '--porcelain'])).stdout.trim()) {
         return `git would not commit: ${`${committed.stderr}\n${committed.stdout}`.trim().split('\n')[0] || 'no reason given'}`;
       }

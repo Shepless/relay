@@ -1053,6 +1053,30 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([again?.state, again?.round], ['approved', 1]);
   });
 
+  test('your review: the slice\'s job stays open while it waits for the owner, even when its agent closes it; one closed earlier is opened again by the changes they ask for', async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    world.outcomeReview = 'slice';
+    const spec = '.relay/milestones/v1/01-parser.md';
+    world.milestones = [{ key: 'v1', title: 'Version one', slices: [spec] }];
+    runtime = await world.start();
+    const lead = await open();
+    const { runId } = start(lead, { specPath: spec });
+    const slice = () => runtime.sliceRecords.get(repo, spec);
+    await waitFor('the slice to wait for the owner', () => slice()?.state === 'awaiting', 20000);
+    await settle(lead);
+    // Lead closes the job, as it may once the reviewers approve: a slice's job is Relay's to close, so it stays open
+    assert.match(String((value(runtime.orchestrator.runFinish(lead.id, { runId, outcome: 'completed' })) as { next?: string }).next), /Relay closes it by itself once the slice's work is merged/);
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
+    // A job closed before this was in place: the owner's changes open it again and go to its builder
+    value(runtime.orchestration.setRunState(runId, 'completed'));
+    assert.deepEqual(value((await runtime.request('slice.requestChanges', { project: repo, specPath: spec, text: 'The elbows are too sharp.' })) as Outcome<{ problem: string | null }>), { problem: null });
+    assert.equal(runtime.orchestration.getRun(runId)?.state, 'active');
+    await waitFor('its builder to be given the owner\'s words', () => runtime.orchestration.listTasks(runId).some((task) => task.role === 'build' && task.spec.includes('The elbows are too sharp.')), 20000);
+    await waitFor('the slice to wait for the owner again', () => slice()?.state === 'awaiting' && runtime.sliceRecords.revisions(repo, spec).length === 2, 20000);
+  });
+
   test('a slice its review sends back says so: who asked and what for is kept, its history names them and the try that began, and it reads as fixed once approved', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
     world.permissions = 'auto';

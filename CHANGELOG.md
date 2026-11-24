@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.2 (2026-11-24)
+
+- **Projects with their own rule for commit messages.** A project can refuse commits whose message does not follow
+  its rule (a commit-msg hook, such as a Conventional Commits check). Relay used the job's title as it was, so adding
+  the work failed with a vague "could not be committed". Now every commit and merge Relay makes is checked against
+  the project's rule first; a message the rule refuses is rewritten by an agent, told what the rule said, and
+  checked again. If none passes, nothing is committed and you are told the rule's own reason.
+- **Asking for changes on a slice works even after its agent wrapped up.** Lead could close a slice's job
+  (`run_finish`) once the reviewers approved, while the slice still waited for your review, and then "Ask for
+  changes" failed with "is not an active run of yours". A slice's job is now closed only by Relay, when the
+  slice is merged; and a job closed early before this fix is opened again when you ask for changes.
+
 ## 0.14.1 (2026-11-24)
 
 - **No more false "Work to add" cards.** When Lead merged a job's work itself, Relay's knowledge check could

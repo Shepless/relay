@@ -130,7 +130,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'run_finish',
     audience: 'coordinator',
-    description: 'Record your run as finished. Refused while a worker is still working, or (for "completed") while a task is unfinished or failed.',
+    description: 'Record your run as finished. Refused while a worker is still working, or (for "completed") while a task is unfinished or failed. A slice\'s job is closed by Relay when the slice is merged, not by you.',
     input: z.object({ runId: id('The run.'), outcome: z.enum(['completed', 'failed']), summary: z.string().optional() }),
     run: (context, caller, args) => context.orchestrator.runFinish(caller, args),
   }),
