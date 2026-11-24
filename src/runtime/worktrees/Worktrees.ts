@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -41,7 +42,58 @@ export class Worktrees {
   /** Where every git action is recorded for the user to see (set by the runtime once both exist). */
   activity: GitActivity | undefined;
 
+  /**
+   * Asked when the project's own rule for commit messages refuses Relay's: an agent's message that follows the
+   * rule, told what the rule said; undefined when none could be had (set by the runtime).
+   */
+  reword: ((input: { folder: string; message: string; refusal: string }) => Promise<string | undefined>) | undefined;
+
+  /** Messages already reworded for a project's rule, so the same one is not asked for twice. */
+  private readonly reworded = new Map<string, string>();
+
   constructor(private readonly deps: WorktreeDeps) {}
+
+  /**
+   * The message Relay commits or merges with in a folder, held to the project's own rule for messages (its
+   * commit-msg hook) before anything is committed: a message the rule refuses is reworded by an agent, told why,
+   * and checked again. Asked first, so a merge never stops half way on a message. Refused, in the rule's own
+   * words, when no message passes. Every commit and merge Relay makes asks this; none decides it itself.
+   */
+  async messageFor(folder: string, message: string): Promise<Outcome<string>> {
+    const top = (await this.deps.git.run(folder, ['rev-parse', '--show-toplevel'])).stdout.trim() || folder;
+    const at = await this.deps.git.run(top, ['rev-parse', '--git-path', 'hooks/commit-msg']);
+    const hook = at.code === 0 && at.stdout.trim() ? path.resolve(top, at.stdout.trim()) : undefined;
+    try {
+      if (!hook) {
+        return ok(message);
+      }
+      fs.accessSync(hook, fs.constants.X_OK);
+    } catch {
+      return ok(message);
+    }
+    // (the same rule in the project and in each of its copies: one repository, the hook at the same place in each)
+    const common = (await this.deps.git.run(top, ['rev-parse', '--git-common-dir'])).stdout.trim();
+    const key = `${path.resolve(top, common)}\0${path.relative(top, hook)}\0${message}`;
+    let tried = this.reworded.get(key) ?? message;
+    let why = '';
+    for (let round = 0; round < 3; round++) {
+      why = await refusedBy(hook, top, tried);
+      if (!why) {
+        if (tried !== message) {
+          this.reworded.set(key, tried);
+          this.deps.log.info('commit.reworded', { rounds: round });
+        }
+        return ok(tried);
+      }
+      const next = round < 2 ? (await this.reword?.({ folder: top, message: tried, refusal: why }).catch(() => undefined))?.trim() : undefined;
+      if (!next || next === tried) {
+        break;
+      }
+      tried = next;
+    }
+    this.deps.log.warn('commit.message_refused', { hook: path.basename(hook) });
+    return refuse('conflict', `the project's own rule for commit messages (${path.relative(top, hook) || hook}) refused it, and no message that follows it could be written: ${why}`);
+  }
 
   /** Records one git action on a copy or on the checkout it came from. */
   private note(worktree: Worktree, place: 'checkout' | 'copy', kind: string, text: string, more: { outcome?: 'done' | 'failed' | 'note'; detail?: string | null; ref?: string | null } = {}): void {
@@ -285,13 +337,17 @@ export class Worktrees {
     if (!(await this.stage(worktree))) {
       return ok({ committed: false });
     }
+    const said = await this.messageFor(worktree.path, message);
+    if (!said.ok) {
+      return refuse('conflict', `the run's changes could not be committed on its branch: ${said.detail}`);
+    }
     // (the user's own git identity when they have one; Relay's only as a fallback)
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-    const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const committed = await git.run(worktree.path, ['commit', '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (committed.code === 0) {
       this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
     }
-    return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', 'the run\'s changes could not be committed on its branch');
+    return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', `the run's changes could not be committed on its branch: git said ${gitSaid(committed)}`);
   }
 
   /**
@@ -315,12 +371,16 @@ export class Worktrees {
     if (!untracked.length) {
       return [];
     }
+    const said = await this.messageFor(repoRoot, message);
+    if (!said.ok) {
+      return [];
+    }
     if ((await git.run(repoRoot, ['add', '--', ...untracked])).code !== 0) {
       return [];
     }
     const named = (await git.run(repoRoot, ['config', 'user.email'])).stdout.trim();
     // (--only: just these files go in, and what the user has staged stays staged)
-    const committed = await git.run(repoRoot, ['commit', '-q', '--only', '-m', message, '--', ...untracked], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const committed = await git.run(repoRoot, ['commit', '-q', '--only', '-m', said.value, '--', ...untracked], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (committed.code !== 0) {
       // (not committed: put back as they were, untracked)
       await git.run(repoRoot, ['reset', '-q', '--', ...untracked]);
@@ -343,6 +403,10 @@ export class Worktrees {
 
   private async commitOwnNow(repoRoot: string, folder: string, files: string[], message: string): Promise<string[]> {
     const { git } = this.deps;
+    const said = await this.messageFor(folder, message);
+    if (!said.ok) {
+      return [];
+    }
     if ((await git.run(folder, ['add', '-A', '--', ...files])).code !== 0) {
       return [];
     }
@@ -351,7 +415,7 @@ export class Worktrees {
       return [];
     }
     const named = (await git.run(folder, ['config', 'user.email'])).stdout.trim();
-    const committed = await git.run(folder, ['commit', '-q', '--only', '-m', message, '--', ...files], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const committed = await git.run(folder, ['commit', '-q', '--only', '-m', said.value, '--', ...files], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (committed.code !== 0) {
       await git.run(folder, ['reset', '-q', '--', ...files]);
       return [];
@@ -376,8 +440,12 @@ export class Worktrees {
     if (!head || Number(behind.stdout.trim()) === 0) {
       return ok({ updated: false, clash: [] });
     }
+    const said = await this.messageFor(worktree.path, `Merge your project's latest (${head.slice(0, 7)}) into ${worktree.branch}`);
+    if (!said.ok) {
+      return refuse('conflict', `your project's latest could not be brought into the job's copy: ${said.detail}`);
+    }
     const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-    const merged = await git.run(worktree.path, ['merge', '--no-edit', head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+    const merged = await git.run(worktree.path, ['merge', '-m', said.value, head], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
     if (merged.code !== 0) {
       const clash = (await git.run(worktree.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
       if (options.keep && clash.length) {
@@ -432,8 +500,13 @@ export class Worktrees {
       if (marked.length) {
         return undo();
       }
+      const merging = (await git.run(worktree.path, ['rev-parse', '--short', 'MERGE_HEAD'])).stdout.trim();
+      const said = await this.messageFor(worktree.path, `Merge your project's latest (${merging || head.slice(0, 7)}) into ${worktree.branch}`);
+      if (!said.ok) {
+        return undo();
+      }
       const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-      const committed = await git.run(worktree.path, ['commit', '--no-edit'], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
+      const committed = await git.run(worktree.path, ['commit', '-m', said.value], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
       if (committed.code !== 0) {
         return undo();
       }
@@ -482,11 +555,15 @@ export class Worktrees {
     const files = await this.diff(id);
     const identity = { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' };
     if (await this.stage(worktree)) {
+      const said = await this.messageFor(worktree.path, message);
+      if (!said.ok) {
+        return refuse('conflict', `the run's changes could not be committed on its branch: ${said.detail}`);
+      }
       // (the user's own git identity when they have one; Relay's only as a fallback)
       const named = (await git.run(worktree.path, ['config', 'user.email'])).stdout.trim();
-      const committed = await git.run(worktree.path, ['commit', '-m', message], named ? {} : { env: identity });
+      const committed = await git.run(worktree.path, ['commit', '-m', said.value], named ? {} : { env: identity });
       if (committed.code !== 0) {
-        return refuse('conflict', 'the run\'s changes could not be committed on its branch');
+        return refuse('conflict', `the run's changes could not be committed on its branch: git said ${gitSaid(committed)}`);
       }
       this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
     }
@@ -502,8 +579,12 @@ export class Worktrees {
     if ((await git.run(this.into(worktree), ['symbolic-ref', '-q', 'HEAD'])).code !== 0) {
       return refuse('conflict', 'your project is not on a branch (a single commit is checked out). Switch to the branch the work belongs on, then try again.');
     }
+    const mergeSaid = await this.messageFor(this.into(worktree), message);
+    if (!mergeSaid.ok) {
+      return refuse('conflict', `it could not be merged: ${mergeSaid.detail}`);
+    }
     const named = (await git.run(this.into(worktree), ['config', 'user.email'])).stdout.trim();
-    const mergeOnce = () => git.run(this.into(worktree), ['merge', '--no-ff', '-m', message, worktree.branch], named ? {} : { env: identity });
+    const mergeOnce = () => git.run(this.into(worktree), ['merge', '--no-ff', '-m', mergeSaid.value, worktree.branch], named ? {} : { env: identity });
     let merged = await mergeOnce();
     // Files of the user's own, not in git, in the way of the job's: when each is exactly what the job
     // adds (copied there already, by an agent or by hand), nothing is at stake: they make way and the
@@ -845,4 +926,16 @@ function gitSaid(result: { stdout: string; stderr: string }): string {
   const lines = `${result.stderr}\n${result.stdout}`.split('\n').map((line) => line.trim()).filter(Boolean);
   const said = lines.find((line) => /^(error|fatal):/i.test(line)) ?? lines[0] ?? 'git gave no reason';
   return `${said.replace(/^(error|fatal):\s*/i, '').replace(/\.$/, '').slice(0, 300)}.`;
+}
+
+/** What a project's commit-msg hook says against a message, in its own words; empty when it lets it through. */
+function refusedBy(hook: string, cwd: string, message: string): Promise<string> {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-msg-')), 'COMMIT_EDITMSG');
+  fs.writeFileSync(file, `${message.trim()}\n`);
+  return new Promise((resolve) => {
+    execFile(hook, [file], { cwd, timeout: 30_000 }, (error, stdout, stderr) => {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      resolve(error ? `${stderr}\n${stdout}`.trim().slice(0, 2000) || `it stopped with ${String((error as { code?: unknown }).code ?? 'an error')}` : '');
+    });
+  });
 }
