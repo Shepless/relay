@@ -65,8 +65,8 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     rows.push({
       key: `add:${copy.runId}`,
       status: 'needs',
-      title: `Work to add: ${copy.title}`,
-      meta: `${copy.agent} changed ${copy.files} file${copy.files === 1 ? '' : 's'} in its own copy, on the branch ${copy.branch}. It reaches your project only when you add it.`,
+      title: copy.job || copy.title,
+      meta: `${copy.files} changed file${copy.files === 1 ? '' : 's'} not in your project yet${copy.job && copy.job !== copy.title ? `, from the chat ${copy.title}` : ''}`,
       actions: [
         { label: 'Add to project', run: () => act.addCopy(copy) },
         { label: 'Throw away', run: () => act.discardCopy(copy) },

@@ -834,6 +834,48 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
   });
 
+  test('a plain chat\'s job its agent merged by itself, with only a knowledge stamp left in its copy, is not work to add: the stamp goes in, or is let go, and the copy is tidied', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    fs.mkdirSync(path.join(repo, '.relay/knowledge/sums'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), '---\nverified: 2026-11-22\n---\n# Sums\n');
+    git('add', '-A');
+    git('commit', '-qm', 'a topic');
+    runtime = await world.start();
+    const lead = await open();
+    const copies = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      return value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>).copies ?? [];
+    };
+    const job = async (title: string, stamped: string) => {
+      const { loopId, runId } = start(lead, { title });
+      await ended(loopId);
+      await settle(lead);
+      const worktree = runtime.worktrees?.list().find((one) => one.runId === runId) as NonNullable<ReturnType<NonNullable<typeof runtime.worktrees>['get']>>;
+      // The agent merges its branch into the project by itself, as Lead does from a chat; a knowledge check then stamps a topic in the copy
+      await runtime.worktrees?.commit(worktree.id, title);
+      git('merge', '-q', '--no-ff', '-m', `merge ${title}`, worktree.branch);
+      fs.writeFileSync(path.join(worktree.path, '.relay/knowledge/sums/sums.md'), `---\nverified: ${stamped}\n---\n# Sums\n`);
+      return { runId, worktree };
+    };
+    const first = await job('Tidy the parser', '2026-11-23');
+    // What is left is one knowledge file, not the job's work
+    assert.deepEqual(await runtime.worktrees?.unmerged(first.worktree.id), { files: ['.relay/knowledge/sums/sums.md'], commits: 0 });
+    await runtime.landOwnFiles();
+    await waitFor('the first job to be closed', () => runtime.orchestration.landedAt(first.runId) !== null, 20000);
+    assert.match(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), /verified: 2026-11-23/);
+    // A second job stamps the same line from an older start: it cannot go in as it is, so it is let go with its copy
+    const second = await job('Tidy the printer', '2026-11-25');
+    fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), '---\nverified: 2026-11-24\n---\n# Sums\n');
+    git('commit', '-qam', 'the owner checks the topic');
+    await runtime.landOwnFiles();
+    await waitFor('the second job to be closed', () => runtime.orchestration.landedAt(second.runId) !== null, 20000);
+    assert.equal(runtime.worktrees?.get(second.worktree.id)?.state, 'removed');
+    assert.deepEqual(await copies(), []);
+    assert.equal(git('status', '--porcelain').trim(), '');
+  });
+
   test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: '1 failing' }]);
     world.permissions = 'auto';

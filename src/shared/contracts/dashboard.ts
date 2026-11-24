@@ -133,8 +133,11 @@ export const chatCopySchema = z.object({
   /** The chat the owner started that the job belongs to, its name and its agent. */
   chatId: z.string(),
   title: z.string(),
+  /** What the job was asked to do, in a line: its name (a chat hands out many). */
+  job: z.string().optional(),
   agent: z.string(),
   branch: z.string(),
+  /** Files it holds that are not in the project. */
   files: z.number(),
   working: z.boolean(),
   at: z.number(),
