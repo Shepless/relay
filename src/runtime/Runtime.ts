@@ -4,6 +4,8 @@ import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
+import { chatCopies } from './board/chatCopies';
+import type { ChatCopy } from '../shared/contracts/dashboard';
 import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
@@ -189,6 +191,8 @@ export class Runtime {
   readonly tools: ToolContext;
   /** What Relay's screens can do, offered to agents as tools: set by the host once its own parts exist. */
   relayActions: RelayActions | undefined;
+  /** The copies jobs from plain chats work in, and which hold work to add (see chatCopies.ts). */
+  readonly chatCopies: () => Promise<ChatCopy[]>;
   private readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
@@ -742,6 +746,13 @@ export class Runtime {
       );
       return next;
     };
+    this.chatCopies = chatCopies({
+      journal,
+      runs: () => this.orchestration.listRuns(),
+      worktrees: this.worktrees,
+      landed: (runId) => this.orchestration.landedAt(runId) !== null,
+      busy: (runId) => this.activity.busy(runId),
+    });
     const startingSlices = new Set<string>();
     this.handlers = {
       'agents.list': () => deps.agents?.() ?? [],
@@ -993,10 +1004,12 @@ export class Runtime {
       },
       'run.stop': (params) => this.orchestrator.stopRun(params.runId),
       'run.measures': (params) => (orchestration.getRun(params.runId) ? buildMeasures(this.core, params.runId) : undefined),
-      'dashboard.get': () => {
+      'dashboard.get': async () => {
         // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
         const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-        return buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
+        const copies = await this.chatCopies();
+        const board = buildDashboard(journal, orchestration, this.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs, now: this.core.clock.now() });
+        return { ...board, copies };
       },
       'session.work': (params) => {
         // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
@@ -1125,7 +1138,8 @@ export class Runtime {
       'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
       'worktree.merge': async (params) => (await this.worktrees?.merge(params.worktreeId, params.message)) ?? undefined,
       'git.view': (params) => this.git.view(params.cwd),
-      'git.graph': (params) => this.git.graph(params.cwd),
+      // (with the branches of plain chats' jobs, whose work is not in the project yet)
+      'git.graph': async (params) => this.git.graph(params.cwd, 150, (await this.chatCopies()).map((copy) => copy.branch)),
       'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
       'git.preview': async (params) => {
         const root = await this.git.repoOf(params.cwd);

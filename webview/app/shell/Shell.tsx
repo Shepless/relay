@@ -7,7 +7,6 @@ import { Button, IconButton } from '../Button';
 import { RunView } from '../board/RunView';
 import { ChatView } from '../chat/ChatView';
 import { TopicEditor } from '../cockpit/TopicEditor';
-import { usePending } from '../cockpit/Cockpit';
 import { useHealth } from '../cockpit/Health';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
@@ -31,7 +30,7 @@ import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogVi
 import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
-import { agentsAsking, milestoneProgress, milestoneWaits, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, chatsAtWork, milestoneProgress, milestoneWaits, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
 export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
@@ -228,7 +227,6 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     const answer = await bridge.host('host.knowledge.get', {});
     return answer.ok ? answer.value : undefined;
   }, { topics: ['knowledge', 'team'] }).value;
-  const pending = usePending(bridge, dashboard);
   const plan = usePlan(bridge);
   const setup = useSetup(bridge);
   const health = useHealth(bridge);
@@ -281,26 +279,26 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     }
   }, [setup.setup?.openedAt]);
 
-  const told = (answer: Parameters<typeof feedback.tell>[0], done?: string) => (feedback.tell(answer, done), pending.refresh());
+  const told = (answer: Parameters<typeof feedback.tell>[0], done?: string) => feedback.tell(answer, done);
   const act: InboxActions = {
     openChat: showChat,
     answer: (need, optionId) => void bridge.request('session.answer', { sessionId: need.sessionId, questionId: need.questionId as string, answer: { optionId } }).then((answer) => told(answer)),
     decide: (need, option) => void bridge.request('gate.resolve', { gateId: need.gateId as string, resolution: option }).then((answer) => told(answer)),
     carryOn: (need) => void bridge.request('session.resume', { sessionId: need.sessionId }).then((answer) => told(answer)),
     // (a job's work goes in the one safe way: combined with the project as it is now, tested, then added)
-    addCopy: (worktree) => {
+    addCopy: (copy) => {
       feedback.done('Adding it: combined with your project as it is now, and tested first…');
-      void (worktree.runId ? bridge.request('run.land', { runId: worktree.runId }) : bridge.request('worktree.merge', { worktreeId: worktree.id, message: "Add a Relay job's changes" })).then((answer) => {
+      void bridge.request('run.land', { runId: copy.runId }).then((answer) => {
         const result = answer.ok ? (answer.value as { state?: string; text?: string; files?: string[] }) : undefined;
         if (result?.state && result.state !== 'added' && result.state !== 'nothing' && 'text' in result) {
           feedback.fail(addedNot(result));
-          pending.refresh();
           return;
         }
         told(answer, result?.state === 'nothing' ? 'There was nothing to add.' : 'Added to your project.');
       });
     },
-    discardCopy: (worktree) => void bridge.request('worktree.remove', { worktreeId: worktree.id, discard: true }).then((answer) => told(answer, 'Thrown away.')),
+    // (the host asks first: work thrown away cannot be got back)
+    discardCopy: (copy) => void bridge.host('host.git.removeCopy', { worktreeId: copy.worktreeId }).then((answer) => (answer.ok && answer.value.problem ? feedback.fail(answer.value.problem) : told(answer))),
   };
   const roadmap: RoadmapActions = {
     retry: (specPath) => void bridge.host('host.plan.retry', { specPath }).then((answer) => feedback.tell(answer, 'Trying again.')),
@@ -343,13 +341,12 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   };
 
   // What needs the owner that is not a slice: a milestone that could not be merged, and what agents ask
-  const sliceRuns = new Set(planned.map((entry) => entry.slice.record?.runId).filter((id): id is string => !!id));
   const milestoneRows: InboxRow[] = (plan.plan?.milestones ?? [])
     .filter((milestone) => milestoneWaits(milestone))
     .map((milestone) => milestoneRow(milestone, roadmap, () => setPlace((current) => go.jump(current, 'roadmap', { kind: 'milestone', id: milestone.id }))));
   // A question asked in a slice's own chat is that slice's: it is shown on the slice, which then waits for the answer.
   // The rest (a milestone to review or merge, a question of a free chat) are listed by themselves
-  const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard, copies: pending.copies, sliceRuns }, act));
+  const { entries, rest } = withQuestions(planned, chatNeeds({ dashboard }, act));
   const others: InboxRow[] = [...milestoneRows, ...rest];
   // (what is drawn is the one list, thing for thing: said out loud in the error log if that is ever not so)
   const drawn = listedKeys(entries, others).sort().join('\n');
@@ -460,6 +457,9 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
         top={<RunControl run={running} names={runNames} />}
         others={others}
+        chats={chatsAtWork(dashboard)}
+        chat={view?.kind === 'chat' ? view.id : undefined}
+        onChat={showChat}
         need={picked?.kind === 'need' ? picked.key : picked?.kind === 'milestone' ? `milestone:${picked.id}` : undefined}
         onNeed={(key) => pick(key.startsWith('milestone:') ? { kind: 'milestone', id: key.slice('milestone:'.length) } : { kind: 'need', key })}
         now={now}
@@ -508,7 +508,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         return <p className="rl-muted rl-mid">{subs && !subs.length ? 'Add an AI tool to start.' : 'Pick a subscription.'}</p>;
       }
       if (place.section === 'git') {
-        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} />;
+        return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} names={new Map((dashboard?.copies ?? []).map((copy) => [copy.branch, `Chat: ${copy.title}`]))} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -605,12 +605,16 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     const owners = ownersOf(
       graph,
       [...entries.flatMap((entry) => (entry.slice.record?.mergeCommit ? [{ commit: entry.slice.record.mergeCommit, owner: `slice:${entry.slice.specPath}` }] : [])), ...milestones.flatMap((milestone) => (milestone.record?.mergeCommit ? [{ commit: milestone.record.mergeCommit, owner: `milestone:${milestone.id}` }] : []))],
-      milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])),
+      [...milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])), ...(dashboard?.copies ?? []).map((copy) => ({ ref: copy.branch, owner: `chat:${copy.chatId}` }))],
     );
     const owner = owners.get(hash);
     if (owner?.startsWith('slice:')) {
       const entry = entryOf(owner.slice('slice:'.length));
       return entry ? { label: `Open its slice: ${entry.n} ${entry.slice.title}`, open: () => open({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' }) } : undefined;
+    }
+    if (owner?.startsWith('chat:')) {
+      const copy = (dashboard?.copies ?? []).find((candidate) => `chat:${candidate.chatId}` === owner);
+      return copy ? { label: `Open its chat: ${copy.title}`, open: () => showChat(copy.chatId) } : undefined;
     }
     if (owner?.startsWith('milestone:')) {
       const milestone = milestones.find((candidate) => candidate.id === owner.slice('milestone:'.length));

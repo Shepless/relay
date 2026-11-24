@@ -592,7 +592,7 @@ export function LogView({ bridge }: { bridge: Bridge }) {
  * Git: the project's branches as a picture (main, each milestone's branch, each slice's, and where they
  * merged), what was left behind for the owner to decide, then everything Relay did, folded.
  */
-export function GitSection({ bridge, git, act, now, selected, onPick, onCommits }: { bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
+export function GitSection({ bridge, git, act, now, selected, onPick, onCommits, names }: { /** Plain chats' job branches, by the chat each belongs to. */ names?: ReadonlyMap<string, string>;  bridge: Bridge; git: GitActivityView | undefined; act: GitActions; now: number; selected?: string; onPick?(hash: string): void; onCommits?(commits: GitCommit[]): void }) {
   return (
     <>
       <PageTitle>Git</PageTitle>
@@ -606,7 +606,7 @@ export function GitSection({ bridge, git, act, now, selected, onPick, onCommits 
           {git.leftovers.length ? <div className="rl-subject">{leftBehind(git, act)}</div> : null}
           <h2 className="rl-s">Branches</h2>
           <p className="rl-muted">Click a commit to see what it changed.</p>
-          <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} />
+          <GitGraph bridge={bridge} now={now} selected={selected} onPick={onPick} onCommits={onCommits} names={names} />
           <details className="k-fold">
             <summary>Everything Relay did with git, step by step</summary>
             <div className="rl-subject">{gitLog(git, now)}</div>

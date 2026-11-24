@@ -65,14 +65,15 @@ export class GitActivity {
   /**
    * The shape of the project's branches, read from git itself: the latest commits of the branch checked
    * out and of every milestone's and slice's branch, newest first, each with its parents. A merge has two:
-   * the branch it is on, and the branch that was merged into it.
+   * the branch it is on, and the branch that was merged into it. `more` are other branches to draw too: those
+   * of jobs run from a plain chat, whose work is on a branch of its own until it is added.
    */
-  async graph(cwd: string, limit = 150): Promise<GitCommit[]> {
+  async graph(cwd: string, limit = 150, more: string[] = []): Promise<GitCommit[]> {
     const repoRoot = await this.repoOf(cwd);
     if (!repoRoot) {
       return [];
     }
-    const log = await this.deps.git.run(repoRoot, ['log', '--date-order', `-n${limit}`, '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%D', 'HEAD', '--branches=milestone/*', '--branches=slice/*']);
+    const log = await this.deps.git.run(repoRoot, ['log', '--date-order', `-n${limit}`, '--format=%H%x1f%P%x1f%ct%x1f%s%x1f%D', 'HEAD', '--branches=milestone/*', '--branches=slice/*', ...(await this.branchesIn(repoRoot, more))]);
     if (log.code !== 0) {
       return [];
     }
@@ -128,6 +129,17 @@ export class GitActivity {
     const changed = (await this.deps.git.run(repoRoot, ['status', '--porcelain'])).stdout.split('\n').filter((line) => line.length > 3).length;
     const copies = this.deps.worktrees()?.list().filter((copy) => copy.state === 'ready' && copy.repoRoot === repoRoot).length ?? 0;
     return { repoRoot, branch: branch.code === 0 ? branch.stdout.trim() : null, changed, copies, leftovers: await this.leftovers(repoRoot), actions: this.list(repoRoot) };
+  }
+
+  /** Of these branch names, the ones this repository has, as full refs: one gone (or another repository's) must not stop the picture. */
+  private async branchesIn(repoRoot: string, names: string[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const name of [...new Set(names)].filter((branch) => /^[\w./-]+$/.test(branch) && !branch.startsWith('-'))) {
+      if ((await this.deps.git.run(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])).code === 0) {
+        out.push(`refs/heads/${name}`);
+      }
+    }
+    return out;
   }
 
   /** What Relay left behind in this project: stashes of the user's changes, and copies of finished jobs. */

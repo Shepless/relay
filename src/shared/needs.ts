@@ -1,4 +1,4 @@
-import type { Dashboard, NeedsYou } from './contracts/dashboard';
+import type { ChatCopy, Dashboard, NeedsYou, Work } from './contracts/dashboard';
 import type { Plan, PlanMilestone, PlanSlice } from './contracts/plan';
 
 /**
@@ -14,11 +14,13 @@ export interface Need {
    * Why it waits: a plan to agree, the owner's review, a merge only they can start, a failure, a commit to make first,
    * or what an agent asks (an answer, a decision, a chat that was cut off or stopped).
    */
-  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | NeedsYou['kind'];
+  why: 'agree' | 'review' | 'merge' | 'failed' | 'commit' | 'add' | NeedsYou['kind'];
   specPath?: string;
   milestoneId?: string;
   /** What an agent asks, when that is what is waited on: a slice whose own job asks carries it too. */
   ask?: NeedsYou;
+  /** For 'add': the copy whose work, from a plain chat, is ready to be added to the project or thrown away. */
+  copy?: ChatCopy;
 }
 
 export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed' } as const;
@@ -149,8 +151,18 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
   for (const asked of asks.filter((candidate) => !taken.has(candidate.key))) {
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
   }
+  // Work a plain chat's job finished in its own copy: only the owner adds it to the project (or throws it away)
+  for (const copy of workToAdd(dashboard)) {
+    needs.push({ key: `add:${copy.runId}`, about: 'chat', why: 'add', copy });
+  }
   return needs;
 }
+
+/** The copies whose work, from a plain chat, waits for the owner to add it or throw it away: at rest, holding files. */
+export const workToAdd = (dashboard: Dashboard | undefined): ChatCopy[] => (dashboard?.copies ?? []).filter((copy) => !copy.working && copy.files > 0);
+
+/** The plain chats with an agent at work: what Home lists under Active beside the slices being built. A slice's own chat is shown as its slice. */
+export const chatsAtWork = (dashboard: Dashboard | undefined): Work[] => (dashboard?.now ?? []).filter((work) => !work.slice);
 
 /**
  * How a chat stands, said one way on its row in the list and at the top of its own page: something in it is asked
@@ -166,7 +178,7 @@ export function chatStanding(work: { stage: 'working' | 'your_turn' | 'done'; as
 }
 export const CHAT_WORD: Record<ChatStanding, string> = { needs: 'Needs you', work: 'Working', done: 'Done', open: 'Open' };
 
-/** The chats the owner started in which something is asked of them. */
-export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : [])));
+/** The chats the owner started in which something is asked of them, or whose work waits for them to add it. */
+export const chatsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.chatId] : need.copy ? [need.copy.chatId] : [])));
 /** The agents that ask the owner something. */
 export const agentsAsking = (needs: Need[]): Set<string> => new Set(needs.flatMap((need) => (need.ask ? [need.ask.agent] : [])));

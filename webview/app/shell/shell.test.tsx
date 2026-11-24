@@ -4,7 +4,7 @@ import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import type { SliceEvent } from '../../../src/shared/contracts/slices';
-import { agentsAsking, chatsAsking, needsOf } from '../../../src/shared/needs';
+import { agentsAsking, chatsAsking, chatsAtWork, needsOf, workToAdd } from '../../../src/shared/needs';
 import { matchCommands } from '../next/CommandBar';
 import { RunControl, runningOf, type Asked } from '../next/RunControl';
 import { chatNeeds } from '../next/Needs';
@@ -342,7 +342,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(shut, /aria-label="Needs you" data-open="false">.*<span class="k-ph-hint">1 failed · 2 planned · not agreed · 1 to decide<\/span>.*aria-label="Active" data-open="false">.*<span class="k-ph-hint">[^<]*building[^<]*<\/span>/);
     assert.match(renderToStaticMarkup(<SliceList entries={entries} selected=".relay/milestones/v1/01-core.md" onPick={noop} others={[]} now={NOW} />), /aria-label="Done" data-open="true">/);
     const quiet = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} now={NOW} />);
-    assert.match(quiet, /Nothing needs you\..*Nothing is being built\./);
+    assert.match(quiet, /Nothing needs you\..*Nothing is being worked on\./);
     assert.doesNotMatch(quiet, /Done|Up next|New chat/);
     // New chat is in Home's heading when the layout has room for it there
     assert.match(renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} onNewChat={noop} now={NOW} />), /^<header class="k-pagebar"><h2>Home<\/h2><button type="button" class="k-btn k-btn-primary">New chat<\/button><\/header>/);
@@ -709,7 +709,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     ]);
     // Home, drawn the way the screen draws it, is that list thing for thing: nothing more, nothing missing
     const act = new Proxy({}, { get: () => noop }) as never;
-    const { entries: drawn, rest } = withQuestions(entriesOf(withAll), chatNeeds({ dashboard: board, copies: [] }, act));
+    const { entries: drawn, rest } = withQuestions(entriesOf(withAll), chatNeeds({ dashboard: board }, act));
     const others = [...withAll.milestones.filter((candidate) => candidate.record?.state === 'awaiting' || candidate.record?.state === 'failed').map((candidate) => milestoneRow(candidate, act)), ...rest];
     assert.deepEqual(listedKeys(drawn, others).sort(), needs.map((need) => need.key).sort());
     // The chat list and the agent list say "needs you" for exactly the chats and agents in the list
@@ -721,25 +721,47 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.equal(chatRows([session('odd', { state: 'needs_user' })], [], dashboard(), [])[0].state, 'open');
   });
 
-  test('what needs the owner besides slices: what agents ask, problems first, nothing else: never a job\'s work (a slice\'s is merged by Relay, any other is on the Git page)', () => {
+  test('what needs the owner besides slices: what agents ask, problems first, then a plain chat\'s work to add (never a slice\'s, which Relay merges)', () => {
     const calls: string[] = [];
-    const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : '…')).join(',')}`) }) as never;
+    const act = new Proxy({}, { get: (_t, name) => (...args: unknown[]) => calls.push(`${String(name)}:${args.map((a) => (typeof a === 'string' ? a : (a as { runId?: string })?.runId ?? '…')).join(',')}`) }) as never;
+    const copy = (runId: string, files: number, working = false) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files, working, at: NOW });
     const rows = chatNeeds(
       {
-        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never] }),
-        copies: [{ worktree: { id: 'w1', runId: 'run-building' } as never, files: [{ path: 'a.ts' } as never] }, { worktree: { id: 'w2', runId: 'free-job' } as never, files: [{ path: 'b.ts' } as never] }, { worktree: { id: 'w3', runId: 'planning' } as never, files: [{ path: '.relay/milestones/M4/01-tape.md' } as never, { path: '.relay/roadmap.md' } as never] }],
-        sliceRuns: new Set(['run-building']),
+        dashboard: dashboard({ needsYou: [{ kind: 'answer', text: 'Which angle mode by default?', agent: 'Coder', sessionId: 's2', chatId: 's1', runId: null, questionId: 'q1', gateId: null, options: [{ id: 'deg', label: 'Degrees' }, { id: 'rad', label: 'Radians' }] }, { kind: 'cut_off', text: 'Cut off when the window closed', agent: 'Lead', sessionId: 's3', chatId: 's3', runId: null, questionId: null, gateId: null, options: [] }], yourTurn: [work('s1', 'Lead', 'idle'), { ...(work('s4', 'Lead', 'idle') as object), asks: false } as never], copies: [copy('free-job', 2), copy('still-working', 3, true), copy('nothing-in-it', 0)] }),
       },
       act,
     );
     assert.deepEqual(rows.map((row) => [row.key, row.status, row.title, row.actions.map((a) => a.label)]), [
       ['need:s3:cut_off', 'prob', 'Lead was cut off', ['Carry on']],
       ['need:s2:q1', 'needs', 'Coder asks', ['Degrees', 'Radians']],
+      ['add:free-job', 'needs', 'Work to add: Chat free-job', ['Add to project', 'Throw away']],
     ]);
+    assert.equal(rows[2].meta, 'Lead changed 2 files in its own copy, on the branch relay/lead-free-job. It reaches your project only when you add it.');
     assert.deepEqual(rows[1].chat, { sessionId: 's2', questionId: 'q1', chatId: 's1', runId: null, asks: true });
     rows[1].actions[0].run();
     rows[1].open?.();
-    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1']);
+    rows[2].actions[0].run();
+    rows[2].actions[1].run();
+    rows[2].open?.();
+    assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1', 'addCopy:free-job', 'discardCopy:free-job', 'openChat:chat-free-job']);
+  });
+
+  test('a plain chat is in the workflow: at work it is under Home\'s Active, and its finished work is one of the things that need the owner', () => {
+    const copy = { runId: 'job-1', worktreeId: 'w1', chatId: 'free', title: 'Tidy the parser', agent: 'Lead', branch: 'relay/lead-1', files: 3, working: false, at: NOW };
+    const working = (id: string, slice: boolean) => ({ sessionId: id, title: `Work ${id}`, slice, startedAt: NOW - 5 * MIN, root: { agent: 'Lead', state: 'working', activity: 'Thinking', children: [{ agent: 'Coder', state: 'working', activity: 'Editing src/a.ts', children: [] }] } }) as never;
+    const board = dashboard({ now: [working('free', false), working('build', true)], copies: [copy, { ...copy, runId: 'job-2', working: true }] });
+    // Active: the chat at work, not the slice's own chat (that is its slice)
+    assert.deepEqual(chatsAtWork(board).map((work) => work.sessionId), ['free']);
+    const home = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} chats={chatsAtWork(board)} chat="free" onChat={noop} now={NOW} />);
+    const shut = renderToStaticMarkup(<SliceList entries={[]} selected={undefined} onPick={noop} others={[]} chats={chatsAtWork(board)} closed={new Set(['home:active'])} onToggle={noop} now={NOW} />);
+    assert.match(shut, /aria-label="Active" data-open="false">.*<span class="k-ph-hint">1 chat<\/span>/);
+    assert.match(home, /<button type="button" class="rl-item rl-item-slice rl-is-work" aria-current="true">.*<b>Work free<\/b><span class="k-chip k-chip-work"><span class="k-spin" aria-hidden="true"><\/span>Working<\/span><span class="rl-sub">Coder: Editing src\/a\.ts<\/span><span class="rl-ago">5m ago<\/span><\/button>/);
+    // Its finished work needs the owner: in the one list, so it is counted and its chat says "Needs you"; still at work, it is not
+    assert.deepEqual(workToAdd(board).map((one) => one.runId), ['job-1']);
+    const needs = needsOf(undefined, board);
+    assert.deepEqual(needs.map((need) => [need.key, need.about, need.why]), [['add:job-1', 'chat', 'add']]);
+    assert.deepEqual([...chatsAsking(needs)], ['free']);
+    assert.deepEqual(listedKeys([], chatNeeds({ dashboard: board }, new Proxy({}, { get: () => noop }) as never)).sort(), ['add:job-1']);
   });
 
   test('Agents are listed by what they are doing; Knowledge lists topics, with what agents suggested first', () => {
