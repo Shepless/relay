@@ -119,7 +119,7 @@ export function plainSubject(subject: string): string {
 }
 
 /** The project's branches as lines and nodes: each commit a node on its branch's line, merges joining the lines. */
-export function GitGraphView({ commits, now, selected, onPick }: { commits: GitCommit[]; now: number; /** The commit whose detail is shown beside the picture. */ selected?: string; onPick?(hash: string): void }) {
+export function GitGraphView({ commits, now, selected, onPick, names }: { commits: GitCommit[]; now: number; /** The commit whose detail is shown beside the picture. */ selected?: string; onPick?(hash: string): void; /** What a branch is called on the picture when its own name says little: a plain chat's job, by its chat. */ names?: ReadonlyMap<string, string> }) {
   const layout = layoutGraph(commits);
   const x = (col: number) => LEFT + col * COL;
   const y = (row: number) => row * ROW + ROW / 2;
@@ -140,7 +140,7 @@ export function GitGraphView({ commits, now, selected, onPick }: { commits: GitC
       <div className="gg-legend">
         {([0, 1, 2] as Level[]).map((level) => (
           <span key={level}>
-            <i className={`gg-dot gg-l${level}`} aria-hidden="true" /> {LEVEL_WORD[level]}
+            <i className={`gg-dot gg-l${level}`} aria-hidden="true" /> {level === 1 && commits.some((commit) => commit.refs.some((ref) => names?.has(ref))) ? 'A milestone, or a chat\'s work' : LEVEL_WORD[level]}
           </span>
         ))}
         <span>
@@ -166,8 +166,8 @@ export function GitGraphView({ commits, now, selected, onPick }: { commits: GitC
               {...(onPick ? { role: 'button', tabIndex: 0, 'aria-current': selected === commit.hash ? ('true' as const) : undefined, onClick: () => onPick(commit.hash), onKeyDown: (event) => (event.key === 'Enter' || event.key === ' ') && (event.preventDefault(), onPick(commit.hash)) } : {})}
             >
               {commit.refs.map((ref) => (
-                <span key={ref} className={`gg-ref gg-l${ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') ? 1 : 0}`}>
-                  {ref}
+                <span key={ref} className={`gg-ref gg-l${ref.startsWith('slice/') ? 2 : ref.startsWith('milestone/') || names?.has(ref) ? 1 : 0}`} title={names?.has(ref) ? ref : undefined}>
+                  {names?.get(ref) ?? ref}
                 </span>
               ))}
               <span className="gg-subject">{plainSubject(commit.subject)}</span>
@@ -213,13 +213,13 @@ export function ownersOf(commits: GitCommit[], merges: { commit: string; owner: 
   return owners;
 }
 
-export function GitGraph({ bridge, now, selected, onPick, onCommits }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void }) {
+export function GitGraph({ bridge, now, selected, onPick, onCommits, names }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void; names?: ReadonlyMap<string, string> }) {
   const commits = useQuery(bridge, async () => {
     const answer = await bridge.host('host.git.graph', {});
     if (answer.ok) {
       onCommits?.(answer.value);
     }
     return answer.ok ? answer.value : undefined;
-  }, { tables: ['git_actions', 'worktrees'], everyMs: 5000 }).value;
-  return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} /> : <p className="sp-note">Reading the branches…</p>;
+  }, { tables: ['git_actions', 'worktrees', 'runs'], everyMs: 5000 }).value;
+  return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} names={names} /> : <p className="sp-note">Reading the branches…</p>;
 }

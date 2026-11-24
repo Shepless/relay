@@ -12,6 +12,7 @@ import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
+import type { Dashboard } from '../../shared/contracts/dashboard';
 import { sliceLine, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
@@ -799,6 +800,38 @@ suite('Review loop, checks and receipts', function () {
     ]);
     // Another project's slice of the same path is not this one's
     assert.deepEqual(value((await runtime.request('slice.knowledge', { project: '/elsewhere', specPath: spec })) as Outcome<SliceKnowledge[]>), []);
+  });
+
+  test('a plain chat\'s job is in the workflow: listed while at work, its finished work waits to be added, and its branch is on the Git picture', async () => {
+    world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
+    world.permissions = 'auto';
+    world.autoMerge = true;
+    runtime = await world.start();
+    const lead = await open();
+    const copies = async () => {
+      // (the list is kept a moment: read again past that)
+      world.time += 0;
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      return value((await runtime.request('dashboard.get', {})) as Outcome<Dashboard>).copies ?? [];
+    };
+    // A job from a plain chat (no slice), approved: its work stays in its own copy, for the owner
+    const { loopId, runId } = start(lead, { title: 'Tidy the parser' });
+    await ended(loopId);
+    await settle(lead);
+    const [copy] = await copies();
+    assert.deepEqual([copy?.runId, copy?.chatId, copy?.working, copy?.files > 0, copy?.branch.length > 0], [runId, lead.id, false, true, true]);
+    // Its branch is drawn on the Git picture
+    const graph = value((await runtime.request('git.graph', { cwd: repo })) as Outcome<{ refs: string[] }[]>);
+    assert.equal(graph.some((commit) => commit.refs.includes(copy.branch)), true);
+    // Added: it is no longer waiting
+    await runtime.request('run.land', { runId });
+    await waitFor('its work to be added', () => runtime.orchestration.landedAt(runId) !== null);
+    assert.deepEqual(await copies(), []);
+    // A slice's build is never in this list: Relay merges it by itself
+    const slice = start(lead, { specPath: '.relay/milestones/v1/parser.md' });
+    await ended(slice.loopId);
+    assert.equal((await copies()).some((one) => one.runId === slice.runId), false);
+    await settle(lead);
   });
 
   test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {

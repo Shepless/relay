@@ -2,6 +2,7 @@ import { sliceTarget } from '../../../src/shared/contracts/product';
 import type { Running } from '../next/RunControl';
 import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
+import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
@@ -287,6 +288,35 @@ export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; 
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** Who in a chat is at work, and on what, in a line: the first agent working, deepest first ("Coder: Editing src/a.ts"). */
+export function workingLine(node: WorkNode): string | undefined {
+  for (const child of node.children) {
+    const deeper = workingLine(child);
+    if (deeper) {
+      return deeper;
+    }
+  }
+  return node.state === 'working' || node.state === 'starting' ? `${node.agent}: ${node.activity || 'working'}` : undefined;
+}
+
+/** A plain chat with an agent at work, on Home beside the slices being built: its name, who is at work and on what. */
+export function ChatItem({ work, current, onPick, now }: { work: Work; current?: boolean; onPick(sessionId: string): void; now: number }) {
+  return (
+    <button type="button" className="rl-item rl-item-slice rl-is-work" aria-current={current ? 'true' : undefined} onClick={() => onPick(work.sessionId)}>
+      <span className="rl-ico rl-round" aria-hidden="true">
+        <span className="codicon codicon-comment" />
+      </span>
+      <b>{work.title}</b>
+      <span className="k-chip k-chip-work">
+        <span className="k-spin" aria-hidden="true" />
+        Working
+      </span>
+      <span className="rl-sub">{workingLine(work.root) ?? `${work.root.agent}: working`}</span>
+      <span className="rl-ago">{agoOf(work.startedAt, now)}</span>
+    </button>
+  );
+}
+
 /** What a closed group of slices holds, in a few words: "1 building · 1 testing". */
 function tally(entries: SliceEntry[], more: string[] = []): string {
   const counts = new Map<string, number>();
@@ -305,7 +335,7 @@ export const HOME_CLOSED = ['home:next', 'home:done'];
  * done, each a panel that opens and closes (see Panel). Other things that need the owner (a question in a chat, a
  * milestone waiting on "commit first") are under "Needs you" too: it is the one list of what waits on them.
  */
-export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now, empty }: { entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
+export function SliceList({ entries, selected, onPick, closed, onToggle, top, others, need, onNeed, onNewChat, now, empty, chats = [], chat, onChat }: { /** Plain chats with an agent at work: under Active, beside the slices being built (the one rule chatsAtWork). */ chats?: Work[]; /** The chat open beside the list. */ chat?: string; onChat?(sessionId: string): void;  entries: SliceEntry[]; /** New chat, in the heading (left out when the layout already has one above). */ onNewChat?(): void; selected: string | undefined; onPick(specPath: string): void; /** The panels that are closed, by name ("home:done"); left out, Up next and Done are. */ closed?: ReadonlySet<string>; onToggle?(id: string): void; top?: ReactNode; others: InboxRow[]; /** The other thing that needs the owner which is open in the middle, by its key. */ need?: string; onNeed?(key: string): void; now: number; empty?: ReactNode }) {
   const needs = inGroup(entries, 'needs');
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
@@ -359,7 +389,15 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
             ))
           : undefined,
       )}
-      {group('home:active', 'Active', 'work', active, tally(active), 'Nothing is being built.')}
+      {group(
+        'home:active',
+        'Active',
+        'work',
+        active,
+        tally(active, chats.length ? [plural(chats.length, 'chat')] : []),
+        'Nothing is being worked on.',
+        chats.length ? chats.map((work) => <ChatItem key={work.sessionId} work={work} current={chat === work.sessionId} onPick={(id) => onChat?.(id)} now={now} />) : undefined,
+      )}
       {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready to build`, '') : null}
       {done.length ? group('home:done', 'Done', 'done', done, `last one ${agoOf(Math.max(...done.map((entry) => entry.at ?? 0)), now)}`, '') : null}
     </>
@@ -395,6 +433,8 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
           ))}
         </div>
       </section>
+      {/* (work to add: what it changed, its commits, and what it would do to your own uncommitted files, as on a slice's Git tab) */}
+      {row.job ? <JobGit bridge={bridge} runId={row.job} now={Date.now()} /> : null}
     </>
   );
 }

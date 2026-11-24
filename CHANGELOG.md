@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0 (2026-11-24)
+
+- **A chat that is not part of a slice is part of Relay's workflow.** Work started from a plain chat used to be
+  invisible outside that chat. Now:
+  - While an agent in it is at work, the chat is under Home's Active, beside the slices being built, with who
+    is working and on what.
+  - When its job has finished work in its own copy, that work is under Needs you as "Work to add", counted like
+    everything else, with Add to project and Throw away, and its files, commits and branch on the same page. Its
+    chat says "Needs you" until it is dealt with. (Agents already told you it would be there; now it is.)
+  - Its branch is drawn on the Git picture, named after its chat, and a commit on it opens the chat.
+
 ## 0.13.3 (2026-11-23)
 
 - **Changed files in a chat look like changed files everywhere else.** The list under an agent's reply, the

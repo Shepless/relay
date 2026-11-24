@@ -274,6 +274,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
         // The chat's own name: what the user called it, else what they first asked. Its jobs are steps under it.
         title: chatTitle(session) ?? root.headline ?? (latest?.objective ? firstLine(latest.objective) : `${session.agentName}'s chat`),
         runId: latest?.id ?? null,
+        slice: mineRuns.some((run) => !!run.specPath),
         active: anyActive(root),
         root,
         loops: mineRuns.flatMap((run) => store.listLoops(run.id).map((loop) => loopStory(loop, store, tasksOfRun.get(run.id) ?? []))),
