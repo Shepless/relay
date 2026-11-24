@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-11-24)
 
 - **A chat that is not part of a slice is part of Relay's workflow.** Work started from a plain chat used to be
   invisible outside that chat. Now:
