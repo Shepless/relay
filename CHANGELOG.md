@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Asking for changes on a slice works even after its agent wrapped up.** Lead could close a slice's job
+  (`run_finish`) once the reviewers approved, while the slice still waited for your review, and then "Ask for
+  changes" failed with "is not an active run of yours". A slice's job is now closed only by Relay, when the
+  slice is merged; and a job closed early before this fix is opened again when you ask for changes.
+
 ## 0.14.1 (2026-11-24)
 
 - **No more false "Work to add" cards.** When Lead merged a job's work itself, Relay's knowledge check could

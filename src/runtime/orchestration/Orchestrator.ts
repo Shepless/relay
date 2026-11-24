@@ -268,6 +268,12 @@ export class Orchestrator {
     if (!run.ok) {
       return run;
     }
+    // A slice's job is Relay's to close, once the slice's work is merged: until then the owner may still ask for
+    // changes, which go back to the same job. Closing it here would leave that with nowhere to go
+    if (run.value.specPath && this.deps.store.landedAt(input.runId) === null) {
+      this.deps.log.info('run.finish_kept_open', { runId: input.runId });
+      return ok({ runId: input.runId, state: run.value.state, next: "This is a slice's job: Relay closes it by itself once the slice's work is merged, so the user can still ask for changes on it. There is nothing to close; tell the user where the slice stands." });
+    }
     const tasks = this.deps.store.listTasks(input.runId);
     const open = tasks.filter((task) => !isTerminal(TASK_TRANSITIONS, task.state) && task.state !== 'failed');
     const active = this.activeDispatches(input.runId);

@@ -1358,6 +1358,10 @@ export class Runtime {
     if (!asked) {
       return 'This slice is not waiting for your review.';
     }
+    // (its job closed early, by its agent, while it waited for the owner: it is opened again, its work still in its copy)
+    if (run.state === 'completed' && this.orchestration.reopenRun(run.id)) {
+      this.core.log.info('run.reopened', { runId: run.id });
+    }
     const started = this.reviewLoop.start(run.coordinatorSessionId, {
       runId: run.id,
       title: `${last.title.replace(/ \(changes you asked for\)$/, '')} (changes you asked for)`,
