@@ -31,7 +31,7 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - A change to build, check and review: review_loop_start. Relay runs the project check itself; do not run the full check yourself when it will.
 - Other work for another agent: run_create, then task_create, then worker_start. Its report arrives as a message.
 - A task you were given: report it exactly once with report_done (a review also carries a verdict), even when you could not do it. A question for your coordinator: ask.
-- Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). The user decides whether to keep it.
+- Something lasting you learned about this project that the next agent should know: propose_note (or propose_knowledge for a subject no pack covers). It is added at once: nothing waits for anyone to accept it.
 - A question for the user: ask_user. A decision that blocks a task: gate_create.
 - When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
 Relay keeps the project's roadmap, and you can work it from a chat with the user as they do from their screens (an agent given a task by another agent can read these, not change them):
@@ -164,7 +164,7 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       // The user's workflow files (shared, and this project's own), read when asked: an edit takes effect at once
       workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath))).workflows.values()],
       knowledgeUpkeep: upkeepHost,
-      // A suggestion the user accepted: a note is added to its topic's notes; a new topic gets its folder and front page
+      // A note or topic an agent gave (added at once), or one the user accepted after it could not be: a note is added to its topic's notes; a new topic gets its folder and front page
       applyProposal: async (proposal) => {
         try {
           const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
