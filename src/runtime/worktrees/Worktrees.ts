@@ -263,6 +263,52 @@ export class Worktrees {
     return top.code === 0 && top.stdout.trim() ? top.stdout.trim() : undefined;
   }
 
+  /** Links what the project's settings name (git-ignored folders and files of the main folder) into a copy, where it is not there yet. */
+  private async linkShared(repoRoot: string, target: string, link: string[]): Promise<void> {
+    for (const shared of link) {
+      const inside = relativeInside(repoRoot, shared);
+      const source = inside && path.join(repoRoot, inside);
+      // Only something git ignores is linked: a tracked folder is already in the worktree
+      if (inside && source && fs.existsSync(source) && !fs.existsSync(path.join(target, inside)) && (await this.ignored(repoRoot, inside))) {
+        await fs.promises.mkdir(path.dirname(path.join(target, inside)), { recursive: true });
+        await fs.promises.symlink(source, path.join(target, inside), fs.statSync(source).isDirectory() ? 'dir' : 'file').catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Adds folders to what the project's copies have linked from its main folder (its `.relay/worktrees.json`),
+   * and links them into the copies of it that exist already. Only something git ignores is ever linked.
+   */
+  async addLinks(repoRoot: string, add: string[]): Promise<string[]> {
+    const file = path.join(repoRoot, '.relay', 'worktrees.json');
+    let raw: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+      raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      // no file yet
+    }
+    const had = Array.isArray(raw.link) ? raw.link.filter((entry): entry is string => typeof entry === 'string') : [];
+    const wanted: string[] = [];
+    for (const entry of add) {
+      const inside = relativeInside(repoRoot, entry);
+      if (inside && !had.includes(inside) && !wanted.includes(inside) && fs.existsSync(path.join(repoRoot, inside)) && (await this.ignored(repoRoot, inside))) {
+        wanted.push(inside);
+      }
+    }
+    if (wanted.length) {
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, `${JSON.stringify({ ...raw, link: [...had, ...wanted] }, null, 2)}\n`);
+    }
+    for (const worktree of this.list()) {
+      if (worktree.repoRoot === repoRoot && worktree.state === 'ready') {
+        await this.linkShared(repoRoot, worktree.path, [...had, ...wanted]);
+      }
+    }
+    return wanted;
+  }
+
   /** The project's `.relay/worktrees.json`, or the defaults (nothing linked, copied or run) when there is none or it is not valid. */
   settingsOf(repoRoot: string): WorktreeSettings {
     try {
@@ -353,15 +399,7 @@ export class Worktrees {
 
     const settings = this.settingsOf(repoRoot);
     this.step(id, 'linking');
-    for (const shared of settings.link) {
-      const inside = relativeInside(repoRoot, shared);
-      const source = inside && path.join(repoRoot, inside);
-      // Only something git ignores is linked: a tracked folder is already in the worktree
-      if (inside && source && fs.existsSync(source) && !fs.existsSync(path.join(target, inside)) && (await this.ignored(repoRoot, inside))) {
-        await fs.promises.mkdir(path.dirname(path.join(target, inside)), { recursive: true });
-        await fs.promises.symlink(source, path.join(target, inside), fs.statSync(source).isDirectory() ? 'dir' : 'file').catch(() => undefined);
-      }
-    }
+    await this.linkShared(repoRoot, target, settings.link);
     this.step(id, 'copying');
     for (const file of settings.copy) {
       const inside = relativeInside(repoRoot, file);

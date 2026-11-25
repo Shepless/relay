@@ -396,7 +396,7 @@ export class ReviewLoop {
         phase = 'check';
       }
       const folder = this.folderOf(run);
-      const stamp = await changes.snapshot(folder, { runId: run.id, loopId });
+      let stamp = await changes.snapshot(folder, { runId: run.id, loopId });
 
       if (phase === 'check') {
         save();
@@ -414,8 +414,14 @@ export class ReviewLoop {
           this.gate(loopId, run, builderTask as string, 'The project check was not allowed to run, so the work cannot be verified.');
           return this.finish(loopId, 'changes_needed', 'check_refused');
         }
+        if (checked.kind === 'none' && checked.unrunnable) {
+          // (said once, in the chat of the agent in charge: this build is not tested by Relay, and why)
+          this.deps.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `no-check:${loopId}`, kind: 'notice', payload: { noticeKind: 'no_check', text: `Relay could not run this project's tests, so it will not test this build itself: ${checked.unrunnable}. Set the test command on the Roadmap in Relay ("Set the test command"), and later builds are tested.` } });
+        }
         if (checked.kind === 'ran') {
           store.setLoopConfigFlag(loopId, 'checkRequired', true);
+          // (the files it ran on: a copy can gain a link the tests needed while Relay worked out how to run them)
+          stamp = checked.check.treeStamp;
         }
         if (checked.kind === 'ran' && checked.check.state !== 'passed') {
           if (round >= maxRounds) {

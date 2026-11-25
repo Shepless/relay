@@ -134,7 +134,15 @@ A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/road
 - `.relay/milestones/<id>/<slice>.md`: one slice's plan, with three sections Relay reads. `## Outcome` is one
   sentence. `## Acceptance` is the checks, one per line: `- [ ] A sentence (proof: tests | id: short-name)`.
   `## Tasks` is the work in order.
-- `.relay/rules.md`: may name the test command, as `check-command: npm test`.
+- `.relay/rules.md`: may name the test command, as `check-command: npm test`. Without one, Relay guesses from
+  the project's files (`Cargo.toml` → `cargo test`, `package.json` → `npm test`, …). A command that cannot even
+  start on this computer (exit 127 or 126: its program is not installed) is never a failing test: its check is
+  `not_started`, which is no verdict. An agent then reads the project (Makefile, scripts, AGENTS.md, CI) in a
+  look-only chat of Relay's own and names the command its developers really run, and any git-ignored folders a
+  copy needs for it. Relay writes that here and into `.relay/worktrees.json`, links the folders into the
+  project's copies, and runs the tests with it (`Checks.findCheck`, set in `Runtime`). If that cannot start
+  either, both files go back as they were. With nothing found, the project is treated as having no tests, and
+  the chat is told why.
 - `.relay/reports/`: receipts.
 
 These files say what to build. Where a slice is comes from the store, not from these files.
@@ -377,6 +385,7 @@ added to a screen.
 | How a build, check and review stands | `LOOP_SAYS` in `webview/app/next/status.tsx` | Its card and the chat's outline |
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
+| Whether a test run counts as a verdict (passed, failed) or never started | `couldNotStart` in `src/runtime/checks/Checks.ts` | The check's record, the review's verdict, adding work, the job's graph |
 | A plain chat's job copy: at work, or holding work not in the project | `chatCopies` in `src/runtime/board/chatCopies.ts` (the dashboard's `copies`) | `workToAdd` (Needs you), the Git picture's branches |
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, removing a copy, closing a plain chat's job whose work is all in (`keepRelayFolder`) |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |

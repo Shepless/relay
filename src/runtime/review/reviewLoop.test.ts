@@ -8,7 +8,8 @@ import type { Check, Review } from '../../shared/contracts/orchestration';
 import { parseTestCounts, resolveProjectCheck, withCheckCommand } from '../checks/projectCheck';
 import { callTool } from '../orchestration/tools';
 import { inLane, type ReceiptData } from '../receipts/Receipts';
-import type { Runtime } from '../Runtime';
+import { checkFoundIn, type Runtime } from '../Runtime';
+import { couldNotStart } from '../checks/Checks';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 import { loopVerdict } from './verdict';
@@ -1200,6 +1201,78 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(calls.filter((call) => call === 'failed').length, 1);
   });
 
+  test('a test command that cannot start on this computer is not a failing test: an agent finds the project\'s own, Relay keeps it in .relay/ with what a copy needs linked, and the work is tested with it', async () => {
+    // (the project keeps a local tool folder that git ignores, which its real check needs)
+    fs.writeFileSync(path.join(repo, '.gitignore'), '.tools/\n');
+    fs.mkdirSync(path.join(repo, '.tools'));
+    fs.writeFileSync(path.join(repo, '.tools', 'python'), 'the tools\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'ignore the tools');
+    const commands = (world.commands = new ScriptedCommands([{ code: 127, tail: 'sh: ./run-checks: command not found\n' }, { code: 0, tail: '4 passed\n' }]));
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const asked: string[] = [];
+    (runtime as unknown as { askAside: (deps: unknown, folder: string, text: string) => Promise<string> }).askAside = async (_deps, folder, text) => (asked.push(`${folder}\n${text}`), 'I read the Makefile.\n\ncheck-command: `make test-changed`\nlink: .tools/');
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    assert.equal(loopOf(loopId)?.state, 'approved');
+    // The agent was asked once, in the project's own folder, with what the shell said
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], new RegExp(`^${repo}\n`));
+    assert.match(asked[0], /`\.\/run-checks`, could not even start[\s\S]*command not found/);
+    // What it found is the project's test command from now on, and what it needs is linked into copies
+    assert.match(read('.relay/rules.md'), /^check-command: make test-changed$/m);
+    assert.deepEqual(JSON.parse(read('.relay/worktrees.json')).link, ['.tools']);
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    assert.equal(fs.readFileSync(path.join(worktree?.path as string, '.tools', 'python'), 'utf8'), 'the tools\n');
+    assert.deepEqual(commands.calls.map((call) => call.command), ['./run-checks', 'make test-changed']);
+    assert.deepEqual(runtime.orchestration.listChecks(runId).map((check) => [check.command, check.state]), [['./run-checks', 'not_started'], ['make test-changed', 'passed']]);
+    // Tested, it is added, with nothing asked of the owner; the link is not part of its work
+    assert.equal((await runtime.land(runId)).state, 'added');
+    assert.match(read('a.txt'), /^built by /);
+    assert.equal(git('ls-files', '.tools').trim(), '');
+  });
+
+  test('a test command that cannot start, and no agent finds another: it is not called a failure; looked for once, the work is built and added untested, and the chat is told why', async () => {
+    const commands = (world.commands = new ScriptedCommands([{ code: 127, tail: 'sh: ./run-checks: command not found\n' }]));
+    world.permissions = 'auto';
+    runtime = await world.start();
+    let looked = 0;
+    const find = runtime.checks.findCheck;
+    runtime.checks.findCheck = async (input) => (looked++, find?.(input));
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    assert.deepEqual([loopOf(loopId)?.state, loopOf(loopId)?.endedReason], ['approved', null]);
+    const notice = runtime.journal.listItems(lead.id).find((item) => item.itemId === `no-check:${loopId}`);
+    assert.match(String(notice?.payload.text), /Relay could not run this project's tests, so it will not test this build itself: `\.\/run-checks` could not start on this computer \(sh: \.\/run-checks: command not found\), and no other way to run the project's tests was found/);
+    const landed = await runtime.land(runId);
+    assert.deepEqual([landed.state, /fail/i.test(landed.text)], ['added', false]);
+    // (the agent looked once; the command was tried again when the work was added, and not looked for again)
+    assert.equal(looked, 1);
+    assert.deepEqual(commands.calls.map((call) => call.command), ['./run-checks', './run-checks']);
+    assert.doesNotMatch(read('.relay/rules.md'), /check-command: none/);
+  });
+
+  test('work whose earlier tests never started (an older Relay ran a guess, `cargo test`, that is not installed): adding it does not run that guess again, and is not "the tests fail"', async () => {
+    const commands = (world.commands = new ScriptedCommands([{ code: 0, tail: '3 passed\n' }]));
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const { loopId, runId } = start(lead);
+    await ended(loopId);
+    // (as it was left: the work moved on since its tests passed, and the last check was a command that was not there)
+    const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
+    fs.writeFileSync(path.join(worktree?.path as string, 'b.txt'), 'more\n');
+    const stamp = (await runtime.changes.snapshot(worktree?.path as string)) as string;
+    const old = runtime.orchestration.startCheck({ runId, command: 'cargo test', treeStamp: stamp });
+    runtime.orchestration.finishCheck(old.id, 'failed', { exitCode: 127, tail: 'sh: cargo: command not found\n' });
+    const landed = await runtime.land(runId);
+    assert.equal(landed.state, 'added');
+    assert.deepEqual(commands.calls.map((call) => call.command), ['./run-checks', './run-checks']);
+  });
+
   test('a slice held by a late check, with the changes then made on the same job: it is merged, and no longer says it is held', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
     world.permissions = 'auto';
@@ -1949,6 +2022,21 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
     assert.equal(loopOf(job.loopId)?.state, 'approved');
     assert.equal(front(receiptOf(job.loopId), 'files'), '[a.txt]');
+  });
+
+  test('a check that never started is told apart from a failing one; an agent\'s answer is read for the command and the folders to link', () => {
+    assert.equal(couldNotStart(127, 'sh: cargo: command not found\n'), true);
+    assert.equal(couldNotStart(126, 'sh: ./run-checks: Permission denied\n'), true);
+    assert.equal(couldNotStart(2, 'cargo test --workspace --locked --offline\nmake: cargo: No such file or directory\nmake: *** [test] Error 127\n'), true);
+    assert.equal(couldNotStart(1, '1 failing\n'), false);
+    assert.equal(couldNotStart(2, `${'a test line\n'.repeat(40)}make: *** [test] Error 127\n`), false);
+    assert.equal(couldNotStart(0, ''), false);
+    assert.equal(couldNotStart(null, ''), false);
+    assert.deepEqual(checkFoundIn('I read the Makefile.\n\ncheck-command: `make test-changed`\nlink: .rebuild-qa/, `tools/env`'), { command: 'make test-changed', link: ['.rebuild-qa', 'tools/env'] });
+    assert.deepEqual(checkFoundIn('check-command: npm test\nlink: none'), { command: 'npm test', link: [] });
+    assert.equal(checkFoundIn('check-command: none'), undefined);
+    assert.equal(checkFoundIn('Reply with:\ncheck-command: <the command>\nlink: <ignored folders>'), undefined);
+    assert.equal(checkFoundIn('I could not tell.'), undefined);
   });
 
   test('check commands are found and their counts read; lanes match paths', () => {

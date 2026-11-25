@@ -32,7 +32,8 @@ import { Consents } from './store/Consents';
 import { buildDashboard, loopStory } from './board/dashboard';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
-import { Checks } from './checks/Checks';
+import { Checks, couldNotStart } from './checks/Checks';
+import { withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
@@ -352,27 +353,8 @@ export class Runtime {
       // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
       // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
       this.worktrees.reword = async ({ folder, message, refusal }) => {
-        const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
-        const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
-        if (!agent) {
-          return undefined;
-        }
-        const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: folder, internal: true, lookOnly: true });
-        if (!opened.ok) {
-          return undefined;
-        }
-        try {
-          this.sessions.send(opened.value.id, { source: 'system', from: 'Relay', text: rewordAsk(message, refusal) });
-          await this.sessions.settled(opened.value.id);
-          const said = this.journal
-            .listItems(opened.value.id)
-            .filter((item) => item.kind === 'assistant_message')
-            .map((item) => String(item.payload.text ?? ''))
-            .join('\n');
-          return commitLineOf(said);
-        } finally {
-          await this.sessions.close(opened.value.id);
-        }
+        const said = await this.askAside(deps, folder, rewordAsk(message, refusal));
+        return said === undefined ? undefined : commitLineOf(said);
       };
     }
     this.milestones = new Milestones({
@@ -480,6 +462,39 @@ export class Runtime {
     });
     const gitRunner = deps.git ?? new NodeGitRunner();
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
+    // A project's test command that could not even start here: an agent reads the project and says what its developers
+    // run, and what a copy needs linked to run it. Relay keeps both in the project's `.relay/` (committed by itself)
+    this.checks.findCheck = async ({ project, command, output }) => {
+      const said = await this.askAside(deps, project, findCheckAsk(command, output, this.worktrees?.settingsOf(project).link ?? []));
+      const found = said === undefined ? undefined : checkFoundIn(said);
+      if (!found) {
+        return undefined;
+      }
+      const rulesFile = nodePath.join(project, '.relay', 'rules.md');
+      const settingsFile = nodePath.join(project, '.relay', 'worktrees.json');
+      const before = (file: string) => {
+        try {
+          return fs.readFileSync(file, 'utf8');
+        } catch {
+          return undefined;
+        }
+      };
+      const rules = before(rulesFile);
+      const settings = before(settingsFile);
+      await fs.promises.mkdir(nodePath.dirname(rulesFile), { recursive: true });
+      await fs.promises.writeFile(rulesFile, withCheckCommand(rules ?? '', found.command));
+      const linked = (await this.worktrees?.addLinks(project, found.link)) ?? [];
+      this.core.log.info('check.command_found', { project, was: command, now: found.command, linked: linked.join(', ') });
+      void this.worktrees?.keepRelay(project).catch(() => false);
+      const undo = async () => {
+        for (const [file, text] of [[rulesFile, rules], [settingsFile, settings]] as const) {
+          await (text === undefined ? fs.promises.rm(file, { force: true }) : fs.promises.writeFile(file, text));
+        }
+        this.core.log.info('check.command_undone', { project, was: found.command });
+        void this.worktrees?.keepRelay(project).catch(() => false);
+      };
+      return { command: found.command, undo };
+    };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
     this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep });
     // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
@@ -1749,8 +1764,12 @@ export class Runtime {
         return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
       }
       if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
-        const test = () => this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
+        // (the command its last check ran, unless that one never started: the project's own is worked out again)
+        const last = earlier.at(-1);
+        const test = () => this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: last && last.state !== 'not_started' && !couldNotStart(last.exitCode ?? null, last.tail ?? '') ? last.command : undefined });
         let checked = await test();
+        // (what was tested: a copy can gain a link the tests needed while they were worked out, and it is that that goes in)
+        stamp = checked.kind === 'ran' ? checked.check.treeStamp : stamp;
         // The tests fail on the combined work: a slice's builder finds out why and fixes it in the slice's own
         // worktree, and they are run again. The owner is asked only when that did not work, with what was found
         const fixer = this.sliceRecords.ofRun(runId) ? this.builderOf(runId) : undefined;
@@ -1766,6 +1785,7 @@ export class Runtime {
           stamp = (await this.changes.snapshot(worktree.path, { runId })) ?? stamp;
           this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
           checked = await test();
+          stamp = checked.kind === 'ran' ? checked.check.treeStamp : stamp;
         }
         if (checked.kind === 'no_stamp') {
           return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
@@ -1799,6 +1819,33 @@ export class Runtime {
       // (its receipts are in Relay's folder, kept committed by itself with the rest of it)
       this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
       return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside, commit: merged.value.commit, into: merged.value.into };
+    }
+  }
+
+  /**
+   * Asks an agent something in a chat of Relay's own that only looks (it may read the project's files, and change
+   * nothing), opened for that and closed: never listed anywhere. Its reply, or undefined when no agent could answer.
+   */
+  private async askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined> {
+    const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
+    const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
+    if (!agent) {
+      return undefined;
+    }
+    const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: folder, internal: true, lookOnly: true });
+    if (!opened.ok) {
+      return undefined;
+    }
+    try {
+      this.sessions.send(opened.value.id, { source: 'system', from: 'Relay', text });
+      await this.sessions.settled(opened.value.id);
+      return this.journal
+        .listItems(opened.value.id)
+        .filter((item) => item.kind === 'assistant_message')
+        .map((item) => String(item.payload.text ?? ''))
+        .join('\n');
+    } finally {
+      await this.sessions.close(opened.value.id);
     }
   }
 
@@ -1987,6 +2034,35 @@ function rewordAsk(message: string, refusal: string): string {
     `What the rule said:\n${refusal}`,
     'Reply with the commit message only, as one line, and nothing else: no quotes, no explanation.',
   ].join('\n\n');
+}
+
+/** What an agent is asked when the command Relay had for a project's tests could not start on this computer. */
+function findCheckAsk(command: string, output: string, linked: string[]): string {
+  return [
+    `Relay runs this project's tests before it adds a job's work to it. The command it had, \`${command}\`, could not even start on this computer:`,
+    `\`\`\`\n${output.trim().slice(-1500)}\n\`\`\``,
+    "Find the command this project's developers run to test their changes on this computer: read its Makefile, package scripts, README, AGENTS.md or contributing notes, and its CI settings. Prefer one that tests what changed over one that tests everything, and one that only needs what this computer has (look at what is installed in the project folder, and use the project's own way of running tools it does not install, such as a container). Change nothing.",
+    `Relay runs it from the top of a separate copy of the project (a git worktree made from its last commit), where files git ignores are missing unless Relay links them in from this folder. It links ${linked.length ? linked.map((entry) => `\`${entry}\``).join(', ') : 'nothing'} now. Name any other ignored folders here that the command needs, such as a local tool environment.`,
+    'Reply with exactly two lines and nothing else:',
+    'check-command: <the command>',
+    'link: <ignored folders it needs, comma separated, or none>',
+    "If nothing runs this project's tests on this computer, reply with: check-command: none",
+  ].join('\n\n');
+}
+
+/** The command (and the folders to link for it) in an agent's reply to `findCheckAsk`; undefined when it found none. */
+export function checkFoundIn(reply: string): { command: string; link: string[] } | undefined {
+  const value = (key: string) => [...reply.matchAll(new RegExp(`^\\W*${key}\\s*:\\s*(.+)$`, 'gim'))].at(-1)?.[1].trim().replace(/^[`"']+|[`"']+$/g, '').trim();
+  const command = value('check-command');
+  // (none, or the reply's copy of the question's own placeholder)
+  if (!command || /^none\.?$/i.test(command) || /^<.*>$/.test(command)) {
+    return undefined;
+  }
+  const link = (value('link') ?? '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/^[`"']+|[`"']+$/g, '').replace(/\/+$/, ''))
+    .filter((entry) => entry && !/^none\.?$/i.test(entry) && !/^<.*>$/.test(entry));
+  return { command, link };
 }
 
 /** The one line of a commit message in an agent's reply: its last line that is not empty, without quotes or code marks. */

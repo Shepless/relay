@@ -147,7 +147,7 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
   };
 
   const nodeOfCheck = (check: Check): JobNode => {
-    const state = check.state === 'running' ? 'working' : check.state === 'passed' ? 'done' : check.state === 'interrupted' ? 'cut_off' : 'failed';
+    const state = check.state === 'running' ? 'working' : check.state === 'passed' ? 'done' : check.state === 'interrupted' ? 'cut_off' : check.state === 'not_started' ? 'stopped' : 'failed';
     return {
       id: `c:${check.id}`,
       kind: 'tests',
@@ -155,7 +155,7 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
       title: check.command,
       role: 'check',
       state,
-      word: check.state === 'running' ? 'Running' : check.state === 'passed' ? `Passed${check.passCount !== null ? ` (${check.passCount})` : ''}` : check.state === 'failed' ? `Failed${check.failCount ? ` (${check.failCount})` : ''}` : check.state === 'interrupted' ? 'Cut off' : 'Could not run',
+      word: check.state === 'running' ? 'Running' : check.state === 'passed' ? `Passed${check.passCount !== null ? ` (${check.passCount})` : ''}` : check.state === 'failed' ? `Failed${check.failCount ? ` (${check.failCount})` : ''}` : check.state === 'interrupted' ? 'Cut off' : check.state === 'not_started' ? 'Could not start' : 'Could not run',
       tone: TONE[state],
       attempt: 1,
       loopId: null,
@@ -163,7 +163,7 @@ export function buildJobView(journal: JournalStore, store: OrchestrationStore, r
       startedAt: check.startedAt,
       endedAt: check.endedAt,
       activity: '',
-      detail: { task: `Runs the project's tests: ${check.command}`, why: [], knowledge: [], tools: [], files: [], result: null, tests: { command: check.command, passed: check.passCount, failed: check.failCount }, problem: check.state === 'errored' ? 'The tests could not be run.' : null },
+      detail: { task: `Runs the project's tests: ${check.command}`, why: [], knowledge: [], tools: [], files: [], result: null, tests: { command: check.command, passed: check.passCount, failed: check.failCount }, problem: check.state === 'errored' ? 'The tests could not be run.' : check.state === 'not_started' ? 'Its program is not on this computer, so no tests ran. Relay looked for the way this project runs its tests here instead.' : null },
     };
   };
 
