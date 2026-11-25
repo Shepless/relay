@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-11-25)
 
 - **`.relay/` is looked after by Relay, end to end.** It stays in your project and in git (a fresh clone has
   your plans, knowledge, agents and rules), but it now has one live copy, your project's own folder, and Relay
