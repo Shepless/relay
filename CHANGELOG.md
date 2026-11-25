@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **`.relay/` is looked after by Relay, end to end.** It stays in your project and in git (a fresh clone has
+  your plans, knowledge, agents and rules), but it now has one live copy, your project's own folder, and Relay
+  is its only writer:
+  - Relay keeps `.relay/` committed by itself, a few seconds after it changes and before each job's copy is
+    made: only `.relay/`, never anything you have staged, with a message that follows the project's commit rule,
+    and never during a merge or rebase of yours. Nothing asks you about it.
+  - A job's work never contains `.relay/`. What an agent or a knowledge check changes there in a job's copy
+    goes to your project's own `.relay/` straight away; a job's merge holds only its code.
+  - So these are gone for good: "Work to add" cards for knowledge stamps, merges held up by Relay's files,
+    plans written in a copy not reaching the Roadmap, and Relay's separate commits for receipts and its own files.
+  - A plain chat's job whose work is already all in your project (its agent merged it, or it only wrote plans
+    or knowledge) is closed and its copy tidied away by itself.
+
 ## 0.14.2 (2026-11-24)
 
 - **Projects with their own rule for commit messages.** A project can refuse commits whose message does not follow

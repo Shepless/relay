@@ -144,7 +144,7 @@ export class Orchestrator {
   inItsCopy(run: Run): string {
     const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
     return copy?.state === 'ready'
-      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added, and Relay does that: a checked build of a slice is merged by itself, and anything written under .relay/ (a plan, knowledge) is added by itself once this job has come to rest. Do not tell the user to add either. Only other code, built outside the roadmap, waits for the user: once this job is at rest it is listed under Needs you on Relay's Home, to add or throw away. Do not copy files from the copy into the project yourself.`
+      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added, and Relay does that: a checked build of a slice is merged by itself, and anything written under .relay/ (a plan, knowledge) goes to the project's own .relay/ by itself, which Relay keeps committed. Do not tell the user to add either. Only other code, built outside the roadmap, waits for the user: once this job is at rest it is listed under Needs you on Relay's Home, to add or throw away. Do not copy files from the copy into the project yourself.`
       : '';
   }
 

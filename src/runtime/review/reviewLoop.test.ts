@@ -449,7 +449,7 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual([standing(), runtime.sliceRecords.tasksDone(repo, spec)], [[], []]);
   });
 
-  test('what a job writes under .relay/ (a plan, knowledge) is added to the project by itself when the job comes to rest: it is never asked about, and no tests run for it', async () => {
+  test('what a job writes under .relay/ (a plan, knowledge) goes to the project\'s own .relay/ by itself, kept committed there: it is never asked about, no tests run for it, and the job with nothing else is closed', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
     world.agents.Coder.onDispatch = [{ write: { path: '.relay/milestones/v2/01-tape.md', text: '# Tape\n\n## Acceptance\n\n- [ ] It keeps a tape\n' } }, report({ files: ['.relay/milestones/v2/01-tape.md'] })];
@@ -458,6 +458,10 @@ suite('Review loop, checks and receipts', function () {
     const { loopId, runId } = start(lead);
     await ended(loopId);
     await waitFor('the plan to be in the project', () => fs.existsSync(path.join(repo, '.relay/milestones/v2/01-tape.md')) && !runtime.holdsWork(runId), 20000);
+    for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay/milestones').trim(); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await runtime.keepRelayFolder();
+    }
     assert.equal(git('status', '--porcelain', '--', '.relay/milestones').trim(), '', 'committed, not left as a change of the user\'s');
     await waitFor('it to be recorded as added', () => runtime.orchestration.landedAt(runId) !== null);
     // (only the build's own test run: adding plan files needs none)
@@ -516,9 +520,11 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
     const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
     const inJob = (file: string) => fs.readFileSync(path.join(worktree?.path as string, file), 'utf8');
-    // It ran in the job's own folder, was told what the job changed, and its knowledge edit is there with the code
+    // It ran in the job's own folder and was told what the job changed; its knowledge edit went to the project's own
+    // .relay/, the one place knowledge is kept, and is not part of the job's work
     assert.deepEqual(seen, [[true, ['a.txt'], []]]);
-    assert.equal(inJob('.relay/knowledge/ingest/overview.md'), 'now true\n');
+    assert.equal(fs.readFileSync(path.join(repo, '.relay/knowledge/ingest/overview.md'), 'utf8'), 'now true\n');
+    assert.equal(fs.existsSync(path.join(worktree?.path as string, '.relay/knowledge/ingest/overview.md')), false);
     // What it changed outside the knowledge folder was put back, and its chat says so
     assert.match(inJob('a.txt'), /^built by /);
     const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
@@ -529,8 +535,8 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.warnings('session.read_only_broken').length, 0);
     // It ran on what the task asked for, and says why
     assert.equal((docs.runner?.route as { tag: string }).tag, 'quick knowledge check');
-    // The project's own files are untouched until the job is added
-    assert.equal(fs.existsSync(path.join(repo, '.relay', 'knowledge')), false);
+    // The project's code is untouched until the job is added
+    assert.doesNotMatch(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), /built by|librarian/);
 
     // Set to ask: nothing starts until the card is answered
     mode = 'ask';
@@ -577,7 +583,7 @@ suite('Review loop, checks and receipts', function () {
     ]);
     // What it wrote in the topic is committed by Relay, on its own: it is not left as a change of the user's
     assert.equal(git('status', '--porcelain', '--', '.relay/knowledge').trim(), '');
-    assert.equal(git('log', '--format=%s', '-1').trim(), 'Relay: knowledge update: Knowledge: quick check of Ingest');
+    assert.equal(git('log', '--format=%s', '-1').trim(), "Relay: keep the project's plans and knowledge");
     assert.equal(git('status', '--porcelain', '--', 'a.txt').trim(), 'M a.txt');
     // And writing the topic is not a read-only agent breaking its rule
     assert.equal(docs.runner?.mayChange, true);
@@ -611,7 +617,7 @@ suite('Review loop, checks and receipts', function () {
     assert.match(git('log', '--format=%h %s', '-6'), new RegExp(`^${record.mergeCommit} Add the parser$`, 'm'));
     // It ends with one line in its chat, and one receipt in a fixed form, committed by Relay
     const receiptFile = path.join(repo, '.relay', 'reports', 'slice-parser.md');
-    await waitFor('its receipt', () => fs.existsSync(receiptFile) && git('status', '--porcelain', '--', '.relay/reports/slice-parser.md').trim() === '' && git('log', '--format=%s', '-1').trim() === 'Relay: receipt for parser');
+    await waitFor('its receipt', () => fs.existsSync(receiptFile) && git('status', '--porcelain', '--', '.relay/reports/slice-parser.md').trim() === '' && git('log', '--format=%s', '-3').includes("Relay: keep the project's plans and knowledge"), 20000);
     const said = runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'slice_result');
     assert.deepEqual(said.map((item) => [item.payload.state, item.payload.title, item.payload.text]), [['done', 'parser', `Done. Merged into main as ${record.mergeCommit}.`]]);
     assert.match(
@@ -834,7 +840,7 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
   });
 
-  test('a plain chat\'s job its agent merged by itself, with only a knowledge stamp left in its copy, is not work to add: the stamp goes in, or is let go, and the copy is tidied', async () => {
+  test('a plain chat\'s job its agent merged by itself, with only a knowledge stamp left in its copy, is not work to add: the stamp goes to the project\'s own .relay/, kept committed by Relay, and the job is closed', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
     world.autoMerge = true;
@@ -860,18 +866,23 @@ suite('Review loop, checks and receipts', function () {
       return { runId, worktree };
     };
     const first = await job('Tidy the parser', '2026-11-23');
-    // What is left is one knowledge file, not the job's work
-    assert.deepEqual(await runtime.worktrees?.unmerged(first.worktree.id), { files: ['.relay/knowledge/sums/sums.md'], commits: 0 });
-    await runtime.landOwnFiles();
-    await waitFor('the first job to be closed', () => runtime.orchestration.landedAt(first.runId) !== null, 20000);
+    // Relay's folder is never a job's work: nothing is left to add
+    assert.deepEqual((({ files, commits }) => ({ files, commits }))((await runtime.worktrees?.unmerged(first.worktree.id)) ?? { files: ['?'], commits: -1 }), { files: [], commits: 0 });
+    await runtime.keepRelayFolder();
+    // The stamp is in the project's own .relay/, committed there by Relay on its own; the job is closed and its copy tidied
     assert.match(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), /verified: 2026-11-23/);
-    // A second job stamps the same line from an older start: it cannot go in as it is, so it is let go with its copy
+    assert.equal(git('log', '--format=%s', '-1').trim(), "Relay: keep the project's plans and knowledge");
+    assert.notEqual(runtime.orchestration.landedAt(first.runId), null);
+    assert.equal(runtime.worktrees?.get(first.worktree.id)?.state, 'removed');
+    // A second job stamps the same line, but the project's own has moved on since its copy began: the project's is
+    // kept as it is, and the copy's is let go with it
     const second = await job('Tidy the printer', '2026-11-25');
     fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), '---\nverified: 2026-11-24\n---\n# Sums\n');
     git('commit', '-qam', 'the owner checks the topic');
-    await runtime.landOwnFiles();
-    await waitFor('the second job to be closed', () => runtime.orchestration.landedAt(second.runId) !== null, 20000);
+    await runtime.keepRelayFolder();
+    assert.match(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), /verified: 2026-11-24/);
     assert.equal(runtime.worktrees?.get(second.worktree.id)?.state, 'removed');
+    assert.notEqual(runtime.orchestration.landedAt(second.runId), null);
     assert.deepEqual(await copies(), []);
     assert.equal(git('status', '--porcelain').trim(), '');
   });
@@ -949,7 +960,7 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.landedAt(runId) !== null, true);
   });
 
-  test('what Relay itself writes under .relay/ in a project it builds slices in is committed by itself, and nothing else is', async () => {
+  test('the project\'s .relay/ is kept committed by Relay on its own: all of it, and nothing else; what the owner has staged stays staged', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
     world.permissions = 'auto';
     world.autoMerge = true;
@@ -965,13 +976,22 @@ suite('Review loop, checks and receipts', function () {
     fs.writeFileSync(path.join(repo, '.relay/knowledge/sums/README.md'), 'About 1k tokens in all.\n');
     fs.writeFileSync(path.join(repo, '.relay/roadmap.md'), '- [x] 01-parser\n');
     fs.writeFileSync(path.join(repo, 'mine.txt'), 'the owner is half way through this\n');
-    await runtime.landOwnFiles();
-    // (the slice's receipt is written and committed by Relay about now too: that is its own commit, before or after)
-    await waitFor('nothing of Relay\'s to be left uncommitted', () => git('status', '--porcelain', '--', '.relay').trim() === '', 20000);
-    const kept = git('log', '--format=%H %s', '-4').split('\n').find((line) => /Relay: its own files \(the roadmap, knowledge, reports\)$/.test(line))?.split(' ')[0];
-    assert.ok(kept, 'committed by the pass that keeps Relay\'s own files');
-    assert.match(git('show', '--stat', '--format=', kept as string), /\.relay\/knowledge\/sums\/README\.md[\s\S]*\.relay\/roadmap\.md/);
-    assert.equal(git('status', '--porcelain').trim(), '?? mine.txt');
+    // An agent's file the owner tweaked by hand is Relay's to keep too; something they staged of their own stays theirs
+    fs.mkdirSync(path.join(repo, '.relay/agents'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.relay/agents/Coder.agent.md'), '---\nname: Coder\n---\nBe brief.\n');
+    fs.writeFileSync(path.join(repo, 'staged.txt'), 'staged by the owner\n');
+    git('add', 'staged.txt');
+    await runtime.keepRelayFolder();
+    // (the slice's receipt is written about now too: it goes in this commit or the next)
+    for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay').trim(); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await runtime.keepRelayFolder();
+    }
+    assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '');
+    const kept = git('log', '--format=%H %s', '-4').split('\n').find((line) => /Relay: keep the project's plans and knowledge$/.test(line))?.split(' ')[0];
+    assert.ok(kept, 'committed by Relay on its own');
+    assert.match(git('show', '--stat', '--format=', kept as string), /\.relay\/agents\/Coder\.agent\.md[\s\S]*\.relay\/knowledge\/sums\/README\.md[\s\S]*\.relay\/roadmap\.md/);
+    assert.deepEqual(git('status', '--porcelain').trim().split('\n'), ['A  staged.txt', '?? mine.txt']);
   });
 
   test('your review, each slice: an approved slice waits for the owner; changes they ask for go back to its builder and come back as R2; their approval merges it', async () => {
@@ -1298,7 +1318,7 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict]).sort(), [['Critic', 'approved'], ['Looker', 'approved'], ['Looker', 'failed']]);
   });
 
-  test('a finished milestone is not held up by Relay\'s own files left uncommitted in the project: they are committed by themselves and it merges', async () => {
+  test('a finished milestone is not held up by Relay\'s folder: a slice\'s edit there goes to the project\'s own unless that moved on since, and the project\'s is kept committed by Relay', async () => {
     const topic = '.relay/knowledge/sums/sums.md';
     fs.mkdirSync(path.join(repo, path.dirname(topic)), { recursive: true });
     fs.writeFileSync(path.join(repo, topic), 'one\ntwo\nthree\n');
@@ -1316,13 +1336,18 @@ suite('Review loop, checks and receipts', function () {
     fs.writeFileSync(path.join(repo, topic), 'one\nfrom before\nthree\n');
     start(lead, { title: 'Sums', builder: 'Second', specPath: spec });
     await waitFor('the milestone to be merged', () => runtime.milestones.get(repo, 'v1')?.state === 'done' || runtime.milestones.get(repo, 'v1')?.state === 'failed', 20000);
-    // Nobody was asked to "commit first": Relay's file was committed on its own, then the milestone went in
+    // Nobody was asked to "commit first", and the milestone is done
     assert.deepEqual([runtime.milestones.get(repo, 'v1')?.state, runtime.milestones.get(repo, 'v1')?.reason ?? null], ['done', null]);
-    const log = git('log', '--format=%s', '-6');
-    assert.match(log, /^Milestone: Version one$/m);
-    // (by the pass that keeps Relay's own files committed, or, if the merge got there first, by the merge itself)
-    assert.match(log, /^Relay: its own files(, as they were before a milestone's merge| \(the roadmap, knowledge, reports\))$/m);
+    // Relay's folder was committed as it was before the slice's copy was made ("from before"), so the slice's edit to
+    // it went to the project's own, where nothing had changed since
+    assert.equal(fs.readFileSync(path.join(repo, topic), 'utf8'), 'one\nfrom the slice\nthree\n');
+    assert.match(git('log', '--format=%s', '-8'), /^Relay: keep the project's plans and knowledge$/m);
+    for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', topic).trim(); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await runtime.keepRelayFolder();
+    }
     assert.equal(git('status', '--porcelain', '--', topic).trim(), '');
+    assert.match(git('log', '--format=%s', '-6'), /^Relay: keep the project's plans and knowledge$/m);
   });
 
   test('main → milestone/<name> → slice/<name>: slices are merged into their milestone\'s branch, never the user\'s folder; the finished milestone is merged into main, after "commit first" when the user\'s changes are in the way', async () => {
@@ -1731,10 +1756,12 @@ suite('Review loop, checks and receipts', function () {
     // The second is combined with the first in its own copy, tested again there, and only then added
     const second = await land(two.runId);
     assert.deepEqual([second.state, read('b.txt'), read('a.txt').startsWith('built by ')], ['added', 'second\n', true]);
-    // Their receipts went into the project's history with them: nothing of Relay's is left as a change of the user's
-    // (only the third job's, which is not added yet, is still a loose file)
-    assert.deepEqual(git('status', '--porcelain', '--', '.relay').trim().split('\n').filter(Boolean).map((line) => /receipt-change-a-again-/.test(line)), [true], 'no receipt of an added job left behind, not committed');
-    assert.equal(git('log', '-1', '--format=%s').trim().startsWith("Relay's report: "), true);
+    // Their receipts are in Relay's folder, kept committed by Relay itself: nothing of Relay's is left as a change of the user's
+    for (let tries = 0; tries < 40 && git('status', '--porcelain', '--', '.relay').trim(); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await runtime.keepRelayFolder();
+    }
+    assert.equal(git('status', '--porcelain', '--', '.relay').trim(), '', 'no receipt left behind, not committed');
     assert.equal(git('ls-files', '.relay/reports').trim().split('\n').filter(Boolean).length >= 2, true);
     assert.equal(runtime.orchestration.listChecks(two.runId).length, checksBefore + 1);
     // The third changed a file the first also changed: it is stopped, the files are named, and the project is as it was

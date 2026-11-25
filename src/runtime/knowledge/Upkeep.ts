@@ -181,6 +181,12 @@ export class Upkeep {
       await this.finish(folder, task, event.kind === 'reported' && event.outcome === 'succeeded' ? (this.deps.host?.resultOf(`${reply}\n${said}`) ?? 'updated') : 'failed');
       void journal;
     }
+    // What it corrected (and the date it was confirmed) is in the job's copy: it goes to the project's own knowledge
+    // now, the one place it is kept, whatever becomes of the job
+    const worktreeId = store.getRun(runId)?.worktreeId;
+    if (worktreeId && this.deps.worktrees?.get(worktreeId)?.path === folder) {
+      await this.deps.worktrees.relayFrom(worktreeId).catch(() => undefined);
+    }
   }
 
   /**
@@ -214,7 +220,11 @@ export class Upkeep {
         const after = before ? await this.deps.changes.snapshot(cwd, { sessionId: session.id }) : undefined;
         const inside = `${task.dir.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
         const written = before && after ? (await this.deps.changes.diff(cwd, before, after)).map((file) => file.path).filter((file) => file.startsWith(inside)) : [];
-        await this.deps.worktrees?.commitOwn(cwd, written, `Relay: knowledge update: ${task.title}`);
+        // (kept committed with the rest of Relay's folder)
+        const root = written.length ? await this.deps.worktrees?.repoRootOf(cwd) : undefined;
+        if (root) {
+          await this.deps.worktrees?.keepRelay(root).catch(() => false);
+        }
         await this.finish(cwd, task, turn?.state === 'ended' ? (this.deps.host?.resultOf(this.lastReply(session.id)) ?? 'updated') : 'failed');
       })().catch(() => this.deps.log.warn('upkeep.failed', { topic: task.topic })),
     );

@@ -94,6 +94,141 @@ export class Worktrees {
     this.deps.log.warn('commit.message_refused', { hook: path.basename(hook) });
     return refuse('conflict', `the project's own rule for commit messages (${path.relative(top, hook) || hook}) refused it, and no message that follows it could be written: ${why}`);
   }
+  /**
+   * `.relay/` has one live copy: the project's own folder (its main checkout). Relay is its only writer, and keeps
+   * it committed here, by itself, a moment after it changes: only `.relay/`, on the branch that is checked out,
+   * with a message the project's own rule lets through (`messageFor`). Made with git's plumbing and an index of its
+   * own, so what the owner has staged is left as it is and the project's other hooks (for code) are not run. Not
+   * during a merge, rebase or cherry-pick of theirs, and not with no branch checked out. A fresh clone carries it.
+   * True when a commit was made.
+   */
+  async keepRelay(repoRoot: string): Promise<boolean> {
+    return this.queued(repoRoot, () => this.keepRelayNow(repoRoot));
+  }
+
+  private async keepRelayNow(repoRoot: string): Promise<boolean> {
+    const { git, log } = this.deps;
+    if (!fs.existsSync(path.join(repoRoot, '.relay'))) {
+      return false;
+    }
+    const changed = await git.run(repoRoot, ['status', '--porcelain', '--untracked-files=all', '--', '.relay']);
+    if (changed.code !== 0 || !changed.stdout.trim()) {
+      return false;
+    }
+    // (the owner's own git work under way, or no branch: it waits)
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
+      const at = (await git.run(repoRoot, ['rev-parse', '--git-path', marker])).stdout.trim();
+      if (at && fs.existsSync(path.resolve(repoRoot, at))) {
+        return false;
+      }
+    }
+    const branch = (await git.run(repoRoot, ['symbolic-ref', '-q', 'HEAD'])).stdout.trim();
+    const head = (await git.run(repoRoot, ['rev-parse', '-q', '--verify', 'HEAD'])).stdout.trim();
+    if (!branch || !head) {
+      return false;
+    }
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-index-'));
+    try {
+      const env: Record<string, string> = { GIT_INDEX_FILE: path.join(scratch, 'index') };
+      if ((await git.run(repoRoot, ['read-tree', head], { env })).code !== 0 || (await git.run(repoRoot, ['add', '-A', '--', '.relay'], { env })).code !== 0) {
+        return false;
+      }
+      const tree = (await git.run(repoRoot, ['write-tree'], { env })).stdout.trim();
+      if (!tree || tree === (await git.run(repoRoot, ['rev-parse', `${head}^{tree}`])).stdout.trim()) {
+        return false;
+      }
+      const said = await this.messageFor(repoRoot, "Relay: keep the project's plans and knowledge");
+      if (!said.ok) {
+        log.warn('relay_folder.not_kept', { why: 'message' });
+        return false;
+      }
+      const named = (await git.run(repoRoot, ['config', 'user.email'])).stdout.trim();
+      const identity: Record<string, string> = named ? {} : { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' };
+      const commit = (await git.run(repoRoot, ['commit-tree', tree, '-p', head, '-m', said.value], { env: identity })).stdout.trim();
+      // (only onto the commit it was made from: had the branch moved meanwhile, it is made again next time)
+      if (!commit || (await git.run(repoRoot, ['update-ref', '-m', 'Relay: its own folder', branch, commit, head])).code !== 0) {
+        return false;
+      }
+      // The owner's own index catches up for these paths only: what they have staged elsewhere stays staged
+      await git.run(repoRoot, ['reset', '-q', '--', '.relay']);
+      const files = changed.stdout.split('\n').filter((line) => line.trim()).length;
+      this.activity?.record({ repoRoot, place: 'checkout', kind: 'own_files', text: `Kept Relay's folder committed (${files} file${files === 1 ? '' : 's'})`, detail: null, ref: commit.slice(0, 7) });
+      log.info('relay_folder.kept', { files });
+      return true;
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  /** What was changed in Relay's folder in a copy whose job is at rest, moved to the project's own now (see relayOut). */
+  async relayFrom(id: string): Promise<{ carried: string[]; left: string[] }> {
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+      return { carried: [], left: [] };
+    }
+    // (asked often, of every copy: only one with changes there is looked at more closely)
+    const changed = await this.deps.git.run(worktree.path, ['status', '--porcelain', '--untracked-files=all', '--', '.relay']);
+    if (changed.code !== 0 || !changed.stdout.trim()) {
+      return { carried: [], left: [] };
+    }
+    return this.relayOut(worktree);
+  }
+
+  /**
+   * What was changed under `.relay/` in a copy (by hand, by an agent, committed or not) goes to the project's own
+   * folder, the one live copy, and out of the job: a job's work never holds `.relay/`. A file goes over when the
+   * project's own is still as it was where the copy began (nothing to lose); one changed there since is left as
+   * it is there, and named. The copy's `.relay/` is then as the checkout it is merged into has it, so merging it
+   * changes nothing there. Returns the files that went over and those left out.
+   */
+  private async relayOut(worktree: Worktree): Promise<{ carried: string[]; left: string[] }> {
+    const { git } = this.deps;
+    const into = this.into(worktree);
+    const target = (await git.run(into, ['rev-parse', '-q', '--verify', 'HEAD'])).stdout.trim();
+    const base = target ? (await git.run(worktree.path, ['merge-base', target, 'HEAD'])).stdout.trim() : '';
+    if (!base) {
+      return { carried: [], left: [] };
+    }
+    await git.run(worktree.path, ['add', '-A', '--', '.relay']);
+    const touched = (await git.run(worktree.path, ['diff', '--cached', '--name-only', '--no-renames', base, '--', '.relay'])).stdout.split('\n').filter(Boolean);
+    const carried: string[] = [];
+    const left: string[] = [];
+    for (const file of touched) {
+      const was = (await git.run(worktree.path, ['rev-parse', '-q', '--verify', `${base}:${file}`])).stdout.trim();
+      const mine = path.join(worktree.repoRoot, file);
+      const now = fs.existsSync(mine) ? (await git.run(worktree.repoRoot, ['hash-object', '--', file])).stdout.trim() : '';
+      if (now !== was) {
+        left.push(file);
+        continue;
+      }
+      const theirs = path.join(worktree.path, file);
+      if (fs.existsSync(theirs)) {
+        fs.mkdirSync(path.dirname(mine), { recursive: true });
+        fs.copyFileSync(theirs, mine);
+      } else {
+        fs.rmSync(mine, { force: true });
+      }
+      carried.push(file);
+    }
+    // (each file it touched as the checkout it goes into has it: then merging the job changes nothing in Relay's folder)
+    if (touched.length) {
+      const there = new Set((await git.run(worktree.path, ['ls-tree', '-r', '--name-only', target, '--', ...touched])).stdout.split('\n').filter(Boolean));
+      const back = touched.filter((file) => there.has(file));
+      const gone = touched.filter((file) => !there.has(file));
+      if (back.length) {
+        await git.run(worktree.path, ['restore', `--source=${target}`, '--staged', '--worktree', '--', ...back]);
+      }
+      if (gone.length) {
+        await git.run(worktree.path, ['rm', '-q', '-f', '--ignore-unmatch', '--', ...gone]);
+      }
+    }
+    if (carried.length || left.length) {
+      this.note(worktree, 'copy', 'relay_folder', carried.length ? `Moved ${carried.length} change${carried.length === 1 ? '' : 's'} to Relay's folder in the project, where it is kept` : "Left out changes to Relay's folder that the project's own had moved on from", { detail: [...carried, ...left.map((file) => `${file} (left out: changed in the project since)`)].join(', ') });
+      this.deps.log.info('relay_folder.carried', { worktreeId: worktree.id, carried: carried.length, left: left.length });
+    }
+    return { carried, left };
+  }
+
 
   /** Records one git action on a copy or on the checkout it came from. */
   private note(worktree: Worktree, place: 'checkout' | 'copy', kind: string, text: string, more: { outcome?: 'done' | 'failed' | 'note'; detail?: string | null; ref?: string | null } = {}): void {
@@ -158,6 +293,10 @@ export class Worktrees {
     const into = input.targetId ? this.get(input.targetId) : undefined;
     if (input.targetId && into?.state !== 'ready') {
       return refuse('conflict', 'the worktree this one is to be merged into is not ready');
+    }
+    // (Relay's folder committed first, so the copy starts with the project's plans and knowledge as they are now)
+    if (repoRoot && !into) {
+      await this.keepRelay(repoRoot).catch(() => false);
     }
     const head = repoRoot ? await git.run(into?.path ?? repoRoot, ['rev-parse', 'HEAD']) : undefined;
     if (!repoRoot || !head || head.code !== 0) {
@@ -282,7 +421,8 @@ export class Worktrees {
       return refuse('not_found', `worktree ${id} is not ready`);
     }
     const now = await this.deps.changes.snapshot(worktree.path, { worktreeId: id });
-    return now ? ok(await this.deps.changes.diff(worktree.path, worktree.baseTree, now)) : refuse('conflict', 'the worktree could not be read');
+    // (Relay's folder is never a job's work: see relayOut)
+    return now ? ok((await this.deps.changes.diff(worktree.path, worktree.baseTree, now)).filter((file) => !file.path.replace(/\\/g, '/').startsWith('.relay/'))) : refuse('conflict', 'the worktree could not be read');
   }
 
   /** True when the worktree holds work that is not in the checkout it came from: uncommitted changes, or commits not merged. */
@@ -297,7 +437,7 @@ export class Worktrees {
    * is in the project (merged by an agent, say) and the files are all that is still to add. Asked of git directly
    * rather than by snapshotting the copy: this is asked every few seconds while Relay tidies up.
    */
-  async unmerged(id: string): Promise<{ files: string[]; commits: number } | undefined> {
+  async unmerged(id: string): Promise<{ files: string[]; commits: number; /** Commits made on its branch since it began, merged or not. */ made: number } | undefined> {
     const worktree = this.get(id);
     if (!worktree || worktree.state !== 'ready') {
       return undefined;
@@ -312,12 +452,14 @@ export class Worktrees {
       if (/^[RC]/.test(entries[at])) {
         at++;
       }
-      if (!links.some((link) => file === link || file.startsWith(`${link.replace(/\/$/, '')}/`))) {
+      // (Relay's folder is never a job's work: it goes to the project's own when the job is committed)
+      if (!file.startsWith('.relay/') && !links.some((link) => file === link || file.startsWith(`${link.replace(/\/$/, '')}/`))) {
         files.push(file);
       }
     }
     const ahead = await this.deps.git.run(this.into(worktree), ['rev-list', '--count', `HEAD..${worktree.branch}`]);
-    return { files, commits: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0 };
+    const made = await this.deps.git.run(worktree.path, ['rev-list', '--count', `${worktree.baseCommit}..HEAD`]);
+    return { files, commits: ahead.code === 0 ? Number(ahead.stdout.trim()) || 0 : 0, made: made.code === 0 ? Number(made.stdout.trim()) || 0 : 0 };
   }
 
   /**
@@ -348,80 +490,6 @@ export class Worktrees {
       this.note(worktree, 'copy', 'committed', `Committed the job's work in its copy`, { ref: await this.headOf(worktree.path) });
     }
     return committed.code === 0 ? ok({ committed: true }) : refuse('conflict', `the run's changes could not be committed on its branch: git said ${gitSaid(committed)}`);
-  }
-
-  /**
-   * Commits Relay's own report files (a job's receipts) in the project, on their own: only those
-   * files, whatever else the user has staged or changed, and only ones git does not track yet.
-   * Without this, every job added to the project left its receipt behind as a change of the user's.
-   */
-  async commitReports(repoRoot: string, files: string[], message: string): Promise<string[]> {
-    return this.queued(repoRoot, () => this.commitReportsNow(repoRoot, files, message));
-  }
-
-  private async commitReportsNow(repoRoot: string, files: string[], message: string): Promise<string[]> {
-    const { git } = this.deps;
-    const relative = files.map((file) => path.relative(repoRoot, file)).filter((file) => file && !file.startsWith('..') && !path.isAbsolute(file) && fs.existsSync(path.join(repoRoot, file)));
-    const untracked = [];
-    for (const file of relative) {
-      if ((await git.run(repoRoot, ['ls-files', '--error-unmatch', '--', file])).code !== 0) {
-        untracked.push(file);
-      }
-    }
-    if (!untracked.length) {
-      return [];
-    }
-    const said = await this.messageFor(repoRoot, message);
-    if (!said.ok) {
-      return [];
-    }
-    if ((await git.run(repoRoot, ['add', '--', ...untracked])).code !== 0) {
-      return [];
-    }
-    const named = (await git.run(repoRoot, ['config', 'user.email'])).stdout.trim();
-    // (--only: just these files go in, and what the user has staged stays staged)
-    const committed = await git.run(repoRoot, ['commit', '-q', '--only', '-m', said.value, '--', ...untracked], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
-    if (committed.code !== 0) {
-      // (not committed: put back as they were, untracked)
-      await git.run(repoRoot, ['reset', '-q', '--', ...untracked]);
-      return [];
-    }
-    this.activity?.record({ repoRoot, place: 'checkout', kind: 'reports', text: `Committed Relay's report on the job (${untracked.length} file${untracked.length === 1 ? '' : 's'}), on its own`, detail: untracked.join(', '), ref: await this.headOf(repoRoot) });
-    return untracked;
-  }
-
-  /**
-   * Commits files Relay itself wrote in the project (a knowledge topic it updated), on their own: only
-   * those paths, whatever else the user has staged or changed. Relay's own files are never left behind
-   * as uncommitted changes of the user's, where they would be in the way of the next merge. Returns
-   * what was committed; nothing when the folder is not in git or git would not commit.
-   */
-  async commitOwn(folder: string, files: string[], message: string): Promise<string[]> {
-    const repoRoot = files.length ? await this.repoRootOf(folder) : undefined;
-    return repoRoot ? this.queued(repoRoot, () => this.commitOwnNow(repoRoot, folder, files, message)) : [];
-  }
-
-  private async commitOwnNow(repoRoot: string, folder: string, files: string[], message: string): Promise<string[]> {
-    const { git } = this.deps;
-    const said = await this.messageFor(folder, message);
-    if (!said.ok) {
-      return [];
-    }
-    if ((await git.run(folder, ['add', '-A', '--', ...files])).code !== 0) {
-      return [];
-    }
-    // (nothing of these paths differs from what is committed: nothing to do)
-    if ((await git.run(folder, ['diff', '--cached', '--quiet', '--', ...files])).code === 0) {
-      return [];
-    }
-    const named = (await git.run(folder, ['config', 'user.email'])).stdout.trim();
-    const committed = await git.run(folder, ['commit', '-q', '--only', '-m', said.value, '--', ...files], named ? {} : { env: { GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@localhost', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@localhost' } });
-    if (committed.code !== 0) {
-      await git.run(folder, ['reset', '-q', '--', ...files]);
-      return [];
-    }
-    this.activity?.record({ repoRoot, place: 'checkout', kind: 'own_files', text: `Committed Relay's own files (${files.length}), on their own: ${message}`, detail: files.join(', '), ref: await this.headOf(folder) });
-    return files;
   }
 
   /**
@@ -789,6 +857,10 @@ export class Worktrees {
     if (!options.discard && (await this.hasUnmergedWork(id))) {
       return refuse('conflict', 'this worktree holds work that has not been merged; removing it would throw that work away');
     }
+    // (whatever happens to the job's work, what was changed in Relay's folder here is kept, in the project's own)
+    if (worktree.state === 'ready' && fs.existsSync(worktree.path)) {
+      await this.relayOut(worktree).catch(() => undefined);
+    }
     await this.queued(worktree.repoRoot, async () => {
       await git.run(worktree.repoRoot, ['worktree', 'remove', '--force', worktree.path]);
       await fs.promises.rm(worktree.path, { recursive: true, force: true });
@@ -855,6 +927,10 @@ export class Worktrees {
   private async stage(worktree: Worktree): Promise<boolean> {
     const { git } = this.deps;
     await git.run(worktree.path, ['add', '-A']);
+    // (Relay's folder is never part of a job's work: what was changed in it here goes to the project's own)
+    if ((await git.run(worktree.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code !== 0) {
+      await this.relayOut(worktree);
+    }
     for (const inside of this.links(worktree)) {
       const committedBefore = !!(await git.run(worktree.path, ['ls-tree', 'HEAD', '--', inside])).stdout.trim();
       await git.run(worktree.path, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', inside]);

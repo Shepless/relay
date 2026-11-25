@@ -36,7 +36,7 @@ Relay's own tools never wait for another agent. A call returns at once; you end 
 - When you cannot continue until the user chooses (which design, which approach, go or no go), ask with ask_user and give the choices as its options, so they can answer with one click. Do not only ask in your reply.
 Relay keeps the project's roadmap, and you can work it from a chat with the user as they do from their screens (an agent given a task by another agent can read these, not change them):
 - Read: roadmap_status for the whole roadmap; roadmap_item for one slice or milestone in full (its plan, where it stands and why, what failed, the folder its work is in). Read the item before you change or fix it.
-- Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these, not an edit of the files under .relay/ by hand: your folder may be a copy of the project, where an edit by hand never reaches the user's Roadmap. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
+- Add or change a milestone or a slice: milestone_save, slice_save. Delete one: milestone_remove, slice_remove (the user confirms). Use these rather than editing the files under .relay/ by hand: they check what you give them and show on the user's Roadmap at once. Never commit .relay/ yourself: Relay keeps it committed. (When you are asked to plan a whole roadmap or a whole milestone, write it as that request says.)
 - Where an item stands is worked out by Relay from what happened to it; you move it by doing something, not by naming a status. slice_build starts a build. try_again after you have fixed what stopped a failed slice or milestone. slice_send_back when the user has told you what to change in a slice that waits for their review. slice_mark only when Relay has a slice wrong (shown failed though its work is in, or done though it does not work), with a reason the user can check.
 - Approving a slice or a milestone, merging, and committing the user's own changes are the user's. Ask them (ask_user); never work around it.
 - The running product: product_run. The project's tests, on a slice's work, a milestone's combined work or the project as it is: tests_run. What git holds: git_status. Knowledge topics and how each stands: knowledge_status. What Relay noticed going wrong with itself: relay_health.
@@ -165,6 +165,8 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       workflowsFor: (cwd) => [...loadWorkflows(workflowDirs(cwd ? [cwd] : (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath))).workflows.values()],
       knowledgeUpkeep: upkeepHost,
       // A note or topic an agent gave (added at once), or one the user accepted after it could not be: a note is added to its topic's notes; a new topic gets its folder and front page
+      // The projects open here: their `.relay/` is kept committed by Relay itself
+      projects: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
       applyProposal: async (proposal) => {
         try {
           const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -287,6 +289,15 @@ export function startRuntime(context: vscode.ExtensionContext): { runtime: Runti
       () => undefined,
       () => log('[runtime] start did not finish cleanly'),
     );
+    // Anything changed in a project's `.relay/` (by Relay, an agent, or by hand) is kept committed a moment later
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.relay/**'));
+      const touched = () => runtime.relayTouched();
+      watcher.onDidChange(touched);
+      watcher.onDidCreate(touched);
+      watcher.onDidDelete(touched);
+      context.subscriptions.push(watcher);
+    }
     context.subscriptions.push({ dispose: () => void runtime.shutdown() });
     return { runtime, ready };
   } catch (error) {
