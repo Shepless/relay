@@ -342,11 +342,10 @@ export class Milestones {
     }
     const blocking = (detail: string) => /^in the way: (.+?)\. /.exec(detail);
     const merged = await worktrees.merge(worktree.id, `Milestone: ${record.title}`, { strict: true });
-    // Only Relay's own files in the way (knowledge it brought up to date, left uncommitted in the project): they are
-    // committed by themselves, as they are, and the merge is gone through again from the top, so a clash with them is
-    // settled like any other. The owner is not asked about Relay's files
+    // Only Relay's own folder in the way (left uncommitted in the project a moment ago): it is kept committed, as it
+    // is, and the merge is gone through again from the top. The owner is not asked about Relay's files
     const own = merged.ok ? [] : (blocking(merged.detail)?.[1].split(', ') ?? []);
-    if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.commitOwn(worktree.repoRoot, own, "Relay: its own files, as they were before a milestone's merge").catch(() => [])).length) {
+    if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.keepRelay(worktree.repoRoot).catch(() => false))) {
       return this.merge(record, true);
     }
     // The project moved on between bringing it into the milestone and merging (a commit made meanwhile): once more from the top

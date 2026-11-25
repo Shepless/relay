@@ -219,6 +219,70 @@ suite('Worktrees', function () {
     assert.notEqual(git(other.path, 'status', '--porcelain').trim(), '');
   });
 
+  test('.relay/ has one live copy, the project\'s own: Relay keeps it committed by itself (only it, the owner\'s staging left alone, code hooks not run, the message rule kept, never mid-merge), and a copy\'s edits there go to it, never into the job', async () => {
+    // The project's own rules: a commit-msg rule ("feat: ..."), and a pre-commit hook for code that would refuse anything
+    write('.githooks/commit-msg', '#!/bin/sh\nhead -n 1 "$1" | grep -Eq "^feat: " || { echo "not a feat: subject" >&2; exit 1; }\n');
+    write('.githooks/pre-commit', '#!/bin/sh\n[ -e "$(git rev-parse --git-common-dir)/lint-refuses" ] || exit 0\necho "the code linter refuses" >&2\nexit 1\n');
+    fs.chmodSync(path.join(repo, '.githooks/commit-msg'), 0o755);
+    fs.chmodSync(path.join(repo, '.githooks/pre-commit'), 0o755);
+    write('.relay/knowledge/sums/sums.md', 'one\n');
+    write('.relay/roadmap.md', '- [ ] 01-parser\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '--no-verify', '-m', 'feat: rules and a topic');
+    git(repo, 'config', 'core.hooksPath', '.githooks');
+    trees().reword = async ({ message }) => `feat: ${message.toLowerCase()}`;
+    // (the code linter refuses every commit for now: Relay's own commit does not run it)
+    fs.writeFileSync(path.join(repo, '.git', 'lint-refuses'), '');
+
+    // Relay's folder changes, and the owner has something staged of their own: only .relay/ is committed, by Relay
+    write('.relay/knowledge/sums/sums.md', 'one\ntwo\n');
+    write('mine.txt', 'staged by the owner\n');
+    git(repo, 'add', 'mine.txt');
+    assert.equal(await trees().keepRelay(repo), true);
+    assert.equal(git(repo, 'log', '-1', '--format=%s').trim(), "feat: relay: keep the project's plans and knowledge");
+    assert.equal(git(repo, 'show', '--name-only', '--format=', 'HEAD').trim(), '.relay/knowledge/sums/sums.md');
+    assert.equal(git(repo, 'status', '--porcelain').trim(), 'A  mine.txt');
+    // Nothing more to commit: nothing is made
+    assert.equal(await trees().keepRelay(repo), false);
+    git(repo, 'reset', '-q', '--', 'mine.txt');
+    fs.rmSync(path.join(repo, 'mine.txt'));
+    fs.rmSync(path.join(repo, '.git', 'lint-refuses'));
+
+    // A copy is made with Relay's folder as it is now (committed first)
+    write('.relay/roadmap.md', '- [x] 01-parser\n');
+    const lead = await open('Lead');
+    world.agents.Coder.onDispatch = [
+      { write: { path: 'a.txt', text: 'from $task\n' } },
+      // (it edits Relay's folder too: a topic nobody changed since, and the roadmap, which the project changes meanwhile)
+      { write: { path: '.relay/knowledge/sums/sums.md', text: 'one\ntwo\nthree\n' } },
+      { write: { path: '.relay/roadmap.md', text: '- [x] 01-parser\n- [ ] 02-printer\n' } },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['a.txt'] } } },
+    ];
+    const one = startRun(lead, 'Parser');
+    await done(one.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(one.runId)?.worktreeId as string);
+    assert.ok(copy);
+    assert.equal(git(repo, 'status', '--porcelain', '--', '.relay').trim(), '', 'committed before the copy was made');
+    // Relay's folder is never the job's work
+    assert.deepEqual(value(await trees().diff(copy.id)).map((file) => file.path), ['a.txt']);
+    assert.deepEqual((await trees().unmerged(copy.id))?.files, ['a.txt']);
+    write('.relay/roadmap.md', '- [x] 01-parser\n- [ ] 03-owner\n');
+    // Added: the job's merge holds its code only; the topic went to the project's own, the roadmap (changed there since) did not
+    const merged = value(await trees().merge(copy.id, 'Parser'));
+    assert.deepEqual(merged.files.map((file) => file.path), ['a.txt']);
+    assert.equal(git(repo, 'diff', '--name-only', 'HEAD^1', 'HEAD').trim(), 'a.txt');
+    assert.equal(fs.readFileSync(path.join(repo, '.relay/knowledge/sums/sums.md'), 'utf8'), 'one\ntwo\nthree\n');
+    assert.equal(fs.readFileSync(path.join(repo, '.relay/roadmap.md'), 'utf8'), '- [x] 01-parser\n- [ ] 03-owner\n');
+    assert.ok(runtime.git.forRun(one.runId).some((action) => action.kind === 'relay_folder' && /roadmap\.md \(left out/.test(action.detail ?? '')));
+    // Then kept committed as usual; but never while a merge of the owner's is under way
+    fs.writeFileSync(path.join(repo, '.git', 'MERGE_HEAD'), git(repo, 'rev-parse', 'HEAD'));
+    assert.equal(await trees().keepRelay(repo), false);
+    fs.rmSync(path.join(repo, '.git', 'MERGE_HEAD'));
+    assert.equal(await trees().keepRelay(repo), true);
+    assert.equal(git(repo, 'status', '--porcelain').trim(), '');
+  });
+
   test('a folder Relay linked into a copy (node_modules) is never part of the job\'s work, even where .gitignore does not cover a link; one committed by an older Relay is taken out', async () => {
     write('node_modules/dep/index.js', 'module.exports = 1;\n');
     write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));

@@ -100,6 +100,8 @@ export interface RuntimeDeps {
   specApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
+  /** The projects open in the window (their main folders), whose `.relay/` Relay keeps committed. */
+  projects?(): string[];
   /** Marks a spec inside a folder's .relay as agreed, as it stands. Returns what went wrong, if anything. */
   agreeSpec?(input: { root: string; specPath: string }): string | undefined;
   /** The workflows a chat in this folder can start: the user's shared ones and the project's own. */
@@ -205,6 +207,7 @@ export class Runtime {
 
   constructor(deps: RuntimeDeps) {
     this.gitRunner = deps.git ?? new NodeGitRunner();
+    this.openProjects = () => deps.projects?.() ?? [];
     this.acceptanceItems = deps.acceptance ? (input) => deps.acceptance?.items(input) : undefined;
     this.carryOn = deps.continueAfterRestart !== false;
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
@@ -1308,7 +1311,7 @@ export class Runtime {
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
-  async land(runId: string, options: { setAside?: boolean; /** Only Relay's own files (under .relay/) are being added: there is nothing for the tests to say about them. */ ownFiles?: boolean } = {}): Promise<LandResult> {
+  async land(runId: string, options: { setAside?: boolean } = {}): Promise<LandResult> {
     const next = this.landing.then(async () => {
       // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
       // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
@@ -1532,7 +1535,6 @@ export class Runtime {
     try {
       fs.mkdirSync(nodePath.join(record.project, '.relay', 'reports'), { recursive: true });
       fs.writeFileSync(nodePath.join(record.project, receipt), sliceReceipt(facts));
-      await this.worktrees?.commitOwn(record.project, [receipt], `Relay: receipt for ${title}`);
     } catch {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
     }
@@ -1620,96 +1622,56 @@ export class Runtime {
     return event.kind === 'reported' && event.summary.trim() ? event.summary.trim().slice(0, 1500) : null;
   }
 
-  /** Jobs whose own files were added here by Relay itself, or tried: each once. */
-  private readonly ownLanded = new Set<string>();
-  private ownSoon: NodeJS.Timeout | undefined;
+  private readonly openProjects: () => string[];
+  private relaySoon: NodeJS.Timeout | undefined;
 
-  /**
-   * What agents write under `.relay/` (a roadmap, a milestone's slices and their plans, knowledge, the
-   * recipe for running the product) is Relay's own, asked for by the owner: it is added to the project by
-   * itself the moment the job that wrote it has come to rest, so it shows on the Roadmap at once and is
-   * never a question. Only a job whose every change is under `.relay/`, and that is not a slice's (a
-   * slice is merged down its own path). Anything else waits as before.
-   */
-  async landOwnFiles(): Promise<void> {
-    if (!this.worktrees || this.sessions.closing) {
-      return;
-    }
-    for (const worktree of this.worktrees.list()) {
-      const runId = worktree.runId;
-      if (worktree.state !== 'ready' || worktree.kind === 'milestone' || !runId || this.ownLanded.has(runId)) {
-        continue;
-      }
-      const run = this.orchestration.getRun(runId);
-      if (!run || run.specPath || this.sliceRecords.ofRun(runId) || this.activity.busy(runId) || this.chatBusy(run.coordinatorSessionId)) {
-        continue;
-      }
-      // What is still to add: everything since the job began, or, when its branch is already in the project (an
-      // agent merged it itself, and a knowledge check stamped a topic after), only what was left after that
-      const left = await this.worktrees.unmerged(worktree.id);
-      const changed = left && left.commits === 0 ? left.files : await this.worktrees.diff(worktree.id).then((diff) => (diff.ok ? diff.value.map((file) => file.path) : []));
-      if (!changed.length || !changed.every((file) => file.replace(/\\/g, '/').startsWith('.relay/'))) {
-        continue;
-      }
-      this.ownLanded.add(runId);
-      // The same files, changed in the project's own folder and not committed (an earlier knowledge update, say),
-      // would be in the way. They are Relay's own too: committed first, on their own, as they are
-      await this.worktrees.commitOwn(worktree.repoRoot, changed, "Relay: its own files, as they were before a job's update").catch(() => []);
-      const result = await this.land(runId, { ownFiles: true }).catch(() => undefined);
-      this.core.log.info('own_files.landed', { runId, state: result?.state ?? 'error', files: changed.length });
-      // Left behind after its work went in, and not addable as it is (the project's own copy of a topic has moved on,
-      // stamped by another job's check): the job is over and these are Relay's notes to itself, so they are let go
-      // with the copy rather than held up as work to add. Knowledge health checks those topics again as usual
-      if (left?.commits === 0 && changed.every((file) => file.replace(/\\/g, '/').startsWith('.relay/knowledge/')) && result?.state !== 'added' && result?.state !== 'nothing' && this.worktrees.get(worktree.id)?.state === 'ready') {
-        const gone = await this.worktrees.remove(worktree.id, { discard: true }).catch(() => undefined);
-        if (gone?.ok) {
-          // (its receipts go into the project's history, as when work is added)
-          const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
-          await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${titleFrom(run.objective)}`).catch(() => []);
-          this.orchestration.markLanded(runId);
-          this.core.log.info('own_files.let_go', { runId, files: changed.length });
-        }
-      }
-    }
-    await this.keepOwnFiles();
+  /** Something changed in a project's `.relay/`: it is kept committed a moment after things settle. */
+  relayTouched(): void {
+    clearTimeout(this.relaySoon);
+    this.relaySoon = setTimeout(() => ((this.relaySoon = undefined), void this.keepRelayFolder().catch(() => undefined)), 3000);
+    this.relaySoon.unref?.();
   }
 
   /**
-   * What Relay itself wrote under .relay/ in a project it builds slices in (a slice ticked off in the roadmap,
-   * a topic's list of contents, a report), committed by itself. Left uncommitted, these read as changes of the
-   * owner's and stand in the way of the next merge. Only those files, only while nothing is being merged and no
-   * chat is at work in the folder: anything else under .relay/ is the owner's to commit.
+   * Relay's folder is kept in one place (see `Worktrees.keepRelay` and `relayFrom`): what was changed in it in a
+   * job's copy goes to the project's own once nothing is at work in that job, and each project's is then committed
+   * by itself. Not while work is being merged into a project, and not while a chat is at work in its folder (what
+   * it writes is half written): it is done a moment after, when things move again.
    */
-  private async keepOwnFiles(): Promise<void> {
-    if (!this.worktrees || this.sessions.closing || this.orchestrator.landing.size) {
+  async keepRelayFolder(): Promise<void> {
+    if (!this.worktrees || this.sessions.closing) {
       return;
     }
-    const projects = new Set(this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project));
+    const projects = new Set([...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project), ...this.openProjects()]);
+    for (const worktree of this.worktrees.list()) {
+      if (worktree.state !== 'ready') {
+        continue;
+      }
+      projects.add(worktree.repoRoot);
+      const run = worktree.runId ? this.orchestration.getRun(worktree.runId) : undefined;
+      if (run && (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId))) {
+        continue;
+      }
+      const moved = await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
+      // A plain chat's job that did its work and has nothing left to add (its agent merged it, or all it wrote was in
+      // Relay's folder, now the project's): it is closed and its copy tidied, as when Relay adds it
+      if (run && !run.specPath && worktree.kind !== 'milestone' && this.orchestration.landedAt(run.id) === null) {
+        const left = await this.worktrees.unmerged(worktree.id);
+        const did = (left?.made ?? 0) > 0 || !!moved?.carried.length || this.orchestration.listLoops(run.id).some((loop) => loop.state === 'approved');
+        if (left && did && !left.commits && !left.files.length && (await this.worktrees.remove(worktree.id).catch(() => undefined))?.ok) {
+          this.orchestration.markLanded(run.id);
+          this.core.log.info('run.found_merged', { runId: run.id });
+        }
+      }
+    }
     for (const project of projects) {
-      // (not under a milestone that is being merged into this folder right now: that merge was tested against the folder as it is)
-      if (this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
+      if (this.orchestrator.landing.size || this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
         continue;
       }
-      const status = await this.gitRunner.run(project, ['status', '--porcelain', '-z', '--untracked-files=all', '--', '.relay']).catch(() => undefined);
-      if (!status || status.code !== 0 || !status.stdout) {
-        continue;
-      }
-      // Not while a chat is at work in this folder: what it is writing is half written
       if (this.journal.listSessions().some((session) => session.cwd === project && (session.state === 'working' || session.state === 'starting'))) {
         continue;
       }
-      // Only the files Relay itself writes there: a roadmap (its slices ticked off), a topic's contents list and notes,
-      // and its reports. A plan, a rule or an agent's file that the owner or a chat is editing is theirs to commit
-      const own = (file: string) => /^\.relay\/(roadmap\.md|milestones\/[^/]+\/roadmap\.md|knowledge\/[^/]+\/(README|notes)\.md|reports\/.+)$/.test(file.replace(/\\/g, '/'));
-      // (a rename's second path is its old name: both are given to git, which takes the pair)
-      const files = status.stdout.split('\0').filter(Boolean).map((entry) => (/^.. /.test(entry) ? entry.slice(3) : entry)).filter(own);
-      if (!files.length) {
-        continue;
-      }
-      const kept = await this.worktrees.commitOwn(project, files, "Relay: its own files (the roadmap, knowledge, reports)").catch(() => []);
-      if (kept.length) {
-        this.core.log.info('own_files.kept', { files: kept.length });
-      }
+      await this.worktrees.keepRelay(project).catch(() => false);
     }
   }
 
@@ -1741,7 +1703,7 @@ export class Runtime {
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
   private static readonly FIX_TRIES = 2;
 
-  private async landNow(runId: string, options: { setAside?: boolean; ownFiles?: boolean }): Promise<LandResult> {
+  private async landNow(runId: string, options: { setAside?: boolean }): Promise<LandResult> {
     {
       const run = this.orchestration.getRun(runId);
       const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -1786,7 +1748,7 @@ export class Runtime {
       if (!stamp) {
         return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
       }
-      if (!options.ownFiles && !earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
+      if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
         const test = () => this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: earlier.at(-1)?.command });
         let checked = await test();
         // The tests fail on the combined work: a slice's builder finds out why and fixes it in the slice's own
@@ -1834,10 +1796,8 @@ export class Runtime {
       await this.worktrees.remove(worktree.id).catch(() => undefined);
       // (anything Relay left behind that is now certainly safe to remove goes, and is recorded)
       void this.git.tidy(worktree.repoRoot).catch(() => undefined);
-      // Its receipts go into the project's history with it, rather than staying behind as changes of the user's
-      const receipts = this.orchestration.listLoops(runId).map((loop) => loop.receiptPath).filter((file): file is string => !!file);
-      const filed = receipts.length ? await this.worktrees.commitReports(worktree.repoRoot, receipts, `Relay's report: ${title}`).catch(() => []) : [];
-      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length, receipts: filed.length });
+      // (its receipts are in Relay's folder, kept committed by itself with the rest of it)
+      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
       return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside, commit: merged.value.commit, into: merged.value.into };
     }
   }
@@ -1903,11 +1863,11 @@ export class Runtime {
     // Relay's own files written by a job are added the moment that job comes to rest
     this.core.onChange((event) => {
       if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
-        this.ownSoon ??= setTimeout(() => ((this.ownSoon = undefined), void this.landOwnFiles().catch(() => undefined)), 1500);
-        this.ownSoon.unref?.();
+        this.relaySoon ??= setTimeout(() => ((this.relaySoon = undefined), void this.keepRelayFolder().catch(() => undefined)), 3000);
+        this.relaySoon.unref?.();
       }
     });
-    void this.landOwnFiles().catch(() => undefined);
+    void this.keepRelayFolder().catch(() => undefined);
     this.milestones.start();
     return report;
   }
@@ -1994,7 +1954,7 @@ export class Runtime {
   /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
     this.sliceRecords.stop();
-    clearTimeout(this.ownSoon);
+    clearTimeout(this.relaySoon);
     this.milestones.stop();
     this.toolServer.stop();
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop

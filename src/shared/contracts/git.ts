@@ -8,7 +8,7 @@ export const gitActionSchema = z.object({
   id: z.number(),
   at: z.number(),
   place: gitPlaceSchema,
-  /** What kind of action (copy_made, committed, synced, added, refused, set_aside, put_back, not_put_back, carried, dropped, copy_removed, reports, link_left_out). */
+  /** What kind of action (copy_made, committed, synced, added, refused, set_aside, put_back, not_put_back, carried, dropped, copy_removed, link_left_out, own_files (Relay kept its folder committed), relay_folder (changes in a copy's .relay/ moved to the project's own)). */
   kind: z.string(),
   outcome: z.enum(['done', 'failed', 'note']),
   /** What happened, in a line. */

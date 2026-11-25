@@ -139,6 +139,21 @@ A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/road
 
 These files say what to build. Where a slice is comes from the store, not from these files.
 
+### One `.relay/`, kept by Relay
+
+`.relay/` is part of the project, in git, so a fresh clone has its plans, knowledge, agents and rules. It has one
+live copy: the project's own folder. Relay is its only writer and keeps it committed by itself
+(`Worktrees.keepRelay`): a moment after it changes, and just before a job's copy is made, only `.relay/` is
+committed, on the branch that is checked out, with a message the project's own commit rule lets through. What
+the owner has staged stays staged, the project's other hooks (for code) are not run, and nothing is committed
+during a merge, rebase or cherry-pick of theirs. Nobody is ever asked about it.
+
+A job's copy also has `.relay/`, but it is never part of the job's work (`Worktrees.relayOut`). What was changed
+there (a knowledge check after a build, an agent's edit by hand) goes to the project's own when the job comes to
+rest, is committed, or is thrown away: a file goes over when the project's has not changed since the copy
+began; one that has is left as the project has it, and the job's Git history says so. A job's merge holds
+only its code.
+
 ## How a slice moves
 
 The slice's record (`slices` table, `SliceRecord` in `src/shared/contracts/slices.ts`) is the only truth about
@@ -272,7 +287,7 @@ it, if they asked to). The steps (`Milestones.merge`):
 2. Bring the base branch into the milestone's worktree. A clash is settled by an agent there, or it stops.
 3. Run the tests on the whole milestone.
 4. Merge into the base branch. If the owner's uncommitted changes are in the way, it stops with "commit
-   first". If only Relay's own files under `.relay/` are in the way, Relay commits those itself and goes again.
+   first". If only `.relay/` is in the way, Relay commits it (as it keeps it committed) and goes again.
 5. Remove the milestone's worktree, and mark it done.
 
 A milestone that is given more slices later is opened again, on a fresh branch.
@@ -363,7 +378,8 @@ added to a screen.
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | A plain chat's job copy: at work, or holding work not in the project | `chatCopies` in `src/runtime/board/chatCopies.ts` (the dashboard's `copies`) | `workToAdd` (Needs you), the Git picture's branches |
-| What a copy still holds that is not in the project (with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, `landOwnFiles` (Relay's own files left over go in by themselves; knowledge stamps that cannot are let go), removing a copy |
+| What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, removing a copy, closing a plain chat's job whose work is all in (`keepRelayFolder`) |
+| `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
 | Which chats are at work, for Home | `chatsAtWork` in `src/shared/needs.ts` (a slice's own chat is shown as its slice) | Home's Active |
 
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its

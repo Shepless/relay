@@ -705,7 +705,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
-      await runtime.worktrees?.commitOwn(root, touched, `Relay: deleted the slice ${found.slice.title}`).catch(() => undefined);
+      await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
     },
@@ -740,12 +740,12 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
-      await runtime.worktrees?.commitOwn(root, touched, `Relay: deleted the milestone ${milestone.title}`).catch(() => undefined);
+      await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
     },
     /** Adds a milestone to the roadmap, or changes one, for an agent's tool (see RoadmapEdit): saved, committed, and on the screens at once. */
-    async saveMilestone(input: MilestoneInput, by: string): Promise<{ problem: string | null; id?: string; added?: boolean }> {
+    async saveMilestone(input: MilestoneInput, _by: string): Promise<{ problem: string | null; id?: string; added?: boolean }> {
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.' };
@@ -754,7 +754,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if ('problem' in saved) {
         return { problem: saved.problem };
       }
-      await runtime.worktrees?.commitOwn(root, saved.touched, `Relay: ${by} ${saved.added ? 'added' : 'changed'} the milestone ${saved.id}`).catch(() => undefined);
+      await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return { problem: null, id: saved.id, added: saved.added };
     },
@@ -762,7 +762,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
      * Adds a slice to a milestone, or changes one, for an agent's tool. A plan is not changed under a slice that
      * is being worked on, nor on one that is done.
      */
-    async saveSlice(input: SliceInput, by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; toAgree?: boolean }> {
+    async saveSlice(input: SliceInput, _by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; toAgree?: boolean }> {
       const root = rootOf();
       if (!root) {
         return { problem: 'Open a project folder first.' };
@@ -771,7 +771,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
       if ('problem' in saved) {
         return { problem: saved.problem };
       }
-      await runtime.worktrees?.commitOwn(root, saved.touched, `Relay: ${by} ${saved.added ? 'added' : 'changed'} the slice ${saved.title}`).catch(() => undefined);
+      await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       const now = findSlice(load(root).roadmap, saved.specPath)?.slice;
       return { problem: null, specPath: saved.specPath, added: saved.added, toAgree: settings.planReview() === 'required' && (now?.status === 'draft' || now?.status === 'drifted') };
