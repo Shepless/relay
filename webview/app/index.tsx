@@ -56,7 +56,7 @@ if (container) {
       {route === 'viewer' && file && src ? (
         <Viewer bridge={bridge} file={file} src={src} line={line} sessionId={sessionId} pdfWorker={pdfWorker} />
       ) : route === 'cockpit' ? (
-        <RelayRoot bridge={bridge} popped={popped === true} version={version} />
+        <RelayRoot bridge={bridge} popped={popped === true} version={version} open={checked.value.open} />
       ) : route === 'topic' && topicName ? (
         <TopicEditor bridge={bridge} topicName={topicName} />
       ) : route === 'teammap' ? (

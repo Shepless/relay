@@ -40,6 +40,12 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.run.log': async () => (await plan.runLog(), {}),
     'host.run.logText': async () => ({ log: await plan.runLogText() }),
     'host.run.setup': async () => ({ problem: await plan.runSetup() }),
+    'host.run.services': async () => plan.runServices(),
+    'host.run.serviceLog': async ({ name }: { name: string }) => ({ log: await plan.runServiceLog(name) }),
+    'host.run.restart': async () => ({ problem: await plan.runRestart() }),
+    'host.run.backup': async () => ({ problem: await plan.runBackup() }),
+    'host.run.restore': async ({ id }: { id: string }) => ({ problem: await plan.runRestore(id) }),
+    'host.run.restartService': async ({ name }: { name: string }) => ({ problem: await plan.runRestartService(name) }),
     'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
     'host.plan.knowledge': async ({ specPath }: { specPath: string }) => {
       const root = deps.root();

@@ -66,6 +66,8 @@ export interface MilestonesDeps {
   outcomeReview?(project: string): OutcomeReview;
   /** The milestone is merged and its worktree is about to go: anything still using that folder (the product running from it) is stopped first. */
   retiring?(project: string, key: string): Promise<void>;
+  /** Just before a milestone goes into the project: the owner's data is backed up. A problem in a line, or null. */
+  beforeMerge?(project: string, title: string): Promise<string | null>;
   /** Has an agent settle a clash left under way in the milestone's worktree (see Runtime.settleClash). True when it is settled. */
   settle(input: { title: string; worktreeId: string; runId: string; files: string[] }): Promise<boolean>;
   /**
@@ -364,6 +366,10 @@ export class Milestones {
       }
     }
     const blocking = (detail: string) => /^in the way: (.+?)\. /.exec(detail);
+    const unsafe = await this.deps.beforeMerge?.(record.project, record.title);
+    if (unsafe) {
+      return this.set(record, 'failed', `${unsafe.replace(/\.$/, '')}, so it was not merged`);
+    }
     const merged = await worktrees.merge(worktree.id, `Milestone: ${record.title}`, { strict: true });
     // Only Relay's own folder in the way (left uncommitted in the project a moment ago): it is kept committed, as it
     // is, and the merge is gone through again from the top. The owner is not asked about Relay's files

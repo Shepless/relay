@@ -126,6 +126,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       },
       chatsDoneAfterMs: settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),
+      // (beside the project's store and log: ~/.relay/projects/<id>/backups, the id as the app names the project)
+      backupsOf: (project) => path.join(relayDir(), 'projects', createHash('sha1').update(path.resolve(project)).digest('hex').slice(0, 12), 'backups'),
       recordsHome: path.join(relayDir(), 'records'),
       // The agent tools: one small Node program per session, run by this same binary as plain Node
       mcpServer: { script: path.join(options.installRoot, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },

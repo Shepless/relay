@@ -8,7 +8,7 @@ import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { failureSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
-import { productViewSchema } from './product';
+import { productServiceSchema, productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
 import { checkSchema, dispatchSchema, gateSchema, loopSchema, messageSchema, reviewSchema, runSchema, taskSchema } from './orchestration';
 
@@ -261,6 +261,16 @@ export const runtimeRequests = {
   'product.stop': { params: z.object({ project: z.string().min(1) }), result: productViewSchema },
   /** What the last start or stop printed. */
   'product.log': { params: z.object({ project: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** The product's services, each with its state and port (Docker Compose's, or the product itself as "app"). */
+  'product.services': { params: z.object({ project: z.string().min(1) }), result: z.array(productServiceSchema) },
+  /** A service's log, newest last: its last 300 lines. */
+  'product.serviceLog': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** Restarts one service (Docker Compose), or the whole product ("app"). */
+  /** Backs up the owner's data now. */
+  'product.backup': { params: z.object({ project: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the owner's data back from a backup (the data as it is now is backed up first). */
+  'product.restore': { params: z.object({ project: z.string().min(1), id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  'product.restartService': { params: z.object({ project: z.string().min(1), name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The knowledge packs of a folder's project, by name, with the one line each is indexed by. */
   'knowledge.list': { params: z.object({ sessionId: z.string().optional() }), result: z.array(z.object({ name: z.string(), summary: z.string(), hash: z.string(), characters: z.number() })) },
   'worktrees.list': { params: z.object({}), result: z.array(worktreeSchema) },

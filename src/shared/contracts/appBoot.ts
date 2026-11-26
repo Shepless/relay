@@ -27,5 +27,7 @@ export const appBootSchema = z.looseObject({
   pdfWorker: z.string().optional(),
   /** Relay's own version, shown small at the foot of the rail. */
   version: z.string().optional(),
+  /** Where Relay opens, for checking a screen without clicking (RELAY_APP_OPEN in development): "product" or "product/how". */
+  open: z.string().max(80).optional(),
 });
 export type AppBoot = z.infer<typeof appBootSchema>;

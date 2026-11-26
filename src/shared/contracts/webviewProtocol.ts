@@ -11,7 +11,7 @@ export type Theme = (typeof THEMES)[number];
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
 import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
-import { productViewSchema } from './product';
+import { productServiceSchema, productViewSchema } from './product';
 import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
 import { subscriptionSchema } from './subscriptions';
 import { EDIT_SCOPES, agentEditSchema, agentSaveSchema, teamSchema } from './team';
@@ -133,6 +133,18 @@ export const hostRequests = {
   },
   /** Has Lead work out how the project is run, once, and write the recipe. */
   'host.run.setup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Product › Services: each service of the running product, with its state and port. */
+  'host.run.services': { params: z.object({}), result: z.array(productServiceSchema) },
+  /** A service's log, newest last (its last 300 lines). */
+  'host.run.serviceLog': { params: z.object({ name: z.string().min(1) }), result: z.object({ log: z.string() }) },
+  /** Restarts the whole product: stopped, then started again from the project. */
+  'host.run.restart': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Backs up the owner's data now. */
+  'host.run.backup': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
+  /** Puts the owner's data back from a backup, after asking. */
+  'host.run.restore': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
+  /** Restarts one service of the product. */
+  'host.run.restartService': { params: z.object({ name: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Retry of a failed slice: its approved work is merged again, or it is built again. */
   /** What happened to a slice and when, oldest first (its timeline). */
   'host.plan.history': { params: z.object({ specPath: z.string().min(1) }), result: z.array(sliceEventSchema) },

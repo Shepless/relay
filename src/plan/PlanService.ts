@@ -12,7 +12,7 @@ import { hadLastWord } from '../roadmap/Finished';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { agreeSpec } from '../roadmap/SpecAgree';
 import { sliceLine } from '../shared/contracts/slices';
-import type { ProductView } from '../shared/contracts/product';
+import { MAIN_TARGET, type ProductService, type ProductView } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
 
@@ -667,6 +667,54 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         await env.openExternal(url);
       }
     },
+    /** The product's services (Product › Services). */
+    async runServices(): Promise<ProductService[]> {
+      const root = rootOf();
+      const read = root ? await runtime.request('product.services', { project: root }) : undefined;
+      return read?.ok ? read.value : [];
+    },
+    /** A service's log, newest last. */
+    async runServiceLog(name: string): Promise<string> {
+      const root = rootOf();
+      const read = root ? await runtime.request('product.serviceLog', { project: root, name }) : undefined;
+      return (read?.ok && read.value.log) || '';
+    },
+    /** Restarts one service, or the whole product ("app"). */
+    async runRestartService(name: string): Promise<string | null> {
+      const root = rootOf();
+      const done = root ? await runtime.request('product.restartService', { project: root, name }) : undefined;
+      changed();
+      return done?.ok ? done.value.problem : 'It could not be restarted.';
+    },
+    /** Backs up the owner's data now (Product › Your data). */
+    async runBackup(): Promise<string | null> {
+      const root = rootOf();
+      const done = root ? await runtime.request('product.backup', { project: root }) : undefined;
+      changed();
+      return done?.ok ? done.value.problem : 'It could not be backed up.';
+    },
+    /** Puts the owner's data back from a backup, after asking: the product is stopped, and started again if it ran. */
+    async runRestore(id: string): Promise<string | null> {
+      const root = rootOf();
+      const view = root ? await runtime.request('product.get', { project: root }) : undefined;
+      const backup = view?.ok ? view.value.backups?.find((one) => one.id === id) : undefined;
+      if (!root || !backup) {
+        return 'That backup is not there any more.';
+      }
+      const when = new Date(backup.at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      const sure = await env.confirm({ message: `Restore your data from ${when}?`, detail: `Relay stops the product, puts your data back as it was then (${backup.why}), and starts it again if it was running. Your data as it is now is backed up first, so this can be undone.`, action: 'Restore' });
+      if (!sure) {
+        return null;
+      }
+      const done = await runtime.request('product.restore', { project: root, id });
+      changed();
+      return done.ok ? done.value.problem : 'It could not be restored.';
+    },
+    /** Restarts the whole product: stopped with its stop command, then started again from the project. */
+    async runRestart(): Promise<string | null> {
+      const stopped = await this.runStop();
+      return stopped ?? (await this.runStart(MAIN_TARGET));
+    },
     /** What the last start or stop printed, beside the chat. */
     /** What starting the product printed, as text. */
     async runLogText(): Promise<string> {
@@ -688,7 +736,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           '- "start": one command that starts the product and RETURNS once it is up (with Docker, `docker compose up -d`; never a command that stays in the foreground).',
           '- "stop": the command that stops what "start" started (with Docker, `docker compose down`).',
           '- "url": the address the running product is opened at, if it has one.',
-          '- "content": paths inside the project where the product keeps its own content (a database file, an uploads folder). Relay copies these for a trial run of unfinished work, so the real content cannot be damaged. Leave it out when the content is kept elsewhere (a Docker volume, a remote database) or you cannot tell.',
+          '- "content": paths inside the project where the product keeps its own content (a database file, an uploads folder). Relay backs these up before each new piece of work reaches the running product. Leave it out when the content is kept elsewhere (a Docker volume, a remote database) or you cannot tell.',
+          '- "backup" and "restore": only when the data is kept in a database service rather than in files (Postgres in a Docker container, say). "backup" writes a backup of it into the folder named by the environment variable RELAY_BACKUP_DIR (for example `docker compose exec -T db pg_dump -Fc app > "$RELAY_BACKUP_DIR/db.dump"`); "restore" puts it back from that same folder. Try both on a throwaway copy if you can; leave them out when you cannot tell.',
           'Commit nothing. Then tell me, in a few lines: the two commands, the address, where the content is kept, and anything you were unsure of.',
         ].join('\n\n'),
         'Work out how to run this project',

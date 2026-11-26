@@ -129,6 +129,8 @@ export interface RuntimeDeps {
   /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. */
   chatsDoneAfterMs?: number;
   worktreesHome?: string;
+  /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`). None kept without it. */
+  backupsOf?: (project: string) => string;
   /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
   recordsHome?: string;
   /** Runs a project's own commands (worktree setup, the project check). */
@@ -379,6 +381,7 @@ export class Runtime {
         this.landing = next.catch(() => undefined);
         return next;
       },
+      beforeMerge: async (project, title) => (this.product.backsUp(project) ? this.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
       retiring: async (project, key) => {
         const running = this.product.view(project).run;
         if (running?.target === key && running.state !== 'stopped') {
@@ -419,7 +422,7 @@ export class Runtime {
         }
       },
     });
-    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords });
+    this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf });
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
       this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
@@ -1185,6 +1188,11 @@ export class Runtime {
       'product.start': (params) => this.product.start(params.project, params.target),
       'product.stop': (params) => this.product.stop(params.project),
       'product.log': (params) => ({ log: this.product.logOf(params.project) }),
+      'product.services': (params) => this.product.services(params.project),
+      'product.serviceLog': async (params) => ({ log: await this.product.serviceLog(params.project, params.name) }),
+      'product.restartService': async (params) => ({ problem: await this.product.restartService(params.project, params.name) }),
+      'product.backup': async (params) => ({ problem: (await this.product.backup(params.project, 'Backed up when you asked')) ?? (this.product.backsUp(params.project) ? null : 'Relay does not know where this project keeps its data yet.') }),
+      'product.restore': async (params) => ({ problem: await this.product.restore(params.project, params.id) }),
       'knowledge.list': (params) => {
         const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
         return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
@@ -1841,6 +1849,14 @@ export class Runtime {
       // (exactly what was tested goes in: files changed since, by anything, stop it)
       if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
         return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
+      }
+      // (going into the project itself, where the product runs from: the owner's data is backed up first (B.3a), and a
+      // backup that cannot be taken stops it, so nothing reaches the product without a way back)
+      if (this.worktrees.into(worktree) === worktree.repoRoot && this.product.backsUp(worktree.repoRoot)) {
+        const unsafe = await this.product.backup(worktree.repoRoot, `before "${title}" reaches the product`);
+        if (unsafe) {
+          return { state: 'blocked' as const, files: [], text: `${unsafe} So it was not added: try again once the backup works.` };
+        }
       }
       const merged = await this.worktrees.merge(worktree.id, title, { setAside: options.setAside });
       if (!merged.ok) {

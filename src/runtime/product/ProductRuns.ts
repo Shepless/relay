@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { MAIN_TARGET, sliceTarget, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { type ProductBackup, type ProductService, MAIN_TARGET, sliceTarget, runRecipeSchema, type ProductRun, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
 import { relativeInside } from '../../shared/contracts/changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
@@ -25,7 +25,12 @@ export interface ProductRunsDeps {
   worktrees: () => Worktrees | undefined;
   milestones: () => Milestones;
   slices: () => SliceRecords;
+  /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`); none kept without it. */
+  backupsOf?: (project: string) => string;
 }
+
+/** How many backups of a project's data are kept. */
+const BACKUPS_KEPT = 10;
 
 /**
  * Runs the product for the owner to test, from the recipe kept with the project. One thing runs at a
@@ -82,7 +87,7 @@ export class ProductRuns {
     if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
       row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
     }
-    return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null };
+    return { ...this.recipe(project), targets: this.targets(project), run: row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt } : null, backups: this.backups(project) };
   }
 
   /** The output of the last start or stop, to read when it failed. */
@@ -124,7 +129,117 @@ export class ProductRuns {
     });
   }
 
-  /** Stops what is running for the project. */
+  /** The backups of the project's data, newest first. */
+  backups(project: string): ProductBackup[] {
+    const dir = this.deps.backupsOf?.(project);
+    if (!dir || !fs.existsSync(dir)) {
+      return [];
+    }
+    return fs
+      .readdirSync(dir)
+      .map((id) => {
+        try {
+          const meta = JSON.parse(fs.readFileSync(path.join(dir, id, 'backup.json'), 'utf8')) as { at: number; why: string; bytes: number };
+          return { id, at: meta.at, why: meta.why, bytes: meta.bytes };
+        } catch {
+          return undefined;
+        }
+      })
+      .filter((backup): backup is ProductBackup => !!backup)
+      .sort((a, b) => b.at - a.at);
+  }
+
+  /** Whether the project has data Relay can back up: files listed in its recipe, or a backup command. */
+  backsUp(project: string): boolean {
+    const { recipe } = this.recipe(project);
+    return !!this.deps.backupsOf && !!recipe && (!!recipe.backup || !!recipe.content?.length);
+  }
+
+  /**
+   * Backs up the project's data (B.3a): the files its recipe lists, and what its backup command writes, into a folder
+   * of their own; the last 10 are kept. A problem in a line, or null (also when there is nothing to back up).
+   */
+  async backup(project: string, why: string): Promise<string | null> {
+    const { recipe } = this.recipe(project);
+    const home = this.deps.backupsOf?.(project);
+    if (!recipe || !home || !this.backsUp(project)) {
+      return null;
+    }
+    const at = Date.now();
+    const id = `${new Date(at).toISOString().replace(/[:.]/g, '-')}`;
+    const dir = path.join(home, id);
+    fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
+    try {
+      for (const entry of recipe.content ?? []) {
+        const inside = relativeInside(project, entry);
+        const from = inside && path.join(project, inside);
+        if (inside && from && fs.existsSync(from)) {
+          fs.mkdirSync(path.dirname(path.join(dir, 'files', inside)), { recursive: true });
+          fs.cpSync(from, path.join(dir, 'files', inside), { recursive: true });
+        }
+      }
+      if (recipe.backup) {
+        const made = await this.deps.commands.run({ cwd: project, command: recipe.backup, timeoutMs: RUN_MS, env: { RELAY_BACKUP_DIR: dir } });
+        if (made.code !== 0) {
+          throw new Error(lastLine(made.tail) || `its backup command ended with exit code ${made.code ?? 'none'}`);
+        }
+      }
+    } catch (error) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      this.deps.log.warn('product.backup_failed', { message: error instanceof Error ? error.message : String(error) });
+      return `Your data could not be backed up: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    fs.writeFileSync(path.join(dir, 'backup.json'), JSON.stringify({ at, why, bytes: sizeOf(dir) }, null, 2));
+    for (const old of this.backups(project).slice(BACKUPS_KEPT)) {
+      fs.rmSync(path.join(home, old.id), { recursive: true, force: true });
+    }
+    this.deps.log.info('product.backed_up', { id });
+    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    return null;
+  }
+
+  /**
+   * Puts the project's data back from a backup: a backup of the data as it is now is taken first (so this can be undone
+   * too), the product is stopped, the files put back and the restore command run, and the product started again when
+   * it was running. A problem in a line, or null.
+   */
+  async restore(project: string, id: string): Promise<string | null> {
+    const { recipe } = this.recipe(project);
+    const home = this.deps.backupsOf?.(project);
+    const dir = home && /^[\w-]+$/.test(id) ? path.join(home, id) : undefined;
+    if (!recipe || !dir || !fs.existsSync(path.join(dir, 'backup.json'))) {
+      return 'That backup is not there any more.';
+    }
+    const before = await this.backup(project, 'Your data as it was before a restore');
+    if (before) {
+      return `${before} Nothing was restored.`;
+    }
+    const wasRunning = this.view(project).run?.state === 'running';
+    await this.stop(project);
+    for (const entry of recipe.content ?? []) {
+      const inside = relativeInside(project, entry);
+      const kept = inside && path.join(dir, 'files', inside);
+      const to = inside && path.join(project, inside);
+      if (!inside || !kept || !to || !fs.existsSync(kept) || !insideForReal(project, to)) {
+        continue;
+      }
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.cpSync(kept, to, { recursive: true });
+    }
+    let problem: string | null = null;
+    if (recipe.restore) {
+      const put = await this.deps.commands.run({ cwd: project, command: recipe.restore, timeoutMs: RUN_MS, env: { RELAY_BACKUP_DIR: dir } });
+      problem = put.code === 0 ? null : `Its restore command did not finish: ${lastLine(put.tail) || `exit code ${put.code ?? 'none'}`}`;
+    }
+    if (wasRunning) {
+      const started = await this.start(project, MAIN_TARGET);
+      problem ??= started.run?.state === 'failed' ? `The data is back, but the product did not start again: ${started.run.reason ?? 'no reason given'}` : null;
+    }
+    this.deps.log.info('product.restored', { id, ok: !problem });
+    return problem;
+  }
+
   /** Stops the product wherever it runs from this folder (a copy about to be removed), with its own stop command. */
   async stopIfFrom(folder: string): Promise<void> {
     const rows = this.deps.core.all<{ project: string; folder: string; state: string }>('SELECT project, folder, state FROM product_runs');
@@ -133,6 +248,52 @@ export class ProductRuns {
     }
   }
 
+  /**
+   * The product's services, each with its state and port. With Docker Compose (its start command says so), read from
+   * `docker compose ps`; otherwise the product itself is the one service, "app", standing as its run does.
+   */
+  async services(project: string): Promise<ProductService[]> {
+    const { recipe } = this.recipe(project);
+    const run = this.view(project).run;
+    if (recipe && COMPOSE.test(recipe.start)) {
+      const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: 'docker compose ps --all --format json', timeoutMs: 20_000, tailChars: 200_000 });
+      if (listed.code === 0) {
+        return composeServices(listed.tail);
+      }
+    }
+    if (!recipe) {
+      return [];
+    }
+    const port = run?.url ? Number(/:(\d+)/.exec(run.url.replace(/^\w+:\/\//, ''))?.[1] ?? '') || null : null;
+    const state = run?.state === 'running' ? 'running' : run?.state === 'starting' ? 'starting' : run?.state === 'failed' ? 'exited' : 'stopped';
+    return [{ name: 'app', state, port, exitCode: null }];
+  }
+
+  /** A service's log, newest last: Docker Compose's last 300 lines of it, or what the product's start printed. */
+  async serviceLog(project: string, name: string): Promise<string> {
+    const { recipe } = this.recipe(project);
+    if (recipe && COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
+      const read = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `docker compose logs --no-color --no-log-prefix --tail 300 ${name}`, timeoutMs: 20_000, tailChars: 200_000 });
+      return read.tail;
+    }
+    return this.logOf(project);
+  }
+
+  /** Restarts one service (Docker Compose's own restart), or the whole product for "app". A problem in a line, or null. */
+  async restartService(project: string, name: string): Promise<string | null> {
+    const { recipe } = this.recipe(project);
+    if (!recipe) {
+      return 'Relay does not know how to run this project yet.';
+    }
+    if (COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
+      const done = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `docker compose restart ${name}`, timeoutMs: RUN_MS });
+      return done.code === 0 ? null : lastLine(done.tail) || `it ended with exit code ${done.code ?? 'none'}`;
+    }
+    const run = await this.start(project, this.row(project)?.target ?? MAIN_TARGET);
+    return run.run?.state === 'failed' ? (run.run.reason ?? 'it did not start') : null;
+  }
+
+  /** Stops what is running for the project. */
   stop(project: string): Promise<ProductView> {
     return this.inTurn(project, async () => {
       const { recipe } = this.recipe(project);
@@ -278,4 +439,35 @@ export function insideForReal(folder: string, file: string): boolean {
   const own = fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink() ? real(file) : path.join(real(at), path.relative(at, file));
   const root = real(folder);
   return own === root || own.startsWith(root + path.sep);
+}
+
+/** A start command that runs the product with Docker Compose. */
+const COMPOSE = /\bdocker[ -]compose\b/;
+
+/** `docker compose ps --format json`'s rows (a JSON array, or one object a line, by Docker's version) as services. */
+export function composeServices(text: string): ProductService[] {
+  const trimmed = text.trim();
+  let rows: Record<string, unknown>[] = [];
+  try {
+    rows = trimmed.startsWith('[') ? (JSON.parse(trimmed) as Record<string, unknown>[]) : trimmed.split('\n').filter((line) => line.trim().startsWith('{')).map((line) => JSON.parse(line) as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+  return rows.map((row) => {
+    const said = String(row.State ?? '').toLowerCase();
+    const state = said === 'running' ? 'running' : said === 'exited' || said === 'dead' ? 'exited' : said === 'created' || said === 'restarting' ? 'starting' : said ? 'stopped' : 'unknown';
+    const publishers = Array.isArray(row.Publishers) ? (row.Publishers as { PublishedPort?: number }[]) : [];
+    const port = publishers.map((one) => Number(one.PublishedPort)).find((number) => number > 0) ?? null;
+    return { name: String(row.Service ?? row.Name ?? 'service'), state, port, exitCode: typeof row.ExitCode === 'number' && state === 'exited' ? row.ExitCode : null };
+  });
+}
+
+/** A folder's size in bytes, everything in it. */
+function sizeOf(dir: string): number {
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const at = path.join(dir, entry.name);
+    total += entry.isDirectory() ? sizeOf(at) : entry.isFile() ? fs.statSync(at).size : 0;
+  }
+  return total;
 }

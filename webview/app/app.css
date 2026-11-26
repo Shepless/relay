@@ -5658,3 +5658,70 @@ body.vscode-high-contrast .gg-l1 {
   height: 10px;
   margin: 4px 1px 0;
 }
+
+/* Product (the approved design): names of services and commands in the code face; its services as tiles; a log */
+.rl-mono {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+}
+.rl-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+.rl-tile {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.rl-tile:hover {
+  background: var(--r-hover);
+}
+.rl-tile .rl-dot {
+  margin: 0;
+}
+.rl-tile > .rl-muted {
+  margin-left: auto;
+}
+.rl-svclog {
+  margin: 0;
+  max-height: 460px;
+  overflow: auto;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--r-code-bg, var(--k-raised));
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+}
+.rl-empty > b {
+  font-size: var(--k-t-lg);
+}
+
+.rl-oneline {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-facts .rl-dot {
+  margin: 0;
+}

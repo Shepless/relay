@@ -49,7 +49,7 @@ function writePage(): string {
   const media = path.join(root, 'dist', 'app');
   const icons = path.join(root, 'resources', 'codicons', 'codicon.css');
   const url = (file: string) => new URL(`file://${file}`).href;
-  const boot = JSON.stringify({ route: 'cockpit', version }).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const boot = JSON.stringify({ route: 'cockpit', version, ...(process.env.RELAY_APP_OPEN ? { open: process.env.RELAY_APP_OPEN } : {}) }).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   const csp = [`default-src 'none'`, `img-src file: data: blob: relay-file:`, `media-src relay-file: blob:`, `connect-src relay-file:`, `worker-src blob: relay-file:`, `style-src file: 'unsafe-inline'`, `font-src file: data:`, `script-src file: relay-file:`, `frame-src http://127.0.0.1:*`].join('; ');
   const html = `<!DOCTYPE html>
 <html lang="en" data-relay-theme="${theme}">

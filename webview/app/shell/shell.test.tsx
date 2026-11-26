@@ -16,6 +16,7 @@ import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
+import { ProductList, ProductPage, type ProductPick } from './Product';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
 import { listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
@@ -576,9 +577,9 @@ suite('The plan: outcome, checks and tasks', () => {
 suite('The full layout: getting around', () => {
   const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
 
-  test('the rail has seven sections, Home first, with Settings last; six of them have a list', () => {
+  test('the rail has eight sections, Home first, with Settings last; seven of them have a list', () => {
     assert.deepEqual(SECTIONS.map(([, label]) => label), ['Home', 'Product', 'Roadmap', 'Chats', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    assert.deepEqual(LISTED, ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge']);
+    assert.deepEqual(LISTED, ['slices', 'product', 'roadmap', 'chats', 'agents', 'usage', 'knowledge']);
     assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
   });
 
@@ -898,5 +899,57 @@ suite('Actions that answer at once', () => {
     assert.equal(standingOf(shownNow).word, standingOf(entry('07')).word, 'the same word as a slice being built');
     assert.equal(after.milestones[0].slices[0], before.milestones[0].slices[0], 'the other slices are the same objects');
     assert.equal(before.milestones[0].slices[3].record, undefined, 'the plan itself is not changed');
+  });
+});
+
+suite('Product (the approved design)', () => {
+  const recipe = { start: 'docker compose up -d', stop: 'docker compose down', url: 'http://127.0.0.1:3000', content: ['data/app.db'] };
+  const running = (state: 'running' | 'stopped' | 'failed', extra: Record<string, unknown> = {}) =>
+    ({
+      view: { recipe, problem: null, targets: [], backups: [], run: state === 'stopped' ? null : { target: 'main', state, url: recipe.url, reason: state === 'failed' ? 'port 3000 is in use' : null, copied: false, startedAt: NOW - 30 * MIN }, ...extra },
+      now: { target: 'main', state },
+      start: noop,
+      stop: noop,
+      open: noop,
+      log: noop,
+      setup: noop,
+    }) as never;
+  const act = { restart: async () => undefined, backupNow: async () => undefined, restore: async () => undefined, restartService: async () => undefined, openSlice: noop };
+  const services = [
+    { name: 'web', state: 'running' as const, port: 3000, exitCode: null },
+    { name: 'db', state: 'running' as const, port: 5432, exitCode: null },
+    { name: 'backup-trial', state: 'exited' as const, port: null, exitCode: 1 },
+  ];
+  const page = (run: never, picked: ProductPick = { page: 'overview' }, list = services) => renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={run} services={list} picked={picked} onPick={noop} act={act} entries={entries} now={NOW} />);
+
+  test('Overview: running at its address, with Open in browser, Restart and Stop; a stopped service said; its services as tiles', () => {
+    const html = page(running('running'));
+    assert.match(html, /<footer class="editor-actions">.*>Open in browser<\/button>.*>Restart<\/button>.*Stop<\/button><\/footer>/);
+    assert.match(html, /argus · the running product.*<h1 class="k-heading">Running at 127\.0\.0\.1:3000<\/h1>/);
+    assert.match(html, /<h3>backup-trial stopped<\/h3>.*See its log/);
+    assert.equal((html.match(/class="rl-tile"/g) ?? []).length, 3);
+    assert.match(html, /What’s in it, newest first/);
+  });
+
+  test('Overview: stopped, Start is the one main button; a start that failed says why and offers what it printed', () => {
+    assert.match(page(running('stopped')), /<h1 class="k-heading">Stopped<\/h1>.*Start it to try your project as it is now/);
+    assert.match(page(running('stopped')), /class="k-btn k-btn-primary"[^>]*>.*Start<\/button>/);
+    assert.match(page(running('failed')), /<h3>It did not start: port 3000 is in use<\/h3>.*See what it printed/);
+  });
+
+  test('A project with no recipe asks Lead to set it up; Backups lists each with Restore; a service shows its log', () => {
+    const none = renderToStaticMarkup(<ProductPage bridge={bridge} project="argus" running={{ view: { recipe: null, problem: null, targets: [], run: null }, now: { target: null, state: 'stopped' }, setup: noop } as never} services={[]} picked={{ page: 'overview' }} onPick={noop} act={act} entries={entries} now={NOW} />);
+    assert.match(none, />Ask Lead to set it up<\/button>.*Relay doesn’t know how to run argus yet/);
+    const backups = page(running('running', { backups: [{ id: 'b1', at: NOW - 60 * MIN, why: 'before "Fix the export" reaches the product', bytes: 48_000_000 }] }), { page: 'backups' });
+    assert.match(backups, />Back up now<\/button>.*What is backed up.*data\/app\.db.*before &quot;Fix the export&quot; reaches the product · 48 MB.*>Restore<\/button>/);
+    const service = page(running('running'), { page: 'service', name: 'backup-trial' });
+    assert.match(service, /<h3>Stopped · exit code 1<\/h3>.*Log · newest last.*role="switch"/);
+  });
+
+  test("Product's list: Overview, Your data, Set-up and Services; the one open is marked", () => {
+    const html = renderToStaticMarkup(<ProductList running={running('running')} services={services} backups={[]} picked={{ page: 'service', name: 'db' }} onPick={noop} />);
+    assert.match(html, /Overview.*Running at 127\.0\.0\.1:3000 · since.*Your data.*Backups.*None yet.*Set-up.*How it runs.*docker compose up -d.*Services.*2 of 3 running/);
+    assert.equal((html.match(/aria-current="true"/g) ?? []).length, 1);
+    assert.match(html, /aria-current="true"[^>]*><span class="rl-dot rl-dot-done"[^>]*><\/span><b class="rl-mono">db<\/b>/);
   });
 });

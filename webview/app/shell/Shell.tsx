@@ -1,4 +1,3 @@
-import { sliceTarget } from '../../../src/shared/contracts/product';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import type { Bridge, HostResult } from '../bridge';
@@ -13,14 +12,16 @@ import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
 import { useFeedback } from '../feedback';
-import { InsideRelay, PageTitle } from '../inside';
+import { InsideRelay } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
 import { ownersOf } from '../next/GitGraph';
 import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
-import { RunControl, useRunning } from '../next/RunControl';
+import { useRunning } from '../next/RunControl';
+import { ProductList, ProductPage, type ProductActions, type ProductPick } from './Product';
+import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
 import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
@@ -38,7 +39,7 @@ export type Section = 'slices' | 'product' | 'roadmap' | 'chats' | 'agents' | 'u
 /** (in the approved design's order; running the product has its own section, Product) */
 export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge'];
+export const LISTED: Section[] = ['slices', 'product', 'roadmap', 'chats', 'agents', 'usage', 'knowledge'];
 
 /** Below this, Relay is beside the code: one column, the sections as a row, an item opening over its list. */
 export const NARROW_PX = 860;
@@ -153,7 +154,9 @@ export type View =
   | { kind: 'topicEdit'; name: string }
   | { kind: 'file'; path: string; cwd?: string; sessionId?: string; line?: number; /** When it was asked to be shown: asked again, it is read again. */ at?: number }
   | { kind: 'job'; runId: string }
-  | { kind: 'log' };
+  | { kind: 'log' }
+  /** (a page of Product: its overview, how it runs, the backups of the owner's data, or one of its services) */
+  | ({ kind: 'product' } & ProductPick);
 
 /**
  * Where the owner is. Three panes, each with one job everywhere:
@@ -173,6 +176,16 @@ export interface Place {
 }
 
 export const START: Place = { section: 'slices', picked: {}, over: [], opened: false };
+
+/** Where Relay opens: Home, or a section and a page of it named as "product/how" (for checking a screen in development). */
+export function placeOf(open: string | undefined): Place {
+  const [section, page, name] = (open ?? '').split('/');
+  if (section === 'product') {
+    const picked: View = page === 'how' || page === 'backups' ? { kind: 'product', page } : page === 'service' && name ? { kind: 'product', page: 'service', name } : { kind: 'product', page: 'overview' };
+    return { ...START, section: 'product', picked: { product: picked }, opened: true };
+  }
+  return (SECTIONS.some(([id]) => id === section) || section === 'settings') ? { ...START, section: section as Section } : START;
+}
 
 /** Where each thing the owner can ask for leads. */
 export const go = {
@@ -205,8 +218,8 @@ export function initialsOf(name: string): string {
 /** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
 const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
 
-export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string }) {
-  const [place, setPlace] = useState<Place>(START);
+export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string; /** Where it opens ("product/how"), in development. */ open?: string }) {
+  const [place, setPlace] = useState<Place>(() => placeOf(opensAt));
   // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
   const panels = usePanels(HOME_CLOSED);
   const [commanding, setCommanding] = useState(false);
@@ -230,6 +243,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
   const plan = usePlan(bridge);
   const setup = useSetup(bridge);
+  /** The project this window shows, by its folder's name (for the app's sidebar). */
+  const projectName = setup.setup?.root ? setup.setup.root.split(/[\\/]/).filter(Boolean).pop() : undefined;
   const health = useHealth(bridge);
   const team = useTeam(bridge);
   const git = useGit(bridge);
@@ -318,8 +333,16 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const planActions = { ...plan.actions, openChat: showChat, open: (path: string) => open({ kind: 'file', path }) };
   // The product's running state, once for the whole app: Home's Run and a slice's review box are both drawn from it
   const running = useRunning(bridge, feedback.tell, { log: () => open({ kind: 'log' }) });
-  // (a slice that can be run is called by its number and title, here and in Home's Run)
-  const runNames = new Map(planned.map((entry) => [sliceTarget(entry.slice.specPath), `Slice ${entry.n}: ${entry.slice.title} (your review)`]));
+  // Product: its services are read only while it is shown (Docker is asked every few seconds then)
+  const productServices = useView<ProductService[]>(bridge, place.section === 'product' ? 'productServices' : 'none');
+  const toldOf = (answer: Parameters<typeof feedback.tell>[0], done?: string) => void feedback.tell(answer, done);
+  const productAct: ProductActions = {
+    restart: () => bridge.host('host.run.restart', {}).then((answer) => toldOf(answer, 'Restarted.')),
+    backupNow: () => bridge.host('host.run.backup', {}).then((answer) => toldOf(answer, 'Backed up.')),
+    restore: (id) => bridge.host('host.run.restore', { id }).then((answer) => toldOf(answer)),
+    restartService: (name) => bridge.host('host.run.restartService', { name }).then((answer) => toldOf(answer, `${name} restarted.`)),
+    openSlice: (specPath) => open({ kind: 'slice', specPath, tab: 'overview' }),
+  };
   const sliceAct: SliceActions = {
     run: running,
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
@@ -468,6 +491,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         now={now}
         empty={plan.plan && !plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
       />
+    ) : place.section === 'product' ? (
+      <ProductList running={running} services={productServices ?? []} backups={running.view?.backups ?? []} picked={picked?.kind === 'product' ? picked : { page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} />
     ) : place.section === 'roadmap' ? (
       <>
         <PaneBar title="Roadmap" />
@@ -514,15 +539,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} names={new Map((dashboard?.copies ?? []).map((copy) => [copy.branch, `Chat: ${copy.title}`]))} />;
       }
       if (place.section === 'product') {
-        // (running the product: what can be run, what is running, Start and Stop; Home no longer carries it)
-        return (
-          <>
-            <PageTitle>Product</PageTitle>
-            <div className="k-stack rl-narrowcol">
-              <RunControl run={running} names={runNames} />
-            </div>
-          </>
-        );
+        // (running the product has its own section; nothing picked yet, its overview)
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={{ page: 'overview' }} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -538,6 +556,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       return <p className="rl-muted rl-mid">{nothing[place.section]}</p>;
     }
     switch (view.kind) {
+      case 'product':
+        return <ProductPage bridge={bridge} project={projectName ?? 'your project'} running={running} services={productServices ?? []} picked={view} onPick={(chosen) => pick({ kind: 'product', ...chosen })} act={productAct} entries={entries} now={now} />;
       case 'slice':
         return slice ? <SlicePage bridge={bridge} entry={slice} tab={view.tab} onTab={(tab) => setPlace((current) => go.swap(current, { ...view, tab }))} act={sliceAct} history={history} job={job} now={now} /> : null;
       case 'need': {
@@ -657,8 +677,7 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   ) : null;
   // (the Relay app has no right column (owner, 2026-11-26): what it held is under the page, as on a narrow window)
   const beside = !!sideColumn && width >= SIDE_PX && !IN_APP;
-  /** The project this window shows, by its folder's name (for the app's sidebar). */
-  const projectName = setup.setup?.root ? setup.setup.root.split(/[\\/]/).filter(Boolean).pop() : undefined;
+
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)
   const fills = view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
   const asking = plan.asking ? (

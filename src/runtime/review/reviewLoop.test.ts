@@ -1,3 +1,4 @@
+import { composeServices } from '../product/ProductRuns';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -1553,6 +1554,39 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(runtime.worktrees?.list().filter((worktree) => worktree.state === 'ready'), []);
     assert.equal(git('status', '--porcelain', '--', 'a.txt', 'notes.txt').trim(), '');
     assert.equal(world.events('question.asked').length, 0);
+  });
+
+  test("the owner's data is backed up, kept to the last 10, and restored: the data as it was just before is backed up first", async () => {
+    world.commands = new ScriptedCommands(Array.from({ length: 40 }, () => ({ code: 0 })));
+    runtime = await world.start();
+    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', content: ['data'] }));
+    fs.mkdirSync(path.join(repo, 'data'));
+    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version one\n');
+    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
+    assert.deepEqual(value((await runtime.request('product.backup', { project: repo })) as Outcome<{ problem: string | null }>), { problem: null });
+    const first = (await get()).backups?.[0];
+    assert.equal(first?.why, 'Backed up when you asked');
+    assert.ok((first?.bytes ?? 0) > 0);
+    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version two, damaged\n');
+    assert.deepEqual(value((await runtime.request('product.restore', { project: repo, id: first?.id as string })) as Outcome<{ problem: string | null }>), { problem: null });
+    assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'version one\n');
+    const after = (await get()).backups ?? [];
+    assert.equal(after[0].why, 'Your data as it was before a restore', 'the restore itself can be undone');
+    for (let n = 0; n < 12; n++) {
+      await runtime.request('product.backup', { project: repo });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    assert.equal((await get()).backups?.length, 10, 'the last 10 are kept');
+  });
+
+  test("Docker Compose's list of services is read as each service's state and port, in either of its formats", () => {
+    const lines = '{"Service":"db","State":"running","Publishers":[{"PublishedPort":5432}],"ExitCode":0}\n{"Service":"backup-trial","State":"exited","Publishers":[],"ExitCode":1}\n';
+    assert.deepEqual(composeServices(lines), [
+      { name: 'db', state: 'running', port: 5432, exitCode: null },
+      { name: 'backup-trial', state: 'exited', port: null, exitCode: 1 },
+    ]);
+    assert.deepEqual(composeServices('[{"Service":"web","State":"running","Publishers":[{"PublishedPort":0},{"PublishedPort":3000}]}]'), [{ name: 'web', state: 'running', port: 3000, exitCode: null }]);
+    assert.deepEqual(composeServices('no such service'), []);
   });
 
   test('the product is run for the owner from its recipe: main, or a milestone\'s work so far on a copy of their content; one at a time; a start that fails says why', async () => {

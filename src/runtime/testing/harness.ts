@@ -100,6 +100,7 @@ export class TestWorld {
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
       limits: this.limits,
       worktreesHome: path.join(this.dir, 'worktrees'),
+      backupsOf: () => path.join(this.dir, 'backups'),
       recordsHome: this.records ? path.join(this.dir, 'records') : undefined,
       commands: this.commands,
       commandShell: 'none',

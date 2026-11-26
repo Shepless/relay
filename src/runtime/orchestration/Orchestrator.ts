@@ -255,7 +255,7 @@ export class Orchestrator {
       const key = sliceKey(input.specPath);
       // (another job of it that is really at work: its chat working, or a build of it running. A job of a failed
       // build that was left open is no bar to starting it again)
-      const atWork = (run: { id: string; coordinatorSessionId: string }) => ['working', 'starting', 'needs_user'].includes(this.deps.journal.getSession(run.coordinatorSessionId)?.state ?? '') || this.deps.store.listLoops(run.id).some((loop) => loop.state === 'running');
+      const atWork = (run: { id: string; coordinatorSessionId: string }) => ['working', 'starting'].includes(this.deps.journal.getSession(run.coordinatorSessionId)?.state ?? '') || this.deps.store.listLoops(run.id).some((loop) => loop.state === 'running');
       const other = this.deps.store.listRuns().find((run) => run.state === 'active' && run.specPath && sliceKey(run.specPath) === key && run.coordinatorSessionId !== caller && atWork(run));
       if (other) {
         return refuse('conflict', `that slice is already being built in another job (${other.id}); it is not started a second time`);

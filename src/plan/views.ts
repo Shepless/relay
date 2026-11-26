@@ -40,6 +40,10 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
       everyMs: 1000,
     },
     product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },
+    // (the product's services change by themselves, a container stopping: looked at again every few seconds while shown)
+    productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
+    // (a service's log, followed while shown)
+    'serviceLog:': { build: hostOf('host.run.serviceLog', 'name'), everyMs: 1000, refreshMs: 2000 },
     // (git changes outside Relay too, a stash made in a terminal: looked at again every few seconds while shown)
     git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], refreshMs: 5000 },
     gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], everyMs: 1000, refreshMs: 5000 },
