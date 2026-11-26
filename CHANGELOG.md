@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.1 (2026-11-26)
+
+- **"The tests fail" only when tests really failed.** Relay guessed a project's test command from its files
+  (`cargo test` for a Rust project). Where that program is not installed (argus builds its Rust inside Docker),
+  the guess could not even start, and Relay called that "the tests fail once it is combined with your project",
+  so work could never be added. Now:
+  - A test command that cannot start is told apart from failing tests, and is never held against the work.
+  - An agent reads the project (its Makefile, scripts, AGENTS.md, CI) and finds the command its developers
+    really run on this computer. Tests run with `RELAY_PROJECT` set to your project's folder, so the command
+    can use tools kept there (such as a local Python environment) from inside a job's copy; any folder a copy
+    must have is linked in. Relay keeps both in `.relay/` and runs the tests with it. Nothing is asked.
+  - If no way to run the tests is found, the work is treated like a project with no tests, and the chat says why.
+  - Work held by the old false failure is tested the new way the next time Add is pressed.
+
 ## 0.15.0 (2026-11-25)
 
 - **`.relay/` is looked after by Relay, end to end.** It stays in your project and in git (a fresh clone has

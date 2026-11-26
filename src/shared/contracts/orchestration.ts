@@ -41,7 +41,8 @@ export const GATE_STATES = ['open', 'resolved'] as const;
 export const gateStateSchema = z.enum(GATE_STATES);
 export type GateState = z.infer<typeof gateStateSchema>;
 
-export const CHECK_STATES = ['running', 'passed', 'failed', 'errored', 'interrupted'] as const;
+/** `not_started`: its command never got as far as running any tests (its program is not on this computer). It is no verdict on the work. */
+export const CHECK_STATES = ['running', 'passed', 'failed', 'errored', 'interrupted', 'not_started'] as const;
 export const checkStateSchema = z.enum(CHECK_STATES);
 export type CheckState = z.infer<typeof checkStateSchema>;
 

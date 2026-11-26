@@ -391,7 +391,7 @@ export class Workflows {
           } else if (stage.gate.kind === 'verdict') {
             passed = event.verdict === 'approved' || (event.verdict === undefined && APPROVED.test(summary));
           } else if (stage.gate.kind === 'check') {
-            const checked = await checks.run({ runId: run.id, cwd: this.deps.folderOf(store.getRun(run.id) as Run), askSessionId: session.id, command: stage.gate.command });
+            const checked = await checks.run({ runId: run.id, cwd: this.deps.folderOf(store.getRun(run.id) as Run), askSessionId: session.id, command: stage.gate.command, find: false });
             if (this.closing) {
               return;
             }

@@ -68,10 +68,11 @@ export const GATE_TRANSITIONS: TransitionMap<GateState> = {
 };
 
 export const CHECK_TRANSITIONS: TransitionMap<CheckState> = {
-  running: ['passed', 'failed', 'errored', 'interrupted'],
+  running: ['passed', 'failed', 'errored', 'interrupted', 'not_started'],
   passed: [],
   failed: [],
   errored: [],
+  not_started: [],
   interrupted: [],
 };
 

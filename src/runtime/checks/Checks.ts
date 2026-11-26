@@ -11,8 +11,11 @@ import { parseTestCounts, resolveProjectCheck } from './projectCheck';
 export type CheckOutcome =
   /** The check ran; `tail` is the end of its output, for whoever must fix a failure. */
   | { kind: 'ran'; check: Check; tail: string }
-  /** The project has no check command. */
-  | { kind: 'none' }
+  /**
+   * The project has no check command. `unrunnable` says why, when it had one that could not start on this
+   * computer and nothing else that runs its tests was found: it is then treated as a project with no tests.
+   */
+  | { kind: 'none'; unrunnable?: string }
   /** The user said not to run it. */
   | { kind: 'refused' }
   /** The folder is not in git, so there is no tree to stamp the result with. */
@@ -27,6 +30,17 @@ export type CheckOutcome =
 export class Checks {
   /** Checks waiting for the user's answer to a consent card, by the card's consent key. */
   private readonly waiting = new Map<string, ((allowed: boolean) => void)[]>();
+  /** The search for a project's real test command under way, by project, so checks of several jobs share one. */
+  private readonly finding = new Map<string, Promise<{ command: string; undo: () => Promise<void> } | undefined>>();
+  /** Commands that could not start and for which nothing else was found, by project and command: not looked for twice. */
+  private readonly unfound = new Map<string, string>();
+
+  /**
+   * Set by the runtime: when the command Relay has for a project's tests could not even start on this computer
+   * (a guess from its files, a program that is not installed here), an agent finds the one its developers really
+   * use. The runtime keeps it in the project's `.relay/` (with what a copy needs to run it) and returns it.
+   */
+  findCheck?: (input: { project: string; command: string; output: string }) => Promise<{ command: string; /** Puts the project's settings back as they were: what was found could not start either. */ undo: () => Promise<void> } | undefined>;
 
   constructor(
     private readonly deps: {
@@ -70,7 +84,7 @@ export class Checks {
    * when the command has not been allowed yet; the returned promise then waits for the answer,
    * without holding any tool call open.
    */
-  async run(input: { runId: string; cwd: string; askSessionId: string; command?: string; project?: string }): Promise<CheckOutcome> {
+  async run(input: { runId: string; cwd: string; askSessionId: string; command?: string; project?: string; /** False: a command that cannot start is a failed check, and nothing else is looked for (a workflow's own gate). */ find?: boolean; /** (this is the run of what was found in place of `was`) */ retried?: { was: string; undo: () => Promise<void> } }): Promise<CheckOutcome> {
     const { store, changes, consents, log } = this.deps;
     // (worked out in the project, where the user's own `.relay/rules.md` is, even when it is run in a job's copy made from the last commit)
     const resolved = resolveProjectCheck(input.project ?? input.cwd, input.command);
@@ -91,12 +105,57 @@ export class Checks {
     }
     const check = store.startCheck({ runId: input.runId, command, treeStamp: stamp });
     log.info('check.started', { runId: input.runId, checkId: check.id, source: resolved.source });
-    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs });
+    // (`RELAY_PROJECT` is the project's own folder: a command run in a job's copy reaches the tools the project keeps there, git-ignored, through it)
+    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project } });
     const counts = parseTestCounts(result.tail);
-    const state = result.code === 0 ? 'passed' : result.code === null ? 'errored' : 'failed';
+    const notStarted = couldNotStart(result.code, result.tail);
+    const state = result.code === 0 ? 'passed' : notStarted ? 'not_started' : result.code === null ? 'errored' : 'failed';
     const finished = store.finishCheck(check.id, state, { exitCode: result.code ?? undefined, ...counts, tail: state === 'passed' ? undefined : result.tail });
-    log.info('check.finished', { runId: input.runId, checkId: check.id, state, exitCode: result.code, timedOut: result.timedOut });
+    log.info('check.finished', { runId: input.runId, checkId: check.id, state, exitCode: result.code, timedOut: result.timedOut, notStarted });
+    if (notStarted && input.retried) {
+      // (what was found could not start either: the project's settings go back as they were, and it is not looked for again)
+      await input.retried.undo().catch(() => undefined);
+      this.unfound.set(`${project}\0${input.retried.was}`, `neither \`${input.retried.was}\` nor \`${command}\` could start on this computer`);
+      return { kind: 'none', unrunnable: this.unfound.get(`${project}\0${input.retried.was}`) as string };
+    }
+    if (notStarted && input.find !== false) {
+      // The command never ran the tests (its program is not on this computer): that is not a failing test. An
+      // agent finds what does run them here, and they are run with that. Nothing found: no tests, said why
+      const better = await this.better(project, command, result.tail);
+      if (better && better.command !== command) {
+        return this.run({ ...input, command: better.command, retried: { was: command, undo: better.undo } });
+      }
+      return { kind: 'none', unrunnable: this.unfound.get(`${project}\0${command}`) ?? `\`${command}\` could not start on this computer` };
+    }
     return { kind: 'ran', check: finished.ok ? finished.value : (store.getCheck(check.id) as Check), tail: result.tail };
+  }
+
+  /** The project's real test command, found once however many checks are waiting for it. */
+  private better(project: string, command: string, output: string): Promise<{ command: string; undo: () => Promise<void> } | undefined> {
+    const key = `${project}\0${command}`;
+    if (this.unfound.has(key) || !this.findCheck) {
+      return Promise.resolve(undefined);
+    }
+    const under = this.finding.get(project);
+    if (under) {
+      return under;
+    }
+    const found = this.findCheck({ project, command, output })
+      .catch((error: unknown) => {
+        this.deps.log.warn('check.find_failed', { project, error: String(error) });
+        return undefined;
+      })
+      .then((value) => {
+        this.finding.delete(project);
+        if (!value) {
+          const said = lastLine(output);
+          this.unfound.set(key, `\`${command}\` could not start on this computer${said ? ` (${said})` : ''}, and no other way to run the project's tests was found`);
+        }
+        this.deps.log.info('check.found', { project, was: command, now: value?.command ?? null });
+        return value;
+      });
+    this.finding.set(project, found);
+    return found;
   }
 
   /** True while the folder is still in the state the check ran against. */
@@ -126,4 +185,20 @@ export class Checks {
       }
     });
   }
+}
+
+/**
+ * Whether a check's command never got as far as running any tests: the shell could not find or run its
+ * program (exit 127 or 126), also when that happened inside a `make` recipe ("Error 127").
+ */
+export function couldNotStart(code: number | null, tail: string): boolean {
+  if (code === 127 || code === 126) {
+    return true;
+  }
+  return code !== null && code !== 0 && /^make(\[\d+\])?: \*\*\* \[[^\]]*\] Error 12[67]\s*$/m.test(tail) && tail.trim().split('\n').length <= 6;
+}
+
+function lastLine(text: string): string {
+  const line = text.trim().split('\n').at(-1)?.trim() ?? '';
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
