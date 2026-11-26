@@ -317,6 +317,8 @@ suite('Orchestration', function () {
       'slice_mark',
       'slice_send_back',
       'product_run',
+      'product_services',
+      'product_backup',
       'tests_run',
       'git_status',
       'knowledge_status',
@@ -354,6 +356,8 @@ suite('Orchestration', function () {
       tryAgain: refuse,
       sendBack: refuse,
       product: refuse,
+      services: async (_who, input) => ({ problem: null, said: `services: ${input.do}${input.name ? ` ${input.name}` : ''}` }),
+      backups: async (_who, input) => ({ problem: null, said: `backups: ${input.do}` }),
       check: refuse,
       git: refuse,
       knowledge: refuse,
@@ -363,6 +367,9 @@ suite('Orchestration', function () {
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'roadmap_item', { slice: 'a.md' }), { text: 'Slice: a.md\nStands: Failed', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_mark', { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }), { text: 'Marked.', isError: false });
     assert.deepEqual(asked, [['Lead', true, { slice: 'a.md', as: 'done', reason: 'its work is in main as 3f2a91c' }]]);
+    // The product's services and the backups of the user's data, as Product has them
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_services', { do: 'log', name: 'db' }), { text: 'services: log db', isError: false });
+    assert.deepEqual(await callTool(runtime.tools, lead.id, 'product_backup', { do: 'now' }), { text: 'backups: now', isError: false });
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'slice_build', { slice: 'a.md' }), { text: 'Refused: its plan is the user\'s to agree first', isError: true });
     // An agent set to read only looks, and changes nothing
     const usual = runtime.tools.readOnly;

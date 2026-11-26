@@ -209,6 +209,41 @@ export function agentTools(
       const problem = await plan.requestSliceChanges(found.slice.specPath, input.changes);
       return problem ? refused(problem) : said(`${found.slice.title} is back with its builder, with the changes to make.`);
     },
+    async services(_who, input) {
+      const services = await plan.runServices();
+      if (!services.length) {
+        return refused('the product has no services Relay can see: Relay does not know how to run it yet, or it has never been started');
+      }
+      if (input.do === 'list') {
+        return said(services.map((service) => `- ${service.name}: ${service.state}${service.port ? `, port ${service.port}` : ''}${service.exitCode !== null ? `, exit code ${service.exitCode}` : ''}`).join('\n'));
+      }
+      const service = services.find((candidate) => candidate.name === input.name);
+      if (!service) {
+        return refused(`there is no service "${input.name ?? ''}". The services: ${services.map((candidate) => candidate.name).join(', ')}`);
+      }
+      if (input.do === 'log') {
+        const log = await plan.runServiceLog(service.name);
+        return said(log.trim() ? `${service.name}'s log, newest last:\n${log.slice(-8000)}` : `${service.name} has printed nothing.`);
+      }
+      const problem = await plan.runRestartService(service.name);
+      return problem ? refused(problem) : said(`${service.name} is restarted. Tell the user.`);
+    },
+    async backups(_who, input) {
+      const view = await plan.runGet();
+      if (input.do === 'now') {
+        const problem = await plan.runBackup();
+        return problem ? refused(problem) : said("The user's data is backed up. They can restore it from Product › Your data.");
+      }
+      const backups = view.backups ?? [];
+      const where = view.recipe?.content?.length ? view.recipe.content.join(', ') : view.recipe?.backup ? 'its database, with its own backup command' : '';
+      return said(
+        [
+          where ? `What is backed up: ${where}. A backup is taken before any work goes into the project.` : 'Relay does not know where the product keeps its data yet, so nothing is backed up. Lead can add it to .relay/run.json ("content", or "backup" and "restore").',
+          backups.length ? `The last ${backups.length}, newest first (only the user can restore one, from Product › Your data):` : 'No backups yet.',
+          ...backups.map((backup) => `- ${new Date(backup.at).toISOString().slice(0, 16).replace('T', ' ')}: ${backup.why}`),
+        ].join('\n'),
+      );
+    },
     async product(_who, input) {
       const view = await plan.runGet();
       const titleOf = (key: string) => view.targets.find((target) => target.key === key)?.title ?? key;

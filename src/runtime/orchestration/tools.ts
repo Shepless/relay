@@ -293,6 +293,20 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.product(who, args)),
   }),
   tool({
+    name: 'product_services',
+    audience: 'chat',
+    description: 'The running product\'s services, as Product › Services has them (each container of a Docker Compose product, or the product itself as "app"): list them with their state and port, read one\'s log (newest last), or restart one. Read a stopped service\'s log to tell the user why it stopped; tell them when you restart one.',
+    input: z.object({ do: z.enum(['list', 'log', 'restart']), name: z.string().min(1).optional().describe('For log and restart: the service, as list names it.') }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.services(who, args)),
+  }),
+  tool({
+    name: 'product_backup',
+    audience: 'chat',
+    description: 'The backups of the user\'s data, as Product › Your data has them: list them (and what is backed up), or take one now. One is taken by itself before any work goes into the project. Restoring is the user\'s alone, from that page.',
+    input: z.object({ do: z.enum(['list', 'now']) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.backups(who, args)),
+  }),
+  tool({
     name: 'tests_run',
     audience: 'chat',
     description: 'Have Relay run the project\'s tests: on a slice\'s work as it is now (slice), on a milestone\'s combined work so far (milestone), or, with neither, on the project as it is in the user\'s own folder. Returns at once; the result arrives as a message.',

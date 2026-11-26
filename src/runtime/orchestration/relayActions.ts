@@ -47,6 +47,10 @@ export interface RelayActions {
   mark(who: Who, input: { slice: string; as: 'done' | 'not_done'; reason: string }): Promise<Said>;
   sendBack(who: Who, input: { slice: string; changes: string }): Promise<Said>;
   product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'log'; target?: string }): Promise<Said>;
+  /** The product's services: list them, read one's log, or restart one (Product › Services). */
+  services(who: Who, input: { do: 'list' | 'log' | 'restart'; name?: string }): Promise<Said>;
+  /** The backups of the owner's data: list them, or take one now (Product › Your data). Restoring is the owner's alone. */
+  backups(who: Who, input: { do: 'list' | 'now' }): Promise<Said>;
   check(who: Who, input: { slice?: string; milestone?: string }): Promise<Said>;
   git(who: Who, input: { slice?: string }): Promise<Said>;
   knowledge(who: Who, input: { refresh?: string }): Promise<Said>;
