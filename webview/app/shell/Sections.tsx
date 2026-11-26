@@ -22,7 +22,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel, useHolding } from '../kit/Panel';
-import { About, BarActions, Choices, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
+import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
@@ -315,78 +315,62 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         ))}
       </div>
       {tab === 'general' && theme ? (
-        <div className="k-stack rl-narrowcol">
-          <Choices<Theme>
-            label="Theme"
-            value={theme}
-            onChange={(value) => void chooseTheme(value)}
-            options={[
-              { value: 'original', title: 'Original', means: 'Relay as it has always looked: grey, with indigo.' },
-              { value: 'graphite', title: 'Graphite', means: 'Warm greys, with rose.' },
-              { value: 'midnight', title: 'Midnight', means: 'Deep blue, with teal.' },
-              { value: 'carbon', title: 'Carbon', means: 'Near black, with lilac.' },
-            ]}
-          />
-          {appPrefs ? (
-            <>
-              <Choices<'on' | 'off'>
-                label="Start Relay when you log in"
-                value={appPrefs.startAtLogin ? 'on' : 'off'}
-                onChange={(value) => void choosePref('startAtLogin', value === 'on')}
+        // (the approved design: each setting one row, its name and help on the left and its control on the right)
+        <div className="rl-narrowcol">
+          <Settings>
+            {appPrefs ? (
+              <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+                <Switch label="Start at log-in" on={appPrefs.startAtLogin} onChange={(on) => void choosePref('startAtLogin', on)} />
+              </Setting>
+            ) : null}
+            <Setting name="Theme" help="All four are dark. It can be changed any time.">
+              <Select
+                label="Theme"
+                value={theme}
+                onChange={(value) => void chooseTheme(value as Theme)}
                 options={[
-                  { value: 'on', title: 'Start at log-in', means: 'Relay is in the menu bar from the moment you log in, so agents can carry on with work cut off when the Mac last stopped.' },
-                  { value: 'off', title: 'Only when opened', means: 'Relay starts when you open it.' },
+                  { value: 'original', label: 'Original' },
+                  { value: 'graphite', label: 'Graphite' },
+                  { value: 'midnight', label: 'Midnight' },
+                  { value: 'carbon', label: 'Carbon' },
                 ]}
               />
-              <Choices<'on' | 'off'>
-                label="Notifications"
-                value={appPrefs.notify ? 'on' : 'off'}
-                onChange={(value) => void choosePref('notify', value === 'on')}
-                options={[
-                  { value: 'on', title: 'Notify me', means: 'Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.' },
-                  { value: 'off', title: 'No notifications', means: 'The count on the menu-bar and Dock icons still says what needs you.' },
-                ]}
-              />
-            </>
-          ) : null}
+            </Setting>
+            {appPrefs ? (
+              <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.">
+                <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => void choosePref('notify', on)} />
+              </Setting>
+            ) : null}
+          </Settings>
         </div>
       ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
-          <div className="k-label">
-            <span>Do you agree each plan?</span>
-          </div>
-          <div role="radiogroup" aria-label="Whether you agree each slice's plan before it is built" className="k-stack">
-            {(
-              [
-                ['required', 'Yes, before it is built', "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap."],
-                ['off', 'No', 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={review === value} onClick={() => chooseReview(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
-          <div className="k-label">
-            <span>When do you approve?</span>
-          </div>
-          <div role="radiogroup" aria-label="When you review an outcome yourself before it is merged" className="k-stack">
-            {(
-              [
-                ['never', 'Auto', "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself."],
-                ['slice', 'Each slice and each milestone', 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, or ask for changes. The finished milestone then waits for you again before it is merged into your branch. You are not asked to read code.'],
-                ['milestone', 'Each milestone', 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.'],
-              ] as const
-            ).map(([value, title, detail]) => (
-              <button type="button" key={value} className="rl-opt" role="radio" aria-checked={outcome === value} onClick={() => chooseOutcome(value)}>
-                <span className="rl-radio" aria-hidden="true" />
-                <b>{title}</b>
-                <span className="rl-d">{detail}</span>
-              </button>
-            ))}
-          </div>
+          {/* (each setting one row, as in General: the help says what the chosen option means) */}
+          <Settings>
+            <Setting name="Agree each plan before it is built" help={REVIEW_MEANS[review ?? 'required']}>
+              <Select
+                label="Agree each plan before it is built"
+                value={review ?? 'required'}
+                onChange={(value) => chooseReview(value as 'required' | 'off')}
+                options={[
+                  { value: 'required', label: 'Yes' },
+                  { value: 'off', label: 'No' },
+                ]}
+              />
+            </Setting>
+            <Setting name="Approve the work yourself" help={OUTCOME_MEANS[outcome ?? 'never']}>
+              <Select
+                label="Approve the work yourself"
+                value={outcome ?? 'never'}
+                onChange={(value) => chooseOutcome(value as 'never' | 'slice' | 'milestone')}
+                options={[
+                  { value: 'never', label: 'Never: merged by itself' },
+                  { value: 'slice', label: 'Each slice and milestone' },
+                  { value: 'milestone', label: 'Each milestone' },
+                ]}
+              />
+            </Setting>
+          </Settings>
           <div className="k-label">
             <span>Things you have allowed</span>
             <b>{data?.answers.length || ''}</b>
@@ -434,6 +418,17 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
     </>
   );
 }
+
+/** What each choice of the two approvals settings means, said under the setting. */
+const REVIEW_MEANS: Record<'required' | 'off', string> = {
+  required: "You agree a slice's outcome and its checks before it can be built. You start each build yourself, from the Roadmap.",
+  off: 'A slice can be built from its plan as written. You still start each build yourself, from the Roadmap.',
+};
+const OUTCOME_MEANS: Record<'never' | 'slice' | 'milestone', string> = {
+  never: "Nothing waits for you. A slice is merged by itself once Relay's reviewers approve it, and a finished milestone is merged into your branch by itself.",
+  slice: 'Each slice waits for you once the reviewers approve it: you approve its outcome from the evidence, or ask for changes. The finished milestone waits for you again before it is merged. You are not asked to read code.',
+  milestone: 'Slices are merged into their milestone by themselves. Only the finished milestone waits for you, before it is merged into your branch.',
+};
 
 type SettingsTab = 'general' | 'approvals' | 'worktrees';
 const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['worktrees', 'Worktrees']];

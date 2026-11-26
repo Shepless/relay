@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { About, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { About, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -84,7 +84,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Settings', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -478,6 +478,22 @@ export function Gallery({ data }: { data: GalleryData }) {
           <div className="kg-frame kg-frame-dialog kg-frame-short">
             <Notices notices={[{ id: 1, message: 'The run recipe is saved.' }]} onGone={noop} />
           </div>
+        </Case>
+      </Piece>
+
+      <Piece name="Settings" what="Settings: one bordered group; each setting is a row, its name and a line of help on the left and its one control on the right. On or off is a Switch; a pick from a few is a Select.">
+        <Case says="Settings › General, in the app">
+          <Settings>
+            <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
+              <Switch label="Start at log-in" on onChange={noop} />
+            </Setting>
+            <Setting name="Theme" help="All four are dark. It can be changed any time.">
+              <Select label="Theme" value="original" onChange={noop} options={[{ value: 'original', label: 'Original' }, { value: 'graphite', label: 'Graphite' }]} />
+            </Setting>
+            <Setting name="Notifications" help="Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle.">
+              <Switch label="Notifications" on={false} onChange={noop} />
+            </Setting>
+          </Settings>
         </Case>
       </Piece>
 

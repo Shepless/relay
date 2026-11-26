@@ -493,14 +493,14 @@ suite('The plan: outcome, checks and tasks', () => {
     const html = at(planned({}), 'overview');
     assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<h1 class="k-heading">Timeline<\/h1><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
     // (its plan as lists, the approved design: each check with how it stands and its kind of proof, its tasks, then the whole plan one click away, in Relay's viewer)
-    const checks = [...html.matchAll(/<div class="rl-rowline"><span class="rl-dot rl-dot-(\w+)" aria-hidden="true"><\/span><span>(\d+)\. (.*?)(?:<span class="rl-sub">(.*?)<\/span>)?<\/span><\/div>/g)].map((m) => [m[2], m[3], m[1], m[4] ?? null]);
+    const checks = [...html.matchAll(/<div class="rl-pitem"><span class="rl-dot rl-dot-(\w+)" aria-hidden="true"><\/span><span>(\d+)\. (.*?)(?:<span class="rl-sub">(.*?)<\/span>)?<\/span><\/div>/g)].map((m) => [m[2], m[3], m[1], m[4] ?? null]);
     assert.deepEqual(checks.slice(0, 3), [
       ['1', 'The drawer opens from any screen', 'done', checks[0][3]],
       ['2', 'A failed job says why', 'bad', checks[1][3]],
       ['3', 'Nothing else broke', 'open', checks[2][3]],
     ]);
     assert.match(html, /<span>Tasks<\/span>.*Add the queue service/);
-    assert.match(html, /<button type="button" class="rl-rowline rl-rowgo">.*The whole plan<span class="rl-sub">[^<]*: its goal, its rules, what must not change and how to check<\/span>/);
+    assert.match(html, /<button type="button" class="rl-pitem rl-pgo">.*The whole plan<span class="rl-sub">[^<]*: its goal, its rules, what must not change and how to check<\/span>/);
     // "Review plan" is always in the bar
     assert.match(html, /<footer class="editor-actions">.*?Review plan<\/button>/);
     assert.doesNotMatch(html, /Edit with agent/);

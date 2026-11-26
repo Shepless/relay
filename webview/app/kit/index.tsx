@@ -118,6 +118,31 @@ export function Select({ value, options, onChange, label }: { value: string; opt
   );
 }
 
+/** On or off, for a setting: a switch, never a pair of choices (the approved design). */
+export function Switch({ on, onChange, label }: { on: boolean; onChange(on: boolean): void; label: string }) {
+  return <button type="button" role="switch" className="k-switch" aria-checked={on} aria-label={label} title={label} onClick={() => onChange(!on)} />;
+}
+
+/**
+ * Settings, as the approved design draws them: one bordered group, each setting a row with its name and a line of
+ * help on the left and its one control on the right (a Switch, a Select, a button). Each setting is its own row,
+ * so different settings never run together as one list.
+ */
+export function Settings({ children }: { children: ReactNode }) {
+  return <div className="k-settings">{children}</div>;
+}
+export function Setting({ name, help, children }: { name: string; help?: string; children: ReactNode }) {
+  return (
+    <div className="k-setting">
+      <div className="k-setting-says">
+        <b>{name}</b>
+        {help ? <span>{help}</span> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 /** A line of text to type. */
 export function TextInput({ value, onChange, placeholder, label }: { value: string; onChange(value: string): void; placeholder?: string; label?: string }) {
   return <input className="k-input" type="text" value={value} placeholder={placeholder} aria-label={label} onChange={(event) => onChange(event.target.value)} />;

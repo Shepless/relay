@@ -1242,3 +1242,77 @@ button.k-file:hover {
 .k-btn[aria-busy='true'] {
   cursor: progress;
 }
+
+/* Settings: one bordered group; each setting a row, its name and help on the left, its control on the right. */
+.k-settings {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.k-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-3);
+  padding: var(--k-s-3) var(--k-s-4);
+}
+.k-setting + .k-setting {
+  border-top: 1px solid var(--k-line);
+}
+.k-setting-says {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.k-setting-says b {
+  font-weight: 500;
+  font-size: var(--k-t-md);
+}
+.k-setting-says span {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-setting > .k-input {
+  flex: none;
+  width: auto;
+  min-width: 140px;
+}
+
+/* Switch: on or off. */
+.k-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-r-pill);
+  background: var(--k-line-strong);
+  cursor: pointer;
+}
+.k-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--k-fg);
+  transition: left 0.15s;
+}
+.k-switch[aria-checked='true'] {
+  background: var(--accent);
+}
+.k-switch[aria-checked='true']::after {
+  left: 15px;
+  background: var(--k-on-accent);
+}
+.k-switch:focus-visible {
+  outline: 1px solid var(--k-accent-line);
+  outline-offset: 2px;
+}

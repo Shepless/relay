@@ -5604,7 +5604,7 @@ body.vscode-high-contrast .gg-l1 {
 }
 
 /* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */
-.rl-rows {
+.rl-plist {
   display: flex;
   flex: none;
   flex-direction: column;
@@ -5614,7 +5614,7 @@ body.vscode-high-contrast .gg-l1 {
   overflow: hidden;
   margin-bottom: var(--s-3);
 }
-.rl-rowline {
+.rl-pitem {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 2px 10px;
@@ -5627,28 +5627,28 @@ body.vscode-high-contrast .gg-l1 {
   text-align: left;
   width: 100%;
 }
-.rl-rowline + .rl-rowline {
+.rl-pitem + .rl-pitem {
   border-top: 1px solid var(--line);
 }
-.rl-rowline .rl-sub {
+.rl-pitem .rl-sub {
   display: block;
   font-size: var(--k-t-sm);
   color: var(--muted);
 }
-.rl-rowline > .codicon {
+.rl-pitem > .codicon {
   margin-top: 2px;
   color: var(--muted);
 }
-.rl-rowmore {
+.rl-pmore {
   grid-template-columns: 1fr;
   color: var(--accent);
   cursor: pointer;
 }
-.rl-rowgo {
+.rl-pgo {
   cursor: pointer;
 }
-.rl-rowgo:hover,
-.rl-rowmore:hover {
+.rl-pgo:hover,
+.rl-pmore:hover {
   background: var(--r-hover);
 }
 .rl-dot-open {

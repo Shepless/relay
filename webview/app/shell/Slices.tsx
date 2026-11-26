@@ -651,9 +651,9 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
   return (
     <>
       <Label end={checks.length ? <span className="rl-muted">{checks.length}, written before any code</span> : undefined}>Checks</Label>
-      <div className="rl-rows">
+      <div className="rl-plist">
         {shown.map((check, index) => (
-          <div key={check.id} className="rl-rowline">
+          <div key={check.id} className="rl-pitem">
             <StatusDot tone={check.status === 'met' ? 'done' : check.status === 'not-met' ? 'bad' : 'open'} />
             <span>
               {index + 1}. <Inline text={check.text} />
@@ -663,7 +663,7 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
         ))}
         {!checks.length ? <p className="k-empty">Its plan lists no checks.</p> : null}
         {checks.length > CHECKS_SHOWN ? (
-          <button type="button" className="rl-rowline rl-rowmore" onClick={() => setAll(!all)}>
+          <button type="button" className="rl-pitem rl-pmore" onClick={() => setAll(!all)}>
             {all ? 'Show fewer' : `Show all ${checks.length} checks`}
           </button>
         ) : null}
@@ -671,9 +671,9 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
       {tasks.length ? (
         <>
           <Label>Tasks</Label>
-          <div className="rl-rows">
+          <div className="rl-plist">
             {tasks.map((task, index) => (
-              <div key={index} className="rl-rowline">
+              <div key={index} className="rl-pitem">
                 <StatusDot tone={task.done ? 'done' : 'open'} />
                 <span>
                   <Inline text={task.text} />
@@ -686,9 +686,9 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
       {needs.length || slice.unlocks.length ? (
         <>
           <Label>Where it fits</Label>
-          <div className="rl-rows">
+          <div className="rl-plist">
             {needs.map((need) => (
-              <div key={need.title} className="rl-rowline">
+              <div key={need.title} className="rl-pitem">
                 <StatusDot tone={need.done ? 'done' : 'open'} />
                 <span>
                   Needs {need.title} first<span className="rl-sub">{need.done ? 'It is in.' : 'Not in yet: this waits for it.'}</span>
@@ -696,7 +696,7 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
               </div>
             ))}
             {slice.unlocks.length ? (
-              <div className="rl-rowline">
+              <div className="rl-pitem">
                 <StatusDot tone="open" />
                 <span>Unlocks {slice.unlocks.map(titleOf).join(', ')}</span>
               </div>
@@ -704,8 +704,8 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
           </div>
         </>
       ) : null}
-      <div className="rl-rows">
-        <button type="button" className="rl-rowline rl-rowgo" onClick={() => act.openFile(slice.specPath)}>
+      <div className="rl-plist">
+        <button type="button" className="rl-pitem rl-pgo" onClick={() => act.openFile(slice.specPath)}>
           <Icon name="file" />
           <span>
             The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
