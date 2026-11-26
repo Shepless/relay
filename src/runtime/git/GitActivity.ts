@@ -212,13 +212,25 @@ export class GitActivity {
 
   /** Drops one stash of Relay's. Null when it went; else why not. */
   async drop(repoRoot: string, sha: string, byItself = false): Promise<string | null> {
+    // (in the line of git work on this project that merges use: a merge's own stash can never land between the look-up and the drop)
+    const worktrees = this.deps.worktrees();
+    return worktrees ? worktrees.exclusive(repoRoot, () => this.dropNow(repoRoot, sha, byItself)) : this.dropNow(repoRoot, sha, byItself);
+  }
+
+  private async dropNow(repoRoot: string, sha: string, byItself: boolean): Promise<string | null> {
     const stash = (await this.stashes(repoRoot)).find((candidate) => candidate.sha === sha);
     if (!stash) {
       // (gone already, by an earlier click or by itself: what was asked for is done)
       const gone = this.deps.core.get<{ id: number }>("SELECT id FROM git_actions WHERE repo_root = ? AND kind = 'dropped' AND ref = ? LIMIT 1", repoRoot, sha);
       return gone ? null : 'That is not one of the stashes Relay made, or it is gone already.';
     }
-    const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', stash.ref]);
+    // (dropped by its place in the list, looked up again just now and checked to be this very stash: a stash made
+    // since, by a merge setting the owner's changes aside, moves every place by one, and the wrong one would go)
+    const ref = await this.refNow(repoRoot, sha);
+    if (!ref) {
+      return 'It could not be found in the list of stashes just now, so nothing was dropped.';
+    }
+    const dropped = await this.deps.git.run(repoRoot, ['stash', 'drop', ref]);
     if (dropped.code !== 0) {
       return `git would not drop it: ${dropped.stderr.trim().split('\n')[0] || 'no reason given'}`;
     }
@@ -231,6 +243,18 @@ export class GitActivity {
       ref: sha,
     });
     return null;
+  }
+
+  /** A stash's place in the list now (`stash@{n}`), checked to be this stash; undefined when it is not there. */
+  private async refNow(repoRoot: string, sha: string): Promise<string | undefined> {
+    const listed = await this.deps.git.run(repoRoot, ['stash', 'list', '--format=%H']);
+    const index = listed.code === 0 ? listed.stdout.split('\n').indexOf(sha) : -1;
+    if (index < 0) {
+      return undefined;
+    }
+    const ref = `stash@{${index}}`;
+    const now = await this.deps.git.run(repoRoot, ['rev-parse', '-q', '--verify', ref]);
+    return now.code === 0 && now.stdout.trim() === sha ? ref : undefined;
   }
 
   /** A stash of Relay's as a patch, to read. */

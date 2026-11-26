@@ -1349,7 +1349,12 @@ export class Runtime {
       await this.upkeep.quietFor(runId);
       const deadline = Date.now() + 30 * 60_000;
       while (this.activity.working(runId).length) {
-        if (Date.now() > deadline || this.sessions.closing) {
+        // (Relay is quitting: no verdict. It stays waiting, and is added when Relay next starts)
+        if (this.sessions.closing) {
+          this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
+          return { state: 'blocked' as const, files: [], text: 'Relay quit before it could be added; it is added when Relay next starts.' };
+        }
+        if (Date.now() > deadline) {
           const result = { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
           this.orchestration.setLanding(runId, result);
           return result;
@@ -1368,6 +1373,12 @@ export class Runtime {
       this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
       try {
         const result = await this.landNow(runId, options);
+        // (cut short by Relay quitting, a question cancelled by the quit: not a verdict. It waits, to be added on the
+        // next start, rather than being recorded as refused or blocked for good)
+        if (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing') {
+          this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
+          return result;
+        }
         // The one record of how it went, kept with the job: in, or why not
         if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
           this.orchestration.markLanded(runId);
@@ -1389,7 +1400,7 @@ export class Runtime {
     void next.catch(() => undefined).finally(() => this.landingNow.delete(runId));
     // The slice's own record follows, whoever asked for the merge
     void next.then(
-      (result) => this.sliceRecords.landed(runId, result),
+      (result) => (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing' ? undefined : this.sliceRecords.landed(runId, result)),
       () => this.sliceRecords.sync(),
     );
     return next;
@@ -1964,6 +1975,14 @@ export class Runtime {
         // Its agent never got its task (it was cut off while starting), or the chat never got anything at all:
         // there is nothing to carry on. A task it never got is given to it afresh (see restartUnconfirmed).
         if (dispatch?.state === 'start_unknown' || this.journal.listTurns(sessionId).length === 0) {
+          return;
+        }
+        // Its last reply had finished, and it was waiting on the owner (a question or a card that outlives the turn):
+        // nothing was cut off. It goes on waiting, and the owner's answer starts it again; told "you were cut off,
+        // carry on", it would carry on without the answer
+        // (its last reply that ran: one still queued behind it is sent when it carries on)
+        const last = this.journal.listTurns(sessionId).filter((turn) => turn.state !== 'queued').at(-1);
+        if (last && last.state !== 'interrupted' && !this.journal.listTurns(sessionId).some((turn) => turn.state === 'queued')) {
           return;
         }
         // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing

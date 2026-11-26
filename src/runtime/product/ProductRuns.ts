@@ -185,6 +185,12 @@ export class ProductRuns {
         continue;
       }
       const to = path.join(folder, inside);
+      // (never through a link: a folder of the copy linked to the project would make this the owner's own file,
+      // and the line below would delete it. Where it really is must be inside the copy)
+      if (!insideForReal(folder, to)) {
+        this.deps.log.warn('product.copy_linked', { entry: inside });
+        continue;
+      }
       try {
         fs.rmSync(to, { recursive: true, force: true });
         fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -245,4 +251,23 @@ function lastLine(tail: string): string {
     .filter(Boolean)
     .at(-1);
   return line ? line.slice(0, 200).replace(/\.$/, '') : '';
+}
+
+/** Whether `file` really is inside `folder` once links are followed: its nearest existing folder is resolved. */
+export function insideForReal(folder: string, file: string): boolean {
+  let at = path.dirname(file);
+  while (!fs.existsSync(at) && path.dirname(at) !== at) {
+    at = path.dirname(at);
+  }
+  const real = (target: string) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  // (the file itself may be a link too)
+  const own = fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink() ? real(file) : path.join(real(at), path.relative(at, file));
+  const root = real(folder);
+  return own === root || own.startsWith(root + path.sep);
 }

@@ -1719,6 +1719,27 @@ suite('Review loop, checks and receipts', function () {
     next.close();
   });
 
+  test('after a restart, a chat that was waiting on the owner (its reply had finished) is not told it was cut off', async () => {
+    world.continueAfterRestart = true;
+    runtime = world.open();
+    const chat = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    runtime.journal.setSessionState(chat.id, 'idle');
+    // It asked the owner something through a tool, and its reply ended: the question outlives the turn
+    const turn = value(runtime.journal.createTurn({ sessionId: chat.id, source: 'user' }));
+    runtime.journal.setTurnState(turn.id, 'running');
+    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
+    runtime.journal.setSessionState(chat.id, 'needs_user');
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    const items = next.journal.listItems(chat.id);
+    assert.equal(items.some((item) => item.kind === 'notice' && item.payload.noticeKind === 'continued_after_restart'), false, 'not carried on as if cut off');
+    assert.equal(next.journal.listTurns(chat.id).length, 1, 'no "[restart] You were cut off" message was sent');
+    next.close();
+    world.continueAfterRestart = false;
+  });
+
   test('after a restart, work that was under way is abandoned and said so; nothing is left looking as if it runs', async () => {
     runtime = world.open();
     // The rows a host leaves when it dies mid-loop: a builder on a task, a loop running (no runner is started here)

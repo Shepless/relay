@@ -623,6 +623,21 @@ export class Worktrees {
     if (!head || Number((await git.run(worktree.path, ['rev-list', '--count', `HEAD..${head}`])).stdout.trim()) !== 0) {
       return false;
     }
+    // Whoever finished the merge (Relay above, or the agent with its own commit, which leaves no MERGE_HEAD to look
+    // at), no file the job brings into the project may still hold a clash's markers: they would reach the owner's
+    // branch in a file the tests never read
+    const brought = (await git.run(worktree.path, ['diff', '--name-only', head, 'HEAD'])).stdout.split('\n').filter(Boolean);
+    const left = brought.filter((file) => {
+      try {
+        return /^(<{7}|>{7}) /m.test(fs.readFileSync(path.join(worktree.path, file), 'utf8'));
+      } catch {
+        return false;
+      }
+    });
+    if (left.length) {
+      this.note(worktree, 'copy', 'synced', `A clash was left unsettled in ${left.join(', ')}: its markers are still in the file${left.length === 1 ? '' : 's'}`, { outcome: 'failed', ref: head.slice(0, 7) });
+      return false;
+    }
     const base = (await git.run(worktree.path, ['rev-parse', `${head}^{tree}`])).stdout.trim();
     if (/^[0-9a-f]{40,64}$/.test(base)) {
       this.deps.core.run('UPDATE worktrees SET base_tree = ? WHERE id = ?', base, id);

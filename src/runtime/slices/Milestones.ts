@@ -333,6 +333,11 @@ export class Milestones {
         await worktrees.commit(worktree.id, `Fix the tests on the whole milestone: ${record.title}`);
         checked = await this.deps.check({ runId, cwd: worktree.path, project: worktree.repoRoot });
       }
+      // (Relay is quitting: a question cancelled or a run cut off by the quit is no verdict. It stays merging, and is
+      // merged when Relay next starts)
+      if (this.stopped) {
+        return;
+      }
       if (checked.kind === 'refused') {
         return this.set(record, 'failed', 'the tests were not allowed to run on the whole milestone');
       }
