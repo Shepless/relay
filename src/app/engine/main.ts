@@ -114,6 +114,10 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
   }
   if ((watch?.type === 'watch' || watch?.type === 'unwatch') && typeof watch.view === 'string') {
     await started;
+    // (a window closed or reloaded while the engine was starting: nothing is watched for it)
+    if (!ports.includes(port)) {
+      return;
+    }
     const mine = watching.get(port) ?? new Map<string, () => void>();
     watching.set(port, mine);
     mine.get(watch.view)?.();
@@ -194,7 +198,8 @@ parent?.on('message', (event) => {
     mainWaiting.get(answer.id as number)?.(answer.value);
     mainWaiting.delete(answer.id as number);
   } else if (message?.type === 'quit') {
-    void quit().finally(() => process.exit(0));
+    // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
+    void starting.then(() => quit()).finally(() => process.exit(0));
   }
 });
 
@@ -365,6 +370,7 @@ async function main(): Promise<void> {
   parent?.postMessage({ type: 'engine', state: 'ready', project: entry });
 }
 
-void main().catch((error: unknown) => {
+/** Settles once the engine's start has ended, however it ended (up, no project, locked, failed). */
+const starting = main().catch((error: unknown) => {
   parent?.postMessage({ type: 'engine', state: 'failed', message: error instanceof Error ? error.message : String(error) });
 });

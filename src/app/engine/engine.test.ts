@@ -159,3 +159,15 @@ suite('The app engine', () => {
     assert.strictEqual(projectId('/a/argus'), projectId('/a/argus/'));
   });
 });
+
+suite("Saving a setting keeps the rest of Relay's settings file", () => {
+  test('one setting changes; the others, the comments and the layout stay; a file with a mistake is never written over', async () => {
+    const { withSetting } = await import('./settings');
+    const text = '{\n  // my theme\n  "theme": "original",\n  "agents": { "Claude Code": { "command": "npx" } },\n}\n';
+    const saved = withSetting(text, 'theme', 'graphite');
+    assert.match(saved, /\/\/ my theme\n {2}"theme": "graphite",/);
+    assert.match(saved, /"agents": \{ "Claude Code": \{ "command": "npx" \} \}/);
+    assert.match(withSetting('', 'notify', false), /"notify": false/);
+    assert.throws(() => withSetting('{\n  "theme": "original"\n  "notify": true\n}', 'theme', 'carbon'), /mistake on line 3, so it was not changed/);
+  });
+});

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { applyEdits, modify, parseTree, type ParseError } from 'jsonc-parser';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULTS, PROJECT_KEYS, readSettings, type SettingKey } from '../../shared/settings';
 import { relayDir } from '../../utils/RelayHome';
@@ -21,6 +22,22 @@ function readJson(file: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * A settings file's text with one setting changed, everything else (other settings, comments, layout) kept as it is.
+ * A file with a mistake in it is never written over: it says where the mistake is, so nothing the owner wrote is lost.
+ */
+export function withSetting(text: string, key: string, value: unknown): string {
+  const errors: ParseError[] = [];
+  const parsed = parseTree(text || '{}', errors, { allowTrailingComma: true });
+  if (errors.length || (parsed && parsed.type !== 'object')) {
+    const at = errors[0] ? text.slice(0, errors[0].offset).split('\n').length : 1;
+    throw new Error(`Relay's settings file has a mistake on line ${at}, so it was not changed. Fix that line, then try again.`);
+  }
+  const edits = modify(text || '{}', [key], value, { formattingOptions: { insertSpaces: true, tabSize: 2 } });
+  const out = applyEdits(text || '{}', edits);
+  return out.endsWith('\n') ? out : `${out}\n`;
 }
 
 export class SettingsFiles {
@@ -76,9 +93,8 @@ export class SettingsFiles {
   /** Saves a setting the owner chose on a screen: in the project's file when it belongs to a project, else the global one. */
   write(key: SettingKey | 'agents' | 'theme' | 'startAtLogin' | 'notify', value: unknown): void {
     const file = (PROJECT_KEYS as readonly string[]).includes(key) ? this.projectFile : globalSettingsPath();
-    const now = readJson(file);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ ...now, [key]: value }, null, 2) + '\n');
+    fs.writeFileSync(file, withSetting(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', key, value));
     this.reload();
     this.listeners.forEach((listener) => listener());
   }

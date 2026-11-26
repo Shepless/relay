@@ -69,7 +69,8 @@ function writePage(): string {
 <script src="${url(path.join(media, 'app.js'))}"></script>
 </body>
 </html>`;
-  const file = path.join(app.getPath('temp'), 'relay-app', 'index.html');
+  // (in this app's own folder: the installed Relay and a development run never share it)
+  const file = path.join(app.getPath('userData'), 'page', 'index.html');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, html);
   return file;
@@ -80,6 +81,8 @@ type EngineMessage = { type?: string; state?: string; message?: string; url?: st
 /** What only the main process can do, asked for by the engine (src/app/engine/hostEnv.ts). */
 function doForEngine(message: EngineMessage): void {
   if (message?.type === 'engine' && message.state === 'ready' && typeof (message as { project?: { name?: unknown } }).project?.name === 'string') {
+    engineUp = true;
+    needsProject = false;
     title = `Relay — ${(message as { project: { name: string } }).project.name}`;
     for (const window of BrowserWindow.getAllWindows()) {
       window.setTitle(title);
@@ -106,9 +109,12 @@ function doForEngine(message: EngineMessage): void {
     busyAnswers.delete(message.id);
   } else if (message?.type === 'engine' && message.state === 'no_project') {
     // (no project yet: the first time Relay is opened outside development. The owner picks its folder)
+    needsProject = true;
     void chooseProject();
-  } else if (message?.type === 'engine' && message.state !== 'ready') {
+  } else if (message?.type === 'engine' && (message.state === 'locked' || message.state === 'failed')) {
+    // The engine could not start: the owner is told why, and what each button does (never a bare Retry)
     console.error('Relay engine:', message);
+    void engineCouldNotStart(message.state === 'locked' ? `Another Relay (process ${String((message as { heldBy?: unknown }).heldBy ?? '?')}) has this project open. Quit that one first.` : `It stopped with: ${message.message ?? 'an unknown error'}.`);
   } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
     // (only web addresses: the engine never opens a file or another program this way)
     void shell.openExternal(message.url);
@@ -145,6 +151,7 @@ function doForEngine(message: EngineMessage): void {
 }
 
 function startEngine(): UtilityProcess {
+  engineUp = false;
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], {
     serviceName: 'Relay engine',
     env: { ...process.env, ...shellEnv, ...(chosenProject ? { RELAY_APP_PROJECT: chosenProject } : {}), RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version },
@@ -158,6 +165,12 @@ function startEngine(): UtilityProcess {
       return;
     }
     console.error(`Relay engine stopped (${code}); starting it again`);
+    // (one that keeps stopping is not started over and over: after three in a minute the owner is told)
+    restarts = [...restarts.filter((at) => Date.now() - at < 60_000), Date.now()];
+    if (restarts.length > 3) {
+      void engineCouldNotStart(`It stopped ${restarts.length} times in a minute (the last time with exit code ${code}).`);
+      return;
+    }
     setTimeout(() => {
       engine = startEngine();
       for (const window of BrowserWindow.getAllWindows()) {
@@ -206,12 +219,21 @@ function readShellEnv(): void {
 
 /** The project picked the first time Relay is opened with none (several projects come with A.12). */
 let chosenProject: string | undefined;
+/** No project yet, and none picked: opening Relay again asks again. */
+let needsProject = false;
+let choosing = false;
 async function chooseProject(): Promise<void> {
+  if (choosing) {
+    return;
+  }
+  choosing = true;
   const window = showWindow();
   const picked = await dialog.showOpenDialog(window, { title: 'Choose a project for Relay', buttonLabel: 'Open in Relay', message: 'Relay works on one project folder at a time for now. Pick the one to open.', properties: ['openDirectory', 'createDirectory'] });
+  choosing = false;
   if (picked.canceled || !picked.filePaths[0]) {
     return;
   }
+  needsProject = false;
   chosenProject = picked.filePaths[0];
   const old = engine;
   engine = startEngine();
@@ -241,6 +263,12 @@ function watchForUpdates(): void {
 // ---- The menu bar, the Dock, notifications (A.10) ----
 
 let tray: Tray | undefined;
+/** The engine has said it is up (requests are answered). */
+let engineUp = false;
+/** When the engine last stopped by itself, for the limit on starting it again. */
+let restarts: number[] = [];
+/** The "engine could not start" question is open. */
+let stuckAsked = false;
 let needsCount = 0;
 
 /** The one window, shown and brought forward (made again when it was closed for good). */
@@ -278,16 +306,50 @@ function makeTray(): void {
   tray = new Tray(image);
   tray.setToolTip('Relay');
   tray.on('click', () => void showWindow());
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Relay', click: () => void showWindow() },
-      { type: 'separator' },
-      { label: 'Quit Relay', click: () => app.quit() },
-    ]),
-  );
+  makeTrayMenu();
   // (a click opens Relay; the menu is on a right click)
   tray.on('right-click', () => tray?.popUpContextMenu());
   showNeeds(needsCount);
+}
+
+/** The menu-bar icon's menu: while Relay waits for agents to quit, a way to change one's mind. */
+function makeTrayMenu(): void {
+  tray?.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Relay', click: () => void showWindow() },
+      { type: 'separator' },
+      waitingToQuit ? { label: "Don't quit: keep Relay running", click: () => stopWaitingToQuit() } : { label: 'Quit Relay', click: () => app.quit() },
+    ]),
+  );
+}
+
+/**
+ * The engine could not start (another Relay has the project, it failed, or it keeps stopping): the owner is told
+ * why, where the log is, and what each choice does.
+ */
+async function engineCouldNotStart(why: string): Promise<void> {
+  if (stuckAsked) {
+    return;
+  }
+  stuckAsked = true;
+  const window = showWindow();
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning',
+    message: "Relay's engine could not start",
+    detail: `${why}\n\nIts log is in ${path.join(relayHome(), 'projects')} (relay.log in the project's folder). Start it again tries once more; Quit Relay closes the app.`,
+    buttons: ['Start it again', 'Quit Relay'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  stuckAsked = false;
+  if (response === 1) {
+    return quitNow();
+  }
+  restarts = [];
+  const old = engine;
+  engine = startEngine();
+  old?.kill();
+  window.webContents.reload();
 }
 
 /** A notification for one thing that needs the owner; clicking it opens Relay on that thing. */
@@ -296,7 +358,11 @@ function notify(notice: { title: string; body: string; open: { kind: string; ses
     return;
   }
   const shown = new Notification({ title: notice.title, body: notice.body });
+  // (kept until it is clicked or closed: a notification nothing holds on to stops answering clicks)
+  shownNotices.add(shown);
+  shown.on('close', () => shownNotices.delete(shown));
   shown.on('click', () => {
+    shownNotices.delete(shown);
     const window = showWindow();
     const open = notice.open;
     const message = open.kind === 'chat' && open.sessionId ? { type: 'show', sessionId: open.sessionId } : open.kind === 'slice' && open.specPath ? { type: 'showSlice', specPath: open.specPath } : undefined;
@@ -310,24 +376,36 @@ function notify(notice: { title: string; body: string; open: { kind: string; ses
 // ---- Quitting: never cutting an agent off mid-step unless asked to (A.10) ----
 
 let quitting = false;
+/** The quit question is open, or Relay waits for agents to finish their step before quitting. */
+let asking = false;
+let waitingToQuit = false;
 let nextBusy = 1;
-const busyAnswers = new Map<number, (count: number) => void>();
+const busyAnswers = new Map<number, (count: number | null) => void>();
+/** Notifications still on screen. */
+const shownNotices = new Set<Notification>();
 
-/** How many agents are mid-step, asked of the engine (none if it does not answer in a second). */
-function busyCount(): Promise<number> {
+/**
+ * How many agents are mid-step, asked of the engine. Null when it does not answer in three seconds (it can be busy
+ * with git or the store): that is not taken for "none", so nothing is cut off because the engine was slow to say.
+ * An engine that is not running, or not up yet, has nobody mid-step.
+ */
+function busyCount(): Promise<number | null> {
   return new Promise((resolve) => {
-    if (!engine) {
+    if (!engine || !engineUp) {
       return resolve(0);
     }
     const id = nextBusy++;
     busyAnswers.set(id, resolve);
     engine.postMessage({ type: 'busy?', id });
-    setTimeout(() => (busyAnswers.delete(id), resolve(0)), 1000);
+    setTimeout(() => (busyAnswers.delete(id), resolve(null)), 3000);
   });
 }
 
 /** Quits for good: the engine stops its work as it stands (agents frozen, carried on at the next start), then the app. */
 function quitNow(): void {
+  if (quitting) {
+    return;
+  }
   quitting = true;
   const child = engine;
   if (!child) {
@@ -340,23 +418,56 @@ function quitNow(): void {
   setTimeout(done, 10_000);
 }
 
-/** Quit when no agent is mid-step: looked at every second. */
+/** Quit when no agent is mid-step: looked at every second, until they are done or the owner says not to quit. */
 function quitWhenIdle(): void {
+  if (waitingToQuit) {
+    return;
+  }
+  waitingToQuit = true;
   tray?.setTitle(' waiting to quit');
-  const look = async () => ((await busyCount()) ? setTimeout(() => void look(), 1000) : quitNow());
+  makeTrayMenu();
+  const look = async () => {
+    if (!waitingToQuit) {
+      return;
+    }
+    const busy = await busyCount();
+    if (!waitingToQuit) {
+      return;
+    }
+    return busy === 0 ? quitNow() : void setTimeout(() => void look(), 1000);
+  };
   void look();
+}
+
+/** The owner changed their mind while Relay waited to quit. */
+function stopWaitingToQuit(): void {
+  waitingToQuit = false;
+  showNeeds(needsCount);
+  makeTrayMenu();
 }
 
 /** Quitting asks first when agents are mid-step: wait for them, quit now (they carry on next start), or don't quit. */
 async function askToQuit(): Promise<void> {
+  // (asked once: a second Cmd-Q while the question is open, or while Relay waits, does not ask again)
+  if (asking || waitingToQuit) {
+    return;
+  }
+  asking = true;
+  try {
+    await askToQuitOnce();
+  } finally {
+    asking = false;
+  }
+}
+async function askToQuitOnce(): Promise<void> {
   const busy = await busyCount();
-  if (!busy) {
+  if (busy === 0) {
     return quitNow();
   }
   const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((one) => one.isVisible());
   const options: Electron.MessageBoxOptions = {
     type: 'question',
-    message: busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
+    message: busy === null ? 'Agents may be finishing a step' : busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
     detail: "Quit when they're done waits for the step under way, then quits. Quit now stops them where they are; they carry on when Relay next starts.",
     buttons: ["Quit when they're done", 'Quit now', 'Cancel'],
     defaultId: 0,
@@ -388,6 +499,8 @@ function openWindow(): BrowserWindow {
     engine?.postMessage({ type: 'port' }, [port1]);
     window.webContents.postMessage('relay-port', null, [port2]);
     window.webContents.send('relay-title', title);
+    // (the page file was written with the theme of its moment: a reload is told the theme as it is now)
+    window.webContents.send('relay-theme', theme);
   });
   // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
   window.on('close', (event) => {
@@ -418,7 +531,7 @@ function openWindow(): BrowserWindow {
 if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 }
-app.on('second-instance', () => void showWindow());
+app.on('second-instance', () => (needsProject ? void chooseProject() : void showWindow()));
 
 app.whenReady().then(() => {
   theme = startingTheme();
@@ -447,7 +560,7 @@ app.whenReady().then(() => {
 });
 
 // (the Dock icon clicked, or Relay opened again while running: the window comes back)
-app.on('activate', () => void showWindow());
+app.on('activate', () => (needsProject ? void chooseProject() : void showWindow()));
 // (with its window hidden Relay keeps running; only Quit ends it)
 app.on('window-all-closed', () => undefined);
 app.on('before-quit', (event) => {
