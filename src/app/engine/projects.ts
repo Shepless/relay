@@ -130,5 +130,21 @@ export function prepareStore(entry: ProjectEntry): { path: string; copiedFrom?: 
   } finally {
     db.close();
   }
+  forgetExtensionProcesses(target);
   return { path: target, copiedFrom: source };
+}
+
+/**
+ * The processes the extension's store lists are the extension's own, perhaps running now: an engine starting on
+ * the copy would take them for its own leftovers and stop them. The copy forgets them.
+ */
+export function forgetExtensionProcesses(store: string): void {
+  const db = new DatabaseSync(store);
+  try {
+    db.exec('DELETE FROM processes');
+  } catch {
+    // (a store from before processes were recorded has none to forget)
+  } finally {
+    db.close();
+  }
 }

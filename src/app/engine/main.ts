@@ -4,6 +4,7 @@ import { Runtime } from '../../runtime/Runtime';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { relayDir } from '../../utils/RelayHome';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
+import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -25,10 +26,19 @@ interface MessagePortLike {
 
 const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
 
+/** Off until the extension steps aside for projects the app has taken over (A.11, stage 1). */
+const ACTS_ON_ITS_OWN = false;
+
+/** The log is kept to 5 MB: past that it is moved to `relay.log.1` (one older log kept) and a new one begun. */
+const LOG_LIMIT = 5 * 1024 * 1024;
+
 function logTo(file: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const write = (level: string) => (event: string, facts?: unknown) => {
     try {
+      if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT) {
+        fs.renameSync(file, `${file}.1`);
+      }
       fs.appendFileSync(file, `${new Date().toISOString()} ${level} ${event}${facts ? ' ' + JSON.stringify(facts) : ''}\n`);
     } catch {
       // (a log that can't be written never stops the engine)
@@ -89,6 +99,12 @@ async function main(): Promise<void> {
   }
   const home = projectHome(entry.id);
   const log = logTo(path.join(home, 'relay.log'));
+  const imported = importVsCodeSettings();
+  if (imported) {
+    log.info('app.settings_imported', { keys: imported.length });
+  }
+  const settings = new SettingsFiles(path.join(home, 'records', 'settings.json'), () => log.info('app.settings_changed'));
+  settings.watch();
   const store = prepareStore(entry);
   if (store.copiedFrom) {
     log.info('app.store_copied', { from: store.copiedFrom });
@@ -99,13 +115,25 @@ async function main(): Promise<void> {
     log,
     clientInfo: { name: 'relay', version: process.env.RELAY_APP_VERSION ?? '0.0.0' },
     projects: () => [entry.root],
-    // (until the app's own settings arrive in stage 1, step 2: it neither resumes cut-off chats nor adds work by itself)
-    continueAfterRestart: false,
-    autoMerge: () => false,
+    permissions: settings.read.permissions(),
+    chatsDoneAfterMs: settings.read.chatsDoneAfterMs(),
+    outcomeReview: () => settings.read.outcomeReview(),
+    // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither resumes
+    // cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
+    continueAfterRestart: ACTS_ON_ITS_OWN && settings.read.continueAfterRestart(),
+    autoMerge: () => ACTS_ON_ITS_OWN && settings.read.addWhenChecked(),
     worktreesHome: path.join(relayDir(), 'worktrees'),
     recordsHome: path.join(relayDir(), 'records'),
     mcpServer: { script: path.join(resources, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
   });
+  // (the first time: what the extension remembered for this folder comes across too)
+  if (store.copiedFrom) {
+    const state = readExtensionState(store.copiedFrom);
+    for (const [key, value] of Object.entries(state)) {
+      runtime.projectState.set(key, value);
+    }
+    log.info('app.state_imported', { keys: Object.keys(state).length });
+  }
   await runtime.start();
   log.info('app.engine_started', { project: entry.root });
 
@@ -125,6 +153,7 @@ async function main(): Promise<void> {
   });
 
   quit = async () => {
+    settings.close();
     await runtime.shutdown();
     lock.release();
   };

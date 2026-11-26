@@ -18,6 +18,7 @@ import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, 
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore, type RecoveryCounts } from './store/JournalStore';
+import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
 import { AcpAdapter } from './acp/session/AcpAdapter';
@@ -201,6 +202,8 @@ export class Runtime {
   private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   private readonly core: StoreCore;
+  /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
+  readonly projectState: ProjectState;
   private readonly gitRunner: GitRunner;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -219,6 +222,7 @@ export class Runtime {
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });
     this.journal = new JournalStore(this.core);
     this.orchestration = new OrchestrationStore(this.core);
+    this.projectState = new ProjectState(this.core, this.core.clock);
     this.activity = new Activity(this.orchestration, this.journal);
     this.recovery = this.core.transaction(() => ({ ...this.journal.recover(), ...this.orchestration.recover() }));
     if (Object.values(this.recovery).some((count) => count > 0)) {

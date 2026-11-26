@@ -40,6 +40,7 @@ export const STORE_TABLES = [
   'slices',
   'milestones',
   'product_runs',
+  'project_state',
 ] as const;
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
