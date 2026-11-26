@@ -105,7 +105,8 @@ export class Checks {
     }
     const check = store.startCheck({ runId: input.runId, command, treeStamp: stamp });
     log.info('check.started', { runId: input.runId, checkId: check.id, source: resolved.source });
-    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs });
+    // (`RELAY_PROJECT` is the project's own folder: a command run in a job's copy reaches the tools the project keeps there, git-ignored, through it)
+    const result = await this.deps.commands.run({ cwd: input.cwd, command, timeoutMs: this.deps.timeoutMs, env: { RELAY_PROJECT: project } });
     const counts = parseTestCounts(result.tail);
     const notStarted = couldNotStart(result.code, result.tail);
     const state = result.code === 0 ? 'passed' : notStarted ? 'not_started' : result.code === null ? 'errored' : 'failed';

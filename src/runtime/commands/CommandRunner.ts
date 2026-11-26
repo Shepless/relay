@@ -11,7 +11,7 @@ export interface CommandResult {
 
 /** Runs a project's own command (a setup step, the project check). Replaced in tests that script the result. */
 export interface CommandRunner {
-  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number }): Promise<CommandResult>;
+  run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; /** Added to the environment it runs in. */ env?: Record<string, string> }): Promise<CommandResult>;
 }
 
 /**
@@ -25,11 +25,11 @@ export class ShellCommandRunner implements CommandRunner {
     private readonly shell: 'login' | 'none' = 'login',
   ) {}
 
-  async run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number }): Promise<CommandResult> {
+  async run(input: { cwd: string; command: string; sessionId?: string | null; timeoutMs?: number; tailChars?: number; env?: Record<string, string> }): Promise<CommandResult> {
     const keep = input.tailChars ?? 8000;
     let child;
     try {
-      child = this.shell === 'login' ? this.spawner.spawn({ command: 'sh', args: ['-c', input.command], cwd: input.cwd, shell: 'login' }) : this.spawner.spawn({ command: '/bin/sh', args: ['-c', input.command], cwd: input.cwd, shell: 'none' });
+      child = this.shell === 'login' ? this.spawner.spawn({ command: 'sh', args: ['-c', input.command], cwd: input.cwd, shell: 'login', env: input.env }) : this.spawner.spawn({ command: '/bin/sh', args: ['-c', input.command], cwd: input.cwd, shell: 'none', env: input.env });
     } catch {
       return { code: null, timedOut: false, tail: 'The command could not be started.' };
     }

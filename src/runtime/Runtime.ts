@@ -2042,10 +2042,10 @@ function findCheckAsk(command: string, output: string, linked: string[]): string
     `Relay runs this project's tests before it adds a job's work to it. The command it had, \`${command}\`, could not even start on this computer:`,
     `\`\`\`\n${output.trim().slice(-1500)}\n\`\`\``,
     "Find the command this project's developers run to test their changes on this computer: read its Makefile, package scripts, README, AGENTS.md or contributing notes, and its CI settings. Prefer one that tests what changed over one that tests everything, and one that only needs what this computer has (look at what is installed in the project folder, and use the project's own way of running tools it does not install, such as a container). Change nothing.",
-    `Relay runs it from the top of a separate copy of the project (a git worktree made from its last commit), where files git ignores are missing unless Relay links them in from this folder. It links ${linked.length ? linked.map((entry) => `\`${entry}\``).join(', ') : 'nothing'} now. Name any other ignored folders here that the command needs, such as a local tool environment.`,
+    `Relay runs it from the top of a separate copy of the project (a git worktree made from its last commit), where files git ignores are missing. The environment variable RELAY_PROJECT is set to this folder, so the command can use a tool the project keeps here, git-ignored, through it (for example \`make test PYTHON=$RELAY_PROJECT/.venv/bin/python\`). Prefer that. Relay can also link an ignored folder into the copy (it links ${linked.length ? linked.map((entry) => `\`${entry}\``).join(', ') : 'nothing'} now), but a link can break tests that ask git about the paths inside it: name one only when the command cannot work without the folder inside the copy.`,
     'Reply with exactly two lines and nothing else:',
     'check-command: <the command>',
-    'link: <ignored folders it needs, comma separated, or none>',
+    'link: <ignored folders it must have inside the copy, comma separated, or none>',
     "If nothing runs this project's tests on this computer, reply with: check-command: none",
   ].join('\n\n');
 }

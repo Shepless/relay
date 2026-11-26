@@ -1227,6 +1227,8 @@ suite('Review loop, checks and receipts', function () {
     const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string);
     assert.equal(fs.readFileSync(path.join(worktree?.path as string, '.tools', 'python'), 'utf8'), 'the tools\n');
     assert.deepEqual(commands.calls.map((call) => call.command), ['./run-checks', 'make test-changed']);
+    // (run in the copy, it can reach the project's own folder by name)
+    assert.deepEqual(commands.envs.map((env) => env?.RELAY_PROJECT), [repo, repo]);
     assert.deepEqual(runtime.orchestration.listChecks(runId).map((check) => [check.command, check.state]), [['./run-checks', 'not_started'], ['make test-changed', 'passed']]);
     // Tested, it is added, with nothing asked of the owner; the link is not part of its work
     assert.equal((await runtime.land(runId)).state, 'added');

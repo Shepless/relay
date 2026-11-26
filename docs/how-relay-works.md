@@ -139,7 +139,10 @@ A project's plan is plain files, read by the host (`src/host/plan.ts`, `src/road
   start on this computer (exit 127 or 126: its program is not installed) is never a failing test: its check is
   `not_started`, which is no verdict. An agent then reads the project (Makefile, scripts, AGENTS.md, CI) in a
   look-only chat of Relay's own and names the command its developers really run, and any git-ignored folders a
-  copy needs for it. Relay writes that here and into `.relay/worktrees.json`, links the folders into the
+  copy must have inside it. Every check runs with `RELAY_PROJECT` set to the project's own folder, so a command
+  run in a copy reaches the tools the project keeps there through it (argus:
+  `make test-changed PYTHON=$RELAY_PROJECT/.rebuild-qa/strategy-python/bin/python3 …`); a link is the last resort,
+  as it can break tests that ask git about paths inside it. Relay writes that here and into `.relay/worktrees.json`, links the folders into the
   project's copies, and runs the tests with it (`Checks.findCheck`, set in `Runtime`). If that cannot start
   either, both files go back as they were. With nothing found, the project is treated as having no tests, and
   the chat is told why.

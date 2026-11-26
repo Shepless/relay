@@ -157,9 +157,12 @@ export class TestWorld {
 /** Project commands that do not run: each call takes the next scripted result (the last one repeats). */
 export class ScriptedCommands implements CommandRunner {
   readonly calls: { cwd: string; command: string }[] = [];
+  /** The environment each call added, in the same order. */
+  readonly envs: (Record<string, string> | undefined)[] = [];
   constructor(private readonly results: { code: number | null; tail?: string; timedOut?: boolean }[]) {}
-  async run(input: { cwd: string; command: string }) {
+  async run(input: { cwd: string; command: string; env?: Record<string, string> }) {
     this.calls.push({ cwd: input.cwd, command: input.command });
+    this.envs.push(input.env);
     const result = this.results[Math.min(this.calls.length - 1, this.results.length - 1)];
     return { code: result.code, timedOut: result.timedOut ?? false, tail: result.tail ?? '' };
   }

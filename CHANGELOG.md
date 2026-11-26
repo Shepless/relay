@@ -8,8 +8,9 @@
   so work could never be added. Now:
   - A test command that cannot start is told apart from failing tests, and is never held against the work.
   - An agent reads the project (its Makefile, scripts, AGENTS.md, CI) and finds the command its developers
-    really run on this computer, and any ignored folders it needs (such as a local Python environment). Relay
-    keeps both in `.relay/`, links the folders into the job copies, and runs the tests with it. Nothing is asked.
+    really run on this computer. Tests run with `RELAY_PROJECT` set to your project's folder, so the command
+    can use tools kept there (such as a local Python environment) from inside a job's copy; any folder a copy
+    must have is linked in. Relay keeps both in `.relay/` and runs the tests with it. Nothing is asked.
   - If no way to run the tests is found, the work is treated like a project with no tests, and the chat says why.
   - Work held by the old false failure is tested the new way the next time Add is pressed.
 
