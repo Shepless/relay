@@ -170,6 +170,23 @@ names a `--vscode-*` colour.
   selected row and menu item lift a little; cards and buttons have a faint top highlight. A narrow window stays
   flat. The rules are at the end of `theme.css`.
 - **The app has no right column** (decision 7): what it held is under the page.
+- **The app's frame** (the look pass, approved 2026-11-26 from a mock-up of the real screen): a sidebar of 220px
+  with the project at its top, each section as its icon and its name, Settings and the version at its foot; the
+  list beside it; the page floating with 8px round it and its content in a centred column.
+
+### Lists and pages (both VS Code and the app)
+
+- **A group in a list is plain** (`Panel plain`): no box, a quiet heading with what it holds always said on its
+  right ("1 to decide", "2 at work", "27 slices"), its rows straight on the base.
+- **A row is a dot, its title and one line.** The dot is how it stands (a spinner while it is worked on); the
+  line is its milestone and what is happening. The word for how it stands is the same as everywhere (`standingOf`).
+- **A page about one thing starts with where it belongs and how it stands in one quiet line** (a small chip), then
+  its name large, then its outcome; then a thin line of steps (Plan — Build — Test — Review — Merging — Done); then
+  underlined tabs.
+- **One main button a page, in its bar.** Nothing below repeats it. New chat is an outlined button with a +.
+- **A slice's Overview shows its plan as lists:** its checks (the first six, then "Show all"), its tasks, where it
+  fits; the whole plan file opens from its own row, in Relay's viewer.
+- **Running the product is its own section, Product,** not a card on Home.
 
 ### How something stands
 

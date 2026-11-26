@@ -369,15 +369,18 @@ export function PageBar({ onBack, title, actions, onMore }: { onBack?(): void; t
  * The first thing on a page, under its bar: how it stands and where it belongs on one quiet line, then what it
  * is for in a sentence. It scrolls away with the rest.
  */
-export function About({ chip, where, children }: { chip?: ReactNode; where?: ReactNode; children?: ReactNode }) {
+export function About({ chip, where, heading, children }: { chip?: ReactNode; where?: ReactNode; /** The page's own name, large, under where it belongs (the approved design). */ heading?: string; children?: ReactNode }) {
   return (
     <div className="k-about">
       {chip || where ? (
         <div className="k-line">
-          {chip}
+          {/* (under a large name, where it belongs reads first and how it stands follows; else how it stands leads) */}
+          {heading ? null : chip}
           {where ? <span className="k-hint">{where}</span> : null}
+          {heading ? chip : null}
         </div>
       ) : null}
+      {heading ? <h1 className="k-heading">{heading}</h1> : null}
       {children ? <p className="k-lede">{children}</p> : null}
     </div>
   );

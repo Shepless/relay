@@ -28,6 +28,9 @@
   --k-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
   --k-head: color-mix(in srgb, var(--r-fg) 4%, transparent);
   --k-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
+  --k-faint: var(--r-faint);
+  --k-hover: var(--r-hover);
+  --k-raised: var(--r-raised);
   --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
   /* How something stands: the same four colours everywhere, with a soft ground for each */
@@ -199,6 +202,50 @@
 .k-pb > .rl-none,
 .k-pb > .k-empty {
   padding: var(--k-s-2) var(--k-s-3);
+}
+
+/* A plain group, in a list pane: no box; a quiet heading with what is inside on its right, and its rows straight on the base, each lifting when picked. */
+.k-panel-plain {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+.k-panel-plain > .k-ph {
+  background: none;
+  min-height: 30px;
+  padding: 0 var(--k-s-2);
+}
+.k-panel-plain[data-open='true'] > .k-ph {
+  border-bottom: 0;
+}
+.k-panel-plain .k-ph-hint {
+  font-weight: 400;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-panel-plain > .k-pb > * + .rl-item,
+.k-panel-plain > .k-pb > * + .k-row {
+  border-top: 0;
+}
+.k-panel-plain > .k-pb > .rl-item,
+.k-panel-plain > .k-pb > .k-row {
+  border-radius: var(--k-r-md);
+  margin: 1px 0;
+}
+.k-panel-plain > .k-pb > .rl-item:hover,
+.k-panel-plain > .k-pb > .k-row:hover {
+  background: var(--k-hover);
+}
+.k-panel-plain > .k-pb > .rl-item[aria-current='true'],
+.k-panel-plain > .k-pb > .k-row[aria-current='true'] {
+  background: var(--k-raised);
+  box-shadow: none;
+}
+.k-panel-plain > .k-pb > .rl-none,
+.k-panel-plain > .k-pb > .k-empty {
+  padding: var(--k-s-1) var(--k-s-3) var(--k-s-2) 30px;
+  color: var(--k-faint);
+  font-size: var(--k-t-sm);
 }
 
 /* Box: one thing set apart. Plain, waiting on the owner, or a problem. */
@@ -405,28 +452,32 @@ button.k-row {
 }
 
 /* Tabs: the views of one thing. */
+/* (underlined, the approved design: the views of one thing, on one rule, the one shown marked in the accent) */
 .k-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--k-s-2);
+  gap: var(--k-s-1);
+  border-bottom: 1px solid var(--k-line);
 }
 .k-tab {
-  border: 1px solid var(--k-line);
-  border-radius: var(--k-r-sm);
-  background: var(--k-card);
-  color: inherit;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
+  background: none;
+  color: var(--k-muted);
   font: inherit;
   font-size: var(--k-t-md);
-  padding: var(--k-s-1) var(--k-s-3);
-  min-height: 30px;
+  padding: var(--k-s-2) var(--k-s-3);
   cursor: pointer;
 }
 .k-tab:hover {
-  border-color: var(--k-line-strong);
+  color: var(--k-fg);
 }
 .k-tab[aria-selected='true'] {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  font-weight: 500;
+  border-bottom-color: var(--accent);
 }
 .k-tab-n {
   margin-left: var(--k-s-1);
@@ -890,8 +941,15 @@ button.k-file:hover {
 .k-lede {
   margin: 0;
   font-size: var(--k-t-md);
-  color: var(--k-muted);
+  color: var(--k-fg);
   max-width: 76ch;
+}
+.k-heading {
+  margin: var(--k-s-1) 0 0;
+  font-size: var(--k-t-xl);
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 .k-btn-icon-danger:hover {
   color: var(--k-bad);
@@ -1030,8 +1088,8 @@ button.k-file:hover {
   color: var(--k-fg);
 }
 .k-tab.active {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  border-bottom-color: var(--accent);
 }
 
 /* Card: a bordered surface with no padding of its own, for a thing with parts (a job in a chat, an agent). A box is a card with room inside. */

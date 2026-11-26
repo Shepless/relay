@@ -4650,13 +4650,43 @@ body.vscode-high-contrast .rl-linkish {
   margin: 0;
 }
 
-/* A slice as an item: how it stands is one coloured word, the same on every list */
+/* A slice as an item: a coloured dot for how it stands, its title, how long ago; then one quiet line */
 .rl-item-slice .rl-sub {
-  grid-column: 2;
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-ago {
   grid-column: 3;
   text-align: right;
+  line-height: 20px;
+}
+.rl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6px 2px 0;
+  background: var(--muted);
+  flex: none;
+}
+.rl-dot.k-spin {
+  width: 10px;
+  height: 10px;
+  margin: 5px 1px 0;
+  background: none;
+}
+.rl-dot-needs {
+  background: var(--waiting);
+}
+.rl-dot-done {
+  background: var(--done);
+}
+.rl-dot-bad {
+  background: var(--failed);
+}
+.rl-dot-accent {
+  background: var(--accent);
+}
+.rl-item-need .rl-sub {
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-sub:empty {
   display: none;
@@ -5278,62 +5308,54 @@ body.vscode-high-contrast .gg-l1 {
 /* Where a slice is: a row of steps under its title */
 .rl-steps {
   list-style: none;
-  margin: 0;
+  margin: 2px 0 0;
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 4px 8px;
 }
+/* (the approved design: a thin line of steps, each a small dot and its name, joined by short rules) */
 .rl-step {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  font-size: var(--k-t-xs);
-  font-weight: 600;
+  font-size: var(--k-t-sm);
   color: var(--muted);
+}
+.rl-step + .rl-step::before {
+  content: '';
+  width: 20px;
+  border-top: 1px solid var(--line);
+  margin-right: 2px;
+}
+.rl-step > .rl-dot {
+  margin: 0;
 }
 .rl-step .codicon {
   font-size: var(--k-t-xs);
 }
-.rl-step .k-spin {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
-}
 .rl-step-past {
-  color: var(--done);
-  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  color: var(--muted);
 }
-.rl-step-now {
-  color: var(--r-fg);
-  background: var(--rl-sel);
-  border-color: var(--rl-accent-line);
-}
-.rl-step-you {
-  color: var(--waiting);
-  background: color-mix(in srgb, var(--waiting) 12%, transparent);
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
+.rl-step-now,
+.rl-step-you,
 .rl-step-bad {
-  color: var(--failed);
-  background: var(--rl-prob-bg);
-  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+  color: var(--r-fg);
+  font-weight: 600;
+}
+.rl-step-ahead {
+  color: var(--r-faint);
 }
 .rl-step-back {
   color: var(--r-fg);
-  border-style: dashed;
 }
 .rl-step-note {
   font-weight: 400;
   color: var(--muted);
 }
 .rl-step-try {
-  border-color: transparent;
-  background: var(--rl-sel);
-  color: var(--r-fg);
+  color: var(--muted);
 }
 
 /* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
@@ -5579,4 +5601,60 @@ body.vscode-high-contrast .gg-l1 {
 /* (its settings line up down the page: one column of names across all five panels) */
 .agent-editor .form-body > .k-facts {
   grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
+}
+
+/* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */
+.rl-rows {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  overflow: hidden;
+  margin-bottom: var(--s-3);
+}
+.rl-rowline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+.rl-rowline + .rl-rowline {
+  border-top: 1px solid var(--line);
+}
+.rl-rowline .rl-sub {
+  display: block;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.rl-rowline > .codicon {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.rl-rowmore {
+  grid-template-columns: 1fr;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rl-rowgo {
+  cursor: pointer;
+}
+.rl-rowgo:hover,
+.rl-rowmore:hover {
+  background: var(--r-hover);
+}
+.rl-dot-open {
+  background: none;
+  border: 1.5px solid var(--r-faint);
+  width: 10px;
+  height: 10px;
+  margin: 4px 1px 0;
 }

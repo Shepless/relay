@@ -58,7 +58,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
     agree: (specPath) =>
       layered<Plan>(bridge, 'plan', (now) => withSlice(now, specPath, (slice) => ({ ...slice, status: 'agreed' })), async () => {
         const answer = await bridge.host('host.plan.agree', { specPath });
-        said(answer, 'It could not be marked as agreed.');
+        feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.', 'It could not be marked as agreed.');
         setAsking(undefined);
         return answer.ok && !answer.value.problem;
       }),

@@ -8,12 +8,11 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Code, Empty, Facts, Hint, Mark, PaneBar, Row, Spinner } from '../kit';
+import { About, BarActions, Box, Code, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner } from '../kit';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
-import { SpecText } from '../next/Spec';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
 import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
@@ -264,25 +263,26 @@ export function receiptOf(specPath: string): string {
   return `.relay/reports/slice-${(specPath.split('/').pop() ?? '').replace(/\.md$/i, '')}.md`;
 }
 
+/** How something in a list stands, as its mark: a coloured dot, or a spinner while it is worked on (the approved design). */
+export function StatusDot({ tone }: { tone: string }) {
+  return tone === 'work' ? <span className="k-spin rl-dot" aria-hidden="true" /> : <span className={`rl-dot rl-dot-${tone}`} aria-hidden="true" />;
+}
+
 /**
- * A slice as an item of a list: its number, its title, how it stands as one coloured word (done, failed,
- * building, planned and agreed or not), then its line and how long ago it moved.
+ * A slice as an item of a list (the approved design): how it stands as a coloured dot, its title and how long ago
+ * it moved, then one quiet line: its milestone, and what is happening or how it stands in words.
  */
 export function SliceItem({ entry, current, onPick, now }: { entry: SliceEntry; current?: boolean; onPick(specPath: string): void; now: number }) {
   const standing = standingOf(entry);
+  const said = entry.question && entry.phase !== 'done' ? entry.question.title : detailOf(entry);
   return (
-    <button type="button" className={`rl-item rl-item-slice rl-is-${standing.tone}`} aria-current={current ? 'true' : undefined} onClick={() => onPick(entry.slice.specPath)}>
-      <Num bad={standing.tone === 'bad'}>{standing.tone === 'done' ? TICK : entry.n}</Num>
-      <b>
-        {standing.tone === 'done' ? <span className="rl-item-n">{entry.n} </span> : null}
-        {entry.slice.title}
-      </b>
-      <span className={`k-chip k-chip-${standing.tone}`}>
-        {standing.tone === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
-        {standing.word}
-      </span>
-      <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>{entry.question && entry.phase !== 'done' ? entry.question.title : detailOf(entry)}</span>
+    <button type="button" className={`rl-item rl-item-slice rl-is-${standing.tone}`} aria-current={current ? 'true' : undefined} onClick={() => onPick(entry.slice.specPath)} title={`${standing.word}: ${entry.slice.title}`}>
+      <StatusDot tone={standing.tone} />
+      <b>{entry.slice.title}</b>
       <span className="rl-ago">{entry.at ? agoOf(entry.at, now) : ''}</span>
+      <span className={`rl-sub${standing.tone === 'bad' ? ' rl-bad-text' : ''}`}>
+        {entry.milestone.id} · {said ? `${standing.word.toLowerCase()}, ${said}` : standing.word}
+      </span>
     </button>
   );
 }
@@ -304,28 +304,12 @@ export function workingLine(node: WorkNode): string | undefined {
 export function ChatItem({ work, current, onPick, now }: { work: Work; current?: boolean; onPick(sessionId: string): void; now: number }) {
   return (
     <button type="button" className="rl-item rl-item-slice rl-is-work" aria-current={current ? 'true' : undefined} onClick={() => onPick(work.sessionId)}>
-      <span className="rl-ico rl-round" aria-hidden="true">
-        <span className="codicon codicon-comment" />
-      </span>
+      <StatusDot tone="work" />
       <b>{work.title}</b>
-      <span className="k-chip k-chip-work">
-        <span className="k-spin" aria-hidden="true" />
-        Working
-      </span>
-      <span className="rl-sub">{workingLine(work.root) ?? `${work.root.agent}: working`}</span>
       <span className="rl-ago">{agoOf(work.startedAt, now)}</span>
+      <span className="rl-sub">Chat · {workingLine(work.root) ?? `${work.root.agent}: working`}</span>
     </button>
   );
-}
-
-/** What a closed group of slices holds, in a few words: "1 building · 1 testing". */
-function tally(entries: SliceEntry[], more: string[] = []): string {
-  const counts = new Map<string, number>();
-  for (const entry of entries) {
-    const word = standingOf(entry).word.toLowerCase();
-    counts.set(word, (counts.get(word) ?? 0) + 1);
-  }
-  return [...[...counts].map(([word, n]) => `${n} ${word}`), ...more].join(' · ') || 'none';
 }
 
 /** The groups of Home, by the name each is remembered under. Up next and Done start closed. */
@@ -352,7 +336,7 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
   const item = (entry: SliceEntry) => <SliceItem key={entry.slice.specPath} entry={entry} current={!need && entry.slice.specPath === selected} onPick={onPick} now={now} />;
   const problems = others.filter((row) => row.status === 'prob').length;
   const group = (id: string, title: string, ring: 'needs' | 'work' | 'next' | 'done', list: SliceEntry[], hint: string, none: string, more?: ReactNode) => (
-    <Panel title={title} mark={<span className={`k-mark k-mark-${ring}`} aria-hidden="true" />} open={isOpen(id, list)} onToggle={() => holding.toggle(id, shut.has(id), holds(list), () => toggle(id))} hint={hint}>
+    <Panel plain title={title} open={isOpen(id, list)} onToggle={() => holding.toggle(id, shut.has(id), holds(list), () => toggle(id))} hint={hint}>
       {list.map(item)}
       {more}
       {!list.length && !more ? <p className="k-empty">{none}</p> : null}
@@ -364,7 +348,7 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
         title="Home"
         action={
           onNewChat ? (
-            <Button variant="primary" onClick={onNewChat}>
+            <Button icon="add" onClick={onNewChat}>
               New chat
             </Button>
           ) : null
@@ -377,13 +361,13 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
         'Needs you',
         'needs',
         needs,
-        tally(needs, [...(others.length - problems ? [`${others.length - problems} to decide`] : []), ...(problems ? [plural(problems, 'problem')] : [])]),
+        [...(needs.length + others.length - problems ? [`${needs.length + others.length - problems} to decide`] : []), ...(problems ? [plural(problems, 'problem')] : [])].join(' · ') || 'none',
         'Nothing needs you.',
         // (each is one plain item: what it says in full, and what can be done about it, open in the middle)
         others.length
           ? others.map((row) => (
               <button type="button" key={row.key} className="rl-item rl-item-need" aria-current={need === row.key ? 'true' : undefined} onClick={() => onNeed?.(row.key)}>
-                <Num bad={row.status === 'prob'}>{row.status === 'prob' ? '!' : '?'}</Num>
+                <StatusDot tone={row.status === 'prob' ? 'bad' : 'needs'} />
                 <b>{row.title}</b>
                 <span className="rl-ago" />
                 {row.meta ? <span className="rl-sub">{row.meta}</span> : null}
@@ -393,14 +377,14 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
       )}
       {group(
         'home:active',
-        'Active',
+        'Working',
         'work',
         active,
-        tally(active, chats.length ? [plural(chats.length, 'chat')] : []),
+        active.length + chats.length ? `${active.length + chats.length} at work` : 'nothing at work',
         'Nothing is being worked on.',
         chats.length ? chats.map((work) => <ChatItem key={work.sessionId} work={work} current={chat === work.sessionId} onPick={(id) => onChat?.(id)} now={now} />) : undefined,
       )}
-      {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready to build`, '') : null}
+      {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready`, '') : null}
       {/* (a slice ticked off before Relay kept a record of each has no time: the line says how many instead) */}
       {done.length ? group('home:done', 'Done', 'done', done, doneTimes.length ? `last one ${agoOf(Math.max(...doneTimes), now)}` : `${done.length} ${done.length === 1 ? 'slice' : 'slices'}`, '') : null}
     </>
@@ -557,25 +541,13 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
   }
   if (phase === 'plan') {
     if (entry.group === 'needs') {
+      // (its one button, Agree the plan, is in the page's bar: one main button a page)
       return (
-        <>
-          <h2 className="rl-s">Waiting on you</h2>
-          <section className="k-box">
-            <div className="k-line">
-              <span className="k-chip k-chip-needs">Plan to agree</span>
-            </div>
-            <h3>Are these the right checks?</h3>
-            <p className="rl-muted">
-              {slice.acceptance.total ? `${slice.acceptance.total} check${slice.acceptance.total === 1 ? '' : 's'}, written before any code.` : 'Its plan lists no checks yet.'} {slice.status === 'drifted' ? 'It was changed after it was agreed. ' : ''}
-              Agreeing does not start anything: you start the build from the Roadmap.
-            </p>
-            <div className="k-line">
-              <Button variant="primary" onClick={() => act.agree(slice.specPath)}>
-                Agree the plan
-              </Button>
-            </div>
-          </section>
-        </>
+        <Box tone="needs" title="Waiting on you: agree its plan">
+          <p className="rl-muted">
+            {slice.status === 'drifted' ? 'It changed after it was agreed. ' : ''}Are its checks the right ones? Agreeing does not start anything: you start the build from the Roadmap. To change it first, use Review plan.
+          </p>
+        </Box>
       );
     }
     if (entry.group === 'next') {
@@ -654,19 +626,93 @@ function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceE
       <Waiting bridge={bridge} entry={entry} act={act} onTab={onTab} />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
-      {/* (the plan itself, as it is written: its outcome, its checks and its tasks. It is changed by talking to Lead: "Review plan", in the bar) */}
-      <Panel
-        title="The plan"
-        open
-      >
-        {slice.hasSpec ? (
-          <div className="rl-plan-text">
-            <SpecText bridge={bridge} specPath={slice.specPath} />
+      {/* (the plan as lists: its checks, its tasks and where it fits; the whole file one click away. It is changed by talking to Lead: "Review plan", in the bar) */}
+      {slice.hasSpec ? <PlanLists entry={entry} act={act} /> : <p className="k-empty">Its plan is not written yet.</p>}
+    </>
+  );
+}
+
+/** How many checks the Overview lists before "Show all". */
+const CHECKS_SHOWN = 6;
+const PROOF: Record<string, string> = { tests: 'Proof: tests', product: 'Proof: in the product', hand: 'Proof: by hand' };
+
+/**
+ * A slice's plan as lists (the approved design): its checks, the first few with the rest behind "Show all", how each
+ * stands; its tasks; what it needs first and what it unlocks; then the whole plan file, opened in Relay's viewer.
+ */
+function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
+  const { slice, milestone } = entry;
+  const [all, setAll] = useState(false);
+  const checks = slice.checks ?? [];
+  const shown = all ? checks : checks.slice(0, CHECKS_SHOWN);
+  const titleOf = (specPath: string) => milestone.slices.find((other) => other.specPath === specPath)?.title ?? specPath.split('/').pop();
+  const needs = slice.needs.map((specPath) => ({ title: titleOf(specPath), done: !slice.blockedOn.includes(titleOf(specPath) ?? '') }));
+  const tasks = slice.tasks ?? [];
+  return (
+    <>
+      <Label end={checks.length ? <span className="rl-muted">{checks.length}, written before any code</span> : undefined}>Checks</Label>
+      <div className="rl-rows">
+        {shown.map((check, index) => (
+          <div key={check.id} className="rl-rowline">
+            <StatusDot tone={check.status === 'met' ? 'done' : check.status === 'not-met' ? 'bad' : 'open'} />
+            <span>
+              {index + 1}. <Inline text={check.text} />
+              {check.kind ? <span className="rl-sub">{PROOF[check.kind]}</span> : null}
+            </span>
           </div>
-        ) : (
-          <p className="k-empty">Its plan is not written yet.</p>
-        )}
-      </Panel>
+        ))}
+        {!checks.length ? <p className="k-empty">Its plan lists no checks.</p> : null}
+        {checks.length > CHECKS_SHOWN ? (
+          <button type="button" className="rl-rowline rl-rowmore" onClick={() => setAll(!all)}>
+            {all ? 'Show fewer' : `Show all ${checks.length} checks`}
+          </button>
+        ) : null}
+      </div>
+      {tasks.length ? (
+        <>
+          <Label>Tasks</Label>
+          <div className="rl-rows">
+            {tasks.map((task, index) => (
+              <div key={index} className="rl-rowline">
+                <StatusDot tone={task.done ? 'done' : 'open'} />
+                <span>
+                  <Inline text={task.text} />
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {needs.length || slice.unlocks.length ? (
+        <>
+          <Label>Where it fits</Label>
+          <div className="rl-rows">
+            {needs.map((need) => (
+              <div key={need.title} className="rl-rowline">
+                <StatusDot tone={need.done ? 'done' : 'open'} />
+                <span>
+                  Needs {need.title} first<span className="rl-sub">{need.done ? 'It is in.' : 'Not in yet: this waits for it.'}</span>
+                </span>
+              </div>
+            ))}
+            {slice.unlocks.length ? (
+              <div className="rl-rowline">
+                <StatusDot tone="open" />
+                <span>Unlocks {slice.unlocks.map(titleOf).join(', ')}</span>
+              </div>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+      <div className="rl-rows">
+        <button type="button" className="rl-rowline rl-rowgo" onClick={() => act.openFile(slice.specPath)}>
+          <Icon name="file" />
+          <span>
+            The whole plan<span className="rl-sub">{slice.specFile}: its goal, its rules, what must not change and how to check</span>
+          </span>
+          <span className="rl-muted">Open ›</span>
+        </button>
+      </div>
     </>
   );
 }
@@ -753,7 +799,7 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
         const when = name === 'plan' ? undefined : reached[name];
         return (
           <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
-            {state === 'past' ? TICK : state === 'now' && name !== 'plan' ? <span className="k-spin" aria-hidden="true" /> : state === 'bad' ? <Icon name="close" /> : sentBack ? <Icon name="debug-step-back" /> : null}
+            {state === 'now' && name !== 'plan' ? <StatusDot tone="work" /> : sentBack ? <Icon name="debug-step-back" /> : <StatusDot tone={state === 'past' ? 'done' : state === 'you' ? 'needs' : state === 'bad' ? 'bad' : state === 'now' ? 'accent' : 'quiet'} />}
             {PHASE_NAME[name]}
             {sentBack ? <span className="rl-step-note">sent it back</span> : null}
           </li>
@@ -1080,13 +1126,14 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
         />
       </ActionBar>
       <About
-        // (how it stands, in the same word and colour as its row in every list: one reading, standingOf)
-        chip={<span className={`k-chip k-chip-lg k-chip-accent${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
+        // (where it belongs, then how it stands in the same word and colour as its row in every list: one reading, standingOf)
         where={
           <>
-            Slice {entry.n} of {milestone.title} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
+            {milestone.title} · slice {entry.n} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
           </>
         }
+        chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
+        heading={slice.title}
       >
         {slice.outcome || lineOf(slice)}
       </About>

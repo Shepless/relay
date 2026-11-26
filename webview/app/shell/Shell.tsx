@@ -13,7 +13,7 @@ import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
 import { subActions } from '../cockpit/Subscriptions';
 import { useFeedback } from '../feedback';
-import { InsideRelay } from '../inside';
+import { InsideRelay, PageTitle } from '../inside';
 import { CommandBar, type Command } from '../next/CommandBar';
 import { ownersOf } from '../next/GitGraph';
 import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
@@ -33,9 +33,10 @@ import { PaneBar } from '../kit';
 import { agentsAsking, chatsAtWork, milestoneProgress, milestoneWaits, needsOf } from '../../../src/shared/needs';
 import { chatRows, deletedSaid, entriesOf, firstSlice, listedKeys, oldChats, worksOn, type SliceEntry, withQuestions } from './model';
 
-export type Section = 'slices' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
+export type Section = 'slices' | 'product' | 'roadmap' | 'chats' | 'agents' | 'usage' | 'knowledge' | 'git' | 'settings';
 /** (the first is Home: what needs the owner, what is being worked on, what is next) */
-export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['agents', 'Agents'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['usage', 'Subscriptions']];
+/** (in the approved design's order; running the product has its own section, Product) */
+export const SECTIONS: [Section, string][] = [['slices', 'Home'], ['product', 'Product'], ['roadmap', 'Roadmap'], ['chats', 'Chats'], ['knowledge', 'Knowledge'], ['git', 'Git'], ['agents', 'Agents'], ['usage', 'Subscriptions']];
 /** The sections with a list beside what is selected; the rest take the width. */
 export const LISTED: Section[] = ['slices', 'roadmap', 'chats', 'agents', 'usage', 'knowledge'];
 
@@ -50,6 +51,12 @@ const ICONS: Record<Section | 'collapse', ReactNode> = {
       <path d="M4 11l8-7 8 7" />
       <path d="M6 10v10h12V10" />
       <path d="M10 20v-6h4v6" />
+    </>
+  ),
+  product: (
+    <>
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M9 20h6M12 16v4" />
     </>
   ),
   roadmap: (
@@ -189,6 +196,12 @@ export function shown(place: Place): View | undefined {
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
+/** A project's two letters, for its square: "relay-sandbox" → "RS", "argus" → "AR". */
+export function initialsOf(name: string): string {
+  const words = name.split(/[^a-zA-Z0-9]+/).filter(Boolean);
+  return (words.length > 1 ? `${words[0][0]}${words[1][0]}` : (words[0] ?? '?').slice(0, 2)).toUpperCase();
+}
+
 /** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
 const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
 
@@ -308,7 +321,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const sliceAct: SliceActions = {
     run: running,
     // Agreeing a plan only agrees it. Building is started by the owner, from the Roadmap
-    agree: (specPath) => void bridge.host('host.plan.agree', { specPath }).then((answer) => feedback.tell(answer, 'Plan agreed. Nothing is built until you start it from the Roadmap.')),
+    // (shown agreed at once, as the Roadmap's Agree does: the one action, src/../cockpit/Plan.tsx)
+    agree: (specPath) => plan.actions.agree(specPath),
     retry: roadmap.retry,
     openChat: showChat,
     openFile: (path) => open({ kind: 'file', path }),
@@ -443,7 +457,6 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
         closed={panels.closed}
         onToggle={panels.toggle}
         onNewChat={narrow ? undefined : () => open({ kind: 'chat', id: 'new' })}
-        top={<RunControl run={running} names={runNames} />}
         others={others}
         chats={chatsAtWork(dashboard)}
         chat={view?.kind === 'chat' ? view.id : undefined}
@@ -497,6 +510,17 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       }
       if (place.section === 'git') {
         return <GitSection bridge={bridge} git={git} act={gitAct} now={now} selected={commit} onPick={(hash) => setCommit((current) => (current === hash ? undefined : hash))} onCommits={setGraph} names={new Map((dashboard?.copies ?? []).map((copy) => [copy.branch, `Chat: ${copy.title}`]))} />;
+      }
+      if (place.section === 'product') {
+        // (running the product: what can be run, what is running, Start and Stop; Home no longer carries it)
+        return (
+          <>
+            <PageTitle>Product</PageTitle>
+            <div className="k-stack rl-narrowcol">
+              <RunControl run={running} names={runNames} />
+            </div>
+          </>
+        );
       }
       if (place.section === 'settings') {
         return <SettingsSection bridge={bridge} setup={setup.setup} health={health.report} onSetupFix={setup.fix} onSetupHide={setup.hide} onCopyHealth={health.copy} onClearHealth={health.clear}
@@ -631,6 +655,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   ) : null;
   // (the Relay app has no right column (owner, 2026-11-26): what it held is under the page, as on a narrow window)
   const beside = !!sideColumn && width >= SIDE_PX && !IN_APP;
+  /** The project this window shows, by its folder's name (for the app's sidebar). */
+  const projectName = setup.setup?.root ? setup.setup.root.split(/[\\/]/).filter(Boolean).pop() : undefined;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)
   const fills = view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
   const asking = plan.asking ? (
@@ -717,12 +743,21 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   return (
     <div className={`rl${hasList ? (beside ? '' : ' rl-noright') : beside ? ' rl-nolist' : ' rl-wide'}`}>
       <nav className="rl-rail" aria-label="Relay sections">
+        {/* (in the app, the sidebar begins with the project it shows; picking another comes with several projects, A.12) */}
+        {IN_APP && projectName ? (
+          <div className="rl-project" title={setup.setup?.root ?? projectName}>
+            <span className="rl-av" aria-hidden="true">
+              {initialsOf(projectName)}
+            </span>
+            <span className="rl-project-name">{projectName}</span>
+          </div>
+        ) : null}
         {sectionButtons}
         <span className="k-grow" />
         <RailButton icon="settings" label="Settings" current={place.section === 'settings'} count={counts.settings} onClick={() => setPlace((current) => go.section(current, 'settings'))} />
         {version ? (
           <span className="rl-ver" title={`Relay ${version}`}>
-            v{version}
+            {IN_APP ? `Relay ${version}` : `v${version}`}
           </span>
         ) : null}
       </nav>

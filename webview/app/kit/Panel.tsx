@@ -15,10 +15,10 @@ export function Chevron({ open }: { open: boolean }) {
  * far it is on a line under it (a milestone's bar). It carries no count. Closed, it says in a few words what is inside.
  * The whole header opens and closes it, unless its title opens a page of its own (`onTitle`): then the chevron does.
  */
-export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current, children }: { title: string; mark?: ReactNode; open: boolean; /** Left out, it is always open and has no chevron. */ onToggle?(): void; /** What is inside, in a few words, shown while it is closed. */ hint?: ReactNode; /** How far it is, after the title. */ bar?: ReactNode; /** The title opens a page of its own. */ onTitle?(): void; /** Its own page is the one open beside the list. */ current?: boolean; children?: ReactNode }) {
-  const says = !open && hint ? <span className="k-ph-hint">{hint}</span> : null;
+export function Panel({ title, mark, open, onToggle, hint, bar, onTitle, current, plain, children }: { /** A group in a list pane: no box, its rows straight on the base under a quiet heading, what is inside always said (the approved design). */ plain?: boolean; title: string; mark?: ReactNode; open: boolean; /** Left out, it is always open and has no chevron. */ onToggle?(): void; /** What is inside, in a few words, shown while it is closed. */ hint?: ReactNode; /** How far it is, after the title. */ bar?: ReactNode; /** The title opens a page of its own. */ onTitle?(): void; /** Its own page is the one open beside the list. */ current?: boolean; children?: ReactNode }) {
+  const says = (!open || plain) && hint ? <span className="k-ph-hint">{hint}</span> : null;
   return (
-    <section className={`k-panel${current ? ' k-panel-current' : ''}`} aria-label={title} data-open={open}>
+    <section className={`k-panel${plain ? ' k-panel-plain' : ''}${current ? ' k-panel-current' : ''}`} aria-label={title} data-open={open}>
       <div className="k-ph">
         {onTitle || !onToggle ? (
           <>

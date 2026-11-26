@@ -997,6 +997,172 @@
 }
 
 /*
+ * Subtle layering, not flat (owner, 2026-11-26, stage 1 decision 8; the mock-up's "layering" rules): in the app the
+ * menu and the list share one darker base; the open page is a slightly lighter panel floating on it, with rounded
+ * corners and a soft shadow; the selected row and menu item lift a little; cards and buttons have a faint top
+ * highlight. Nothing looks 3D. A narrow window stays flat.
+ */
+:root[data-relay-theme] {
+  --r-lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.18);
+  --r-lift-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --r-hi: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --r-sheet: color-mix(in srgb, var(--r-bg) 98%, #ffffff 2%);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  background: var(--r-rail);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail,
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  background: transparent;
+  border-right: 0;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre {
+  margin: 8px 8px 8px 0;
+  border-radius: 12px;
+  background: var(--r-sheet);
+  border: 1px solid var(--r-line);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow).rl-wide > .rl-centre {
+  margin-left: 0;
+}
+:root[data-relay-theme] .rl-rb[aria-current='page'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-row[aria-current='true'],
+:root[data-relay-theme] .k-pb > .rl-item[aria-current='true'],
+:root[data-relay-theme] .k-pb > .k-row[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift-sm), var(--r-hi), inset 2px 0 0 var(--accent);
+}
+:root[data-relay-theme] .k-panel:not(.k-panel-plain),
+:root[data-relay-theme] .k-box {
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}
+:root[data-relay-theme] .k-btn {
+  box-shadow: var(--r-hi);
+}
+:root[data-relay-theme] .k-btn-primary {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+:root[data-relay-theme] .k-btn-quiet {
+  box-shadow: none;
+}
+
+/*
+ * The app's frame (the approved design): a sidebar of 220px with each section as its icon and its name, the
+ * project at its top and Settings and the version at its foot; the list beside it; then the page, floating. Each
+ * pane keeps its own space: 8px round the page, the list's rows inset from its edges.
+ */
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
+}
+/* (the window's own title bar is above: Relay fills what is under it, not the whole window) */
+:root[data-relay-theme] .rl {
+  height: 100%;
+}
+:root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl.rl-wide:not(.rl-narrow),
+:root[data-relay-theme] .rl.rl-nolist:not(.rl-narrow) {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail {
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 8px 10px 10px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb {
+  flex-direction: row;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb:hover {
+  background: var(--r-hover);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb .rl-n {
+  position: static;
+  margin-left: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--r-needs);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-relay-theme] .rl-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border: 1px solid var(--r-line);
+  border-radius: 8px;
+  background: var(--r-raised);
+  box-shadow: var(--r-hi);
+  font-weight: 600;
+  min-width: 0;
+}
+:root[data-relay-theme] .rl-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-relay-theme] .rl-av {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--r-fg);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-ver {
+  align-self: flex-start;
+  padding: 6px 9px 2px;
+  color: var(--r-faint);
+  font-size: 11px;
+}
+/* The list: its bar, then its groups, inset from the edges so each pane has space round it */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  padding: 0 8px 10px;
+  gap: 2px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
+  background: transparent;
+  border-bottom: 0;
+  margin: 0 -8px 2px;
+  padding-left: 14px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list .k-panel-plain > .k-pb > .rl-item[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+/* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar) {
+  width: 100%;
+  max-width: 860px;
+  align-self: center;
+}
+
+/*
  * Relay's webview application. Colour comes from VS Code's theme variables only. Sizes come from
  * the two small scales below; nothing else sets a font size or a gap.
  */
@@ -5648,13 +5814,43 @@ body.vscode-high-contrast .rl-linkish {
   margin: 0;
 }
 
-/* A slice as an item: how it stands is one coloured word, the same on every list */
+/* A slice as an item: a coloured dot for how it stands, its title, how long ago; then one quiet line */
 .rl-item-slice .rl-sub {
-  grid-column: 2;
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-ago {
   grid-column: 3;
   text-align: right;
+  line-height: 20px;
+}
+.rl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6px 2px 0;
+  background: var(--muted);
+  flex: none;
+}
+.rl-dot.k-spin {
+  width: 10px;
+  height: 10px;
+  margin: 5px 1px 0;
+  background: none;
+}
+.rl-dot-needs {
+  background: var(--waiting);
+}
+.rl-dot-done {
+  background: var(--done);
+}
+.rl-dot-bad {
+  background: var(--failed);
+}
+.rl-dot-accent {
+  background: var(--accent);
+}
+.rl-item-need .rl-sub {
+  grid-column: 2 / 4;
 }
 .rl-item-slice .rl-sub:empty {
   display: none;
@@ -6276,62 +6472,54 @@ body.vscode-high-contrast .gg-l1 {
 /* Where a slice is: a row of steps under its title */
 .rl-steps {
   list-style: none;
-  margin: 0;
+  margin: 2px 0 0;
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 4px 8px;
 }
+/* (the approved design: a thin line of steps, each a small dot and its name, joined by short rules) */
 .rl-step {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  font-size: var(--k-t-xs);
-  font-weight: 600;
+  font-size: var(--k-t-sm);
   color: var(--muted);
+}
+.rl-step + .rl-step::before {
+  content: '';
+  width: 20px;
+  border-top: 1px solid var(--line);
+  margin-right: 2px;
+}
+.rl-step > .rl-dot {
+  margin: 0;
 }
 .rl-step .codicon {
   font-size: var(--k-t-xs);
 }
-.rl-step .k-spin {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
-}
 .rl-step-past {
-  color: var(--done);
-  border-color: color-mix(in srgb, var(--done) 35%, transparent);
+  color: var(--muted);
 }
-.rl-step-now {
-  color: var(--r-fg);
-  background: var(--rl-sel);
-  border-color: var(--rl-accent-line);
-}
-.rl-step-you {
-  color: var(--waiting);
-  background: color-mix(in srgb, var(--waiting) 12%, transparent);
-  border-color: color-mix(in srgb, var(--waiting) 60%, transparent);
-}
+.rl-step-now,
+.rl-step-you,
 .rl-step-bad {
-  color: var(--failed);
-  background: var(--rl-prob-bg);
-  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+  color: var(--r-fg);
+  font-weight: 600;
+}
+.rl-step-ahead {
+  color: var(--r-faint);
 }
 .rl-step-back {
   color: var(--r-fg);
-  border-style: dashed;
 }
 .rl-step-note {
   font-weight: 400;
   color: var(--muted);
 }
 .rl-step-try {
-  border-color: transparent;
-  background: var(--rl-sel);
-  color: var(--r-fg);
+  color: var(--muted);
 }
 
 /* Sent back by its tests or its review: who asked, and what for, each reviewer's words folded under its name */
@@ -6579,6 +6767,62 @@ body.vscode-high-contrast .gg-l1 {
   grid-template-columns: minmax(0, 16rem) minmax(0, 1fr);
 }
 
+/* A slice's plan as lists (the approved design): rows in one bordered group, each a mark, its words, and one quiet line */
+.rl-rows {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  overflow: hidden;
+  margin-bottom: var(--s-3);
+}
+.rl-rowline {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+.rl-rowline + .rl-rowline {
+  border-top: 1px solid var(--line);
+}
+.rl-rowline .rl-sub {
+  display: block;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.rl-rowline > .codicon {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.rl-rowmore {
+  grid-template-columns: 1fr;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rl-rowgo {
+  cursor: pointer;
+}
+.rl-rowgo:hover,
+.rl-rowmore:hover {
+  background: var(--r-hover);
+}
+.rl-dot-open {
+  background: none;
+  border: 1.5px solid var(--r-faint);
+  width: 10px;
+  height: 10px;
+  margin: 4px 1px 0;
+}
+
 /*
  * Relay's kit: the one set of pieces every screen is built from (webview/app/kit). Each piece has one look.
  * Everything here is sized and coloured from the tokens below, and nothing else: a test (kit.test.ts) fails the
@@ -6609,6 +6853,9 @@ body.vscode-high-contrast .gg-l1 {
   --k-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
   --k-head: color-mix(in srgb, var(--r-fg) 4%, transparent);
   --k-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
+  --k-faint: var(--r-faint);
+  --k-hover: var(--r-hover);
+  --k-raised: var(--r-raised);
   --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
   /* How something stands: the same four colours everywhere, with a soft ground for each */
@@ -6780,6 +7027,50 @@ body.vscode-high-contrast .gg-l1 {
 .k-pb > .rl-none,
 .k-pb > .k-empty {
   padding: var(--k-s-2) var(--k-s-3);
+}
+
+/* A plain group, in a list pane: no box; a quiet heading with what is inside on its right, and its rows straight on the base, each lifting when picked. */
+.k-panel-plain {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+.k-panel-plain > .k-ph {
+  background: none;
+  min-height: 30px;
+  padding: 0 var(--k-s-2);
+}
+.k-panel-plain[data-open='true'] > .k-ph {
+  border-bottom: 0;
+}
+.k-panel-plain .k-ph-hint {
+  font-weight: 400;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-panel-plain > .k-pb > * + .rl-item,
+.k-panel-plain > .k-pb > * + .k-row {
+  border-top: 0;
+}
+.k-panel-plain > .k-pb > .rl-item,
+.k-panel-plain > .k-pb > .k-row {
+  border-radius: var(--k-r-md);
+  margin: 1px 0;
+}
+.k-panel-plain > .k-pb > .rl-item:hover,
+.k-panel-plain > .k-pb > .k-row:hover {
+  background: var(--k-hover);
+}
+.k-panel-plain > .k-pb > .rl-item[aria-current='true'],
+.k-panel-plain > .k-pb > .k-row[aria-current='true'] {
+  background: var(--k-raised);
+  box-shadow: none;
+}
+.k-panel-plain > .k-pb > .rl-none,
+.k-panel-plain > .k-pb > .k-empty {
+  padding: var(--k-s-1) var(--k-s-3) var(--k-s-2) 30px;
+  color: var(--k-faint);
+  font-size: var(--k-t-sm);
 }
 
 /* Box: one thing set apart. Plain, waiting on the owner, or a problem. */
@@ -6986,28 +7277,32 @@ button.k-row {
 }
 
 /* Tabs: the views of one thing. */
+/* (underlined, the approved design: the views of one thing, on one rule, the one shown marked in the accent) */
 .k-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--k-s-2);
+  gap: var(--k-s-1);
+  border-bottom: 1px solid var(--k-line);
 }
 .k-tab {
-  border: 1px solid var(--k-line);
-  border-radius: var(--k-r-sm);
-  background: var(--k-card);
-  color: inherit;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
+  background: none;
+  color: var(--k-muted);
   font: inherit;
   font-size: var(--k-t-md);
-  padding: var(--k-s-1) var(--k-s-3);
-  min-height: 30px;
+  padding: var(--k-s-2) var(--k-s-3);
   cursor: pointer;
 }
 .k-tab:hover {
-  border-color: var(--k-line-strong);
+  color: var(--k-fg);
 }
 .k-tab[aria-selected='true'] {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  font-weight: 500;
+  border-bottom-color: var(--accent);
 }
 .k-tab-n {
   margin-left: var(--k-s-1);
@@ -7471,8 +7766,15 @@ button.k-file:hover {
 .k-lede {
   margin: 0;
   font-size: var(--k-t-md);
-  color: var(--k-muted);
+  color: var(--k-fg);
   max-width: 76ch;
+}
+.k-heading {
+  margin: var(--k-s-1) 0 0;
+  font-size: var(--k-t-xl);
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 .k-btn-icon-danger:hover {
   color: var(--k-bad);
@@ -7611,8 +7913,8 @@ button.k-file:hover {
   color: var(--k-fg);
 }
 .k-tab.active {
-  background: var(--k-sel);
-  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+  border-bottom-color: var(--accent);
 }
 
 /* Card: a bordered surface with no padding of its own, for a thing with parts (a job in a chat, an agent). A box is a card with room inside. */

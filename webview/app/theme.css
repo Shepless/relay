@@ -233,7 +233,7 @@
   background: var(--r-raised);
   box-shadow: var(--r-lift-sm), var(--r-hi), inset 2px 0 0 var(--accent);
 }
-:root[data-relay-theme] .k-panel,
+:root[data-relay-theme] .k-panel:not(.k-panel-plain),
 :root[data-relay-theme] .k-box {
   box-shadow: var(--r-lift-sm), var(--r-hi);
 }
@@ -245,4 +245,115 @@
 }
 :root[data-relay-theme] .k-btn-quiet {
   box-shadow: none;
+}
+
+/*
+ * The app's frame (the approved design): a sidebar of 220px with each section as its icon and its name, the
+ * project at its top and Settings and the version at its foot; the list beside it; then the page, floating. Each
+ * pane keeps its own space: 8px round the page, the list's rows inset from its edges.
+ */
+:root[data-relay-theme] .rl:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr) 320px;
+}
+/* (the window's own title bar is above: Relay fills what is under it, not the whole window) */
+:root[data-relay-theme] .rl {
+  height: 100%;
+}
+:root[data-relay-theme] .rl.rl-noright:not(.rl-narrow) {
+  grid-template-columns: 220px 320px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl.rl-wide:not(.rl-narrow),
+:root[data-relay-theme] .rl.rl-nolist:not(.rl-narrow) {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-rail {
+  align-items: stretch;
+  gap: 2px;
+  padding: 10px 8px 10px 10px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb {
+  flex-direction: row;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb:hover {
+  background: var(--r-hover);
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rb .rl-n {
+  position: static;
+  margin-left: auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--r-needs);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-relay-theme] .rl-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border: 1px solid var(--r-line);
+  border-radius: 8px;
+  background: var(--r-raised);
+  box-shadow: var(--r-hi);
+  font-weight: 600;
+  min-width: 0;
+}
+:root[data-relay-theme] .rl-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-relay-theme] .rl-av {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--r-fg);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-ver {
+  align-self: flex-start;
+  padding: 6px 9px 2px;
+  color: var(--r-faint);
+  font-size: 11px;
+}
+/* The list: its bar, then its groups, inset from the edges so each pane has space round it */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list {
+  padding: 0 8px 10px;
+  gap: 2px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list > .k-pagebar {
+  background: transparent;
+  border-bottom: 0;
+  margin: 0 -8px 2px;
+  padding-left: 14px;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-list .k-panel-plain > .k-pb > .rl-item[aria-current='true'] {
+  background: var(--r-raised);
+  box-shadow: var(--r-lift), var(--r-hi);
+}
+/* (the page's content reads as a column, centred in the floating page; its bar spans it; a chat, a file or a map fill it) */
+:root[data-relay-theme] .rl:not(.rl-narrow) > .rl-centre:not(.rl-centre-fill) > :not(.k-pagebar) {
+  width: 100%;
+  max-width: 860px;
+  align-self: center;
 }
