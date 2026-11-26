@@ -1,7 +1,7 @@
 import type { Dashboard, WorkNode, WorkState } from '../../../src/shared/contracts/dashboard';
 import type { AgentSource, EditScope, Team } from '../../../src/shared/contracts/team';
-import { useQuery } from '../query';
 import type { Bridge } from '../bridge';
+import { useView } from '../views';
 
 export const SOURCE_LABEL: Record<AgentSource, string> = {
   builtin: 'Built-in',
@@ -15,10 +15,7 @@ export const scopeOf = (source: AgentSource): EditScope => (source === 'project'
 
 /** The team, read from the agent files, and read again whenever one changes. */
 export function useTeam(bridge: Bridge): Team | undefined {
-  return useQuery(bridge, async () => {
-    const answer = await bridge.host('host.team.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['team', 'subs'] }).value;
+  return useView<Team>(bridge, 'team');
 }
 
 /** What each agent is doing right now, from the Dashboard's trees: the busiest state wins. */

@@ -100,7 +100,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(env, runtime, () => tell('health'));
-  const viewHub = (hub.views = screenViews({ runtime, plan, subs, knowledge }, { warn: (event, facts) => log(`[views] ${event} ${JSON.stringify(facts ?? {})}`) }));
+  const viewHub = (hub.views = screenViews({ runtime, handler: (name) => (host as Partial<Record<HostRequestName, (params: object) => Promise<unknown>>>)[name] }, { warn: (event, facts) => log(`[views] ${event} ${JSON.stringify(facts ?? {})}`) }));
   context.subscriptions.push({ dispose: () => viewHub.dispose() });
   // The screens' requests that are the same wherever Relay runs (src/plan/screenRequests.ts)
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });

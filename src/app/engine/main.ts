@@ -312,7 +312,7 @@ async function main(): Promise<void> {
   };
 
   // The screens' views, made once here for every window and kept current (A.6)
-  views = screenViews({ runtime, plan, subs, knowledge }, projectLog);
+  views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
   runtime.onChange((event) => views?.changed(event));
 
   quit = async () => {
