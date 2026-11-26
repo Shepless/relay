@@ -180,6 +180,19 @@ suite('Runtime', () => {
     assert.equal(events.length, 4);
   });
 
+  test('a slice whose chat a quit cut off, and that was not carried on, is not also "being built": its record says it failed', () => {
+    const runtime = world.open();
+    const { journal, orchestration } = runtime;
+    const lead = journal.createSession({ id: 'lead-cut', agentName: 'Lead', runnerKind: 'fake' });
+    orchestration.createRun({ id: 'run-cut', objective: 'o', coordinatorSessionId: lead.id, specPath: '.relay/milestones/m/01-a.md' });
+    // (getting going: its chat is open, with nothing under way yet)
+    value(journal.setSessionState(lead.id, 'idle'));
+    assert.deepEqual(runtime.activeSpecs().map((entry) => entry.specPath), ['.relay/milestones/m/01-a.md']);
+    value(journal.setSessionState(lead.id, 'working'));
+    value(journal.setSessionState(lead.id, 'interrupted'));
+    assert.deepEqual(runtime.activeSpecs(), [], 'cut off and not carried on: it can be built again');
+  });
+
   test('requests check their parameters and answer with rows that match the published contract', async () => {
     const runtime = world.open();
     const { journal, orchestration } = runtime;

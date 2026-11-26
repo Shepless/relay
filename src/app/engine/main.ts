@@ -49,10 +49,10 @@ interface MessagePortLike {
 const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
 
 /**
- * Whether the app has taken the project over from the VS Code extension (A.11). Until the extension steps aside
- * for such projects (later in stage 1), it hasn't: the app then reads the project's `.relay/` where it is, and
- * neither resumes cut-off chats nor adds work by itself, since both would otherwise act on the project at once.
- * Once taken over, the records move out of the project (A.4b) and the app does all of it.
+ * Whether the project's records have been moved out of it into Relay's own folder (A.4b). Until then the app reads
+ * the project's `.relay/` where it is. Either way the app does all its own work: resuming chats cut off by a quit,
+ * adding approved work, keeping knowledge up to date (owner, 2026-11-26: Relay is the app now, not the VS Code
+ * extension; the two must not be run on the same project at once).
  */
 const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER === '1';
 
@@ -236,9 +236,7 @@ async function main(): Promise<void> {
   const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
   const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
-  // (until the app has taken the project over (A.11), it starts no agent work by itself: knowledge upkeep reads as off,
-  // as resuming chats and adding work do below. The VS Code extension still does all three for the project)
-  const appSetting = (key: string) => (!TAKEN_OVER && key === 'knowledge.upkeep' ? 'off' : settings.value(key));
+  const appSetting = (key: string) => settings.value(key);
   useWorkspace({ folders: () => [entry.root], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
   // The built-in agents, workflows and house rules, as the extension installs them
   installBuiltins(installRoot);
@@ -250,10 +248,9 @@ async function main(): Promise<void> {
         version: process.env.RELAY_APP_VERSION ?? '0.0.0',
         installRoot,
         settings: readSettings((key) => appSetting(key)),
-        // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither
-        // resumes cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
-        continueAfterRestart: TAKEN_OVER && settings.read.continueAfterRestart(),
-        autoMerge: () => TAKEN_OVER && settings.read.addWhenChecked(),
+        // (work cut off by a quit or a crash is carried on when Relay starts again; approved work is added by itself)
+        continueAfterRestart: settings.read.continueAfterRestart(),
+        autoMerge: () => settings.read.addWhenChecked(),
       },
       () => runtime,
     ),

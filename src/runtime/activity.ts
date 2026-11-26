@@ -61,7 +61,9 @@ export class Activity {
           this.building(run.id) ||
           this.working(run.id).some((dispatch) => dispatch.state !== 'stopping') ||
           ['working', 'starting', 'needs_user'].includes(chat?.state ?? '') ||
-          (!loops.some((loop) => loop.kind !== 'spec_signoff') && !!chat && !chat.doneAt && chat.state !== 'stopped' && chat.state !== 'failed')
+          // (getting going: a chat still open, not one a quit or crash cut off and that was not carried on. Such a
+          // slice's record says it failed; it is not also "being built")
+          (!loops.some((loop) => loop.kind !== 'spec_signoff') && !!chat && !chat.doneAt && chat.state !== 'stopped' && chat.state !== 'failed' && chat.state !== 'interrupted')
         );
       })
       .map((run) => ({ specPath: run.specPath as string, runId: run.id, sessionId: run.coordinatorSessionId }));
