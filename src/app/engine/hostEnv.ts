@@ -6,6 +6,7 @@ import { watchFolder, type HostEnv } from '../../plan/hostEnv';
 import { recordsRoot } from '../../runtime/records';
 import type { Runtime } from '../../runtime/Runtime';
 import { relayDir } from '../../utils/RelayHome';
+import type { Questions } from './questions';
 import type { SettingsFiles } from './settings';
 
 /** What the engine can tell the windows and the main process (see main.ts). */
@@ -22,10 +23,10 @@ export interface EngineOut {
  * on disk, its remembered state, Relay's own settings, the windows for what is shown, and the main process for what
  * only it can do.
  *
- * Asking the owner something (a line of text, a confirmation, a choice from a list) and short notices come with the
- * app's own dialogs (A.5, stage 1 step 5); until then such a question is answered "not now", and the log says so.
+ * Asking the owner something (a line of text, a confirmation, a choice from a list) and short notices are the app's own
+ * dialogs (A.5): `questions` sends them to the windows and brings back the answers.
  */
-export function engineHostEnv(root: string, runtime: Runtime, settings: SettingsFiles, out: EngineOut, home: string, installRoot: string, version: string): HostEnv & { dispose(): void } {
+export function engineHostEnv(root: string, runtime: Runtime, settings: SettingsFiles, out: EngineOut, questions: Questions, home: string, installRoot: string, version: string): HostEnv & { dispose(): void } {
   const stops: (() => void)[] = [];
   const notYet = (what: string, facts: unknown) => out.log.info(`app.${what}_not_yet`, facts);
   const shown = (name: string, content: string) => {
@@ -62,11 +63,17 @@ export function engineHostEnv(root: string, runtime: Runtime, settings: Settings
     openChat: (sessionId) => out.toWindows({ type: 'show', sessionId }),
     openToRead: async (file) => out.toWindows({ type: 'showFile', path: file }),
     openToEdit: async (file) => out.toMain({ type: 'openPath', path: file }),
-    ask: async (question) => (notYet('ask', { title: question.title }), undefined),
-    confirm: async (question) => (notYet('confirm', { message: question.message }), false),
-    pick: async (_items, options) => (notYet('pick', { title: options.title }), undefined),
+    ask: async ({ title, prompt, placeHolder, value }) => {
+      const text = await questions.ask({ kind: 'ask', title, prompt, placeHolder, value });
+      return typeof text === 'string' ? text : undefined;
+    },
+    confirm: async ({ message, detail, action }) => (await questions.ask({ kind: 'confirm', message, detail, action })) === true,
+    pick: async (items, { title, placeHolder }) => {
+      const at = await questions.ask({ kind: 'pick', title, placeHolder, items: items.map(({ label, description, detail }) => ({ label, description, detail })) });
+      return typeof at === 'number' ? items[at] : undefined;
+    },
     withProgress: (_title, work) => work(),
-    notify: (message) => notYet('notify', { message }),
+    notify: (message) => questions.notice(message),
     copy: async (text) => out.toMain({ type: 'copy', text }),
     trash: async (file) => out.toMain({ type: 'trash', path: file }),
     openExternal: async (url) => out.toMain({ type: 'openExternal', url }),

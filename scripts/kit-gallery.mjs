@@ -54,6 +54,9 @@ body{background:var(--kg-page);color:var(--vscode-foreground);font-family:var(--
 .kg-cap{font-size:11px;color:var(--vscode-descriptionForeground)}
 .kg-frame{height:330px;overflow-y:auto;border:1px solid var(--vscode-widget-border);border-radius:9px;background:var(--vscode-editor-background)}
 .kg-frame-short{height:auto}
+.kg-frame-dialog{position:relative;transform:translateZ(0);overflow:hidden}
+.kg-frame-dialog.kg-frame-short{height:80px}
+.kg-frame-dialog .k-dialog-back{padding-top:28px}
 .kg-scroll{display:flex;flex-direction:column;gap:12px;padding:16px}
 @media (max-width:760px){.kg-piece{grid-template-columns:minmax(0,1fr)}.kg-case.kg-narrow{flex-basis:100%}}
 </style>

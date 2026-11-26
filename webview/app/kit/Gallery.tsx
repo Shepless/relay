@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { About, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { About, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -84,7 +84,7 @@ export function Gallery({ data }: { data: GalleryData }) {
           These are the only pieces a Relay screen is built from. Names are real, from <b>{data.project}</b>: {data.milestones.length} milestones, {all.length} slices, {data.agents.length} agents. Every slice there is done at the moment, so the other states are shown on its own slices as examples.
         </p>
         <nav className="kg-nav">
-          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Empty'].map((name) => (
+          {['Panel', 'Row', 'Chip', 'Mark', 'Tile', 'Box', 'Button', 'Git', 'Tabs', 'Field', 'Label', 'Fold', 'Table', 'Facts', 'Page bar', 'Bar', 'Dialog', 'Empty'].map((name) => (
             <a key={name} href={`#${name.toLowerCase().replace(/[^a-z]+/g, '-')}`}>
               {name}
             </a>
@@ -455,6 +455,29 @@ export function Gallery({ data }: { data: GalleryData }) {
               <Bar value={100} of={100} tone="bad" says="All of the allowance used" />
             </div>
           </Stack>
+        </Case>
+      </Piece>
+
+      <Piece name="Dialog" what="The app's own questions: agree to one thing, type a line, pick one of a list. A card over the dimmed window; the main button last, red when it throws something away. Escape cancels. Notices go by themselves.">
+        <Case says="Agree to one thing">
+          <div className="kg-frame kg-frame-dialog">
+            <ConfirmDialog message={`Delete the slice "${all[0]?.title ?? 'Add a percent key'}"?`} detail={`Its plan file and its line in ${data.milestones[0]?.title ?? 'the milestone'} are removed. The work it merged stays in your project.`} action="Delete" danger onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="Type a line">
+          <div className="kg-frame kg-frame-dialog">
+            <AskDialog title="How does this project run its tests?" prompt="The command, as you would type it in a terminal from the project folder." placeHolder="npm test" onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="Pick one of a list">
+          <div className="kg-frame kg-frame-dialog">
+            <PickDialog title="Which agent?" items={data.agents.map((name, index) => ({ label: name, description: index === 0 ? 'leads' : undefined }))} onAnswer={noop} />
+          </div>
+        </Case>
+        <Case says="A notice">
+          <div className="kg-frame kg-frame-dialog kg-frame-short">
+            <Notices notices={[{ id: 1, message: 'The run recipe is saved.' }]} onGone={noop} />
+          </div>
         </Case>
       </Piece>
 

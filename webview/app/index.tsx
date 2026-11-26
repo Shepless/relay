@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
 import { connect } from './bridge';
+import { DialogHost } from './dialogs';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
@@ -61,6 +62,7 @@ if (container) {
         // A tab that is shown again goes back to the chat it had, not to "New chat"
         <ChatView bridge={bridge} sessionId={sessionId ?? bridge.remembered} />
       )}
+      <DialogHost bridge={bridge} />
       </ScreenGuard>,
     );
   }

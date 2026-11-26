@@ -3,6 +3,7 @@ import { projectSetupSchema } from './projectSetup';
 import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
+import { questionSchema } from './dialogs';
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
 import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
@@ -242,6 +243,8 @@ export const webviewToHostSchema = z.discriminatedUnion('type', [
    * screen and the file and line of the code), what kind of error it was, and a fingerprint of its
    * message so repeats can be told apart.
    */
+  /** The owner's answer to a question the app asked (see dialogs.ts): null when they cancelled. */
+  z.object({ type: z.literal('answer'), id: z.number().int(), value: z.unknown() }),
   z.object({ type: z.literal('failed'), route: z.string().max(40), kind: z.string().max(80), where: z.string().max(200), fingerprint: z.string().max(40), fatal: z.boolean() }),
 ]);
 export type WebviewToHost = z.infer<typeof webviewToHostSchema>;
@@ -265,5 +268,9 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('show'), sessionId: z.string().min(1) }),
   /** Relay's panel is asked to show a file in its middle (an agent has something for the owner to look at). */
   z.object({ type: z.literal('showFile'), path: z.string().min(1), sessionId: z.string().optional() }),
+  /** The app asks the owner something in its own dialog (dialogs.ts); the window answers with the same id. */
+  z.object({ type: z.literal('ask'), id: z.number().int(), question: questionSchema }),
+  /** A question was answered (in another window) or is no longer asked: its dialog closes. */
+  z.object({ type: z.literal('settled'), id: z.number().int() }),
 ]);
 export type HostToWebview = z.infer<typeof hostToWebviewSchema>;

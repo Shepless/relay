@@ -1,5 +1,6 @@
 import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
 import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
+import type { Question } from '../../src/shared/contracts/dialogs';
 import { validate } from '../../src/shared/validate';
 import type { z } from 'zod';
 
@@ -22,6 +23,12 @@ export interface Bridge {
   onShow(listener: (sessionId: string) => void): () => void;
   /** Called when the host asks this view to show a file (an agent has something for the owner to look at). */
   onShowFile(listener: (path: string, sessionId?: string) => void): () => void;
+  /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
+  onAsk(listener: (id: number, question: Question) => void): () => void;
+  /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
+  onSettled(listener: (id: number) => void): () => void;
+  /** The owner's answer to a question: null when they cancelled. */
+  answer(id: number, value: boolean | string | number | null): void;
   /** The chat this view was showing before it was last hidden or reloaded, if any. */
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
@@ -48,6 +55,8 @@ export function connect(): Bridge {
   const refreshListeners = new Set<() => void>();
   const showListeners = new Set<(sessionId: string) => void>();
   const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
+  const askListeners = new Set<(id: number, question: Question) => void>();
+  const settledListeners = new Set<(id: number) => void>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -76,6 +85,14 @@ export function connect(): Bridge {
     } else if (message.value.type === 'showFile') {
       for (const listener of [...showFileListeners]) {
         listener(message.value.path, message.value.sessionId);
+      }
+    } else if (message.value.type === 'ask') {
+      for (const listener of [...askListeners]) {
+        listener(message.value.id, message.value.question);
+      }
+    } else if (message.value.type === 'settled') {
+      for (const listener of [...settledListeners]) {
+        listener(message.value.id);
       }
     } else {
       for (const listener of [...listeners]) {
@@ -121,6 +138,17 @@ export function connect(): Bridge {
     onShowFile(listener) {
       showFileListeners.add(listener);
       return () => showFileListeners.delete(listener);
+    },
+    onAsk(listener) {
+      askListeners.add(listener);
+      return () => askListeners.delete(listener);
+    },
+    onSettled(listener) {
+      settledListeners.add(listener);
+      return () => settledListeners.delete(listener);
+    },
+    answer(id, value) {
+      post({ type: 'answer', id, value });
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

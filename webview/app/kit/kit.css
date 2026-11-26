@@ -1062,3 +1062,116 @@ button.k-file:hover {
 .k-compose:focus-within {
   border-color: var(--k-accent-line);
 }
+
+/* Dialog: Relay's own, in the app. A card over a dimmed window; the question on top, the buttons at the bottom right. */
+.k-dialog-back {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh var(--k-s-4) var(--k-s-4);
+  background: color-mix(in srgb, var(--vscode-editor-background) 55%, transparent);
+}
+.k-dialog {
+  width: min(440px, 100%);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  padding: var(--k-s-4);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  color: var(--k-fg);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow, black) 45%, transparent);
+}
+.k-dialog-wide {
+  width: min(560px, 100%);
+}
+.k-dialog-title {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.k-dialog-text {
+  margin: 0;
+  font-size: var(--k-t-md);
+  color: var(--k-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-dialog .k-input {
+  flex: none;
+}
+.k-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--k-s-2);
+}
+.k-dialog-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 calc(-1 * var(--k-s-2));
+}
+.k-dialog-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  text-align: left;
+  padding: var(--k-s-2);
+  cursor: pointer;
+}
+.k-dialog-item-current {
+  background: var(--k-sel);
+}
+.k-dialog-item-top {
+  display: flex;
+  gap: var(--k-s-2);
+  align-items: baseline;
+  min-width: 0;
+}
+.k-dialog-item-label {
+  font-size: var(--k-t-md);
+}
+.k-dialog-item-desc,
+.k-dialog-item-detail {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Notices: short messages at the bottom right that go by themselves. */
+.k-notices {
+  position: fixed;
+  right: var(--k-s-4);
+  bottom: var(--k-s-4);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--k-s-2);
+  max-width: min(380px, calc(100vw - 2 * var(--k-s-4)));
+}
+.k-notice {
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  padding: var(--k-s-2) var(--k-s-3);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  cursor: pointer;
+}

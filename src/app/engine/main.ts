@@ -9,6 +9,7 @@ import { hostRequests, type HostRequestName, type UpdateTopic } from '../../shar
 import { validate } from '../../shared/validate';
 import { engineHostEnv } from './hostEnv';
 import { windowRequests } from './windowRequests';
+import { Questions } from './questions';
 import { healthHost } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
 import { screenRequests } from '../../plan/screenRequests';
@@ -84,9 +85,15 @@ const started = new Promise<Runtime>((resolve) => (ready = resolve));
 let screenHandlers: Partial<Record<HostRequestName, (params: any) => Promise<unknown>>> = {};
 let quit: () => Promise<void> = async () => undefined;
 let log: ReturnType<typeof logTo> | undefined;
+/** What the engine has asked the owner and not yet had answered (the app's dialogs). */
+const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
 
 async function answer(port: MessagePortLike, data: unknown): Promise<void> {
-  const message = data as { type?: string; id?: number; name?: string; params?: unknown };
+  const message = data as { type?: string; id?: number; name?: string; params?: unknown; value?: unknown };
+  if (message?.type === 'answer' && typeof message.id === 'number') {
+    questions.answer(message.id, message.value);
+    return;
+  }
   if (message?.type !== 'request' || typeof message.id !== 'number' || typeof message.name !== 'string') {
     return;
   }
@@ -124,6 +131,7 @@ parent?.on('message', (event) => {
     ports.push(port);
     port.on('message', (incoming) => void answer(port, incoming.data));
     port.start();
+    questions.joined(port);
   } else if (message?.type === 'quit') {
     void quit().finally(() => process.exit(0));
   }
@@ -215,7 +223,7 @@ async function main(): Promise<void> {
   // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
   const tell = (topic: UpdateTopic) => toWindows({ type: 'topic', topic });
-  const env = engineHostEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  const env = engineHostEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const plan = createPlan(env, runtime, () => tell('plan'));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
@@ -249,6 +257,7 @@ async function main(): Promise<void> {
 
   quit = async () => {
     clearInterval(usageTimer);
+    questions.cancelAll();
     env.dispose();
     settings.close();
     records?.stop();
