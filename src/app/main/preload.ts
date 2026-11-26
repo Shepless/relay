@@ -26,6 +26,11 @@ ipcRenderer.on('relay-title', (_event, title: string) => {
   document.title = title;
 });
 
+// The theme, changed in Settings › General: every colour on the page follows it (webview/app/theme.css)
+ipcRenderer.on('relay-theme', (_event, theme: string) => {
+  document.documentElement.dataset.relayTheme = theme;
+});
+
 const STATE_KEY = 'relay.state';
 let state: unknown = (() => {
   try {

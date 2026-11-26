@@ -5,7 +5,7 @@ import { agentTools } from '../../plan/agentTools';
 import { createPlan } from '../../plan/PlanService';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
-import { hostRequests, type HostRequestName, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
+import { hostRequests, THEMES, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
@@ -224,6 +224,8 @@ async function main(): Promise<void> {
   if (store.copiedFrom) {
     projectLog.info('app.store_copied', { from: store.copiedFrom });
   }
+  /** The app's theme, from the global settings: Original when it is not set, or not one of the four. */
+  const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
   const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
   useWorkspace({ folders: () => [entry.root], setting: (key) => settings.value(key), onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
@@ -300,7 +302,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,
@@ -310,6 +312,16 @@ async function main(): Promise<void> {
       topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
     }),
   };
+
+  // The window's theme follows the setting (Settings › General), changed there or in the file itself
+  let shownTheme = themeNow();
+  parent?.postMessage({ type: 'theme', theme: shownTheme });
+  settings.onChange(() => {
+    if (themeNow() !== shownTheme) {
+      shownTheme = themeNow();
+      parent?.postMessage({ type: 'theme', theme: shownTheme });
+    }
+  });
 
   // The screens' views, made once here for every window and kept current (A.6)
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);

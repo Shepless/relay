@@ -155,9 +155,16 @@ Everything is sized and coloured from one set of tokens at the top of `kit.css`.
 | Corners | `--k-r-sm` 6px (a control), `--k-r-md` 9px (a container), `--k-r-pill` |
 | Text | `--k-t-xs` 11, `--k-t-sm` 12, `--k-t-md` 13, `--k-t-lg` 16, `--k-t-xl` 22 |
 | Space | `--k-s-1` 4 to `--k-s-5` 24 |
-| Surfaces | The editor theme's own colours, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. Relay has no colours of its own except its accent. |
+| Surfaces | Relay's colour tokens, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. |
 
-Relay follows the editor's theme, light or dark. It never sets a background of its own.
+**Colours come from Relay's tokens, `--r-*`, in `webview/app/theme.css`,** and from nothing else. No stylesheet
+names a `--vscode-*` colour.
+
+- **In VS Code** the tokens are the editor's own colours, so Relay follows its theme, light or dark.
+- **In the Relay app** they come from one of four dark themes, chosen in Settings › General: Original (grey, with
+  indigo; the default), Graphite (warm greys, with rose), Midnight (deep blue, with teal) and Carbon (near black,
+  with lilac). Each theme sets every token and Relay's accent; its values are the approved mock-up's
+  (`docs/design/relay-app.html`). The window opens in the chosen theme and follows a change at once.
 
 ### How something stands
 

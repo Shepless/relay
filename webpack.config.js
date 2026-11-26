@@ -68,11 +68,14 @@ const appConfig = {
         const source = path.resolve(__dirname, "webview", "app", "app.css");
         // (the kit's own stylesheet, the one look of every piece, goes out as part of it, after the screens' styles)
         const kit = path.resolve(__dirname, "webview", "app", "kit", "kit.css");
+        // (Relay's colour tokens come first: every other rule takes its colours from them)
+        const theme = path.resolve(__dirname, "webview", "app", "theme.css");
         compiler.hooks.thisCompilation.tap("RelayAppCss", (compilation) => {
           compilation.fileDependencies.add(source);
           compilation.fileDependencies.add(kit);
+          compilation.fileDependencies.add(theme);
           compilation.hooks.processAssets.tap({ name: "RelayAppCss", stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL }, () => {
-            compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(Buffer.concat([require("fs").readFileSync(source), Buffer.from("\n"), require("fs").readFileSync(kit)])));
+            compilation.emitAsset("app.css", new compiler.webpack.sources.RawSource(Buffer.concat([require("fs").readFileSync(theme), Buffer.from("\n"), require("fs").readFileSync(source), Buffer.from("\n"), require("fs").readFileSync(kit)])));
             // (the Viewer's PDF reader does its work in this file, loaded beside the bundle)
             const worker = path.resolve(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs");
             compilation.emitAsset("pdf.worker.min.mjs", new compiler.webpack.sources.RawSource(require("fs").readFileSync(worker)));

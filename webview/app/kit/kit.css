@@ -22,12 +22,12 @@
   --k-s-4: 16px;
   --k-s-5: 24px;
   /* Surfaces: the editor theme's own, tinted; never a colour of Relay's */
-  --k-fg: var(--vscode-foreground);
-  --k-muted: var(--vscode-descriptionForeground);
-  --k-line: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
-  --k-line-strong: color-mix(in srgb, var(--vscode-foreground) 26%, transparent);
-  --k-head: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
-  --k-card: color-mix(in srgb, var(--vscode-foreground) 7%, transparent);
+  --k-fg: var(--r-fg);
+  --k-muted: var(--r-muted);
+  --k-line: var(--r-line, var(--r-line, rgba(128, 128, 128, 0.35)));
+  --k-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --k-head: color-mix(in srgb, var(--r-fg) 4%, transparent);
+  --k-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
   --k-sel: color-mix(in srgb, var(--accent) 18%, transparent);
   --k-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
   /* How something stands: the same four colours everywhere, with a soft ground for each */
@@ -39,9 +39,9 @@
   --k-work-soft: color-mix(in srgb, var(--working) 18%, transparent);
   --k-done-soft: color-mix(in srgb, var(--done) 18%, transparent);
   --k-bad-soft: color-mix(in srgb, var(--failed) 16%, transparent);
-  --k-quiet-soft: color-mix(in srgb, var(--vscode-foreground) 9%, transparent);
-  --k-on-accent: var(--vscode-button-foreground, #ffffff);
-  --k-mono: var(--vscode-editor-font-family, ui-monospace, Menlo, monospace);
+  --k-quiet-soft: color-mix(in srgb, var(--r-fg) 9%, transparent);
+  --k-on-accent: var(--r-on-accent, #ffffff);
+  --k-mono: var(--r-mono, ui-monospace, Menlo, monospace);
 }
 
 /* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
@@ -480,8 +480,8 @@ button.k-row {
 .k-input {
   font: inherit;
   font-size: var(--k-t-md);
-  color: var(--vscode-input-foreground, var(--k-fg));
-  background: var(--vscode-input-background, var(--k-card));
+  color: var(--r-field-fg, var(--k-fg));
+  background: var(--r-field, var(--k-card));
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-sm);
   padding: var(--k-s-1) var(--k-s-2);
@@ -861,7 +861,7 @@ button.k-file:hover {
   height: 46px;
   box-sizing: border-box;
   padding: 0 var(--k-s-4);
-  background: linear-gradient(var(--k-head), var(--k-head)), var(--vscode-sideBar-background, var(--vscode-editor-background));
+  background: linear-gradient(var(--k-head), var(--k-head)), var(--r-pane, var(--r-bg));
   border-bottom: 1px solid var(--k-line);
 }
 .k-pagebar h1,
@@ -926,8 +926,8 @@ button.k-file:hover {
   padding: var(--k-s-1);
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  background: var(--r-raised, var(--r-bg));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
 }
 .k-menu-item {
   border: 0;
@@ -1047,16 +1047,16 @@ button.k-file:hover {
 .k-menu-list {
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  background: var(--r-raised, var(--r-bg));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
 }
 
 /* Compose: where a message is written. */
 .k-compose {
   position: relative;
-  border: 1px solid var(--vscode-input-border, var(--k-line-strong));
+  border: 1px solid var(--r-field-line, var(--k-line-strong));
   border-radius: var(--k-r-md);
-  background: var(--vscode-input-background, var(--k-card));
+  background: var(--r-field, var(--k-card));
   overflow: hidden;
 }
 .k-compose:focus-within {
@@ -1072,7 +1072,7 @@ button.k-file:hover {
   align-items: flex-start;
   justify-content: center;
   padding: 12vh var(--k-s-4) var(--k-s-4);
-  background: color-mix(in srgb, var(--vscode-editor-background) 55%, transparent);
+  background: color-mix(in srgb, var(--r-bg) 55%, transparent);
 }
 .k-dialog {
   width: min(440px, 100%);
@@ -1083,9 +1083,9 @@ button.k-file:hover {
   padding: var(--k-s-4);
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   color: var(--k-fg);
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow, black) 45%, transparent);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--r-shadow, black) 45%, transparent);
 }
 .k-dialog-wide {
   width: min(560px, 100%);
@@ -1166,13 +1166,13 @@ button.k-file:hover {
 .k-notice {
   border: 1px solid var(--k-line-strong);
   border-radius: var(--k-r-md);
-  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  background: var(--r-raised, var(--r-bg));
   color: var(--k-fg);
   font: inherit;
   font-size: var(--k-t-md);
   text-align: left;
   padding: var(--k-s-2) var(--k-s-3);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--r-shadow, black) 35%, transparent);
   cursor: pointer;
 }
 

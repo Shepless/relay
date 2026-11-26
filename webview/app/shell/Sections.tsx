@@ -22,7 +22,8 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
 import { Panel, useHolding } from '../kit/Panel';
-import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
+import { About, BarActions, Choices, Code, Delta, FileRow, Label, Line, PaneBar } from '../kit';
+import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
@@ -230,7 +231,14 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const chooseReview = (value: 'required' | 'off') => (setReview(value), void bridge.host('host.plan.setReview', { review: value }));
   const chooseOutcome = (value: 'never' | 'slice' | 'milestone') => (setOutcome(value), void bridge.host('host.plan.setOutcomeReview', { review: value }));
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
-  const [tab, setTab] = useState<SettingsTab>('approvals');
+  // The app's theme (null inside VS Code, whose own theme decides): General is shown only when there is one to pick
+  const [theme, setTheme] = useState<Theme | null>(null);
+  useEffect(() => {
+    void bridge.host('host.theme.get', {}).then((answer) => answer.ok && setTheme(answer.value.theme));
+  }, [bridge]);
+  const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
+  const [chosenTab, setTab] = useState<SettingsTab | undefined>();
+  const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
   const data = useView<{ answers: RuntimeResult<'answers.list'>; worktrees: RuntimeResult<'worktrees.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
@@ -294,13 +302,27 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
         </div>
       ) : null}
       <div className="k-tabs" role="tablist">
-        {SETTINGS_TABS.map(([id, label]) => (
+        {SETTINGS_TABS.filter(([id]) => id !== 'general' || theme).map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
         ))}
       </div>
-      {tab === 'approvals' ? (
+      {tab === 'general' && theme ? (
+        <div className="k-stack rl-narrowcol">
+          <Choices<Theme>
+            label="Theme"
+            value={theme}
+            onChange={(value) => void chooseTheme(value)}
+            options={[
+              { value: 'original', title: 'Original', means: 'Relay as it has always looked: grey, with indigo.' },
+              { value: 'graphite', title: 'Graphite', means: 'Warm greys, with rose.' },
+              { value: 'midnight', title: 'Midnight', means: 'Deep blue, with teal.' },
+              { value: 'carbon', title: 'Carbon', means: 'Near black, with lilac.' },
+            ]}
+          />
+        </div>
+      ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">
           <div className="k-label">
             <span>Do you agree each plan?</span>
@@ -385,8 +407,8 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   );
 }
 
-type SettingsTab = 'approvals' | 'worktrees';
-const SETTINGS_TABS: [SettingsTab, string][] = [['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
+type SettingsTab = 'general' | 'approvals' | 'worktrees';
+const SETTINGS_TABS: [SettingsTab, string][] = [['general', 'General'], ['approvals', 'Approvals'], ['worktrees', 'Worktrees']];
 
 
 /**

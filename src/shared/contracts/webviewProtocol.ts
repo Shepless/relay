@@ -4,6 +4,10 @@ import { healthReportSchema } from './health';
 import { viewerFileSchema } from './viewer';
 import { changeEventSchema } from './runtimeApi';
 import { questionSchema } from './dialogs';
+
+/** The Relay app's four dark themes (owner, 2026-11-26): Original first, as it is the default. Their colours are in webview/app/theme.css. */
+export const THEMES = ['original', 'graphite', 'midnight', 'carbon'] as const;
+export type Theme = (typeof THEMES)[number];
 import { knowledgeMapSchema, topicEditSchema } from './knowledge';
 import { planSchema } from './plan';
 import { sliceEventSchema, sliceKnowledgeSchema } from './slices';
@@ -143,6 +147,9 @@ export const hostRequests = {
   'host.plan.setReview': { params: z.object({ review: z.enum(['required', 'off']) }), result: z.object({}) },
   /** Fills the window with Relay (VS Code's "maximise the secondary side bar"), or puts it back beside the code. */
   'host.window.full': { params: z.object({ full: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
+  /** The Relay app's theme (one of THEMES); null where Relay runs inside an editor, whose own theme decides. */
+  'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
+  'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
   'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
