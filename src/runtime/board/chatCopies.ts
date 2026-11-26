@@ -12,6 +12,8 @@ export interface ChatCopiesDeps {
   landed(runId: string): boolean;
   /** Something is at work in the job: an agent at a task, a build, its tests. */
   busy(runId: string): boolean;
+  /** How adding the job stands, when the owner asked for it (the engine's one record of it). */
+  landing(runId: string): ChatCopy['landing'];
 }
 
 /**
@@ -42,9 +44,16 @@ export function chatCopies(deps: ChatCopiesDeps, keepMs = 2000): () => Promise<C
       if (!chat) {
         continue;
       }
-      const working = deps.busy(run.id) || ['working', 'starting'].includes(journal.getSession(run.coordinatorSessionId)?.state ?? '');
+      const landing = deps.landing(run.id) ?? null;
+      // (its tests running while it is added are part of adding it, not work of its own: it stays on the list, saying so)
+      const adding = landing?.state === 'waiting' || landing?.state === 'adding';
+      const working = !adding && (deps.busy(run.id) || ['working', 'starting'].includes(journal.getSession(run.coordinatorSessionId)?.state ?? ''));
       // (only what is not in the project counts: a copy with nothing of its own has nothing to add)
       const left = await worktrees.unmerged(copy.id);
+      if (adding) {
+        out.push({ runId: run.id, worktreeId: copy.id, chatId: chat.id, title: chatTitle(chat) ?? run.objective.split('\n')[0], job: titleFrom(run.objective), agent: chat.agentName, branch: copy.branch, files: Math.max(1, left?.files.length ?? 0), working: false, at: run.updatedAt, landing });
+        continue;
+      }
       if (!left || (!left.commits && !left.files.length)) {
         if (working) {
           out.push({ runId: run.id, worktreeId: copy.id, chatId: chat.id, title: chatTitle(chat) ?? run.objective.split('\n')[0], agent: chat.agentName, branch: copy.branch, files: 0, working: true, at: run.updatedAt });
@@ -64,6 +73,7 @@ export function chatCopies(deps: ChatCopiesDeps, keepMs = 2000): () => Promise<C
         files: changed?.ok ? changed.value.length : 0,
         working,
         at: run.updatedAt,
+        landing,
       });
     }
     return out.sort((a, b) => b.at - a.at);

@@ -746,6 +746,27 @@ suite('The full layout: chats, agents and knowledge', () => {
     assert.deepEqual(calls, ['answer:…,deg', 'openChat:s1', 'addCopy:free-job', 'discardCopy:free-job', 'openChat:chat-free-job']);
   });
 
+  test('work the owner asked to add says how that stands, with nothing to press while it is on its way in, and is not counted as needing them', () => {
+    const act = new Proxy({}, { get: () => () => undefined }) as never;
+    const copy = (runId: string, landing: unknown) => ({ runId, worktreeId: `w-${runId}`, chatId: `chat-${runId}`, title: `Chat ${runId}`, job: `Job ${runId}`, agent: 'Lead', branch: `relay/lead-${runId}`, files: 2, working: false, at: NOW, landing });
+    const board = dashboard({
+      copies: [
+        copy('waits', { state: 'waiting', text: '', files: [] }),
+        copy('going', { state: 'adding', text: '', files: [] }),
+        copy('clashed', { state: 'clash', text: 'It changes files…', files: ['a.py', 'b.py'] }),
+        copy('failed', { state: 'tests_failed', text: '1 failed', files: [] }),
+      ] as never,
+    });
+    const rows = chatNeeds({ dashboard: board }, act);
+    assert.deepEqual(rows.map((row) => [row.key, row.status, row.actions.map((a) => a.label), row.meta]), [
+      ['add:clashed', 'prob', ['Test and add again', 'Throw away'], 'Not added: it clashes with newer work in your project, in a.py, b.py.'],
+      ['add:failed', 'prob', ['Test and add again', 'Throw away'], "Not added: your project's tests fail once it is combined with it. Open the chat to see their output."],
+      ['add:waits', 'idle', [], 'Waiting its turn to be added: jobs go in one at a time, each tested with what went in before it.'],
+      ['add:going', 'work', [], 'Being added: combined with your project as it is now, with its tests running. This takes a minute or two.'],
+    ]);
+    assert.deepEqual(needsOf(plan(milestone({ slices: [] })), board).map((need) => need.key), ['add:clashed', 'add:failed']);
+  });
+
   test('a plain chat is in the workflow: at work it is under Home\'s Active, and its finished work is one of the things that need the owner', () => {
     const copy = { runId: 'job-1', worktreeId: 'w1', chatId: 'free', title: 'Tidy the parser', agent: 'Lead', branch: 'relay/lead-1', files: 3, working: false, at: NOW };
     const working = (id: string, slice: boolean) => ({ sessionId: id, title: `Work ${id}`, slice, startedAt: NOW - 5 * MIN, root: { agent: 'Lead', state: 'working', activity: 'Thinking', children: [{ agent: 'Coder', state: 'working', activity: 'Editing src/a.ts', children: [] }] } }) as never;

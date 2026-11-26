@@ -55,7 +55,7 @@ const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS comma
 
 type Json = Record<string, unknown>;
 /** How adding a job's work to the project went (see `Runtime.land`). */
-export type RunLanding = { state: 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** What an agent tried before the owner was asked, when its tests failed on the combined work. */ tried?: { agent: string; said: string }[] };
+export type RunLanding = { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** What an agent tried before the owner was asked, when its tests failed on the combined work. */ tried?: { agent: string; said: string }[] };
 type TaskRow = Omit<Task, 'dependsOn' | 'result'> & { dependsOnJson: string; resultJson: string | null };
 type MessageRow = Omit<Message, 'payload' | 'read'> & { payloadJson: string | null; read: number };
 type GateRow = Omit<Gate, 'options'> & { optionsJson: string };
@@ -720,7 +720,7 @@ export class OrchestrationStore {
         this.setDispatchState(dispatch.id, dispatch.state === 'starting' ? 'start_unknown' : 'stop_unknown');
       }
       // (an adding cut off by the close is not under way any more: it is tried again)
-      this.core.run(`UPDATE runs SET landing_json = NULL WHERE landing_json LIKE '%"state":"adding"%'`);
+      this.core.run(`UPDATE runs SET landing_json = NULL WHERE landing_json LIKE '%"state":"adding"%' OR landing_json LIKE '%"state":"waiting"%'`);
       const checks = this.core.all<{ id: string }>(`SELECT id FROM checks WHERE state = 'running'`);
       for (const check of checks) {
         this.finishCheck(check.id, 'interrupted');

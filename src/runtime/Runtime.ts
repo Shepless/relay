@@ -795,6 +795,7 @@ export class Runtime {
       worktrees: this.worktrees,
       landed: (runId) => this.orchestration.landedAt(runId) !== null,
       busy: (runId) => this.activity.busy(runId),
+      landing: (runId) => ((landing) => (landing ? { state: landing.state, text: landing.text, files: landing.files } : null))(this.orchestration.landingOf(runId)),
     });
     const startingSlices = new Set<string>();
     this.handlers = {
@@ -1321,12 +1322,21 @@ export class Runtime {
 
   /** Jobs are added to a project one at a time: each is combined with what the one before it added. */
   private landing: Promise<unknown> = Promise.resolve();
+  /** The jobs waiting to be added or being added now, each with its one go at it. */
+  private readonly landingNow = new Map<string, Promise<LandResult>>();
 
   /**
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
   async land(runId: string, options: { setAside?: boolean } = {}): Promise<LandResult> {
+    // (asked again while it is waiting or being added: the same go, not a second one in the line)
+    const under = this.landingNow.get(runId);
+    if (under) {
+      return under;
+    }
+    // Said at once: it waits its turn behind any other being added, and the owner sees that it does
+    this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
     const next = this.landing.then(async () => {
       // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up):
       // the copy is removed once its work is added. Waited for here, in turn, and from here on no new work
@@ -1335,7 +1345,9 @@ export class Runtime {
       const deadline = Date.now() + 30 * 60_000;
       while (this.activity.working(runId).length) {
         if (Date.now() > deadline || this.sessions.closing) {
-          return { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
+          const result = { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
+          this.orchestration.setLanding(runId, result);
+          return result;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
@@ -1368,6 +1380,8 @@ export class Runtime {
       }
     });
     this.landing = next.catch(() => undefined);
+    this.landingNow.set(runId, next);
+    void next.catch(() => undefined).finally(() => this.landingNow.delete(runId));
     // The slice's own record follows, whoever asked for the merge
     void next.then(
       (result) => this.sliceRecords.landed(runId, result),
@@ -1739,10 +1753,11 @@ export class Runtime {
         return { state: 'blocked' as const, files: [], text: synced.detail };
       }
       if (synced.value.clash.length) {
-        // A slice that clashes with work merged before it: its builder settles the clash in the slice's own
-        // worktree, and it carries on from here (the tests again, then merged; no second review). Anything
-        // else, or a clash that could not be settled, stops with the files named and nothing merged.
-        const builder = this.sliceRecords.ofRun(runId) ? this.builderOf(runId) : undefined;
+        // Work that clashes with work merged before it (a slice's, or a chat's job the owner asked to add): its
+        // builder settles the clash in the job's own worktree, and it carries on from here (the tests again, then
+        // merged; no second review). Work with no builder on record, or a clash that could not be settled, stops
+        // with the files named and nothing merged.
+        const builder = this.builderOf(runId);
         const named = `${synced.value.clash.slice(0, 3).join(', ')}${synced.value.clash.length > 3 ? ` and ${synced.value.clash.length - 3} more` : ''}`;
         if (builder) {
           this.orchestration.setLanding(runId, { state: 'adding', files: synced.value.clash, text: `settling a clash in ${named}, then the tests again` });
@@ -1770,9 +1785,9 @@ export class Runtime {
         let checked = await test();
         // (what was tested: a copy can gain a link the tests needed while they were worked out, and it is that that goes in)
         stamp = checked.kind === 'ran' ? checked.check.treeStamp : stamp;
-        // The tests fail on the combined work: a slice's builder finds out why and fixes it in the slice's own
+        // The tests fail on the combined work: its builder (a slice's, or a chat job's) finds out why and fixes it in its own
         // worktree, and they are run again. The owner is asked only when that did not work, with what was found
-        const fixer = this.sliceRecords.ofRun(runId) ? this.builderOf(runId) : undefined;
+        const fixer = this.builderOf(runId);
         const tried: { agent: string; said: string }[] = [];
         for (let n = 0; fixer && checked.kind === 'ran' && checked.check.state !== 'passed' && n < Runtime.FIX_TRIES; n++) {
           this.orchestration.setLanding(runId, { state: 'adding', files: [], text: 'the tests fail on the combined work: its builder is finding out why, then the tests again' });

@@ -152,7 +152,8 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
     needs.push({ key: asked.key, about: 'chat', why: asked.ask.kind, ask: asked.ask });
   }
   // Work a plain chat's job finished in its own copy: only the owner adds it to the project (or throws it away)
-  for (const copy of workToAdd(dashboard)) {
+  // (not one already asked for, waiting its turn or on its way in: shown as such, and nothing to do)
+  for (const copy of workToAdd(dashboard).filter((candidate) => !beingAdded(candidate))) {
     needs.push({ key: `add:${copy.runId}`, about: 'chat', why: 'add', copy });
   }
   return needs;
@@ -160,6 +161,9 @@ export function needsOf(plan: Plan | undefined, dashboard: Dashboard | undefined
 
 /** The copies whose work, from a plain chat, waits for the owner to add it or throw it away: at rest, holding files. */
 export const workToAdd = (dashboard: Dashboard | undefined): ChatCopy[] => (dashboard?.copies ?? []).filter((copy) => !copy.working && copy.files > 0);
+
+/** Of those, the ones the owner has already asked to add, waiting their turn or on their way in: nothing is asked of them. */
+export const beingAdded = (copy: ChatCopy): boolean => copy.landing?.state === 'waiting' || copy.landing?.state === 'adding';
 
 /** The plain chats with an agent at work: what Home lists under Active beside the slices being built. A slice's own chat is shown as its slice. */
 export const chatsAtWork = (dashboard: Dashboard | undefined): Work[] => (dashboard?.now ?? []).filter((work) => !work.slice);
