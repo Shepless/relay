@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
 import type { GitAction, GitActivityView, GitJob, GitLeftover } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
+import { useView } from '../views';
 import { Button } from '../Button';
 import { Code, Delta, Empty, Facts, FileRow, Hint, Panel } from '../kit';
 import type { useFeedback } from '../feedback';
-import { useQuery } from '../query';
 import { PanelSection } from './SidePanel';
 import { Mark, type Status } from './status';
 
@@ -20,10 +20,7 @@ export interface GitActions {
 
 /** This project's git activity and leftovers, kept fresh: re-read when Relay records something, and every few seconds (a stash can be made or dropped outside Relay). */
 export function useGit(bridge: Bridge): GitActivityView | undefined {
-  return useQuery(bridge, async () => {
-    const answer = await bridge.host('host.git.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['git_actions', 'worktrees'], everyMs: 5000 }).value;
+  return useView<GitActivityView>(bridge, 'git');
 }
 
 /** The buttons, as requests to the host, each saying how it went. */
@@ -158,10 +155,7 @@ export function gitLog(view: GitActivityView, now: number): ReactNode {
  * it to your project, and what Relay did. Kept fresh while the panel is open.
  */
 export function JobGit({ bridge, runId, now }: { bridge: Pick<Bridge, 'host'>; runId: string; now: number }) {
-  const job = useQuery(bridge as Bridge, async () => {
-    const answer = await bridge.host('host.git.job', { runId });
-    return answer.ok ? (answer.value ?? null) : undefined;
-  }, { tables: ['git_actions', 'worktrees', 'checks'], everyMs: 4000 }).value;
+  const job = useView<GitJob | null>(bridge as Bridge, `gitJob:${runId}`);
   return job ? <JobGitSections job={job} now={now} show={(file) => void bridge.host('host.git.showOverlap', { worktreeId: job.worktreeId, path: file })} /> : null;
 }
 

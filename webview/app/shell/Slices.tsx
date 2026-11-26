@@ -4,7 +4,8 @@ import { useState, type ReactNode } from 'react';
 import type { JobView } from '../../../src/shared/contracts/jobView';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Failure, SentBack, SliceEvent, SliceKnowledge } from '../../../src/shared/contracts/slices';
-import type { Bridge } from '../bridge';
+import type { Bridge, HostResult } from '../bridge';
+import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Code, Empty, Facts, Hint, Mark, PaneBar, Row, Spinner } from '../kit';
@@ -445,20 +446,9 @@ export function NeedPage({ bridge, row }: { bridge: Bridge; row: InboxRow }) {
 export function useSlice(bridge: Bridge, entry: SliceEntry | undefined): { history: SliceEvent[]; job: JobView | undefined } {
   const specPath = entry?.slice.specPath;
   const runId = entry?.slice.record?.runId ?? entry?.slice.runId ?? null;
-  const history = useQuery(bridge, async () => {
-    if (!specPath) {
-      return [];
-    }
-    const answer = await bridge.host('host.plan.history', { specPath });
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['slices'], topics: ['plan'], key: [specPath] }).value;
-  const job = useQuery(bridge, async () => {
-    if (!runId) {
-      return null;
-    }
-    const answer = await bridge.request('job.view', { runId });
-    return answer.ok ? answer.value : null;
-  }, { tables: 'all', everyMs: 700, key: [runId] }).value;
+  // (kept current by the host: see src/plan/views.ts)
+  const history = useView<SliceEvent[]>(bridge, specPath ? `history:${specPath}` : 'none');
+  const job = useView<JobView | null>(bridge, runId ? `job:${runId}` : 'none');
   return { history: history ?? [], job: job ?? undefined };
 }
 
@@ -1036,10 +1026,7 @@ export function knowledgeByAgent(given: SliceKnowledge[]): { key: string; agent:
  */
 function KnowledgeTab({ bridge, entry, act, now }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number }) {
   const specPath = entry.slice.specPath;
-  const given = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.plan.knowledge', { specPath });
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'], key: [specPath] }).value;
+  const given = useView<HostResult<'host.plan.knowledge'>>(bridge, `given:${specPath}`);
   if (!given) {
     return <Spinner label="Reading what its agents were given" />;
   }

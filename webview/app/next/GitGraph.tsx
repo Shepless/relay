@@ -1,6 +1,7 @@
+import { useEffect, useRef } from 'react';
 import type { GitCommit } from '../../../src/shared/contracts/git';
 import type { Bridge } from '../bridge';
-import { useQuery } from '../query';
+import { useView } from '../views';
 
 /** Which kind of branch a commit is on: the project's own (0), a milestone's (1), a slice's (2). */
 export type Level = 0 | 1 | 2;
@@ -214,12 +215,10 @@ export function ownersOf(commits: GitCommit[], merges: { commit: string; owner: 
 }
 
 export function GitGraph({ bridge, now, selected, onPick, onCommits, names }: { bridge: Bridge; now: number; selected?: string; onPick?(hash: string): void; /** Told the commits it shows, each time they are read. */ onCommits?(commits: GitCommit[]): void; names?: ReadonlyMap<string, string> }) {
-  const commits = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.git.graph', {});
-    if (answer.ok) {
-      onCommits?.(answer.value);
-    }
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['git_actions', 'worktrees', 'runs'], everyMs: 5000 }).value;
+  const commits = useView<GitCommit[]>(bridge, 'gitGraph');
+  // (whoever shows the branches is told the commits each time they change)
+  const told = useRef(onCommits);
+  told.current = onCommits;
+  useEffect(() => void (commits && told.current?.(commits)), [commits]);
   return commits ? <GitGraphView commits={commits} now={now} selected={selected} onPick={onPick} names={names} /> : <p className="sp-note">Reading the branches…</p>;
 }

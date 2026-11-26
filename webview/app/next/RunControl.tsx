@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { MAIN_TARGET, type ProductView } from '../../../src/shared/contracts/product';
 import type { Bridge } from '../bridge';
+import { useView } from '../views';
 import { Box, Button, Field, Hint, Label, Line, Mark, Spinner } from '../kit';
 import type { useFeedback } from '../feedback';
-import { useQuery } from '../query';
 
 /** What the control's buttons do: each one request to the host. */
 export interface RunActions {
@@ -17,11 +17,9 @@ export interface RunActions {
 /** The project's product: its recipe, what can be run, and what is running, kept fresh. */
 function useProduct(bridge: Bridge): { view: ProductView | undefined; reload(): Promise<void> } {
   // (read again the moment its record changes: a product that starts in a blink must not be shown as stopped for seconds after)
-  const query = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.run.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['product_runs', 'milestones', 'worktrees', 'slices'] });
-  return { view: query.value, reload: query.reload };
+  // (kept current by the host the moment its record changes: nothing needs reading again by hand)
+  const view = useView<ProductView>(bridge, 'product');
+  return { view, reload: async () => undefined };
 }
 
 function runActions(bridge: Bridge, tell: ReturnType<typeof useFeedback>['tell']): RunActions {

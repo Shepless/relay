@@ -14,6 +14,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     return answer.ok ? answer.value : undefined;
   };
   const host = (name: HostRequestName) => () => parts.handler(name)?.({});
+  /** A view of one thing: its handler, given what follows the colon of the view's name as `key`. */
+  const hostOf = (name: HostRequestName, key: string) => (of?: string) => (of ? parts.handler(name)?.({ [key]: of }) : undefined);
   const defs: Record<string, ViewDef> = {
     // (a job starting or ending changes where its slice stands; a question asked in a chat is an item, so every table counts)
     plan: { build: host('host.plan.get'), tables: 'all', topics: ['plan', 'team'], everyMs: 250 },
@@ -25,6 +27,25 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     team: { build: host('host.team.get'), topics: ['team', 'subs'] },
     setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'] },
     health: { build: host('host.health.get'), topics: ['health'] },
+    product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },
+    // (git changes outside Relay too, a stash made in a terminal: looked at again every few seconds while shown)
+    git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], refreshMs: 5000 },
+    gitGraph: { build: host('host.git.graph'), tables: ['git_actions', 'worktrees', 'runs'], everyMs: 1000, refreshMs: 5000 },
+    // Views of one thing, by what follows the colon: a slice by its plan's path, a job by its id
+    'history:': { build: hostOf('host.plan.history', 'specPath'), tables: ['slices'], topics: ['plan'] },
+    'given:': { build: hostOf('host.plan.knowledge', 'specPath'), tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'] },
+    'job:': {
+      build: async (runId?: string) => {
+        if (!runId) {
+          return undefined;
+        }
+        const answer = await runtime.request('job.view', { runId });
+        return answer.ok ? answer.value : null;
+      },
+      tables: 'all',
+      everyMs: 500,
+    },
+    'gitJob:': { build: hostOf('host.git.job', 'runId'), tables: ['git_actions', 'worktrees', 'checks'], everyMs: 1000, refreshMs: 4000 },
   };
   return new ViewHub(defs, log);
 }

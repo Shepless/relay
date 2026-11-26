@@ -76,4 +76,31 @@ suite('Screens that are always current: views made once in the engine', () => {
     assert.deepEqual(warned, ['views.build_failed']);
     hub.dispose();
   });
+  test('a view of one thing is made for what follows its colon, and let go when nobody shows it', async () => {
+    const asked: (string | undefined)[] = [];
+    const hub = new ViewHub({ 'job:': { build: (runId) => (asked.push(runId), { runId }), tables: ['runs'], everyMs: 5 } });
+    const got: ViewMessage[] = [];
+    const stop = hub.watch('job:r1', (message) => got.push(message));
+    await settle(1);
+    assert.deepEqual(got, [{ type: 'view', view: 'job:r1', version: 1, value: { runId: 'r1' } }]);
+    stop();
+    assert.deepEqual(hub.names(), [], 'let go');
+    assert.deepEqual(asked, ['r1']);
+    hub.watch('nothing:here', () => assert.fail('no such kind'));
+    hub.dispose();
+  });
+
+  test('what changes outside Relay is looked at again while it is shown', async () => {
+    let n = 0;
+    const hub = new ViewHub({ git: { build: () => ({ n: n++ }), refreshMs: 10, everyMs: 5 } });
+    const got: ViewMessage[] = [];
+    const stop = hub.watch('git', (message) => got.push(message));
+    await settle(35);
+    stop();
+    const seen = got.length;
+    assert.ok(seen >= 3, `made again while shown (${seen})`);
+    await settle(30);
+    assert.equal(got.length, seen, 'and not once nobody shows it');
+    hub.dispose();
+  });
 });

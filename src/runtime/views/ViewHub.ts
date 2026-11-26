@@ -3,14 +3,19 @@ import { diff, type PatchOp } from '../../shared/patch';
 
 /** What a view follows, and how it is made. */
 export interface ViewDef<T = unknown> {
-  /** Made from the functions that decide things today (no rule moves here). Undefined: nothing to show yet. */
-  build(): Promise<T | undefined> | T | undefined;
+  /**
+   * Made from the functions that decide things today (no rule moves here). Undefined: nothing to show yet. A view of
+   * one thing (`job:<runId>`) is given what follows its name's colon.
+   */
+  build(of?: string): Promise<T | undefined> | T | undefined;
   /** The store tables it is read from: made again when one of them changes. */
   tables?: 'all' | readonly StoreTable[];
   /** What else it is made from (the plan files, the agents, the AI tools…): made again when told one changed. */
   topics?: readonly string[];
   /** Made again at most this often, however fast changes come. 100 ms when not said. */
   everyMs?: number;
+  /** Also made again this often while watched: for what changes outside Relay (a stash made in a terminal). */
+  refreshMs?: number;
 }
 
 /** What a window is sent: the whole view when it starts watching, then only what changed, each with its version. */
@@ -18,6 +23,9 @@ export type ViewMessage = { type: 'view'; view: string; version: number; value: 
 
 interface Live {
   def: ViewDef;
+  /** What follows the colon in a view of one thing. */
+  of?: string;
+  refresh?: ReturnType<typeof setInterval>;
   watchers: Set<(message: ViewMessage) => void>;
   value: unknown;
   version: number;
@@ -36,6 +44,8 @@ interface Live {
  */
 export class ViewHub {
   private readonly live = new Map<string, Live>();
+  /** Kinds of view of one thing, by the part of the name before its colon. */
+  private readonly kinds = new Map<string, ViewDef>();
   private disposed = false;
 
   constructor(
@@ -44,8 +54,24 @@ export class ViewHub {
     private readonly now: () => number = Date.now,
   ) {
     for (const [name, def] of Object.entries(defs)) {
-      this.live.set(name, { def, watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0 });
+      if (name.endsWith(':')) {
+        this.kinds.set(name.slice(0, -1), def);
+      } else {
+        this.live.set(name, { def, watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0 });
+      }
     }
+  }
+
+  /** A view of one thing (`job:<runId>`), made from the kind's definition (`job`) when first watched. */
+  private ofOne(name: string): Live | undefined {
+    const colon = name.indexOf(':');
+    const kind = colon > 0 ? this.kinds.get(name.slice(0, colon)) : undefined;
+    if (!kind) {
+      return undefined;
+    }
+    const view: Live = { def: kind, of: name.slice(colon + 1), watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0 };
+    this.live.set(name, view);
+    return view;
   }
 
   /** The views there are. */
@@ -55,11 +81,14 @@ export class ViewHub {
 
   /** Starts sending a view: the whole of it first, then its changes. Gives back what stops it. */
   watch(name: string, send: (message: ViewMessage) => void): () => void {
-    const view = this.live.get(name);
+    const view = this.live.get(name) ?? this.ofOne(name);
     if (!view) {
       return () => undefined;
     }
     view.watchers.add(send);
+    if (view.def.refreshMs && !view.refresh) {
+      view.refresh = setInterval(() => this.soon(name, view), view.def.refreshMs);
+    }
     if (view.fresh && view.value !== undefined) {
       send({ type: 'view', view: name, version: view.version, value: view.value });
     } else {
@@ -68,10 +97,15 @@ export class ViewHub {
     return () => {
       view.watchers.delete(send);
       if (!view.watchers.size) {
-        // (nobody shows it: not kept up to date, and made again when next watched)
+        // (nobody shows it: not kept up to date, and made again when next watched; a view of one thing is let go)
         clearTimeout(view.timer);
+        clearInterval(view.refresh);
         view.timer = undefined;
+        view.refresh = undefined;
         view.fresh = false;
+        if (view.of !== undefined) {
+          this.live.delete(name);
+        }
       }
     };
   }
@@ -99,6 +133,7 @@ export class ViewHub {
     this.disposed = true;
     for (const view of this.live.values()) {
       clearTimeout(view.timer);
+      clearInterval(view.refresh);
       view.watchers.clear();
     }
   }
@@ -137,7 +172,7 @@ export class ViewHub {
       view.last = this.now();
       let next: unknown;
       try {
-        next = await view.def.build();
+        next = await view.def.build(view.of);
       } catch (error) {
         this.log.warn('views.build_failed', { view: name, message: error instanceof Error ? error.message : String(error) });
         return;
