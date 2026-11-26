@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.2 (2026-11-26)
 
 - **Adding a chat's work shows how it stands.** Pressing "Add to project" on several jobs looked like nothing
   happened: jobs are added one at a time, each tested with what went in before it (a minute or two each), and the
