@@ -5,9 +5,14 @@ import { agentTools } from '../../plan/agentTools';
 import { createPlan } from '../../plan/PlanService';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
-import { hostRequests, type HostRequestName } from '../../shared/contracts/webviewProtocol';
+import { hostRequests, type HostRequestName, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
-import { enginePlanEnv } from './planEnv';
+import { engineHostEnv } from './hostEnv';
+import { healthHost } from '../../plan/health';
+import { knowledgeHost } from '../../plan/knowledge';
+import { screenRequests } from '../../plan/screenRequests';
+import { subscriptionsHost } from '../../plan/subscriptions';
+import { teamHost } from '../../plan/team';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
 import { installBuiltins } from '../../config/Builtins';
 import { runtimeDeps } from '../../plan/runtimeDeps';
@@ -206,13 +211,21 @@ async function main(): Promise<void> {
     }, 30);
   });
 
-  // The plan and the product run, with the screens told when the plan changes
+  // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
-  const changed = () => toWindows({ type: 'topic', topic: 'plan' });
-  const planEnv = enginePlanEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, home);
-  const plan = createPlan(planEnv, runtime, changed);
-  // Relay's own actions, as agents are given them: the same as the extension's (knowledge and health come with step 4)
-  runtime.relayActions = agentTools(runtime, plan, () => entry.root, undefined, undefined, async (file, sessionId) => {
+  const tell = (topic: UpdateTopic) => toWindows({ type: 'topic', topic });
+  const env = engineHostEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  const plan = createPlan(env, runtime, () => tell('plan'));
+  const subs = subscriptionsHost(env, runtime, () => tell('subs'));
+  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
+  const health = healthHost(env, runtime, () => tell('health'));
+  // What each AI tool offers is read once the engine is up, then every 15 minutes (as in the extension)
+  void subs.readModels();
+  const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
+  env.onDispose(() => clearInterval(reading));
+  // Relay's own actions, as agents are given them: the same as the extension's
+  runtime.relayActions = agentTools(runtime, plan, () => entry.root, knowledge, health, async (file, sessionId) => {
     const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
     if (!fs.existsSync(full)) {
       return `There is no file at ${file}.`;
@@ -220,18 +233,21 @@ async function main(): Promise<void> {
     toWindows({ type: 'showFile', path: full, sessionId });
     return null;
   });
-  screenHandlers = planRequests(plan, {
-    runtime,
-    root: () => entry.root,
-    changed,
-    writeSetting: async (key, value) => settings.write(key, value),
-    // (the Knowledge screen's names come with stage 1 step 4)
-    topicTitles: () => new Map(),
-  });
+  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
+  screenHandlers = {
+    ...screens.handlers,
+    ...planRequests(plan, {
+      runtime,
+      root: () => entry.root,
+      changed: () => tell('plan'),
+      writeSetting: async (key, value) => settings.write(key, value),
+      topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
+    }),
+  };
 
   quit = async () => {
     clearInterval(usageTimer);
-    planEnv.dispose();
+    env.dispose();
     settings.close();
     records?.stop();
     await runtime.shutdown();

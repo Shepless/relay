@@ -1,8 +1,6 @@
-import { openToEdit, openToRead } from './openFile';
-import { settings } from './settings';
+import { settings } from '../host/settings';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { KnowledgeMap, TopicEdit } from '../shared/contracts/knowledge';
 import { areaOwners, projectAreas, watchKnowledge } from '../team/AgentKnowledge';
@@ -13,7 +11,9 @@ import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { planFor, type Flag } from '../team/KnowledgeUpkeep';
 import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
 import { log } from '../utils/Logger';
-import { deepWanted, upkeepStarted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from './knowledgeUpkeep';
+import { recordsRoot } from '../runtime/records';
+import { watchFolder, type HostEnv } from './hostEnv';
+import { deepWanted, upkeepStarted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from '../host/knowledgeUpkeep';
 
 const DAY = 24 * 60 * 60 * 1000;
 const STORE_KEY = 'relay.knowledge.health';
@@ -25,16 +25,16 @@ const DEEP_KEY = 'relay.knowledge.deepRuns';
  * model: files a topic points to that are gone or changed, topics past their review date, too many
  * loose notes), and how much use each gets.
  */
-export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime, changed: () => void) {
-  const saved = context.workspaceState.get<{ issues: HealthIssue[]; at: number }>(STORE_KEY);
+export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => void) {
+  const saved = env.state.get<{ issues: HealthIssue[]; at: number }>(STORE_KEY);
   let issues = saved?.issues ?? [];
   let checkedAt = saved?.at ?? 0;
   let checking: Promise<void> | undefined;
 
   // Upkeep that is waiting its turn, and what is under way. Saved, so closing the window loses nothing.
   type Waiting = { topic: string; kind: 'quick' | 'deep'; why: string };
-  let queue = context.workspaceState.get<Waiting[]>(QUEUE_KEY) ?? [];
-  let deepRuns = context.workspaceState.get<{ day: string; count: number }>(DEEP_KEY) ?? { day: '', count: 0 };
+  let queue = env.state.get<Waiting[]>(QUEUE_KEY) ?? [];
+  let deepRuns = env.state.get<{ day: string; count: number }>(DEEP_KEY) ?? { day: '', count: 0 };
   const active = new Map<string, { kind: 'quick' | 'deep'; since: number; sessionId?: string }>();
   /** A topic's upkeep as its card and page show it. */
   const upkeepOf = (name: string) => {
@@ -47,7 +47,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         : { state: 'none' as const, kind: null, why: '', since: null, sessionId: null };
   };
   const today = () => new Date().toISOString().slice(0, 10);
-  const saveQueue = () => void context.workspaceState.update(QUEUE_KEY, queue);
+  const saveQueue = () => env.state.set(QUEUE_KEY, queue);
   const want = (entry: Waiting) => {
     const waiting = queue.find((candidate) => candidate.topic === entry.topic);
     // (deep research covers what a quick check would have)
@@ -62,7 +62,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
 
   /** Starts one piece of upkeep now, in a chat of its own. */
   const start = async (entry: Waiting): Promise<string | undefined> => {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const root = env.root();
     const area = root ? topicsIn(root).find((candidate) => candidate.name === entry.topic) : undefined;
     if (!root || !area) {
       // (a topic that is gone has nothing to keep up: its place in the queue goes too, so it does not hold up the rest)
@@ -87,7 +87,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     }
     if (entry.kind === 'deep') {
       deepRuns = { day: today(), count: (deepRuns.day === today() ? deepRuns.count : 0) + 1 };
-      void context.workspaceState.update(DEEP_KEY, deepRuns);
+      env.state.set(DEEP_KEY, deepRuns);
     }
     return undefined;
   };
@@ -115,7 +115,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     }
   };
   const pumping = setInterval(() => void pump(), 10 * 60_000);
-  context.subscriptions.push(
+  [
     { dispose: () => clearInterval(pumping) },
     deepWanted.event(({ topic, why }) => (want({ topic, kind: 'deep', why }), changed())),
     // Under way, in a job or by itself: its topic says so, with the chat once there is one
@@ -128,14 +128,14 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       if (result === 'updated' || result === 'still_true') {
         // What was flagged has been dealt with; the next check says if anything is left
         issues = issues.filter((issue) => issue.area !== task.topic);
-        void context.workspaceState.update(STORE_KEY, { issues, at: checkedAt });
+        env.state.set(STORE_KEY, { issues, at: checkedAt });
       } else if (result === 'needs_deep') {
         want({ topic: task.topic, kind: 'deep', why: 'a quick check found it needs more than a quick look' });
       }
       changed();
       void pump();
     }),
-  );
+  ].forEach((sub) => env.onDispose(() => sub.dispose()));
 
   const check = (): Promise<void> => {
     checking ??= (async () => {
@@ -155,10 +155,10 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       }
       issues = found;
       checkedAt = runtime.now();
-      void context.workspaceState.update(STORE_KEY, { issues, at: checkedAt });
+      env.state.set(STORE_KEY, { issues, at: checkedAt });
       // What the check found is sorted into quick checks and deep research, and waits its turn
       const { deepShare } = upkeepSettings();
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const root = env.root();
       for (const area of root ? topicsIn(root) : []) {
         const plan = planFor(area, flagsOf(area.name), deepShare);
         if (plan && !active.has(area.name)) {
@@ -179,12 +179,13 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
   const daily = setInterval(() => void check(), DAY);
   // Topic files changed (by an agent, by hand, by git): contents pages are kept up to date and the tab reads again
   let timer: NodeJS.Timeout | undefined;
-  const watchers = (vscode.workspace.workspaceFolders ?? []).map((folder) => {
-    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '.relay/knowledge/**'));
-    const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed()), 400));
-    return vscode.Disposable.from(watcher, watcher.onDidCreate(touched), watcher.onDidChange(touched), watcher.onDidDelete(touched));
-  });
-  context.subscriptions.push(watchKnowledge(), ...watchers, { dispose: () => (clearTimeout(first), clearInterval(daily)) });
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed()), 400));
+  const contents = watchKnowledge();
+  env.onDispose(() => contents.dispose());
+  for (const folder of env.folders()) {
+    env.onDispose(watchFolder(`${recordsRoot(folder)}/knowledge`, touched));
+  }
+  env.onDispose(() => (clearTimeout(first), clearInterval(daily), clearTimeout(timer)));
 
   return {
     check,
@@ -233,7 +234,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         }),
         checkedAt,
         checking: !!checking,
-        hasProject: !!vscode.workspace.workspaceFolders?.length,
+        hasProject: !!env.root(),
         mode: upkeepSettings().mode,
         runsOn: runsOnText(),
       };
@@ -267,7 +268,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       const area = projectAreas().find((candidate) => candidate.name === name);
       const file = area && topicFileRows(area).find((row) => row.rel === rel);
       if (file) {
-        await openToRead(file.path, { keep: true });
+        await env.openToRead(file.path, { keep: true });
       }
     },
     async addFile(name: string): Promise<string | null> {
@@ -275,7 +276,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       if (!area) {
         return 'That topic is no longer there.';
       }
-      const about = await vscode.window.showInputBox({ title: `New file in ${area.title}`, prompt: 'What is this file about? It becomes the file\'s name and heading.', placeHolder: 'For example: Known issues, or How refunds work' });
+      const about = await env.ask({ title: `New file in ${area.title}`, prompt: 'What is this file about? It becomes the file\'s name and heading.', placeHolder: 'For example: Known issues, or How refunds work' });
       if (!about?.trim()) {
         return null;
       }
@@ -286,7 +287,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       }
       changed();
       // (just made, to be written: its source)
-      await openToEdit(made.path);
+      await env.openToEdit(made.path);
       return null;
     },
     async remove(name: string): Promise<boolean> {
@@ -295,11 +296,11 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
         return false;
       }
       const owners = areaOwners().get(name) ?? [];
-      const answer = await vscode.window.showWarningMessage(`Delete the knowledge topic "${area.title}"?`, { modal: true, detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` }, 'Delete');
-      if (answer !== 'Delete') {
+      const sure = await env.confirm({ message: `Delete the knowledge topic "${area.title}"?`, action: 'Delete', detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` });
+      if (!sure) {
         return false;
       }
-      await vscode.workspace.fs.delete(vscode.Uri.file(area.dir), { recursive: true, useTrash: true });
+      await env.trash(area.dir);
       queue = queue.filter((entry) => entry.topic !== name);
       saveQueue();
       changed();
@@ -312,23 +313,23 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
       }
       return { problem: (await start({ topic: name, kind, why: 'you asked for it' })) ?? null };
     },
-    settings: () => vscode.commands.executeCommand('workbench.action.openSettings', 'relay.knowledge'),
+    settings: () => env.openSettings('knowledge'),
     /** A new topic in this project: asks for its name and what it is about, makes its folder, and opens it. */
     async create(): Promise<string | null> {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const root = env.root();
       if (!root) {
-        void vscode.window.showInformationMessage('Open a project folder first: a knowledge topic is kept in the project.');
+        env.notify('Open a project folder first: a knowledge topic is kept in the project.');
         return null;
       }
-      const title = await vscode.window.showInputBox({ title: 'New knowledge topic', prompt: 'What is it called?', placeHolder: 'For example: Payments, or How we deploy', validateInput: (value) => (value.trim() ? undefined : 'Give it a name.') });
+      const title = await env.ask({ title: 'New knowledge topic', prompt: 'What is it called?', placeHolder: 'For example: Payments, or How we deploy' });
       if (!title?.trim()) {
         return null;
       }
-      const description = await vscode.window.showInputBox({ title: 'New knowledge topic', prompt: 'One line on what it covers, so agents know when it applies', placeHolder: 'For example: how card payments are taken and refunded' });
+      const description = await env.ask({ title: 'New knowledge topic', prompt: 'One line on what it covers, so agents know when it applies', placeHolder: 'For example: how card payments are taken and refunded' });
       if (description === undefined) {
         return null;
       }
-      const area = createArea(path.join(root, '.relay', 'knowledge'), title.trim(), description.trim(), 'project', root);
+      const area = createArea(path.join(recordsRoot(root), 'knowledge'), title.trim(), description.trim(), 'project', root);
       changed();
       // (it is opened where it was asked for, inside Relay: see the Knowledge screen)
       return area.name;
@@ -343,7 +344,7 @@ export function knowledgeHost(context: vscode.ExtensionContext, runtime: Runtime
     async open(name: string): Promise<void> {
       const area = projectAreas().find((candidate) => candidate.name === name);
       if (area) {
-        await openToRead(path.join(area.dir, 'README.md'));
+        await env.openToRead(path.join(area.dir, 'README.md'));
       }
     },
   };

@@ -74,7 +74,7 @@ export class SettingsFiles {
   }
 
   /** Saves a setting the owner chose on a screen: in the project's file when it belongs to a project, else the global one. */
-  write(key: SettingKey, value: unknown): void {
+  write(key: SettingKey | 'agents', value: unknown): void {
     const file = (PROJECT_KEYS as readonly string[]).includes(key) ? this.projectFile : globalSettingsPath();
     const now = readJson(file);
     fs.mkdirSync(path.dirname(file), { recursive: true });

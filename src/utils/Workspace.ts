@@ -16,8 +16,8 @@ export interface WorkspaceSource {
 
 let source: WorkspaceSource | undefined;
 
-/** Said once by the app at start. */
-export function useWorkspace(chosen: WorkspaceSource): void {
+/** Said once by the app at start (tests set their own, and undefined puts back the default). */
+export function useWorkspace(chosen: WorkspaceSource | undefined): void {
   source = chosen;
 }
 

@@ -9,8 +9,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { AppBoot } from '../shared/contracts/appBoot';
-import type { TopicEdit } from '../shared/contracts/knowledge';
-import type { AgentSave, EditScope } from '../shared/contracts/team';
+import type { EditScope } from '../shared/contracts/team';
 import { relativeInside } from '../shared/contracts/changes';
 import { relayDir } from '../utils/RelayHome';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../shared/contracts/runtimeApi';
@@ -18,19 +17,17 @@ import { hostRequests, webviewToHostSchema, type HostRequestName, type HostToWeb
 import { chatTitle } from '../shared/title';
 import { validate } from '../shared/validate';
 import { log } from '../utils/Logger';
-import { knowledgeHost } from './knowledge';
-import { openToEdit, useViewer } from './openFile';
+import { knowledgeHost } from '../plan/knowledge';
+import { useViewer } from './openFile';
 import { planHost } from './plan';
 import { planRequests } from '../plan/planRequests';
-import { SLOW_MS, healthHost } from './health';
+import { SLOW_MS, healthHost } from '../plan/health';
 import { agentTools } from '../plan/agentTools';
 import { PageServer } from './pageServer';
-import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
-import type { SetupItem } from '../shared/contracts/projectSetup';
-import { agentDefinitionLayers, loadAgentDefinitions } from '../team/AgentDefinitions';
-import { withCheckCommand } from '../runtime/checks/projectCheck';
-import { subscriptionsHost } from './subscriptions';
-import { teamHost } from './team';
+import { subscriptionsHost } from '../plan/subscriptions';
+import { vscodeHostEnv } from './hostEnv';
+import { screenRequests } from '../plan/screenRequests';
+import { teamHost } from '../plan/team';
 
 const VIEW_TYPE = 'relay.chat';
 const BASE_SCHEME = 'relay-base';
@@ -88,12 +85,16 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       void view.postMessage({ type: 'topic', topic } satisfies HostToWebview);
     }
   };
-  const subs = subscriptionsHost(runtime, () => tell('subs'));
-  const team = teamHost(context, runtime, subs.catalogs, () => tell('team'));
-  const knowledge = knowledgeHost(context, runtime, () => tell('knowledge'));
+  // (what the screens' parts need from VS Code: its folders, state, dialogs, terminal and settings)
+  const env = vscodeHostEnv(context, (sessionId) => void showChat(sessionId));
+  const subs = subscriptionsHost(env, runtime, () => tell('subs'));
+  const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
+  const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
-  const health = healthHost(context, runtime, () => tell('health'));
+  const health = healthHost(env, runtime, () => tell('health'));
+  // The screens' requests that are the same wherever Relay runs (src/plan/screenRequests.ts)
+  const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   /** A file an agent asked to show the owner while Relay's window was not up: shown when it is. */
   let showFileNext: { path: string; sessionId: string } | undefined;
   // What the screens can do is what agents can ask for: the same actions, as tools
@@ -112,34 +113,15 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     return null;
   });
   // The setup card: asked for by the command (shown even when nothing is left), and the key it was put away under
-  let setupOpen = false;
-  let setupOpenedAt: number | null = null;
-  const SETUP_HIDDEN = 'relay.setup.hidden';
-  /**
-   * What the setup card shows, and the key "Not now" puts it away under. Read again at most every 20
-   * seconds (it runs git), and at once after anything done from the card.
-   */
-  let setupCache: { root: string; at: number; items: SetupItem[]; left: string } | undefined;
-  const setupOf = async (root: string): Promise<{ items: SetupItem[]; left: string }> => {
-    if (setupCache && setupCache.root === root && Date.now() - setupCache.at < 20_000) {
-      return setupCache;
-    }
-    // (only this project's own agent files: a problem in the shared ones is not this project's to set up)
-    const own = path.join(root, '.relay', 'agents');
-    const agentErrors = loadAgentDefinitions(agentDefinitionLayers([root])).errors.filter((error) => error.includes(own));
-    const items = await inspectProject(root, { agentErrors, buildAtOnce: settings.buildAtOnce() });
-    setupCache = { root, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(',') };
-    return setupCache;
-  };
   // What each AI tool offers is read the moment Relay is up, then every 15 minutes
   void ready.then(() => subs.readModels());
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(reading) });
   const pageServer = new PageServer();
   context.subscriptions.push(pageServer);
-  /** What the owner typed and sent in this project, kept for the message box's Up and Down. */
-  const SAID = 'relay.said';
   const host: HostHandlers = {
+    // (knowledge, team, AI tools, health, git, setup, sent messages: answered by the same code the app uses)
+    ...screens.handlers,
     // (the plan and the product run: answered by the same code the app uses, src/plan/planRequests.ts)
     ...(planRequests(plan, {
       runtime,
@@ -277,61 +259,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
-    'host.health.get': async () => health.get(),
-    'host.health.look': async () => health.look(),
-    'host.health.copy': async () => (await health.copy(), {}),
-    'host.health.clear': async () => (health.clear(), {}),
-    'host.setup.get': async () => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
-      if (!root) {
-        return { root, items: [], open: setupOpen, openedAt: setupOpenedAt, hidden: false };
-      }
-      const { items, left } = await setupOf(root);
-      return { root, items, open: setupOpen, openedAt: setupOpenedAt, hidden: !!left && context.workspaceState.get<string>(SETUP_HIDDEN) === left };
-    },
-    'host.setup.fix': async ({ id }: { id: string }) => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      if (!root) {
-        return { problem: 'Open a project folder first.' };
-      }
-      let problem: string | null = null;
-      if (id === 'useCheck') {
-        const suggested = suggestCheck(root);
-        const rules = path.join(root, '.relay', 'rules.md');
-        if (suggested) {
-          fs.mkdirSync(path.dirname(rules), { recursive: true });
-          fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', suggested));
-        }
-      } else if (id === 'setCheck') {
-        problem = await plan.setCheck();
-      } else if (id === 'writeCopies') {
-        await fixCopies(root);
-      } else if (id === 'roadmapFrom') {
-        const file = planDocument(root);
-        problem = file ? await plan.planRoadmapFrom(file) : 'The plan document is no longer there.';
-      } else if (id === 'planRoadmap') {
-        problem = await plan.planRoadmap();
-      } else if (id === 'scm') {
-        await vscode.commands.executeCommand('workbench.view.scm');
-      } else if (id === 'branch') {
-        const name = await vscode.window.showInputBox({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup', ignoreFocusOut: true, validateInput: (value) => (/^[\w./-]+$/.test(value.trim()) ? undefined : 'Letters, numbers, / . - and _ only') });
-        problem = name ? await makeBranch(root, name.trim()) : null;
-      } else if (id === 'done') {
-        setupOpen = false;
-      }
-      setupCache = undefined;
-      tell('setup');
-      return { problem };
-    },
-    'host.setup.hide': async () => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      // (the same reading the card was shown from, so "Not now" matches it)
-      const left = root ? (await setupOf(root)).left : '';
-      setupOpen = false;
-      await context.workspaceState.update(SETUP_HIDDEN, left);
-      tell('setup');
-      return {};
-    },
     'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
       const cleaned = clean(target);
       const { file, looked } = await resolveFile(cleaned, { cwd, sessionId });
@@ -365,44 +292,12 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
-    'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
       openPage('topic', { topicName: name }, `${name} (knowledge)`);
       return {};
     },
-    'host.knowledge.read': async ({ name }: { name: string }) => knowledge.read(name),
-    'host.knowledge.save': async ({ name, settings }: { name: string; settings: TopicEdit['settings'] }) => knowledge.save(name, settings),
-    'host.knowledge.openFile': async ({ name, rel }: { name: string; rel: string }) => (await knowledge.openFile(name, rel), {}),
-    'host.knowledge.addFile': async ({ name }: { name: string }) => ({ problem: await knowledge.addFile(name) }),
-    'host.knowledge.remove': async ({ name }: { name: string }) => ({ removed: await knowledge.remove(name) }),
-    'host.knowledge.check': async () => (void knowledge.check(), {}),
-    'host.knowledge.refresh': async ({ name, kind }: { name: string; kind: 'quick' | 'deep' }) => knowledge.refresh(name, kind),
-    'host.knowledge.settings': async () => (await knowledge.settings(), {}),
-    'host.knowledge.create': async () => ({ name: await knowledge.create() }),
-    'host.knowledge.everyone': async ({ name, on }: { name: string; on: boolean }) => (knowledge.everyone(name, on), {}),
-    'host.knowledge.open': async ({ name }: { name: string }) => (await knowledge.open(name), {}),
-    'host.subs.get': async () => subs.get(),
-    'host.subs.add': async () => ({ problem: await subs.add() }),
-    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
-    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
-    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
-    'host.subs.edit': async () => (await subs.edit(), {}),
-    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
-    'host.team.get': async () => team.get(),
-    'host.team.read': async ({ name, scope }: { name: string; scope: EditScope }) => team.read(name, scope),
-    'host.team.save': async (save: AgentSave) => team.save(save),
-    'host.team.remove': async ({ name, scope }: { name: string; scope: EditScope }) => team.remove(name, scope),
-    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
     'host.openAgent': async ({ name, scope }: { name?: string; scope?: EditScope }) => {
       openPage('agent', { agentName: name, scope }, name ? `${name} (agent)` : 'New agent');
-      return {};
-    },
-    'host.team.openFile': async ({ name, scope }: { name: string; scope: EditScope }) => {
-      const file = team.fileOf(name, scope);
-      if (file) {
-        // ("Edit the file": the one way into an agent's source)
-        await openToEdit(file);
-      }
       return {};
     },
     'host.openExternal': async ({ url }: { url: string }) => {
@@ -416,78 +311,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       const found = await vscode.workspace.findFiles(pattern, undefined, 30);
       return { paths: found.map((uri) => vscode.workspace.asRelativePath(uri, false)).sort((a, b) => a.length - b.length) };
     },
-    'host.git.get': async () => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const view = root ? await runtime.request('git.view', { cwd: root }) : undefined;
-      return view?.ok ? view.value : { repoRoot: null, branch: null, leftovers: [], actions: [] };
-    },
-    'host.git.commit': async ({ hash }: { hash: string }) => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const detail = root ? await runtime.request('git.commit', { cwd: root, hash }) : undefined;
-      return detail?.ok ? detail.value : undefined;
-    },
-    'host.git.graph': async () => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const graph = root ? await runtime.request('git.graph', { cwd: root }) : undefined;
-      return graph?.ok ? graph.value : [];
-    },
-    'host.git.preview': async () => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const previews = root ? await runtime.request('git.preview', { cwd: root }) : undefined;
-      return previews?.ok ? previews.value : [];
-    },
-    'host.git.job': async ({ runId }: { runId: string }) => {
-      const job = await runtime.request('git.job', { runId });
-      return job.ok ? job.value : null;
-    },
-    'host.git.showOverlap': async ({ worktreeId, path: file }: { worktreeId: string; path: string }) => {
-      const copies = await runtime.request('worktrees.list', {});
-      const copy = copies.ok ? copies.value.find((candidate) => candidate.id === worktreeId) : undefined;
-      if (!copy || copy.state !== 'ready') {
-        return { problem: 'That job\'s copy is gone.' };
-      }
-      // (the job's version on the left, yours on the right: yours is the one you edit)
-      await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(path.join(copy.path, file)), vscode.Uri.file(path.join(copy.repoRoot, file)), `${path.basename(file)}: the job's ↔ yours`);
-      return { problem: null };
-    },
-    'host.git.drop': async ({ stash }: { stash: string }) => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const dropped = root ? await runtime.request('git.drop', { cwd: root, stash }) : undefined;
-      return { problem: !dropped ? 'Open a project folder first.' : dropped.ok ? dropped.value.problem : (dropped.error.issues[0] ?? 'It could not be dropped.') };
-    },
-    'host.git.compare': async ({ stash }: { stash: string }) => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const read = root ? await runtime.request('git.patch', { cwd: root, stash }) : undefined;
-      if (!read?.ok || read.value.patch === null) {
-        return { problem: 'That stash is gone, or it is not one Relay made.' };
-      }
-      const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: read.value.patch });
-      await vscode.window.showTextDocument(doc, { preview: true });
-      return { problem: null };
-    },
-    'host.git.removeCopy': async ({ worktreeId }: { worktreeId: string }) => {
-      const removed = await runtime.request('worktree.remove', { worktreeId });
-      if (removed.ok) {
-        return { problem: null };
-      }
-      // (it still holds work that was never added: thrown away only once the user says so)
-      const answer = await vscode.window.showWarningMessage('This copy still holds work that was never added to your project. Throw it away?', { modal: true, detail: 'Its branch and folder are removed. This cannot be undone.' }, 'Throw away');
-      if (answer !== 'Throw away') {
-        return { problem: null };
-      }
-      const discarded = await runtime.request('worktree.remove', { worktreeId, discard: true });
-      return { problem: discarded.ok ? null : (discarded.error.issues[0] ?? 'It could not be removed.') };
-    },
-    'host.said.get': async () => ({ messages: context.workspaceState.get<string[]>(SAID) ?? [] }),
-    'host.said.add': async ({ text }: { text: string }) => {
-      const said = context.workspaceState.get<string[]>(SAID) ?? [];
-      // (the same message twice in a row is one; the last 200 are kept)
-      if (said.at(-1) !== text) {
-        await context.workspaceState.update(SAID, [...said, text.slice(0, 20_000)].slice(-200));
-      }
-      return {};
-    },
-    'host.folders': async () => ({ folders: (vscode.workspace.workspaceFolders ?? []).map((folder) => ({ name: folder.name, path: folder.uri.fsPath })) }),
   };
 
   /** A screen's request, answered; one that is slow, or that fails in Relay's own code, is noted for the health check. */
@@ -876,11 +699,8 @@ ${where ? `<div class="where">${escape(where)}</div>` : ''}
     ),
     vscode.commands.registerCommand('relay.cockpit.open', () => openRelay()),
     vscode.commands.registerCommand('relay.setup.open', async () => {
-      setupOpen = true;
-      setupOpenedAt = Date.now();
-      setupCache = undefined;
       await vscode.commands.executeCommand('relay.cockpit.focus');
-      tell('setup');
+      screens.openSetup();
     }),
     // A slice built from the command palette, by the same rules as the Plan tab's Build button
     vscode.commands.registerCommand('relay.plan.buildSlice', async (specPath: string) => {

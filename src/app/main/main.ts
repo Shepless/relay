@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { app, BrowserWindow, MessageChannelMain, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { execFile } from 'node:child_process';
+import { app, BrowserWindow, clipboard, MessageChannelMain, shell, utilityProcess, type UtilityProcess } from 'electron';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -46,20 +47,36 @@ function writePage(): string {
   return file;
 }
 
+type EngineMessage = { type?: string; state?: string; message?: string; url?: string; text?: string; path?: string; command?: string; cwd?: string };
+
+/** What only the main process can do, asked for by the engine (src/app/engine/hostEnv.ts). */
+function doForEngine(message: EngineMessage): void {
+  if (message?.type === 'engine' && message.state !== 'ready') {
+    console.error('Relay engine:', message);
+  } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
+    // (only web addresses: the engine never opens a file or another program this way)
+    void shell.openExternal(message.url);
+  } else if (message?.type === 'copy' && typeof message.text === 'string') {
+    clipboard.writeText(message.text);
+  } else if (message?.type === 'trash' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    void shell.trashItem(message.path);
+  } else if (message?.type === 'openPath' && typeof message.path === 'string' && path.isAbsolute(message.path)) {
+    void shell.openPath(message.path);
+  } else if (message?.type === 'terminal' && typeof message.command === 'string' && typeof message.cwd === 'string') {
+    // Signing in to an AI tool: Terminal opens in the project's folder and runs the tool's own sign-in command
+    const quoted = (text: string) => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const script = `cd '${message.cwd.replace(/'/g, "'\\''")}' && ${message.command}`;
+    execFile('osascript', ['-e', `tell application "Terminal" to do script "${quoted(script)}"`, '-e', 'tell application "Terminal" to activate'], () => undefined);
+  }
+}
+
 function startEngine(): UtilityProcess {
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], {
     serviceName: 'Relay engine',
     env: { ...process.env, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version },
     stdio: 'inherit',
   });
-  child.on('message', (message: { type?: string; state?: string; message?: string; url?: string }) => {
-    if (message?.type === 'engine' && message.state !== 'ready') {
-      console.error('Relay engine:', message);
-    } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
-      // (only web addresses: the engine never opens a file or another program this way)
-      void shell.openExternal(message.url);
-    }
-  });
+  child.on('message', (message: EngineMessage) => doForEngine(message));
   return child;
 }
 

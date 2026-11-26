@@ -1,25 +1,27 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as vscode from 'vscode';
 import { invalidateAgentConfigs } from '../config/AgentConfig';
 import { listBuiltinAgentStatuses, resetBuiltinAgent } from '../config/Builtins';
 import type { Runtime } from '../runtime/Runtime';
 import type { AgentSave, EditScope, Team } from '../shared/contracts/team';
 import { projectAreas } from '../team/AgentKnowledge';
 import { agentFile, buildTeam, readAgentForEdit, removeAgent, saveAgent, type TeamPlaces } from '../team/TeamModel';
+import { recordsRoot } from '../runtime/records';
 import { relayDir } from '../utils/RelayHome';
+import { onRelaySettingsChange, relayAgentsSetting } from '../utils/Workspace';
+import type { HostEnv } from './hostEnv';
 
 /**
  * The Team tab's side of the host: where the agent files are, and the edits the editor asks for.
  * Every edit is a file write; the team is read again from the files afterwards, so a file changed
  * by hand shows the same way.
  */
-export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, catalog: () => Team['catalog'], changed: () => void) {
+export function teamHost(env: HostEnv, runtime: Runtime, catalog: () => Team['catalog'], changed: () => void) {
   const places = (): TeamPlaces => ({
     relay: relayDir(),
-    project: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-    runners: Object.keys(vscode.workspace.getConfiguration('relay').get<Record<string, unknown>>('agents', {})),
-    builtins: listBuiltinAgentStatuses(context.extensionUri).map((status) => ({ name: status.name, state: status.state })),
+    project: env.root(),
+    runners: Object.keys(relayAgentsSetting()),
+    builtins: listBuiltinAgentStatuses(env.installRoot).map((status) => ({ name: status.name, state: status.state })),
     catalog: catalog(),
     topics: projectAreas().map((area) => ({ name: area.name, title: area.title, everyone: area.everyone === true })),
     // What the agent's AI tool refused last time it started: the one honest test of a model name
@@ -47,7 +49,7 @@ export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, cat
 
   // Agent files changed outside the editor (by hand, by git) show too
   const watch = () => {
-    for (const dir of [path.join(relayDir(), 'agents'), ...(vscode.workspace.workspaceFolders ?? []).map((folder) => path.join(folder.uri.fsPath, '.relay', 'agents'))]) {
+    for (const dir of [path.join(relayDir(), 'agents'), ...env.folders().map((folder) => path.join(recordsRoot(folder), 'agents'))]) {
       try {
         let timer: NodeJS.Timeout | undefined;
         const watcher = fs.watch(dir, () => {
@@ -57,7 +59,7 @@ export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, cat
             changed();
           }, 200);
         });
-        context.subscriptions.push({ dispose: () => watcher.close() });
+        env.onDispose(() => watcher.close());
       } catch {
         // (the folder does not exist yet: the editor's own writes still refresh the view)
       }
@@ -65,12 +67,10 @@ export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, cat
   };
   watch();
   // The AI tools that are set up are part of the same picture
-  context.subscriptions.push(
-    vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('relay.agents')) {
-        invalidateAgentConfigs();
-        changed();
-      }
+  env.onDispose(
+    onRelaySettingsChange(() => {
+      invalidateAgentConfigs();
+      changed();
     }),
   );
 
@@ -84,7 +84,7 @@ export function teamHost(context: vscode.ExtensionContext, runtime: Runtime, cat
     save: (save: AgentSave) => answer(after(saveAgent(places(), save))),
     remove: (name: string, scope: EditScope) => answer(after(removeAgent(places(), name, scope))),
     reset: (name: string) => {
-      const result = after(resetBuiltinAgent(context.extensionUri, name));
+      const result = after(resetBuiltinAgent(env.installRoot, name));
       return answer(typeof result === 'string' ? result : { file: result.sharedFile });
     },
   };

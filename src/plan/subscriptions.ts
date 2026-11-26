@@ -1,23 +1,24 @@
 import * as os from 'node:os';
-import * as vscode from 'vscode';
 import { getAgentDefinitions } from '../config/AgentConfig';
 import { fetchRegistry } from '../config/RegistryClient';
 import { signInCli } from '../config/RunnerKind';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { Runtime } from '../runtime/Runtime';
+import { relayAgentsSetting } from '../utils/Workspace';
+import type { HostEnv } from './hostEnv';
 import { buildSubscriptions, commandOfListed, listedVersions, packageOf, runnerCatalogs, withVersion, type SubscriptionFacts } from '../team/Subscriptions';
 
 type RunnerConfig = { command: string; args?: string[]; env?: Record<string, string> };
 const WORKING = new Set(['starting', 'working']);
 
 /** The Subscriptions tab's side of the host: the AI tools in `relay.agents`, and adding and removing them. */
-export function subscriptionsHost(runtime: Runtime, changed: () => void) {
+export function subscriptionsHost(env: HostEnv, runtime: Runtime, changed: () => void) {
   const asking = new Set<string>();
   const failed = new Set<string>();
   const trying = new Map<string, string>();
   const notes = new Map<string, { text: string; bad: boolean; undo: string | null }>();
   let listed: Record<string, string> = {};
-  const runners = () => ({ ...vscode.workspace.getConfiguration('relay').get<Record<string, RunnerConfig>>('agents', {}) });
+  const runners = () => relayAgentsSetting<RunnerConfig>();
   const facts = (): SubscriptionFacts => {
     const set = runners();
     return {
@@ -39,7 +40,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
       notes,
     };
   };
-  const save = (set: Record<string, RunnerConfig>) => vscode.workspace.getConfiguration('relay').update('agents', set, vscode.ConfigurationTarget.Global);
+  const save = (set: Record<string, RunnerConfig>) => env.writeAgents(set);
 
   /**
    * Asks each AI tool what it offers: the tool is started and closed again, no message is sent.
@@ -78,7 +79,7 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
       changed();
     }
   };
-  const cwdNow = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+  const cwdNow = () => env.root() ?? os.homedir();
 
   /**
    * Moves a tool to another version, safely: the version is started and asked for its models first,
@@ -140,8 +141,8 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
     async add(): Promise<string | null> {
       // The public list of tools that speak the agent protocol, or a command of the user's own
       const OWN = 'Type a command yourself…';
-      const listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Relay: reading the list of AI tools…' }, () => fetchRegistry());
-      const picked = await vscode.window.showQuickPick(
+      const listed = await env.withProgress('Relay: reading the list of AI tools…', () => fetchRegistry());
+      const picked = await env.pick(
         [
           ...listed.map((entry) => {
             const start = commandOfListed(entry);
@@ -149,14 +150,14 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
           }),
           { label: OWN, description: '', detail: 'For a tool that is not in the list', entry: undefined, start: undefined },
         ],
-        { title: 'Add a subscription', placeHolder: 'Which AI tool?', matchOnDescription: true, matchOnDetail: true },
+        { title: 'Add a subscription', placeHolder: 'Which AI tool?' },
       );
       if (!picked) {
         return null;
       }
       let start = picked.start;
       if (!start) {
-        const line = await vscode.window.showInputBox({
+        const line = await env.ask({
           title: 'Add a subscription',
           prompt: picked.entry ? `${picked.entry.name} is not published as a package. Install it${picked.entry.website ? ` (${picked.entry.website})` : ''}, then give the command that starts it in agent protocol mode` : 'The command that starts the tool in agent protocol mode',
           placeHolder: 'npx -y @my-org/agent',
@@ -168,18 +169,20 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
         start = { command, args, env: {} };
       }
       const set = runners();
-      const name = await vscode.window.showInputBox({
-        title: 'Add a subscription',
-        prompt: 'What to call it',
-        value: picked.entry?.name ?? '',
-        validateInput: (value) => (!value.trim() ? 'Give it a name.' : value.includes('/') || value.includes('@') ? 'A name may not contain / or @.' : set[value.trim()] ? 'There is already one of that name.' : undefined),
-      });
+      const name = await env.ask({ title: 'Add a subscription', prompt: 'What to call it', value: picked.entry?.name ?? '' });
       if (!name?.trim()) {
         return null;
       }
+      // (checked once given: a name names one tool, and is used in agent files as is)
+      if (name.includes('/') || name.includes('@')) {
+        return 'A name may not contain / or @.';
+      }
+      if (set[name.trim()]) {
+        return `There is already a subscription called "${name.trim()}".`;
+      }
       try {
         await save({ ...set, [name.trim()]: start });
-        void vscode.window.showInformationMessage(`Added the subscription "${name.trim()}". Use Sign in on its card if it needs it.`);
+        env.notify(`Added the subscription "${name.trim()}". Use Sign in on its card if it needs it.`);
         void readModels(name.trim());
         return null;
       } catch (error) {
@@ -194,18 +197,15 @@ export function subscriptionsHost(runtime: Runtime, changed: () => void) {
       }
       const users = [...getAgentDefinitions().values()].filter((definition) => !definition.variantOf && definition.agent === name).map((definition) => definition.name);
       const detail = users.length ? `${users.join(', ')} ${users.length === 1 ? 'runs' : 'run'} on it and will not start until ${users.length === 1 ? 'it is' : 'they are'} moved to another AI tool.` : 'No agent runs on it.';
-      const answer = await vscode.window.showWarningMessage(`Remove the subscription "${name}"?`, { modal: true, detail }, 'Remove');
-      if (answer === 'Remove') {
+      if (await env.confirm({ message: `Remove the subscription "${name}"?`, detail, action: 'Remove' })) {
         delete set[name];
         await save(set);
       }
     },
-    edit: () => vscode.commands.executeCommand('workbench.action.openSettingsJson', { revealSetting: { key: 'relay.agents' } }),
+    edit: () => env.openSettings('agents'),
     signIn(name: string): void {
-      const terminal = vscode.window.createTerminal({ name: `Sign in: ${name}` });
-      terminal.show();
       // (typed, not run: the user sees the command and presses Enter)
-      terminal.sendText(signInCli(name), false);
+      env.runInTerminal(`Sign in: ${name}`, signInCli(name), cwdNow());
     },
   };
 }
