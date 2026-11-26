@@ -9,12 +9,25 @@ import { relayDir } from '../../utils/RelayHome';
 import type { Questions } from './questions';
 import type { SettingsFiles } from './settings';
 
+/** What only the main process can do (src/app/main/main.ts): a link, the clipboard, the bin, a file in its own app or in VS Code, the Finder, the browser, a terminal. */
+export type MainMessage =
+  | { type: 'openExternal'; url: string }
+  | { type: 'copy'; text: string }
+  | { type: 'trash'; path: string }
+  | { type: 'openPath'; path: string }
+  | { type: 'editor'; path: string; line?: number }
+  | { type: 'reveal'; path: string }
+  | { type: 'browser'; path: string }
+  | { type: 'terminal'; command: string; cwd: string };
+
 /** What the engine can tell the windows and the main process (see main.ts). */
 export interface EngineOut {
   /** To every window: show this chat, or this file. */
   toWindows(message: { type: 'show'; sessionId: string } | { type: 'showFile'; path: string; sessionId?: string }): void;
   /** To the main process: what only it can do (a link, the clipboard, the bin, a file in its own app, a terminal). */
-  toMain(message: { type: 'openExternal'; url: string } | { type: 'copy'; text: string } | { type: 'trash'; path: string } | { type: 'openPath'; path: string } | { type: 'terminal'; command: string; cwd: string }): void;
+  toMain(message: MainMessage): void;
+  /** To the main process, waiting for its answer: the files the owner picks to attach (none when they cancel). */
+  pickFiles(cwd: string | undefined): Promise<string[]>;
   log: { info(event: string, facts?: unknown): void };
 }
 
@@ -62,7 +75,8 @@ export function engineHostEnv(root: string, runtime: Runtime, settings: Settings
     leadAgent: leadAgentName,
     openChat: (sessionId) => out.toWindows({ type: 'show', sessionId }),
     openToRead: async (file) => out.toWindows({ type: 'showFile', path: file }),
-    openToEdit: async (file) => out.toMain({ type: 'openPath', path: file }),
+    // (to edit is in VS Code: the app only shows)
+    openToEdit: async (file) => out.toMain({ type: 'editor', path: file }),
     ask: async ({ title, prompt, placeHolder, value }) => {
       const text = await questions.ask({ kind: 'ask', title, prompt, placeHolder, value });
       return typeof text === 'string' ? text : undefined;

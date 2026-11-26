@@ -2,8 +2,9 @@ import type { Plan } from '../shared/contracts/plan';
 import { randomBytes } from 'node:crypto';
 import { settings } from './settings';
 import { attach as attachFiles } from './attachments';
-import { PAGE_GUARD, clean, findPage, inlineAssets, sealedPage } from './previewPage';
-import { describe, kindOf } from './viewer';
+import { PAGE_GUARD, clean, inlineAssets, sealedPage } from './previewPage';
+import { kindOf } from './viewer';
+import { viewerFiles } from '../plan/viewerFiles';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -100,7 +101,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   // What the screens can do is what agents can ask for: the same actions, as tools
   runtime.relayActions = agentTools(runtime, plan, () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, knowledge, health, async (target, sessionId) => {
     const cleaned = clean(target);
-    const { file, looked } = await resolveFile(cleaned, { sessionId });
+    const { file, looked } = await files.resolve(cleaned, { sessionId });
     if (!file) {
       return `there is no file ${cleaned}. Looked in: ${looked.join(', ') || 'nowhere, as no folder is open'}. Give its full path.`;
     }
@@ -118,6 +119,12 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);
   context.subscriptions.push({ dispose: () => clearInterval(reading) });
   const pageServer = new PageServer();
+  // Where a file a screen or a chat names is, and what the Viewer says about it (shared with the app)
+  const files = viewerFiles(runtime, {
+    folders: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+    attachments: context.globalStorageUri.fsPath,
+    search: async (folder, tail) => (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${tail}`), '**/{node_modules,.git,dist,out,build,.venv,venv,__pycache__}/**', 50)).map((uri) => uri.fsPath),
+  });
   context.subscriptions.push(pageServer);
   const host: HostHandlers = {
     // (knowledge, team, AI tools, health, git, setup, sent messages: answered by the same code the app uses)
@@ -148,13 +155,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       await view(target, { sessionId });
       return {};
     },
-    'host.viewer.read': async ({ file, sessionId }: { file: string; sessionId?: string }) => {
-      const looked = viewerLooked.get(file);
-      if (looked) {
-        return describe(file, { looked });
-      }
-      return describe(file, { where: whereOf(file), changed: sessionId ? await changedIn(sessionId, file) : false });
-    },
+    'host.viewer.read': async ({ file, sessionId }: { file: string; sessionId?: string }) => files.read(file, sessionId),
     'host.viewer.act': async ({ file, action, sessionId, line }: { file: string; action: 'edit' | 'open' | 'reveal' | 'browser' | 'changes'; sessionId?: string; line?: number }) => {
       const uri = vscode.Uri.file(file);
       if (action === 'open') {
@@ -260,14 +261,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       return {};
     },
     'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
-      const cleaned = clean(target);
-      const { file, looked } = await resolveFile(cleaned, { cwd, sessionId });
-      const shown = file ?? cleaned;
-      if (file) {
-        viewerLooked.delete(file);
-      } else {
-        viewerLooked.set(cleaned, looked);
-      }
+      const { file, shown } = await files.find(target, { cwd, sessionId });
       // A web page is shown live, its own scripts running, in a sealed frame inside Relay: fetched from Relay's own
       // page server, as its window may run no script but its own (see pageServer.ts)
       if (file && kindOf(file) === 'html') {
@@ -413,76 +407,23 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
    */
   const previews = new Map<string, vscode.WebviewPanel>();
   /**
-   * Where a file a chat (or any Relay screen) names is now. In turn: the path as given; in a job's copy
-   * that was removed, the same file in the project; from the chat's folder, its jobs' copies and the
-   * window's folders; then by the end of its path. Undefined, with where it looked, when it is nowhere.
-   */
-  async function resolveFile(target: string, from: { cwd?: string; sessionId?: string }): Promise<{ file: string | undefined; looked: string[] }> {
-    const session = from.sessionId ? runtime.journal.getSession(from.sessionId) : undefined;
-    const top = session?.parentSessionId ?? from.sessionId;
-    const runs = from.sessionId ? runtime.orchestration.listRuns().filter((run) => run.coordinatorSessionId === from.sessionId || run.coordinatorSessionId === top) : [];
-    const live = runs.map((run) => (run.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined)).filter((copy) => copy?.state === 'ready');
-    const folders = [from.cwd, session?.cwd, ...live.map((copy) => copy?.path).reverse(), ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)].filter((folder): folder is string => !!folder);
-    // (every copy Relay has made, removed ones too: a file written in one is in the project once its work was added)
-    const copies = runtime.worktrees?.list().map((copy) => ({ path: copy.path, repoRoot: copy.repoRoot })) ?? [];
-    const file = await findPage(target, folders, copies, {
-      exists: (candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
-      modified: (candidate) => fs.statSync(candidate).mtimeMs,
-      search: async (folder, tail) => (await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/${tail}`), '**/{node_modules,.git,dist,out,build,.venv,venv,__pycache__}/**', 50)).map((uri) => uri.fsPath),
-    });
-    return { file, looked: [...new Set(folders)] };
-  }
-
-  /** In plain words, where a file is when that is not simply the project: a job's copy, or Relay's own storage. */
-  function whereOf(file: string): string | null {
-    const copy = runtime.worktrees?.list().find((candidate) => candidate.state === 'ready' && relativeInside(candidate.path, file) !== undefined && path.isAbsolute(file) && file.startsWith(candidate.path));
-    if (copy) {
-      const run = copy.runId ? runtime.orchestration.getRun(copy.runId) : undefined;
-      return `In the copy of the project for ${run ? `"${run.objective.split('\n')[0].slice(0, 80)}"` : 'a job'}: not in your project yet.`;
-    }
-    if (file.startsWith(context.globalStorageUri.fsPath)) {
-      return 'A file you attached, kept by Relay.';
-    }
-    return null;
-  }
-
-  /** Whether the chat changed this file (and has not had it kept or undone): its changes can be shown. */
-  async function changedIn(sessionId: string, file: string): Promise<boolean> {
-    const session = runtime.journal.getSession(sessionId);
-    const inside = session?.cwd ? relativeInside(session.cwd, file) : undefined;
-    if (!inside) {
-      return false;
-    }
-    const answer = await runtime.request('session.changes', { sessionId });
-    return answer.ok && !!answer.value && answer.value.files.some((entry) => entry.path === inside);
-  }
-
-  /**
    * Shows a file to be read, in the Relay Viewer, from wherever Relay names it. Every Preview, View and
    * file link on every Relay screen comes here (through openToRead too). A file that is nowhere opens
    * a Viewer that says so and where it looked, rather than an error.
    */
   async function view(target: string, from: { cwd?: string; line?: number; sessionId?: string }): Promise<void> {
-    const cleaned = clean(target);
-    const { file, looked } = await resolveFile(cleaned, from);
-    if (file) {
-      viewerLooked.delete(file);
-      return openViewer(file, { line: from.line, sessionId: from.sessionId });
-    }
-    viewerLooked.set(cleaned, looked);
-    openViewer(cleaned, { sessionId: from.sessionId });
+    const { file, shown } = await files.find(target, from);
+    openViewer(shown, file ? { line: from.line, sessionId: from.sessionId } : { sessionId: from.sessionId });
   }
 
   useViewer((file, options) => view(file, options));
 
   /** Viewer tabs, one per file: opening a file already shown brings its tab forward. */
   const viewers = new Map<string, vscode.WebviewPanel>();
-  /** For a file that was not found: the folders that were looked in, to say so. */
-  const viewerLooked = new Map<string, string[]>();
 
   function openViewer(file: string, options: { line?: number; sessionId?: string }): void {
     // A web page is shown as a live page, its own scripts running with no network (see showPreview)
-    if (!viewerLooked.has(file) && kindOf(file) === 'html') {
+    if (!files.missing(file) && kindOf(file) === 'html') {
       return showPreview(file, options.sessionId);
     }
     const open = viewers.get(file);
@@ -503,7 +444,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         if (!name || name === path.basename(file)) {
           timer ??= setTimeout(() => {
             timer = undefined;
-            viewerLooked.delete(file);
+            files.found(file);
             void panel.webview.postMessage({ type: 'refresh' } satisfies HostToWebview);
           }, 200);
         }
@@ -514,7 +455,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     viewers.set(file, panel);
     panel.onDidDispose(() => {
       viewers.delete(file);
-      viewerLooked.delete(file);
+      files.found(file);
       watcher?.close();
       clearTimeout(timer);
       wired.dispose();
@@ -562,8 +503,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         }),
         `${head}${guard}`,
       );
-      const where = whereOf(file);
-      const changed = sessionId ? await changedIn(sessionId, file) : false;
+      const where = files.whereOf(file);
+      const changed = sessionId ? await files.changedIn(sessionId, file) : false;
       const codicons = panel.webview.asWebviewUri(vscode.Uri.joinPath(icons, 'codicon.css'));
       const button = (act: string, icon: string, label: string, title: string) => `<button type="button" class="k-btn k-btn-lg" data-act="${act}" title="${escape(title)}"><span class="codicon codicon-${icon}"></span> ${label}</button>`;
       panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8">

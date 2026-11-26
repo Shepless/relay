@@ -1,8 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { attach as attachFiles } from '../../host/attachments';
-import { describe } from '../../host/viewer';
+import { PageServer } from '../../host/pageServer';
+import { kindOf } from '../../host/viewer';
 import type { HostEnv } from '../../plan/hostEnv';
+import { searchFolder, viewerFiles } from '../../plan/viewerFiles';
+import type { EngineOut } from './hostEnv';
 import type { Runtime } from '../../runtime/Runtime';
 import type { HostRequestName } from '../../shared/contracts/webviewProtocol';
 import { chatTitle } from '../../shared/title';
@@ -13,9 +18,31 @@ type Handler = (params: any) => Promise<unknown>;
 /**
  * The screens' requests about the window itself, answered by the app (docs/plans/relay-app.md, A.3): in the app
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
- * Relay's own viewer with its pages, the file dialog and the change viewer come with stage 1 step 5.
+ * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, toWindows: (message: unknown) => void) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string) {
+  const toWindows = out.toWindows;
+  const attachments = path.join(relayDir(), 'attachments');
+  const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
+  // An agent's web page is shown live in the window, from a server on this computer only (see pageServer.ts)
+  const pages = new PageServer();
+  env.onDispose(() => pages.dispose());
+  /** How the window loads a file it shows: through the app's own file address (src/app/main/main.ts). */
+  const address = (file: string) => `relay-file://local${pathToFileURL(file).pathname}`;
+  const pdfWorker = address(path.join(env.installRoot, 'dist', 'app', 'pdf.worker.min.mjs'));
+  /** What a chat changed in a file, read in Relay's viewer: the file as it was when the chat began, against it now. */
+  const openDiff = async ({ sessionId, path: target }: { sessionId: string; path: string }) => {
+    const at = files.insideChat(sessionId, target);
+    if (!at) {
+      return undefined;
+    }
+    const base = await runtime.request('session.fileAtBase', { sessionId, path: at.inside });
+    const before = path.join(home, 'shown', 'before', at.inside);
+    fs.mkdirSync(path.dirname(before), { recursive: true });
+    fs.writeFileSync(before, base.ok ? (base.value.text ?? '') : '');
+    await env.showDiff(before, path.join(at.cwd, at.inside), `${path.basename(at.inside)} (${at.agentName}'s changes)`);
+    return {};
+  };
   const deleteChats = async (ids: string[]) => {
     const chats = ids.map((id) => runtime.journal.getSession(id)).filter((session): session is NonNullable<typeof session> => !!session);
     if (!chats.length) {
@@ -49,7 +76,30 @@ export function windowRequests(env: HostEnv, runtime: Runtime, toWindows: (messa
     'host.openChat': async ({ sessionId }: { sessionId: string }) => (toWindows({ type: 'show', sessionId }), {}),
     'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => (toWindows({ type: 'showFile', path: path.resolve(cwd ?? env.root() ?? '', target) }), {}),
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => (toWindows({ type: 'showFile', path: path.resolve(env.root() ?? '', target), sessionId }), {}),
-    'host.viewer.read': async ({ file }: { file: string }) => describe(file, { where: null }),
+    'host.viewer.read': async ({ file, sessionId }: { file: string; sessionId?: string }) => files.read(file, sessionId),
+    'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
+      const { file, shown } = await files.find(target, { cwd, sessionId });
+      if (file && kindOf(file) === 'html') {
+        return { file: shown, src: '', pdfWorker: '', external: false, page: await pages.urlFor(file) };
+      }
+      return { file: shown, src: address(shown), pdfWorker, external: false };
+    },
+    'host.viewer.act': async ({ file, action, sessionId, line }: { file: string; action: 'edit' | 'open' | 'reveal' | 'browser' | 'changes'; sessionId?: string; line?: number }) => {
+      if (action === 'edit') {
+        out.toMain({ type: 'editor', path: file, line });
+      } else if (action === 'open') {
+        // (a kind Relay does not show: the computer opens it with its own app for it)
+        out.toMain({ type: 'openPath', path: file });
+      } else if (action === 'reveal') {
+        out.toMain({ type: 'reveal', path: file });
+      } else if (action === 'browser') {
+        out.toMain({ type: 'browser', path: file });
+      } else if (action === 'changes' && sessionId) {
+        await openDiff({ sessionId, path: file });
+      }
+      return {};
+    },
+    'host.openDiff': openDiff,
     'host.openExternal': async ({ url }: { url: string }) => (/^(https?|mailto):/i.test(url) && (await env.openExternal(url)), {}),
     'host.searchFiles': async ({ query }: { query: string }) => {
       const root = env.root();
@@ -65,8 +115,11 @@ export function windowRequests(env: HostEnv, runtime: Runtime, toWindows: (messa
       }
       return { paths: files.filter((file) => wanted.test(file)).sort((a, b) => a.length - b.length).slice(0, 30) };
     },
-    // (what was dropped on the window is kept in Relay's own folder, not in the project; picking files comes with step 5)
-    'host.attach': async ({ paths, data }: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => attachFiles({ paths: paths ?? [], data }, path.join(relayDir(), 'attachments')),
+    // (what was dropped on the window, or picked in the file dialog, is kept in Relay's own folder, not in the project)
+    'host.attach': async ({ pick, paths, data }: { pick?: boolean; paths?: string[]; data?: { name: string; data: string }[] }) => {
+      const picked = pick ? await out.pickFiles(env.root()) : [];
+      return attachFiles({ paths: [...(paths ?? []), ...picked], data }, attachments);
+    },
     'host.deleteChat': async ({ sessionId }: { sessionId: string }) => {
       const result = await deleteChats([sessionId]);
       return { deleted: result.deleted > 0, problem: result.problem ?? result.kept[0] ?? null };

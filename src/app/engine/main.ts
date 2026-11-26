@@ -7,7 +7,7 @@ import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { hostRequests, type HostRequestName, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
-import { engineHostEnv } from './hostEnv';
+import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
 import { Questions } from './questions';
 import { healthHost } from '../../plan/health';
@@ -124,6 +124,19 @@ async function respond(runtime: Runtime, name: string, params: unknown): Promise
   return { ok: false, error: { code: 'unknown_request', issues: [] } };
 }
 
+/** Questions to the main process that wait for its answer (a file dialog), by id. */
+const mainWaiting = new Map<number, (value: unknown) => void>();
+let nextMain = 1;
+const pickFiles = (cwd: string | undefined) =>
+  new Promise<string[]>((resolve) => {
+    if (!parent) {
+      return resolve([]);
+    }
+    const id = nextMain++;
+    mainWaiting.set(id, (value) => resolve(Array.isArray(value) ? value.filter((file): file is string => typeof file === 'string' && path.isAbsolute(file)) : []));
+    parent.postMessage({ type: 'pickFiles', id, cwd });
+  });
+
 parent?.on('message', (event) => {
   const message = event.data as { type?: string };
   if (message?.type === 'port' && event.ports[0]) {
@@ -132,6 +145,10 @@ parent?.on('message', (event) => {
     port.on('message', (incoming) => void answer(port, incoming.data));
     port.start();
     questions.joined(port);
+  } else if (message?.type === 'mainAnswer') {
+    const answer = event.data as { id?: number; value?: unknown };
+    mainWaiting.get(answer.id as number)?.(answer.value);
+    mainWaiting.delete(answer.id as number);
   } else if (message?.type === 'quit') {
     void quit().finally(() => process.exit(0));
   }
@@ -223,7 +240,8 @@ async function main(): Promise<void> {
   // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
   const tell = (topic: UpdateTopic) => toWindows({ type: 'topic', topic });
-  const env = engineHostEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
+  const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
+  const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const plan = createPlan(env, runtime, () => tell('plan'));
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
@@ -244,7 +262,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
-    ...windowRequests(env, runtime, toWindows),
+    ...windowRequests(env, runtime, out, home),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,
@@ -265,6 +283,11 @@ async function main(): Promise<void> {
     lock.release();
   };
   ready(runtime);
+  // (for checking the viewer without a person: RELAY_APP_SHOW_FILE=<file> shows it once the window is up)
+  if (process.env.RELAY_APP_SHOW_FILE) {
+    const shown = process.env.RELAY_APP_SHOW_FILE;
+    setTimeout(() => toWindows({ type: 'showFile', path: shown }), 1500);
+  }
   parent?.postMessage({ type: 'engine', state: 'ready', project: entry });
 }
 

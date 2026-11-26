@@ -8,9 +8,9 @@ import { Button } from './Button';
  */
 function Dialog({ title, children, actions, onCancel, wide }: { title: string; children?: ReactNode; actions?: ReactNode; onCancel(): void; wide?: boolean }) {
   const card = useRef<HTMLDivElement>(null);
-  // The first field, or else the main button, has the focus; Escape cancels from anywhere in it
+  // The first field, or else the main button, has the focus (Cancel, when the main button throws something away); Escape cancels from anywhere in it
   useEffect(() => {
-    const first = card.current?.querySelector<HTMLElement>('input, .k-btn-primary, .k-btn-danger');
+    const first = card.current?.querySelector<HTMLElement>('input, [data-focus], .k-btn-primary');
     first?.focus();
   }, []);
   const keys = (event: KeyboardEvent) => {
@@ -38,7 +38,9 @@ export function ConfirmDialog({ message, detail, action, danger, onAnswer }: { m
       onCancel={() => onAnswer(false)}
       actions={
         <>
-          <Button onClick={() => onAnswer(false)}>Cancel</Button>
+          <Button data-focus={danger ? '' : undefined} onClick={() => onAnswer(false)}>
+            Cancel
+          </Button>
           <Button variant={danger ? 'danger' : 'primary'} onClick={() => onAnswer(true)}>
             {action}
           </Button>

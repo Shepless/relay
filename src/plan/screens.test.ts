@@ -122,13 +122,71 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(told, ['setup']);
   });
 
-  test('the app answers every request the screens make, but for the viewer and change viewer of step 5', () => {
+  /** What the app's window requests sent to the windows and the main process. */
+  function windowOut() {
+    const sent: { windows: unknown[]; main: unknown[] } = { windows: [], main: [] };
+    return { sent, out: { toWindows: (message: unknown) => void sent.windows.push(message), toMain: (message: unknown) => void sent.main.push(message), pickFiles: async () => [] as string[], log: { info: () => undefined } } };
+  }
+
+  test('the app answers every request the screens make', () => {
     const { env, plan, screens } = inTheApp();
     const answered = new Set([
       ...Object.keys(screens.handlers),
       ...Object.keys(planRequests(plan, { runtime, root: () => env.root(), changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() })),
-      ...Object.keys(windowRequests(env, runtime, () => undefined)),
+      ...Object.keys(windowRequests(env, runtime, windowOut().out, tmp)),
     ]);
-    assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), ['host.openDiff', 'host.viewer.act', 'host.viewer.inRelay']);
+    assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), []);
+  });
+
+  test('the app shows a file in its own viewer, and says where it looked for one that is nowhere', async () => {
+    const { root, env } = inTheApp();
+    fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'docs', 'chart.png'), 'png');
+    const h = windowRequests(env, runtime, windowOut().out, tmp);
+    const found = (await h['host.viewer.inRelay']({ path: 'docs/chart.png' })) as { file: string; src: string; pdfWorker: string };
+    assert.strictEqual(found.file, path.join(root, 'docs', 'chart.png'));
+    assert.strictEqual(found.src, `relay-file://local${path.join(root, 'docs', 'chart.png')}`);
+    assert.match(found.pdfWorker, /^relay-file:\/\/local\/.*pdf\.worker\.min\.mjs$/);
+    // (found by the end of its path too)
+    assert.strictEqual(((await h['host.viewer.inRelay']({ path: 'chart.png' })) as { file: string }).file, path.join(root, 'docs', 'chart.png'));
+    const missing = (await h['host.viewer.inRelay']({ path: 'nowhere.md' })) as { file: string };
+    const said = (await h['host.viewer.read']({ file: missing.file })) as { looked?: string[] };
+    assert.deepStrictEqual(said.looked, [root]);
+  });
+
+  test('the viewer\'s buttons: edit opens VS Code at the line, the rest go to the computer', async () => {
+    const { env } = inTheApp();
+    const { sent, out } = windowOut();
+    const h = windowRequests(env, runtime, out, tmp);
+    const file = path.join(tmp, 'page.html');
+    await h['host.viewer.act']({ file, action: 'edit', line: 12 });
+    await h['host.viewer.act']({ file, action: 'reveal' });
+    await h['host.viewer.act']({ file, action: 'browser' });
+    await h['host.viewer.act']({ file, action: 'open' });
+    assert.deepStrictEqual(sent.main, [
+      { type: 'editor', path: file, line: 12 },
+      { type: 'reveal', path: file },
+      { type: 'browser', path: file },
+      { type: 'openPath', path: file },
+    ]);
+  });
+
+  test('what a chat changed in a file is shown against the file as it was when the chat began', async () => {
+    const { root, env } = inTheApp();
+    fs.mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    fs.writeFileSync(path.join(root, 'a.txt'), 'before\n');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one'], { cwd: root });
+    // (a chat in the project, with the project as it was when it began)
+    const chat = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'fake', cwd: root });
+    runtime.journal.setBaseTree(chat.id, (await runtime.changes.snapshot(root)) as string);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'after\n');
+    const compared: string[][] = [];
+    const h = windowRequests({ ...env, showDiff: async (left, right, title) => void compared.push([fs.readFileSync(left, 'utf8'), right, title]) }, runtime, windowOut().out, tmp);
+    assert.deepStrictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(root, 'a.txt') }), {});
+    assert.deepStrictEqual(compared, [['before\n', path.join(root, 'a.txt'), "a.txt (Coder's changes)"]]);
+    // (a file outside the chat's folder has no changes of the chat's to show)
+    assert.strictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(tmp, 'elsewhere.txt') }), undefined);
   });
 });
