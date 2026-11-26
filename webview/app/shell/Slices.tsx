@@ -572,30 +572,8 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
     );
   }
   if (phase === 'done') {
-    return (
-      <section className="k-box">
-        <div className="k-line">
-          <Dot of="ok" />
-          <b>
-            Done.{' '}
-            {slice.record?.mergeCommit ? (
-              <>
-                Merged into <code>{into}</code> as <code>{slice.record.mergeCommit}</code>.
-              </>
-            ) : (
-              'Merged.'
-            )}
-          </b>
-        </div>
-        {slice.record ? (
-          <div className="k-line">
-            <Button variant="link" onClick={() => act.openFile(receiptOf(slice.specPath))}>
-              Open its receipt
-            </Button>
-          </div>
-        ) : null}
-      </section>
-    );
+    // (nothing to say on a done slice's Overview: its steps say it is merged, and its receipt is in the bar)
+    return null;
   }
   if (entry.group === 'needs') {
     // (approved, and merging by itself is turned off)
@@ -635,42 +613,18 @@ function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceE
   );
 }
 
-/** How many checks the Overview lists before "Show all". */
-const CHECKS_SHOWN = 6;
-const PROOF: Record<string, string> = { tests: 'Proof: tests', product: 'Proof: in the product', hand: 'Proof: by hand' };
-
 /**
- * A slice's plan as lists (the approved design): its checks, the first few with the rest behind "Show all", how each
- * stands; its tasks; what it needs first and what it unlocks; then the whole plan file, opened in Relay's viewer.
+ * A slice's plan as lists: its tasks, what it needs first and what it unlocks, then the whole plan file, opened in
+ * Relay's viewer. Its checks are on Evidence, not here (the owner, 2026-11-26).
  */
 function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
   const { slice, milestone } = entry;
-  const [all, setAll] = useState(false);
-  const checks = slice.checks ?? [];
-  const shown = all ? checks : checks.slice(0, CHECKS_SHOWN);
   const titleOf = (specPath: string) => milestone.slices.find((other) => other.specPath === specPath)?.title ?? specPath.split('/').pop();
   const needs = slice.needs.map((specPath) => ({ title: titleOf(specPath), done: !slice.blockedOn.includes(titleOf(specPath) ?? '') }));
   const tasks = slice.tasks ?? [];
   return (
     <>
-      <Label end={checks.length ? <span className="rl-muted">{checks.length}, written before any code</span> : undefined}>Checks</Label>
-      <div className="rl-plist">
-        {shown.map((check, index) => (
-          <div key={check.id} className="rl-pitem">
-            <StatusDot tone={check.status === 'met' ? 'done' : check.status === 'not-met' ? 'bad' : 'open'} />
-            <span>
-              {index + 1}. <Inline text={check.text} />
-              {check.kind ? <span className="rl-sub">{PROOF[check.kind]}</span> : null}
-            </span>
-          </div>
-        ))}
-        {!checks.length ? <p className="k-empty">Its plan lists no checks.</p> : null}
-        {checks.length > CHECKS_SHOWN ? (
-          <button type="button" className="rl-pitem rl-pmore" onClick={() => setAll(!all)}>
-            {all ? 'Show fewer' : `Show all ${checks.length} checks`}
-          </button>
-        ) : null}
-      </div>
+      {/* (its checks are on Evidence, with how each stands and what shows it) */}
       {tasks.length ? (
         <>
           <Label>Tasks</Label>
@@ -1273,7 +1227,7 @@ export function SliceSide({ entry, history, job, now, onAgent }: { entry: SliceE
         </div>
         {timeline.map((item, index) => (
           <div key={item.key} className="rl-tl">
-            <Dot of={item.tone === 'bad' ? 'bd' : item.tone === 'ok' ? 'ok' : 'num'}>{timeline.length - index}</Dot>
+            <Dot of={item.tone === 'bad' ? 'bd' : item.tone === 'ok' ? 'ok' : 'num'}>{index + 1}</Dot>
             <b>{item.title}</b>
             <span className="rl-w">{agoOf(item.at, now)}</span>
             {item.detail ? <span className="rl-d">{item.detail}</span> : null}

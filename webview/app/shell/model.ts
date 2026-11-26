@@ -126,10 +126,10 @@ export interface TimelineEntry {
   tone: 'ok' | 'bad' | 'plain';
 }
 
-/** A slice's history as its timeline, newest first: each move, each clash, each retry, in plain words. */
+/** A slice's history as its timeline, earliest first: each move, each clash, each retry, in plain words. */
 export function timelineOf(events: SliceEvent[]): TimelineEntry[] {
   return [...events]
-    .sort((a, b) => b.seq - a.seq)
+    .sort((a, b) => a.seq - b.seq)
     .map((event): TimelineEntry => {
       const entry = { key: event.seq, at: event.at };
       if (event.kind === 'clash') {

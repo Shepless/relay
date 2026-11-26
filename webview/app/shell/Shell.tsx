@@ -460,6 +460,8 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   const under = view?.kind === 'chat' ? [...place.over.slice(0, -1), base].reverse().find((candidate): candidate is Extract<View, { kind: 'slice' }> => candidate?.kind === 'slice') : undefined;
   const sideEntry = slice ?? (view?.kind === 'chat' ? ((under && entryOf(under.specPath)) ?? chatRow?.slice) : undefined);
   const { history, job } = useSlice(bridge, sideEntry);
+  // (a slice's agents and timeline are beside its Overview only: its other tabs take the width)
+  const sideShown = view?.kind === 'slice' && view.tab !== 'overview' ? undefined : sideEntry;
 
   const deleteOld = () =>
     void bridge.host('host.deleteChats', { sessionIds: old }).then((answer) => {
@@ -470,7 +472,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     });
   const inside = {
     // (its job is beside it, on the right, when it is a slice's chat)
-    context: !!sideEntry,
+    context: !!sideShown,
     started: (id: string) => setPlace((current) => go.swap(current, { kind: 'chat', id })),
     openChat: showChat,
     openJob: (runId: string) => open({ kind: 'job', runId }),
@@ -666,8 +668,8 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   // The right: the context of what is in the middle
   const agentShown = view?.kind === 'agent' ? agents.find((candidate) => candidate.name === view.name) : undefined;
   const topicShown = view?.kind === 'topic' ? topics.find((candidate) => candidate.name === view.name) : undefined;
-  const sideBody = sideEntry ? (
-    <SliceSide entry={sideEntry} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
+  const sideBody = sideShown ? (
+    <SliceSide entry={sideShown} history={history} job={job} now={now} onAgent={(name, sessionId) => (sessionId && !(view?.kind === 'chat' && view.id === sessionId) ? open({ kind: 'chat', id: sessionId }) : sessionId ? undefined : open({ kind: 'agent', name }))} />
   ) : agentShown ? (
     <AgentSide working={worksOn(dashboard, agentShown.name)} />
   ) : topicShown ? (
@@ -678,7 +680,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
   // (the context pane has the same bar as the other two, and it says what the pane shows)
   const sideColumn = sideBody ? (
     <>
-      <PaneBar title={sideEntry ? 'Agents and timeline' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
+      <PaneBar title={sideShown ? 'Agents and timeline' : agentShown ? 'What it is doing now' : topicShown ? 'How it is used' : 'A commit'} />
       {sideBody}
     </>
   ) : null;

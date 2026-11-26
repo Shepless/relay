@@ -28,7 +28,7 @@ export function notesText(files: ChangedFile[], notes: Record<string, string>): 
  * A change, file by file (docs/plans/relay-app.md, A.7), from git's own diff: each file headed by its name, its
  * lines added and removed, and who changed it and why; opened, its lines numbered, added in green and removed in
  * red, with a few around them. Click a line to write a note to the agent that made it; the notes wait in a tray
- * at the foot and go together. The first file is open; the rest open with a click.
+ * at the foot and go together. Every file starts closed, and opens with a click.
  */
 export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files: ChangedFile[]; /** The notes written so far, by line (noteKey). */ notes: Record<string, string>; onNotes(notes: Record<string, string>): void; /** Where the notes go, and its button's words ("Send to the Coder"). Left out: no notes can be written. */ send?: { label: string; to: string; run(text: string): void }; /** A file's name: opens it in Relay's viewer. */ onOpen?(path: string): void; empty?: string }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -61,8 +61,8 @@ export function Changes({ files, notes, onNotes, send, onOpen, empty }: { files:
         </span>
         {send ? <span className="k-changes-hint">Click a line to write a note to the agent that made it.</span> : null}
       </div>
-      {files.map((file, index) => {
-        const shown = open[file.path] ?? index === 0;
+      {files.map((file) => {
+        const shown = open[file.path] ?? false;
         return (
           <section key={file.path} className="k-diff" aria-label={file.path}>
             <div className="k-diff-head">
