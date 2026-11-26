@@ -106,3 +106,34 @@ export const gitJobSchema = z.object({
   actions: z.array(gitActionSchema),
 });
 export type GitJob = z.infer<typeof gitJobSchema>;
+
+/** One line of a change: added, removed or around them, with its number before and after. */
+export const changedLineSchema = z.object({ kind: z.enum(['+', '-', ' ']), old: z.number().nullable(), new: z.number().nullable(), text: z.string() });
+/** One file of a change, as git's own diff has it (docs/plans/relay-app.md, A.7), headed by who changed it and why. */
+export const changedFileSchema = z.object({
+  path: z.string(),
+  /** Where it was before, when it was moved. */
+  from: z.string().nullable(),
+  status: z.enum(['added', 'removed', 'changed', 'moved']),
+  added: z.number(),
+  removed: z.number(),
+  binary: z.boolean(),
+  /** Too long to show line by line: its numbers only. */
+  big: z.boolean(),
+  /** Who changed it (its commits' authors) and why (its last commit's subject); null while it is not committed yet. */
+  who: z.string().nullable(),
+  why: z.string().nullable(),
+  hunks: z.array(z.object({ header: z.string(), lines: z.array(changedLineSchema) })),
+});
+export type ChangedFile = z.infer<typeof changedFileSchema>;
+/** A slice's changes: in its own copy while it is built, or as merged into the project once it is in. */
+export const sliceChangesSchema = z.object({
+  from: z.enum(['copy', 'merge']),
+  /** What it is compared with, and what it is: commits, short. Tip is null in a copy (its files as they are now). */
+  base: z.string(),
+  tip: z.string().nullable(),
+  files: z.array(changedFileSchema),
+  /** Where the owner's notes on its lines go, and its button's words; null when they can go nowhere. */
+  notes: z.object({ label: z.string(), to: z.string() }).nullable().optional(),
+});
+export type SliceChanges = z.infer<typeof sliceChangesSchema>;

@@ -1316,3 +1316,180 @@ button.k-file:hover {
   outline: 1px solid var(--k-accent-line);
   outline-offset: 2px;
 }
+
+/* Changes: a change file by file, from git's own diff (docs/plans/relay-app.md, A.7). Each file a bordered box, its
+   head the file's name, its counts and who changed it and why; opened, its lines numbered, added green, removed red. */
+.k-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-changes-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--k-s-2) var(--k-s-3);
+}
+.k-label-text {
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+.k-changes-hint {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-diff {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow: hidden;
+  min-width: 0;
+}
+.k-diff-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--k-s-2);
+  padding-right: var(--k-s-2);
+  background: var(--k-head);
+}
+.k-diff-head > .k-btn {
+  margin-top: var(--k-s-1);
+}
+.k-diff-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-1) var(--k-s-3);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.k-diff-path {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.k-diff-tag {
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  padding: 0 var(--k-s-2);
+}
+.k-diff-who {
+  flex-basis: 100%;
+  padding-left: 22px;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-diff-says {
+  margin: 0;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-top: 1px solid var(--k-line);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-code {
+  overflow-x: auto;
+  border-top: 1px solid var(--k-line);
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  line-height: 1.6;
+}
+.k-code-gap {
+  padding: var(--k-s-1) var(--k-s-3);
+  color: var(--k-muted);
+  background: var(--k-head);
+  border-block: 1px solid var(--k-line);
+  white-space: pre;
+}
+.k-cl {
+  display: grid;
+  grid-template-columns: 48px 20px minmax(max-content, 1fr);
+}
+.k-cl-pick {
+  cursor: pointer;
+}
+.k-cl-pick:hover {
+  background: var(--k-hover);
+}
+.k-cl-add {
+  background: color-mix(in srgb, var(--k-done) 13%, transparent);
+}
+.k-cl-del {
+  background: color-mix(in srgb, var(--k-bad) 13%, transparent);
+}
+.k-cl-no {
+  padding-right: var(--k-s-2);
+  text-align: right;
+  color: var(--k-faint);
+  user-select: none;
+}
+.k-cl-sign {
+  text-align: center;
+  color: var(--k-faint);
+  user-select: none;
+}
+.k-cl-add .k-cl-sign {
+  color: var(--k-done);
+}
+.k-cl-del .k-cl-sign {
+  color: var(--k-bad);
+}
+.k-cl-text {
+  white-space: pre;
+  padding-right: var(--k-s-3);
+}
+.k-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  margin: var(--k-s-1) var(--k-s-3) var(--k-s-2) 68px;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-left: 2px solid var(--k-accent-line);
+  background: var(--k-sel);
+  border-radius: var(--k-r-sm);
+  font-family: var(--r-font, inherit);
+  font-size: var(--k-t-md);
+  white-space: normal;
+  max-width: 72ch;
+}
+.k-note-kept {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  color: var(--k-fg);
+  text-align: left;
+  white-space: pre-wrap;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--k-t-md);
+}
+.k-note textarea {
+  resize: vertical;
+}
+.k-tray {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-accent-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  font-size: var(--k-t-md);
+}

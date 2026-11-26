@@ -504,6 +504,37 @@ suite('Worktrees', function () {
     assert.equal(value((await runtime.request('git.job', { runId: 'no-such-job' })) as Outcome<GitJob | null>), null);
   });
 
+  test('a job\'s changes line by line, from git: in its copy as they are now (new files too, Relay\'s link left out), then who and why once committed, then as merged', async () => {
+    write('node_modules/dep/index.js', 'module.exports = 1;\n');
+    write('notes.txt', '1\n2\n3\n');
+    write('.relay/worktrees.json', JSON.stringify({ link: ['node_modules'] }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'Start the notes');
+    world.agents.Coder.onDispatch = [{ write: { path: 'notes.txt', text: '1\njob\n3\n' } }, { write: { path: 'added.txt', text: 'new\n' } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'edited', files: ['notes.txt'] } } }];
+    const lead = await open('Lead');
+    const job = startRun(lead, 'Notes');
+    await done(job.taskId);
+    await runtime.orchestrator.quiet();
+    const copy = trees().get(runtime.orchestration.getRun(job.runId)?.worktreeId as string) as NonNullable<ReturnType<Worktrees['get']>>;
+    const now = await trees().changes(copy.id);
+    assert.equal(now?.from, 'copy');
+    assert.equal(now?.tip, null);
+    assert.deepEqual(now?.files.map((file) => [file.path, file.status, file.added, file.removed, file.who]).sort(), [['added.txt', 'added', 1, 0, null], ['notes.txt', 'changed', 1, 1, null]]);
+    const notes = now?.files.find((file) => file.path === 'notes.txt');
+    assert.deepEqual(notes?.hunks[0].lines.map((line) => `${line.kind}${line.old ?? '·'}/${line.new ?? '·'} ${line.text}`), [' 1/1 1', '-2/· 2', '+·/2 job', ' 3/3 3']);
+    // Committed: each file says who changed it and why, from its commit
+    value(await trees().commit(copy.id, 'Notes: the job'));
+    const committed = await trees().changes(copy.id);
+    assert.deepEqual(committed?.files.map((file) => [file.path, file.why]).sort(), [['added.txt', 'Notes: the job'], ['notes.txt', 'Notes: the job']]);
+    assert.ok(committed?.files.every((file) => file.who));
+    // Merged: what the merge brought into the project
+    const merged = value(await trees().merge(copy.id, 'Add the notes'));
+    assert.ok(merged.commit, JSON.stringify(merged));
+    const into = await runtime.git.merged(repo, merged.commit as string);
+    assert.equal(into?.from, 'merge');
+    assert.deepEqual(into?.files.map((file) => [file.path, file.added, file.removed, file.why]).sort(), [['added.txt', 1, 0, 'Notes: the job'], ['notes.txt', 1, 1, 'Notes: the job']]);
+  });
+
   test('a clash is left in the worktree for an agent to settle: markers still there means it is undone; settled files are committed by Relay and the work carries on', async () => {
     write('notes.txt', '1\n2\n3\n');
     git(repo, 'add', '-A');

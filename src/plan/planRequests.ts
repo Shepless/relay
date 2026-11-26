@@ -65,6 +65,13 @@ export function planRequests(plan: Plan, deps: PlanRequestDeps) {
     'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
     'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
     'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
+    'host.slice.notes': async ({ specPath, text }: { specPath: string; text: string }) => plan.sliceNotes(specPath, text),
+    'host.slice.changes': async ({ specPath }: { specPath: string }) => {
+      const root = deps.root();
+      const changes = root ? await runtime.request('slice.changes', { project: root, specPath }) : undefined;
+      const go = plan.notesGo(specPath);
+      return changes?.ok && changes.value ? { ...changes.value, notes: go ? { label: go.label, to: go.to } : null } : null;
+    },
     'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
     'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
     'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {

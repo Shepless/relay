@@ -11,7 +11,8 @@ import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { GitRunner } from '../git/Git';
 import type { GitActivity } from '../git/GitActivity';
-import type { GitJob } from '../../shared/contracts/git';
+import type { GitJob, SliceChanges } from '../../shared/contracts/git';
+import { changesBetween } from '../git/changes';
 import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
@@ -900,6 +901,16 @@ export class Worktrees {
     const uncommitted = (await git.run(worktree.path, ['status', '--porcelain'])).stdout.split('\n').filter((line) => line.length > 3 && !skip.has(line.slice(3).replace(/\/$/, ''))).length;
     const started = (await git.run(this.into(worktree), ['log', '-1', '--format=%h%x09%s', base])).stdout.trim().split('\t');
     return { worktreeId: worktree.id, branch: worktree.branch, path: worktree.path, startedFrom: { sha: started[0] ?? base.slice(0, 7), subject: started[1] ?? '' }, yourBranch, behind, commits, uncommitted, files, links, preview: (await this.preview(id))?.yours ?? [] };
+  }
+
+  /** A copy's changes, line by line, from where it started to its files as they are now (docs/plans/relay-app.md, A.7). */
+  async changes(id: string): Promise<SliceChanges | undefined> {
+    const worktree = this.get(id);
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+      return undefined;
+    }
+    const base = (await this.deps.git.run(this.into(worktree), ['merge-base', 'HEAD', worktree.branch])).stdout.trim() || worktree.baseCommit;
+    return { from: 'copy', base: base.slice(0, 7), tip: null, files: await changesBetween(this.deps.git, worktree.path, base, null, this.links(worktree)) };
   }
 
   /** Records the job's work going into the user's branch, with the merge it made. */

@@ -911,6 +911,53 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       changed();
       return answer?.ok ? answer.value.problem : 'The changes could not be asked for.';
     },
+    /**
+     * The owner's notes on lines of a slice's change (its Changes tab), sent together, and where they go is decided
+     * here only: one that waits for the owner's review goes back to its builder, as asking for changes does; one in
+     * the project becomes a new slice, linked to it, that Lead writes and builds; one being worked on goes into its
+     * chat, for the agent in charge to hand to its builder.
+     */
+    notesGo(specPath: string): { label: string; to: string; how: 'review' | 'slice' | 'chat'; chat?: string } | null {
+      const root = rootOf();
+      const record = root ? runtime.sliceRecords.get(root, specPath) : undefined;
+      if (!record) {
+        return null;
+      }
+      if (record.state === 'awaiting') {
+        return { label: 'Send to its builder', to: 'its builder', how: 'review' };
+      }
+      if (record.state === 'done') {
+        return { label: 'Send as a change request', to: 'Lead, as a new slice', how: 'slice' };
+      }
+      const chat = record.runId ? runtime.orchestration.getRun(record.runId)?.coordinatorSessionId : undefined;
+      return chat && runtime.journal.getSession(chat) ? { label: 'Send to its builder', to: 'its builder', how: 'chat', chat } : null;
+    },
+    async sliceNotes(specPath: string, text: string): Promise<{ problem: string | null; sentTo: string | null }> {
+      const root = rootOf();
+      const record = root ? runtime.sliceRecords.get(root, specPath) : undefined;
+      const go = this.notesGo(specPath);
+      if (!root || !record || !go) {
+        return { problem: !record ? 'This slice has no change to write notes on yet.' : 'This slice has no chat to send them to. Ask for the changes with Review plan.', sentTo: null };
+      }
+      const title = findSlice(load(root).roadmap, specPath)?.slice.title || specPath;
+      if (go.how === 'review') {
+        const problem = await this.requestSliceChanges(specPath, `My notes on lines of the change:\n\n${text}`);
+        return { problem, sentTo: problem ? null : go.to };
+      }
+      if (go.how === 'slice') {
+        const problem = await ask(
+          [
+            `The slice "${title}" (${specPath}) is in the project${record.mergeCommit ? ` (merged as ${record.mergeCommit})` : ''}. I read its change and want these things different:\n\n${text}`,
+            `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}". Use slice_save, then build it at once with slice_build. Tell me in a sentence what the new slice is called.`,
+          ].join('\n\n'),
+          `Changes to: ${title}`,
+        );
+        return { problem, sentTo: problem ? null : go.to };
+      }
+      const sent = await runtime.request('session.send', { sessionId: go.chat ?? '', text: `My notes on lines of this slice's change ("${title}"), for the agent building it. Hand them to it as they are, and have it change the work in its copy:\n\n${text}` });
+      changed();
+      return sent.ok ? { problem: null, sentTo: go.to } : { problem: sent.error.issues[0] || 'The notes could not be sent.', sentTo: null };
+    },
     /** The owner approves a finished milestone that waits for their review: it is merged. */
     async approveMilestone(id: string): Promise<string | null> {
       const root = rootOf();

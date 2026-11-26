@@ -1,4 +1,5 @@
-import type { GitCommit, GitCommitDetail, GitAction, GitActivityView, GitLeftover } from '../../shared/contracts/git';
+import type { GitCommit, GitCommitDetail, GitAction, GitActivityView, GitLeftover, SliceChanges } from '../../shared/contracts/git';
+import { mergedChanges } from './changes';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { GitRunner } from './Git';
@@ -54,6 +55,11 @@ export class GitActivity {
       repoRoot,
       limit,
     );
+  }
+
+  /** What a merge brought into the project, line by line. */
+  async merged(cwd: string, merge: string): Promise<SliceChanges | null> {
+    return mergedChanges(this.deps.git, (await this.repoOf(cwd)) ?? cwd, merge);
   }
 
   /** The project's git root for a folder in it, or undefined outside git. */

@@ -61,6 +61,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
       tables: 'all',
       everyMs: 500,
     },
+    // (a slice's changes, line by line: while it is built its copy changes with no word to Relay, so looked at again every few seconds)
+    'changes:': { build: hostOf('host.slice.changes', 'specPath'), tables: ['slices', 'worktrees', 'git_actions'], topics: ['plan'], everyMs: 1500, refreshMs: 5000 },
     'gitJob:': { build: hostOf('host.git.job', 'runId'), tables: ['git_actions', 'worktrees', 'checks'], everyMs: 1000, refreshMs: 4000 },
   };
   return new ViewHub(defs, log);

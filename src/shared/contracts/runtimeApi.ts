@@ -6,7 +6,7 @@ import { dashboardSchema, workSchema } from './dashboard';
 import { questionAnswerSchema } from './items';
 import { usageRowSchema } from './usage';
 import { worktreeSchema } from './worktrees';
-import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema } from './git';
+import { gitActivitySchema, gitCommitDetailSchema, gitCommitSchema, gitJobSchema, gitPreviewSchema, sliceChangesSchema } from './git';
 import { failureSchema, sliceCheckSchema, sliceEventSchema, sliceEvidenceSchema, sliceKnowledgeSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 import { productServiceSchema, productViewSchema } from './product';
 import { itemSchema, sessionSchema, turnSchema } from './journal';
@@ -287,6 +287,7 @@ export const runtimeRequests = {
   /** For each job under way, what adding its work would do to the user's uncommitted edits (a dry run; nothing is touched). */
   'git.preview': { params: z.object({ cwd: z.string().min(1) }), result: z.array(gitPreviewSchema) },
   /** One job's git for its side panel (null when its copy is gone): its copy, work, tests, a dry run of adding it, and what Relay did. */
+  'slice.changes': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: sliceChangesSchema.nullable() },
   'git.job': { params: z.object({ runId: z.string().min(1) }), result: gitJobSchema.nullable() },
   /** Drops one stash Relay made of the user's changes, as they asked. */
   'git.drop': { params: z.object({ cwd: z.string().min(1), stash: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },

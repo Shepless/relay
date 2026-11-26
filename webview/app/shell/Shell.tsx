@@ -28,7 +28,7 @@ import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
 import { useNow } from '../ui';
 import { AgentList, AgentSide, ChatList, CommitSide, FileView, GitSection, LogView, MilestonePage, SettingsSection, Suggestions, TopicList, TopicSide, topicLine } from './Sections';
-import { HOME_CLOSED, NeedPage, Num, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
+import { HOME_CLOSED, NeedPage, Num, SLICE_TABS, SliceList, SlicePage, SliceSide, useSlice, type SliceActions, type SliceTab } from './Slices';
 import { usePanels } from '../kit/Panel';
 import { PaneBar } from '../kit';
 import { agentsAsking, chatsAtWork, milestoneProgress, milestoneWaits, needsOf } from '../../../src/shared/needs';
@@ -183,6 +183,11 @@ export function placeOf(open: string | undefined): Place {
   if (section === 'product') {
     const picked: View = page === 'how' || page === 'backups' ? { kind: 'product', page } : page === 'service' && name ? { kind: 'product', page: 'service', name } : { kind: 'product', page: 'overview' };
     return { ...START, section: 'product', picked: { product: picked }, opened: true };
+  }
+  if (section === 'slice' && page && name) {
+    // ("slice/changes/<its plan's path>")
+    const tab = SLICE_TABS.find(([id]) => id === page)?.[0] ?? 'overview';
+    return { ...START, section: 'slices', picked: { slices: { kind: 'slice', specPath: (open ?? '').split('/').slice(2).join('/'), tab } }, opened: true };
   }
   return (SECTIONS.some(([id]) => id === section) || section === 'settings') ? { ...START, section: section as Section } : START;
 }
@@ -359,6 +364,8 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     fix: (specPath) => void bridge.host('host.plan.fixWithLead', { specPath }).then((answer) => feedback.tell(answer, 'Given to Lead. It is tried again by itself when Lead has finished.')),
     settle: (specPath, action) => void bridge.host('host.plan.settleFailure', { specPath, action }).then((answer) => feedback.tell(answer, 'Done. Trying again.')),
     refine: (specPath) => void bridge.host('host.plan.refine', { specPath }).then((answer) => feedback.tell(answer)),
+    notes: (specPath, text) =>
+      bridge.host('host.slice.notes', { specPath, text }).then((answer) => feedback.tell(answer, answer.ok && answer.value.sentTo ? `Your notes went to ${answer.value.sentTo}.` : 'Your notes were sent.')),
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));

@@ -323,6 +323,12 @@ all day (B.2), Relay's own commits would be mixed in with the work.
   as a message in the slice's chat. This replaces VS Code's gutter comments (`src/host/diffNotes.ts`), which
   only exist inside an editor.
 - **It replaces** `openDiff`, `git.showOverlap` and `git.compare`.
+- **Built (2026-11-26):** the kit piece `Changes` (`webview/app/kit/Changes.tsx`) and a slice's **Changes** tab. The
+  engine reads `git diff --patch` (`src/runtime/git/changes.ts`, parsed in `src/shared/diff.ts`): in the slice's copy
+  as it is now, new files included, while it is built; from its merge commit once it is in. Each file is headed by its
+  commits' authors and its last commit's subject until Part C records the agent and its reason. Notes go where one
+  rule says (`PlanService.notesGo`): waiting for the owner's review, back to its builder; in the project, to Lead as a
+  new linked slice; being built, into its chat. `openDiff`, `showOverlap` and `compare` still use the old route.
 
 #### A.8 Look
 

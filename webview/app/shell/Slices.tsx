@@ -8,7 +8,8 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Box, Code, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner } from '../kit';
+import { About, BarActions, Box, Changes, Code, Empty, Facts, Hint, Label, Mark, PaneBar, Row, Spinner } from '../kit';
+import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
 import { Chevron, Panel, useHolding } from '../kit/Panel';
@@ -18,8 +19,8 @@ import { Icon } from '../ui';
 import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
 
 /** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what happened to it, where its work is in git, and the knowledge its agents were given. */
-export type SliceTab = 'overview' | 'evidence' | 'history' | 'git' | 'knowledge';
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['history', 'History'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+export type SliceTab = 'overview' | 'evidence' | 'changes' | 'history' | 'git' | 'knowledge';
+export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['history', 'History'], ['git', 'Git'], ['knowledge', 'Knowledge']];
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {
@@ -46,6 +47,8 @@ export interface SliceActions {
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
   setAside?(specPath: string): void;
+  /** The owner's notes on lines of its change, sent together; resolves once sent (true) or refused. */
+  notes?(specPath: string, text: string): Promise<boolean>;
 }
 
 /**
@@ -1103,6 +1106,53 @@ function KnowledgeTab({ bridge, entry, act, now }: { bridge: Bridge; entry: Slic
   );
 }
 
+/** The owner's notes on a slice's change, kept while the window is open, so a tab switch or a new view loses none. */
+const drafts = new Map<string, Record<string, string>>();
+
+/**
+ * Changes: what the slice changed, line by line, from git (Relay's own diff viewer, docs/plans/relay-app.md, A.7):
+ * in its copy as it is now while it is built, as merged once it is in. Notes on lines go where the engine says.
+ */
+function ChangesTab({ bridge, entry, act }: { bridge: Bridge; entry: SliceEntry; act: SliceActions }) {
+  const { specPath } = entry.slice;
+  const changes = useView<SliceChanges | null>(bridge, `changes:${specPath}`);
+  const [notes, setNotes] = useState<Record<string, string>>(() => drafts.get(specPath) ?? {});
+  const keep = (next: Record<string, string>) => {
+    drafts.set(specPath, next);
+    setNotes(next);
+  };
+  if (changes === undefined) {
+    return <p className="k-empty">Reading its changes…</p>;
+  }
+  if (!changes) {
+    return <p className="k-empty">{entry.phase === 'plan' ? 'Nothing is built yet: its changes show here once it is.' : 'Its changes are not to be found: its copy is gone and it was not merged.'}</p>;
+  }
+  const go = changes.notes;
+  return (
+    <>
+      <p className="rl-muted">
+        {changes.from === 'merge' ? (
+          <>
+            As merged into your project: <code>{changes.base}</code> → <code>{changes.tip}</code>.
+          </>
+        ) : (
+          <>
+            In its own copy, as it is now, against where it started (<code>{changes.base}</code>).
+          </>
+        )}
+      </p>
+      <Changes
+        files={changes.files}
+        notes={notes}
+        onNotes={keep}
+        empty={changes.from === 'copy' ? 'Nothing changed yet: its builder is still reading.' : 'Its merge changed no files.'}
+        onOpen={changes.from === 'copy' ? undefined : (file) => act.openFile(file)}
+        send={go && act.notes ? { label: go.label, to: go.to, run: (text) => void act.notes?.(specPath, text).then((sent) => sent && keep({})) } : undefined}
+      />
+    </>
+  );
+}
+
 /** The slice page: where it is, its title and its one line, and its tabs. */
 export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; job: JobView | undefined; now: number }) {
   const { slice, milestone, phase } = entry;
@@ -1148,6 +1198,7 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
       </div>
       {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} onTab={onTab} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
+      {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (History: its story, one revision at a time, each a panel) */}
       {tab === 'history' ? (
         <div className="k-stack">

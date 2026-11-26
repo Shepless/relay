@@ -1212,6 +1212,19 @@ export class Runtime {
         const root = await this.git.repoOf(params.cwd);
         return root ? this.git.previews(root) : [];
       },
+      // (a slice's changes: as merged once it is in, else in its copy as they are now)
+      'slice.changes': async (params) => {
+        const record = this.sliceRecords.get(params.project, params.specPath);
+        if (!record) {
+          return null;
+        }
+        const merged = async () => (record.mergeCommit ? this.git.merged(params.project, record.mergeCommit) : null);
+        if (record.state === 'done') {
+          return merged();
+        }
+        const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
+        return (run?.worktreeId ? await this.worktrees?.changes(run.worktreeId) : undefined) ?? (await merged());
+      },
       'git.job': async (params) => {
         const run = this.orchestration.getRun(params.runId);
         const described = run?.worktreeId ? await this.worktrees?.describe(run.worktreeId) : undefined;

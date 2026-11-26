@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react';
 export { Panel, Chevron, usePanels, useHolding } from './Panel';
 export { Button, IconButton } from './Button';
 export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dialog';
+export { Changes, notesText, noteKey } from './Changes';
 import { Button, IconButton } from './Button';
 
 /** How something stands. The same few everywhere: it needs the owner, is being worked on, is done, went wrong, or none of these. */

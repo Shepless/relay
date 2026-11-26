@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import { About, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { useState, type ReactNode } from 'react';
+import type { ChangedFile } from '../../../src/shared/contracts/git';
+import { Changes, noteKey, About, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -23,6 +24,39 @@ const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   failed: { word: 'Failed', tone: 'bad' },
   planned: { word: 'Planned', tone: 'quiet' },
 };
+
+const SAMPLE_CHANGES: ChangedFile[] = [
+  {
+    path: 'alerts/discord.py',
+    from: null,
+    status: 'changed',
+    added: 3,
+    removed: 1,
+    binary: false,
+    big: false,
+    who: 'Coder',
+    why: 'Long alerts are split on sentences, not mid-word',
+    hunks: [
+      {
+        header: 'def send(message):',
+        lines: [
+          { kind: ' ', old: 40, new: 40, text: '    chunks = []' },
+          { kind: '-', old: 41, new: null, text: '    for i in range(0, len(message), 2000):' },
+          { kind: '+', old: null, new: 41, text: '    for part in split_sentences(message, limit=2000):' },
+          { kind: '+', old: null, new: 42, text: '        chunks.append(part)' },
+          { kind: '+', old: null, new: 43, text: '    return post_all(chunks)' },
+        ],
+      },
+    ],
+  },
+  { path: 'tests/test_discord.py', from: null, status: 'added', added: 24, removed: 0, binary: false, big: false, who: 'Coder', why: 'Proves check 2 with a 5,000-character alert', hunks: [] },
+  { path: 'docs/alerts.png', from: null, status: 'changed', added: 0, removed: 0, binary: true, big: false, who: null, why: null, hunks: [] },
+];
+
+function ChangesSample() {
+  const [notes, setNotes] = useState<Record<string, string>>({ [noteKey('alerts/discord.py', SAMPLE_CHANGES[0].hunks[0].lines[2])]: 'Keep the 2,000 limit in one named constant.' });
+  return <Changes files={SAMPLE_CHANGES} notes={notes} onNotes={setNotes} send={{ label: 'Send to its builder', to: 'its builder', run: noop }} onOpen={noop} />;
+}
 
 function Piece({ name, what, children }: { name: string; what: string; children: ReactNode }) {
   return (
@@ -303,6 +337,12 @@ export function Gallery({ data }: { data: GalleryData }) {
             <Code>milestone/{last.key}</Code>
             <Code>{pick(all.length - 1).commit ?? '48788d8'}</Code>
           </Line>
+        </Case>
+      </Piece>
+
+      <Piece name="Changes" what="A change, file by file, from git's own diff: Relay's diff viewer. Each file is a box headed by its name, its lines added and removed, and who changed it and why; opened, its lines are numbered, added in green and removed in red, with a few around them. Click a line to write a note to the agent that made it; the notes wait in a tray and go together.">
+        <Case says="A slice's Changes tab, with one note kept">
+          <ChangesSample />
         </Case>
       </Piece>
 
