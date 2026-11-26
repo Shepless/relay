@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 (2026-11-26)
 
 - **"The tests fail" only when tests really failed.** Relay guessed a project's test command from its files
   (`cargo test` for a Rust project). Where that program is not installed (argus builds its Rust inside Docker),
