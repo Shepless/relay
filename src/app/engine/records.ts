@@ -88,20 +88,20 @@ export class RecordsCommitter {
 }
 
 /**
- * Moves a project's `.relay/` into its records, once (A.4b):
- * 1. its files, committed or not, are copied in and committed there, naming the project commit they came from;
- * 2. the project gets one commit that removes `.relay/` and adds it to `.gitignore`, touching nothing else the
- *    owner has staged or changed;
- * 3. the project's earlier history of `.relay/` stays in its own git log.
- * Returns what was done, or why nothing was.
+ * Moves a project's records out of it, into Relay's own folder (A.4b), without touching anything of the owner's:
+ *
+ * 1. The records are copied into Relay's folder and committed there, once. From then on Relay uses that copy.
+ * 2. The project gets one commit, made only while it is in an ordinary state (a branch checked out, no merge, rebase
+ *    or cherry-pick under way; otherwise it is tried again on the next start): `.relay/` no longer tracked, and a
+ *    `.relay/` line in `.gitignore`. The commit is built from the project's last commit on an index of its own, so
+ *    nothing the owner staged or changed goes into it, and none of the project's hooks run.
+ * 3. The owner's own index and `.gitignore` are brought to match, keeping what they had staged or edited.
+ * 4. Only then is `.relay/` taken off the disk.
  */
 export function moveRecordsOutOfProject(project: string, dir: string): { moved: true; files: number } | { moved: false; reason: string } {
   const source = path.join(project, '.relay');
-  if (!fs.existsSync(source)) {
-    return { moved: false, reason: 'no .relay folder' };
-  }
   ensureRecordsRepo(dir);
-  const hasCommits = (() => {
+  const imported = (() => {
     try {
       git(dir, ['rev-parse', '-q', '--verify', 'HEAD']);
       return true;
@@ -109,32 +109,89 @@ export function moveRecordsOutOfProject(project: string, dir: string): { moved: 
       return false;
     }
   })();
-  if (hasCommits) {
-    return { moved: false, reason: 'the records already hold this project’s files' };
+  if (!fs.existsSync(source)) {
+    return { moved: false, reason: imported ? 'moved already' : 'no .relay folder' };
   }
-  fs.cpSync(source, dir, { recursive: true, filter: (from) => path.basename(from) !== '.git' });
-  const head = (() => {
-    try {
-      return git(project, ['rev-parse', '--short', 'HEAD']).trim();
-    } catch {
-      return 'no commit yet';
-    }
-  })();
-  commitRecords(dir, `Imported from the project at ${head}`);
+  // 1. Into Relay's folder, once (a move cut short before: Relay's copy is the one in use since, so it is kept)
+  if (!imported) {
+    fs.cpSync(source, dir, { recursive: true, filter: (from) => path.basename(from) !== '.git' });
+    const head = tryGit(project, ['rev-parse', '--short', 'HEAD'])?.trim() || 'no commit yet';
+    commitRecords(dir, `Imported from the project at ${head}`);
+  }
   const files = git(dir, ['ls-files']).split('\n').filter(Boolean).length;
 
-  // The project: .relay/ out of git and off the disk, and ignored from now on
-  const tracked = git(project, ['ls-files', '--', '.relay']).trim().length > 0;
-  if (tracked) {
-    git(project, ['rm', '-r', '-q', '--cached', '--', '.relay']);
+  // 2. The project's one commit, only in an ordinary state
+  const inGit = tryGit(project, ['rev-parse', '--is-inside-work-tree'])?.trim() === 'true';
+  if (inGit) {
+    const gitDir = path.resolve(project, git(project, ['rev-parse', '--git-dir']).trim());
+    const busy = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].find((name) => fs.existsSync(path.join(gitDir, name)));
+    const branch = tryGit(project, ['symbolic-ref', '-q', 'HEAD'])?.trim();
+    const head = tryGit(project, ['rev-parse', '-q', '--verify', 'HEAD'])?.trim();
+    if (busy || !branch || !head) {
+      return { moved: false, reason: busy ? 'a merge or rebase is under way in the project; tried again on the next start' : !branch ? 'no branch is checked out in the project; tried again on the next start' : 'the project has no commit yet; tried again on the next start' };
+    }
+    const tracked = git(project, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.relay']).trim().length > 0;
+    const line = '# Relay keeps its records outside the project\n.relay/\n';
+    const withLine = (text: string) => (/^\/?\.relay\/?\s*$/m.test(text) ? text : `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}`);
+    const headIgnore = tryGit(project, ['show', 'HEAD:.gitignore']) ?? '';
+    const ignoreAfter = withLine(headIgnore);
+    if (tracked || ignoreAfter !== headIgnore) {
+      const index = path.join(gitDir, 'relay-move-index');
+      const env = { ...process.env, GIT_INDEX_FILE: index };
+      try {
+        gitWith(project, ['read-tree', head], env);
+        if (tracked) {
+          gitWith(project, ['rm', '-r', '-q', '--cached', '--', '.relay'], env);
+        }
+        if (ignoreAfter !== headIgnore) {
+          const blob = gitWith(project, ['hash-object', '-w', '--stdin'], process.env, ignoreAfter).trim();
+          gitWith(project, ['update-index', '--add', '--cacheinfo', `100644,${blob},.gitignore`], env);
+        }
+        const tree = gitWith(project, ['write-tree'], env).trim();
+        const commit = gitWith(project, ['commit-tree', tree, '-p', head, '-m', 'Relay: moved its records out of the project'], { ...process.env, GIT_AUTHOR_NAME: 'Relay', GIT_AUTHOR_EMAIL: 'relay@relay.local', GIT_COMMITTER_NAME: 'Relay', GIT_COMMITTER_EMAIL: 'relay@relay.local' }).trim();
+        // (only if the branch is still where it was: nothing of the owner's is ever written over)
+        git(project, ['update-ref', '-m', 'Relay: moved its records out of the project', branch, commit, head]);
+      } finally {
+        fs.rmSync(index, { force: true });
+      }
+      // 3. The owner's own index and .gitignore, to match: what they staged or edited is kept, with the same two changes
+      if (tracked) {
+        tryGit(project, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', '.relay']);
+      }
+      if (ignoreAfter !== headIgnore) {
+        const staged = tryGit(project, [`show`, ':.gitignore']);
+        const stagedAfter = withLine(staged ?? '');
+        const blob = gitWith(project, ['hash-object', '-w', '--stdin'], process.env, stagedAfter).trim();
+        git(project, ['update-index', '--add', '--cacheinfo', `100644,${blob},.gitignore`]);
+        const file = path.join(project, '.gitignore');
+        const onDisk = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        if (withLine(onDisk) !== onDisk) {
+          fs.writeFileSync(file, withLine(onDisk));
+        }
+      }
+    }
   }
+
+  // 4. Off the disk, last of all
   fs.rmSync(source, { recursive: true, force: true });
-  const ignore = path.join(project, '.gitignore');
-  const ignored = fs.existsSync(ignore) ? fs.readFileSync(ignore, 'utf8') : '';
-  if (!/^\/?\.relay\/?\s*$/m.test(ignored)) {
-    fs.writeFileSync(ignore, `${ignored}${ignored && !ignored.endsWith('\n') ? '\n' : ''}# Relay keeps its records outside the project\n.relay/\n`);
-  }
-  git(project, ['add', '--', '.gitignore']);
-  git(project, [...RELAY_AUTHOR, 'commit', '-q', '-m', 'Relay: moved its records out of the project', '--', '.gitignore', ...(tracked ? ['.relay'] : [])]);
   return { moved: true, files };
+}
+
+/** Relay's own copy of a project's records has been made (its folder holds a commit). */
+export function recordsImported(dir: string): boolean {
+  return fs.existsSync(path.join(dir, '.git')) && tryGit(dir, ['rev-parse', '-q', '--verify', 'HEAD']) !== undefined;
+}
+
+/** A git command's output, or undefined when it fails. */
+function tryGit(cwd: string, args: string[]): string | undefined {
+  try {
+    return git(cwd, args);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A git command with its own environment, and text given to it to read. */
+function gitWith(cwd: string, args: string[], env: NodeJS.ProcessEnv, input?: string): string {
+  return execFileSync('git', args, { cwd, env, input, encoding: 'utf8', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 }

@@ -373,6 +373,12 @@ export class Runtime {
       check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
       autoMerge: () => deps.autoMerge?.() ?? true,
       outcomeReview: (project) => deps.outcomeReview?.(project) ?? 'never',
+      // (the merge queue: in the same line as a job's or a slice's work going into the project)
+      inLine: (work) => {
+        const next = this.landing.then(work);
+        this.landing = next.catch(() => undefined);
+        return next;
+      },
       retiring: async (project, key) => {
         const running = this.product.view(project).run;
         if (running?.target === key && running.state !== 'stopped') {

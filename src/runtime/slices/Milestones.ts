@@ -55,6 +55,11 @@ export interface MilestonesDeps {
   roadmap(project: string): RoadmapMilestone[] | undefined;
   /** Runs the project's tests in a folder, on behalf of a job (see Checks.run). */
   check(input: { runId: string; cwd: string; project: string }): Promise<CheckOutcome>;
+  /**
+   * The one line everything that goes into the owner's project waits in (a slice's or a chat's work, a milestone): a
+   * milestone is brought up to date, tested and merged in its turn, so nothing goes in on a combination never tested.
+   */
+  inLine?<T>(work: () => Promise<T>): Promise<T>;
   /** A finished milestone is merged by itself (the default). */
   autoMerge(): boolean;
   /** When the owner reviews an outcome before it is merged (never, unless they asked to be asked). */
@@ -301,7 +306,11 @@ export class Milestones {
     return null;
   }
 
-  private async merge(record: MilestoneRecord, again = false): Promise<void> {
+  private merge(record: MilestoneRecord, again = false): Promise<void> {
+    return this.deps.inLine ? this.deps.inLine(() => this.mergeNow(record, again)) : this.mergeNow(record, again);
+  }
+
+  private async mergeNow(record: MilestoneRecord, again = false): Promise<void> {
     const { git, log } = this.deps;
     const worktrees = this.deps.worktrees();
     const worktree = record.worktreeId ? worktrees?.get(record.worktreeId) : undefined;
@@ -360,11 +369,13 @@ export class Milestones {
     // is, and the merge is gone through again from the top. The owner is not asked about Relay's files
     const own = merged.ok ? [] : (blocking(merged.detail)?.[1].split(', ') ?? []);
     if (!again && own.length && own.every((file) => file.replace(/\\/g, '/').startsWith('.relay/')) && (await worktrees.keepRelay(worktree.repoRoot).catch(() => false))) {
-      return this.merge(record, true);
+      // (again in the turn it already has in the line: through the line it would wait behind itself for ever)
+      return this.mergeNow(record, true);
     }
     // The project moved on between bringing it into the milestone and merging (a commit made meanwhile): once more from the top
     if (!merged.ok && !again && !blocking(merged.detail) && /did not apply cleanly/.test(merged.detail)) {
-      return this.merge(record, true);
+      // (again in the turn it already has in the line: through the line it would wait behind itself for ever)
+      return this.mergeNow(record, true);
     }
     if (!merged.ok) {
       const inWay = blocking(merged.detail);

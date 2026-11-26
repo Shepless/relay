@@ -23,7 +23,7 @@ import { installBuiltins } from '../../config/Builtins';
 import { runtimeDeps } from '../../plan/runtimeDeps';
 import { useRecordsRoot } from '../../runtime/records';
 import { useWorkspace } from '../../utils/Workspace';
-import { moveRecordsOutOfProject, RecordsCommitter } from './records';
+import { moveRecordsOutOfProject, recordsImported, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 import { readSettings } from '../../shared/settings';
 
@@ -49,12 +49,13 @@ interface MessagePortLike {
 const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
 
 /**
- * Whether the project's records have been moved out of it into Relay's own folder (A.4b). Until then the app reads
- * the project's `.relay/` where it is. Either way the app does all its own work: resuming chats cut off by a quit,
+ * Whether the project's records move out of it into Relay's own folder (A.4b): on (owner, 2026-11-26), unless
+ * RELAY_APP_TAKE_OVER=0. The move is safe to make at any start (see moveRecordsOutOfProject); with it off, the app
+ * reads the project's `.relay/` where it is. Either way the app does all its own work: resuming chats cut off by a quit,
  * adding approved work, keeping knowledge up to date (owner, 2026-11-26: Relay is the app now, not the VS Code
  * extension; the two must not be run on the same project at once).
  */
-const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER === '1';
+const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER !== '0';
 
 /** The log is kept to 5 MB: past that it is moved to `relay.log.1` (one older log kept) and a new one begun. */
 const LOG_LIMIT = 5 * 1024 * 1024;
@@ -223,9 +224,18 @@ async function main(): Promise<void> {
   }
   const recordsDir = path.join(home, 'records');
   let records: RecordsCommitter | undefined;
+  // (Relay's own folder is used once the records are in it, or when the project has none to bring: a move that failed
+  // part-way leaves the project's .relay/ in use, and is tried again on the next start)
+  let ownRecords = false;
   if (TAKEN_OVER) {
-    const moved = moveRecordsOutOfProject(entry.root, recordsDir);
-    projectLog.info('app.records', moved);
+    try {
+      projectLog.info('app.records', moveRecordsOutOfProject(entry.root, recordsDir));
+    } catch (error) {
+      projectLog.warn('app.records_move_failed', { message: error instanceof Error ? error.message : String(error) });
+    }
+    ownRecords = recordsImported(recordsDir) || !fs.existsSync(path.join(entry.root, '.relay'));
+  }
+  if (ownRecords) {
     // (the same folder however its path is written: git gives the real path, /private/tmp where the project was opened as /tmp)
     const real = (folder: string) => {
       try {
