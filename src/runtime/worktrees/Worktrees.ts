@@ -15,6 +15,7 @@ import type { GitJob } from '../../shared/contracts/git';
 import { Consents } from '../store/Consents';
 import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
 import { WORKTREE_TRANSITIONS } from '../store/transitions';
+import { recordsInProject, recordsRoot } from '../records';
 
 const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
   created_at AS createdAt, removed_at AS removedAt, kind, target_id AS targetId`;
@@ -108,7 +109,8 @@ export class Worktrees {
 
   private async keepRelayNow(repoRoot: string): Promise<boolean> {
     const { git, log } = this.deps;
-    if (!fs.existsSync(path.join(repoRoot, '.relay'))) {
+    // (in the app the records are kept outside the project, and nothing of Relay's is ever committed to it)
+    if (!recordsInProject(repoRoot) || !fs.existsSync(path.join(repoRoot, '.relay'))) {
       return false;
     }
     const changed = await git.run(repoRoot, ['status', '--porcelain', '--untracked-files=all', '--', '.relay']);
@@ -163,7 +165,7 @@ export class Worktrees {
   /** What was changed in Relay's folder in a copy whose job is at rest, moved to the project's own now (see relayOut). */
   async relayFrom(id: string): Promise<{ carried: string[]; left: string[] }> {
     const worktree = this.get(id);
-    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path)) {
+    if (!worktree || worktree.state !== 'ready' || !fs.existsSync(worktree.path) || !recordsInProject(worktree.repoRoot)) {
       return { carried: [], left: [] };
     }
     // (asked often, of every copy: only one with changes there is looked at more closely)
@@ -281,7 +283,7 @@ export class Worktrees {
    * and links them into the copies of it that exist already. Only something git ignores is ever linked.
    */
   async addLinks(repoRoot: string, add: string[]): Promise<string[]> {
-    const file = path.join(repoRoot, '.relay', 'worktrees.json');
+    const file = path.join(recordsRoot(repoRoot), 'worktrees.json');
     let raw: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
@@ -312,7 +314,7 @@ export class Worktrees {
   /** The project's `.relay/worktrees.json`, or the defaults (nothing linked, copied or run) when there is none or it is not valid. */
   settingsOf(repoRoot: string): WorktreeSettings {
     try {
-      const parsed = validate(worktreeSettingsSchema, JSON.parse(fs.readFileSync(path.join(repoRoot, '.relay', 'worktrees.json'), 'utf8')));
+      const parsed = validate(worktreeSettingsSchema, JSON.parse(fs.readFileSync(path.join(recordsRoot(repoRoot), 'worktrees.json'), 'utf8')));
       if (parsed.ok) {
         return parsed.value;
       }

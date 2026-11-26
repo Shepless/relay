@@ -4,6 +4,7 @@ import * as nodePath from 'node:path';
 
 import { unquote, yamlValue } from '../utils/FrontMatter';
 import { relayDir } from '../utils/RelayHome';
+import { projectRelative, recordsRoot } from '../runtime/records';
 
 /**
  * Knowledge areas: what an expert knows, kept apart from its instructions. One folder
@@ -62,7 +63,7 @@ const TEXT = /\.(md|markdown|txt)$/i;
 /** Where areas live: each project's `.relay/knowledge` first (wins on equal names), then the shared one. */
 export function knowledgeDirs(workspaceFolders: string[], home = os.homedir()): Array<{ dir: string; scope: KnowledgeArea['scope']; root?: string }> {
   return [
-    ...workspaceFolders.map(ws => ({ dir: nodePath.join(ws, '.relay', 'knowledge'), scope: 'project' as const, root: ws })),
+    ...workspaceFolders.map(ws => ({ dir: nodePath.join(recordsRoot(ws), 'knowledge'), scope: 'project' as const, root: ws })),
     { dir: nodePath.join(relayDir(home), 'knowledge'), scope: 'shared' },
   ];
 }
@@ -121,7 +122,7 @@ export function readArea(dir: string, scope: KnowledgeArea['scope'], root?: stri
     const base = inc.startsWith('~/') ? nodePath.join(os.homedir(), inc.slice(2)) : nodePath.isAbsolute(inc) ? inc : root ? nodePath.join(root, inc) : undefined;
     if (!base) { return []; }
     const paths = fs.existsSync(base) && fs.statSync(base).isFile() ? [base] : textFiles(base);
-    return paths.map(p => file(p, root ? nodePath.relative(root, p) : p));
+    return paths.map(p => file(p, root ? projectRelative(root, p) : p));
   });
   const files = [...own, ...extra];
   return {

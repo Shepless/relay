@@ -1,6 +1,7 @@
 import * as nodePath from 'node:path';
 
 import type { MilestoneState, SliceState, WorkspaceRoadmap } from './Roadmap';
+import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
 
 /**
  * What the Roadmap Board and the Cockpit's Plan tab draw: the workspace roadmap flattened to
@@ -84,7 +85,7 @@ function sliceOf(s: SliceState, all: readonly SliceState[], root: string): Board
     acceptance: { done: acc.filter(a => a.checked).length, total: acc.length },
     // (absent rather than undefined: the model crosses to the page as JSON)
     ...(s.receipt ? { receipt: {
-      ...(s.receipt.file ? { file: posix(nodePath.relative(root, s.receipt.file)) } : {}),
+      ...(s.receipt.file ? { file: projectRelative(root, s.receipt.file) } : {}),
       date: s.receipt.date, run: s.receipt.run, verdict: s.receipt.verdict, rounds: s.receipt.rounds, files: s.receipt.files.length,
       ...(s.receipt.checkPassed !== undefined ? { checkPassed: s.receipt.checkPassed } : {}),
       ...(s.receipt.acceptance ? { acceptance: { met: s.receipt.acceptance.met, total: s.receipt.acceptance.total } } : {}),
@@ -137,8 +138,8 @@ export function roadmapBoardModel(ws: WorkspaceRoadmap, focusFile?: string): Boa
  */
 export function boardPathInRelay(root: string, rel: unknown): string | undefined {
   if (typeof rel !== 'string' || !rel || rel.includes('\0')) { return undefined; }
-  const abs = nodePath.resolve(root, rel);
-  const relay = nodePath.join(nodePath.resolve(root), '.relay') + nodePath.sep;
+  const abs = recordPath(root, rel);
+  const relay = nodePath.resolve(recordsRoot(root)) + nodePath.sep;
   return abs.startsWith(relay) ? abs : undefined;
 }
 

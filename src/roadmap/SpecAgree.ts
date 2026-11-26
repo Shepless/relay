@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
-import * as nodePath from 'node:path';
 import { outsideRelayReason, specBodyHash } from './Roadmap';
+import { recordPath } from '../runtime/records';
 
 /**
  * Recording that a slice's spec is agreed: its front matter gets `agreed-hash`, the fingerprint of
@@ -23,7 +23,7 @@ export function stampAgreed(text: string): string {
  * what went wrong, or undefined.
  */
 export function agreeSpec(root: string, specPath: string, asRead?: string): string | undefined {
-  const file = nodePath.resolve(root, specPath);
+  const file = recordPath(root, specPath);
   const outside = outsideRelayReason(root, file);
   if (outside) {
     return `${specPath} ${outside}`;

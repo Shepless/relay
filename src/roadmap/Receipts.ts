@@ -4,6 +4,7 @@ import * as nodePath from 'node:path';
 import { listItem, parseFrontMatter, yamlValue } from '../utils/FrontMatter';
 import { parseList } from '../team/AgentDefinitions';
 import { ACCEPTANCE_REASONS, ACCEPTANCE_STATUSES, type AcceptanceResult } from './Verification';
+import { recordsRoot } from '../runtime/records';
 
 /**
  * Run receipts: what a run started from a slice spec did, as a report in the project's
@@ -70,7 +71,7 @@ const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replac
 const posix = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 
 export function reportsDirOf(wsRoot: string): string {
-  return nodePath.join(wsRoot, '.relay', 'reports');
+  return nodePath.join(recordsRoot(wsRoot), 'reports');
 }
 
 /**

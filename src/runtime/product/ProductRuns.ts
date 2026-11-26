@@ -7,6 +7,7 @@ import type { Milestones } from '../slices/Milestones';
 import type { SliceRecords } from '../slices/SliceRecords';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
+import { recordsRoot } from '../records';
 
 /** How long starting or stopping the product may take. */
 const RUN_MS = 10 * 60_000;
@@ -44,7 +45,7 @@ export class ProductRuns {
 
   /** The project's run recipe, or why there is none to use. */
   recipe(project: string): { recipe: RunRecipe | null; problem: string | null } {
-    const file = path.join(project, '.relay', 'run.json');
+    const file = path.join(recordsRoot(project), 'run.json');
     if (!fs.existsSync(file)) {
       return { recipe: null, problem: null };
     }

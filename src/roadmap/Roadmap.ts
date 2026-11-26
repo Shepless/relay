@@ -6,6 +6,7 @@ import { parseFrontMatter } from '../utils/FrontMatter';
 import { fingerprint } from '../utils/Logger';
 import { parseList } from '../team/AgentDefinitions';
 import { receiptLine, type RunReceipt } from './Receipts';
+import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
 
 /**
  * A project's roadmap in three levels, all Markdown in its `.relay/`:
@@ -355,7 +356,7 @@ function read(file: string): string | undefined {
  * edited roadmap must not lead a read or a write out of the project's `.relay/`.
  */
 export function outsideRelayReason(wsRoot: string, abs: string): string | undefined {
-  const relayDir = nodePath.resolve(wsRoot, '.relay');
+  const relayDir = nodePath.resolve(recordsRoot(wsRoot));
   const target = nodePath.resolve(abs);
   const rel = nodePath.relative(relayDir, target);
   if (!rel || rel === '..' || rel.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(rel)) { return 'is outside .relay/'; }
@@ -394,7 +395,7 @@ function readInRelay(wsRoot: string, abs: string): { text?: string; problem?: st
  * not. `specPath` is relative to the workspace root (or absolute).
  */
 export function readSliceSpec(wsRoot: string, specPath: string): SliceSpec | string {
-  const abs = nodePath.resolve(wsRoot, specPath);
+  const abs = recordPath(wsRoot, specPath);
   const { text, problem } = readInRelay(wsRoot, abs);
   return text === undefined ? `${posix(specPath)} ${problem}` : parseSliceSpec(text, abs);
 }
@@ -462,7 +463,7 @@ export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: R
   const dir = nodePath.dirname(roadmap.file);
   const slices: SliceState[] = roadmap.slices.map(entry => {
     const abs = nodePath.resolve(dir, entry.specFile);
-    const specPath = posix(nodePath.relative(root, abs));
+    const specPath = projectRelative(root, abs);
     const { text, problem } = readInRelay(root, abs);
     const spec = text === undefined ? undefined : parseSliceSpec(text, abs);
     if (text === undefined) { roadmap.errors.push(`line ${entry.line}: spec ${entry.specFile} ${problem}`); }
@@ -491,7 +492,7 @@ export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: R
  */
 export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}): WorkspaceRoadmap {
   const errors: string[] = [];
-  const projectFile = nodePath.join(wsRoot, '.relay', 'roadmap.md');
+  const projectFile = nodePath.join(recordsRoot(wsRoot), 'roadmap.md');
   const projectRead = readInRelay(wsRoot, projectFile);
   const projectText = projectRead.text;
   if (projectRead.problem && projectRead.problem !== 'not found') { errors.push(`roadmap.md ${projectRead.problem}`); }
@@ -503,15 +504,15 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
     let roadmap: MilestoneRoadmap | undefined;
     if (roadmapAbs) {
       const { text, problem } = readInRelay(wsRoot, roadmapAbs);
-      if (text === undefined) { errors.push(`${base.id}: sub-roadmap ${posix(nodePath.relative(wsRoot, roadmapAbs))} ${problem}`); } else { roadmap = parseMilestoneRoadmap(text, roadmapAbs); seen.add(nodePath.resolve(roadmapAbs)); }
+      if (text === undefined) { errors.push(`${base.id}: sub-roadmap ${projectRelative(wsRoot, roadmapAbs)} ${problem}`); } else { roadmap = parseMilestoneRoadmap(text, roadmapAbs); seen.add(nodePath.resolve(roadmapAbs)); }
     }
     const rolled = roadmap ? rollUpMilestone(wsRoot, roadmap, opts) : { slices: [], totalSlices: 0, shippedOrVerifiedCount: 0, progressPct: 0, unblockedSlices: [] };
-    const roadmapPath = roadmapAbs ? posix(nodePath.relative(wsRoot, roadmapAbs)) : undefined;
+    const roadmapPath = roadmapAbs ? projectRelative(wsRoot, roadmapAbs) : undefined;
     if (roadmap) { errors.push(...roadmap.errors.map(e => `${roadmapPath}: ${e}`)); }
     const declared = base.status;
     milestones.push({ ...base, ...rolled, roadmapPath, derivedStatus: rolled.totalSlices ? rolled.derivedStatus ?? declared : declared });
   };
-  const milestonesDir = nodePath.join(wsRoot, '.relay', 'milestones');
+  const milestonesDir = nodePath.join(recordsRoot(wsRoot), 'milestones');
   let extra: string[] = [];
   try { extra = fs.readdirSync(milestonesDir).filter(n => fs.existsSync(nodePath.join(milestonesDir, n, 'roadmap.md'))).sort(); } catch { /* none */ }
   // A milestone with no link to its list still owns the folder named after it (or whose list names it)
@@ -519,7 +520,7 @@ export function loadWorkspaceRoadmap(wsRoot: string, opts: RoadmapOptions = {}):
   const same = (a: string, b: string) => !!a && (a === b.toLowerCase() || a === slugOf(b));
   for (const m of project?.milestones ?? []) {
     const folder = m.subRoadmap ? undefined : extra.find(n => names(n).some(v => same(v, m.id) || same(v, m.title)));
-    add(m, m.subRoadmap ? nodePath.resolve(wsRoot, m.subRoadmap) : folder ? nodePath.resolve(milestonesDir, folder, 'roadmap.md') : undefined);
+    add(m, m.subRoadmap ? recordPath(wsRoot, m.subRoadmap) : folder ? nodePath.resolve(milestonesDir, folder, 'roadmap.md') : undefined);
   }
   for (const n of extra) {
     const abs = nodePath.resolve(milestonesDir, n, 'roadmap.md');

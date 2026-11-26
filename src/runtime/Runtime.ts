@@ -57,6 +57,7 @@ import { callTool, describeTools, type KnowledgePack, type ToolContext } from '.
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
+import { recordPath, recordsRoot } from './records';
 
 /** What the runtime is given instead of reaching for it, so tests can replace each one. */
 export interface RuntimeDeps {
@@ -474,8 +475,8 @@ export class Runtime {
       if (!found) {
         return undefined;
       }
-      const rulesFile = nodePath.join(project, '.relay', 'rules.md');
-      const settingsFile = nodePath.join(project, '.relay', 'worktrees.json');
+      const rulesFile = nodePath.join(recordsRoot(project), 'rules.md');
+      const settingsFile = nodePath.join(recordsRoot(project), 'worktrees.json');
       const before = (file: string) => {
         try {
           return fs.readFileSync(file, 'utf8');
@@ -686,7 +687,7 @@ export class Runtime {
         specSignoff: (caller, input) => {
           const session = this.journal.getSession(caller);
           const root = session ? projectOf(session) : undefined;
-          const file = root ? nodePath.resolve(root, input.specPath) : undefined;
+          const file = root ? recordPath(root, input.specPath) : undefined;
           // A spec is read from inside the project only
           if (!root || !file || !file.startsWith(root + nodePath.sep) || !fs.existsSync(file)) {
             return refuse('not_found', `there is no spec at ${input.specPath} in this project`);
@@ -713,7 +714,7 @@ export class Runtime {
           if (!session) {
             return refuse('not_found', 'unknown session');
           }
-          const dir = nodePath.join(projectOf(session), '.relay', 'reports');
+          const dir = nodePath.join(recordsRoot(projectOf(session)), 'reports');
           const name = `${new Date(clock.now()).toISOString().slice(0, 10)}-${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report'}`;
           fs.mkdirSync(dir, { recursive: true });
           for (let n = 1; n < 100; n++) {
@@ -1566,8 +1567,8 @@ export class Runtime {
       this.journal.upsertItem({ sessionId: run.coordinatorSessionId, itemId: `slice-result:${run.id}`, kind: 'notice', payload: { noticeKind: 'slice_result', state: record.state, title, text: sliceResultLine(facts), specPath: record.specPath, receipt } });
     }
     try {
-      fs.mkdirSync(nodePath.join(record.project, '.relay', 'reports'), { recursive: true });
-      fs.writeFileSync(nodePath.join(record.project, receipt), sliceReceipt(facts));
+      fs.mkdirSync(nodePath.join(recordsRoot(record.project), 'reports'), { recursive: true });
+      fs.writeFileSync(recordPath(record.project, receipt), sliceReceipt(facts));
     } catch {
       this.core.log.warn('slice.receipt_failed', { sliceId: record.id });
     }

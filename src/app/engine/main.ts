@@ -4,6 +4,8 @@ import { Runtime } from '../../runtime/Runtime';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
 import { relayDir } from '../../utils/RelayHome';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
+import { useRecordsRoot } from '../../runtime/records';
+import { moveRecordsOutOfProject, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 
 /**
@@ -26,8 +28,13 @@ interface MessagePortLike {
 
 const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
 
-/** Off until the extension steps aside for projects the app has taken over (A.11, stage 1). */
-const ACTS_ON_ITS_OWN = false;
+/**
+ * Whether the app has taken the project over from the VS Code extension (A.11). Until the extension steps aside
+ * for such projects (later in stage 1), it hasn't: the app then reads the project's `.relay/` where it is, and
+ * neither resumes cut-off chats nor adds work by itself, since both would otherwise act on the project at once.
+ * Once taken over, the records move out of the project (A.4b) and the app does all of it.
+ */
+const TAKEN_OVER = process.env.RELAY_APP_TAKE_OVER === '1';
 
 /** The log is kept to 5 MB: past that it is moved to `relay.log.1` (one older log kept) and a new one begun. */
 const LOG_LIMIT = 5 * 1024 * 1024;
@@ -103,7 +110,16 @@ async function main(): Promise<void> {
   if (imported) {
     log.info('app.settings_imported', { keys: imported.length });
   }
-  const settings = new SettingsFiles(path.join(home, 'records', 'settings.json'), () => log.info('app.settings_changed'));
+  const recordsDir = path.join(home, 'records');
+  let records: RecordsCommitter | undefined;
+  if (TAKEN_OVER) {
+    const moved = moveRecordsOutOfProject(entry.root, recordsDir);
+    log.info('app.records', moved);
+    useRecordsRoot((project) => (path.resolve(project) === path.resolve(entry.root) ? recordsDir : path.join(project, '.relay')));
+    records = new RecordsCommitter(recordsDir, log);
+    records.start();
+  }
+  const settings = new SettingsFiles(path.join(recordsDir, 'settings.json'), () => log.info('app.settings_changed'));
   settings.watch();
   const store = prepareStore(entry);
   if (store.copiedFrom) {
@@ -120,8 +136,8 @@ async function main(): Promise<void> {
     outcomeReview: () => settings.read.outcomeReview(),
     // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither resumes
     // cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
-    continueAfterRestart: ACTS_ON_ITS_OWN && settings.read.continueAfterRestart(),
-    autoMerge: () => ACTS_ON_ITS_OWN && settings.read.addWhenChecked(),
+    continueAfterRestart: TAKEN_OVER && settings.read.continueAfterRestart(),
+    autoMerge: () => TAKEN_OVER && settings.read.addWhenChecked(),
     worktreesHome: path.join(relayDir(), 'worktrees'),
     recordsHome: path.join(relayDir(), 'records'),
     mcpServer: { script: path.join(resources, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
@@ -154,6 +170,7 @@ async function main(): Promise<void> {
 
   quit = async () => {
     settings.close();
+    records?.stop();
     await runtime.shutdown();
     lock.release();
   };
