@@ -1,7 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Runtime } from '../../runtime/Runtime';
+import { agentTools } from '../../plan/agentTools';
+import { createPlan } from '../../plan/PlanService';
+import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
+import { hostRequests, type HostRequestName } from '../../shared/contracts/webviewProtocol';
+import { validate } from '../../shared/validate';
+import { enginePlanEnv } from './planEnv';
 import { relayDir } from '../../utils/RelayHome';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
 import { useRecordsRoot } from '../../runtime/records';
@@ -66,7 +72,10 @@ function pickProject(): ProjectEntry | undefined {
 const ports: MessagePortLike[] = [];
 let ready: (runtime: Runtime) => void = () => undefined;
 const started = new Promise<Runtime>((resolve) => (ready = resolve));
+/** The screens' own requests (`host.*`) the engine answers so far: the plan and the product run (stage 1, step 3). */
+let screenHandlers: Partial<Record<HostRequestName, (params: any) => Promise<unknown>>> = {};
 let quit: () => Promise<void> = async () => undefined;
+let log: ReturnType<typeof logTo> | undefined;
 
 async function answer(port: MessagePortLike, data: unknown): Promise<void> {
   const message = data as { type?: string; id?: number; name?: string; params?: unknown };
@@ -74,11 +83,30 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     return;
   }
   const runtime = await started;
-  const response = (RUNTIME_REQUEST_NAMES as string[]).includes(message.name)
-    ? await runtime.request(message.name as RuntimeRequestName, message.params)
-    : // (what the VS Code side answered moves into the engine in stage 1, steps 3 and 4)
-      { ok: false, error: { code: 'unknown_request', issues: [] } };
-  port.postMessage({ type: 'response', id: message.id, response });
+  port.postMessage({ type: 'response', id: message.id, response: await respond(runtime, message.name, message.params) });
+}
+
+/** Answered as the extension answers (src/host/chatPanels.ts): checked against the contract, never thrown. */
+async function respond(runtime: Runtime, name: string, params: unknown): Promise<unknown> {
+  const handler = Object.hasOwn(screenHandlers, name) ? screenHandlers[name as HostRequestName] : undefined;
+  if (handler) {
+    const checked = validate(hostRequests[name as HostRequestName].params, params);
+    if (!checked.ok) {
+      return { ok: false, error: { code: 'invalid_params', issues: checked.issues } };
+    }
+    try {
+      const value = await handler(checked.value);
+      return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
+    } catch (error) {
+      log?.warn('app.request_failed', { name, message: error instanceof Error ? error.message : String(error) });
+      return { ok: false, error: { code: 'failed', issues: [] } };
+    }
+  }
+  if ((RUNTIME_REQUEST_NAMES as string[]).includes(name)) {
+    return runtime.request(name as RuntimeRequestName, params);
+  }
+  // (what the VS Code side answered moves into the engine in stage 1, steps 3 and 4)
+  return { ok: false, error: { code: 'unknown_request', issues: [] } };
 }
 
 parent?.on('message', (event) => {
@@ -105,30 +133,31 @@ async function main(): Promise<void> {
     return;
   }
   const home = projectHome(entry.id);
-  const log = logTo(path.join(home, 'relay.log'));
+  const projectLog = logTo(path.join(home, 'relay.log'));
+  log = projectLog;
   const imported = importVsCodeSettings();
   if (imported) {
-    log.info('app.settings_imported', { keys: imported.length });
+    projectLog.info('app.settings_imported', { keys: imported.length });
   }
   const recordsDir = path.join(home, 'records');
   let records: RecordsCommitter | undefined;
   if (TAKEN_OVER) {
     const moved = moveRecordsOutOfProject(entry.root, recordsDir);
-    log.info('app.records', moved);
+    projectLog.info('app.records', moved);
     useRecordsRoot((project) => (path.resolve(project) === path.resolve(entry.root) ? recordsDir : path.join(project, '.relay')));
-    records = new RecordsCommitter(recordsDir, log);
+    records = new RecordsCommitter(recordsDir, projectLog);
     records.start();
   }
-  const settings = new SettingsFiles(path.join(recordsDir, 'settings.json'), () => log.info('app.settings_changed'));
+  const settings = new SettingsFiles(path.join(recordsDir, 'settings.json'), () => projectLog.info('app.settings_changed'));
   settings.watch();
   const store = prepareStore(entry);
   if (store.copiedFrom) {
-    log.info('app.store_copied', { from: store.copiedFrom });
+    projectLog.info('app.store_copied', { from: store.copiedFrom });
   }
   const resources = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   const runtime = new Runtime({
     storePath: store.path,
-    log,
+    log: projectLog,
     clientInfo: { name: 'relay', version: process.env.RELAY_APP_VERSION ?? '0.0.0' },
     projects: () => [entry.root],
     permissions: settings.read.permissions(),
@@ -148,10 +177,10 @@ async function main(): Promise<void> {
     for (const [key, value] of Object.entries(state)) {
       runtime.projectState.set(key, value);
     }
-    log.info('app.state_imported', { keys: Object.keys(state).length });
+    projectLog.info('app.state_imported', { keys: Object.keys(state).length });
   }
   await runtime.start();
-  log.info('app.engine_started', { project: entry.root });
+  projectLog.info('app.engine_started', { project: entry.root });
 
   // Store changes go to every window, gathered for 30 ms (as the extension's host does)
   let pending: ChangeEvent[] = [];
@@ -168,7 +197,31 @@ async function main(): Promise<void> {
     }, 30);
   });
 
+  // The plan and the product run, with the screens told when the plan changes
+  const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
+  const changed = () => toWindows({ type: 'topic', topic: 'plan' });
+  const planEnv = enginePlanEnv(entry.root, runtime, settings, { toWindows, toMain: (message) => parent?.postMessage(message), log: projectLog }, home);
+  const plan = createPlan(planEnv, runtime, changed);
+  // Relay's own actions, as agents are given them: the same as the extension's (knowledge and health come with step 4)
+  runtime.relayActions = agentTools(runtime, plan, () => entry.root, undefined, undefined, async (file, sessionId) => {
+    const full = path.isAbsolute(file) ? file : path.resolve(entry.root, file);
+    if (!fs.existsSync(full)) {
+      return `There is no file at ${file}.`;
+    }
+    toWindows({ type: 'showFile', path: full, sessionId });
+    return null;
+  });
+  screenHandlers = planRequests(plan, {
+    runtime,
+    root: () => entry.root,
+    changed,
+    writeSetting: async (key, value) => settings.write(key, value),
+    // (the Knowledge screen's names come with stage 1 step 4)
+    topicTitles: () => new Map(),
+  });
+
   quit = async () => {
+    planEnv.dispose();
     settings.close();
     records?.stop();
     await runtime.shutdown();

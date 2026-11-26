@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { app, BrowserWindow, MessageChannelMain, utilityProcess, type UtilityProcess } from 'electron';
+import { app, BrowserWindow, MessageChannelMain, shell, utilityProcess, type UtilityProcess } from 'electron';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -52,9 +52,12 @@ function startEngine(): UtilityProcess {
     env: { ...process.env, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version },
     stdio: 'inherit',
   });
-  child.on('message', (message: { type?: string; state?: string; message?: string }) => {
+  child.on('message', (message: { type?: string; state?: string; message?: string; url?: string }) => {
     if (message?.type === 'engine' && message.state !== 'ready') {
       console.error('Relay engine:', message);
+    } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
+      // (only web addresses: the engine never opens a file or another program this way)
+      void shell.openExternal(message.url);
     }
   });
   return child;

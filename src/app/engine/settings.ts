@@ -65,6 +65,15 @@ export class SettingsFiles {
     }
   }
 
+  /** Saves a setting the owner chose on a screen: in the project's file when it belongs to a project, else the global one. */
+  write(key: SettingKey, value: unknown): void {
+    const file = (PROJECT_KEYS as readonly string[]).includes(key) ? this.projectFile : globalSettingsPath();
+    const now = readJson(file);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...now, [key]: value }, null, 2) + '\n');
+    this.reload();
+  }
+
   close(): void {
     this.watchers.forEach((watcher) => watcher.close());
   }

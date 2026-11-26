@@ -1,11 +1,20 @@
-import * as vscode from 'vscode';
 import type { Runtime } from '../runtime/Runtime';
 import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
 import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
 import { MAIN_TARGET } from '../shared/contracts/product';
-import type { healthHost } from './health';
-import type { knowledgeHost } from './knowledge';
-import type { planHost } from './plan';
+import type { HealthReport } from '../shared/contracts/health';
+import type { KnowledgeMap } from '../shared/contracts/knowledge';
+import type { createPlan } from './PlanService';
+
+/** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
+export interface AgentKnowledge {
+  get(): KnowledgeMap;
+  refresh(name: string, depth: 'quick'): Promise<{ problem: string | null }>;
+}
+/** What Relay has noticed about itself (the extension's health part; the app's in stage 1 step 4). */
+export interface AgentHealth {
+  get(): HealthReport;
+}
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
 const said = (text: string): Said => ({ problem: null, said: text });
@@ -20,13 +29,14 @@ const section = (title: string, lines: string[]) => (lines.length ? ['', `${titl
  */
 export function agentTools(
   runtime: Runtime,
-  plan: ReturnType<typeof planHost>,
-  knowledge: ReturnType<typeof knowledgeHost>,
-  health: ReturnType<typeof healthHost>,
+  plan: ReturnType<typeof createPlan>,
+  /** The project's main folder. */
+  rootOf: () => string | undefined,
+  knowledge: AgentKnowledge | undefined,
+  health: AgentHealth | undefined,
   /** Opens a file in Relay's viewer for a chat; says why not when the file is nowhere. */
   showFile: (file: string, sessionId: string) => Promise<string | null>,
 ): RelayActions {
-  const rootOf = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const norm = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
   const find = (slice: string): { milestone: PlanMilestone; slice: PlanSlice } | undefined => {
     const want = norm(slice);
@@ -299,6 +309,9 @@ export function agentTools(
       );
     },
     async knowledge(_who, input) {
+      if (!knowledge) {
+        return refused('knowledge is not in the Relay app yet; it comes with its next step');
+      }
       const topics = knowledge.get().topics;
       if (input.refresh) {
         const topic = topics.find((candidate) => candidate.name === input.refresh || candidate.title === input.refresh);
@@ -324,6 +337,9 @@ export function agentTools(
       return problem ? refused(problem) : said('It is open in Relay in front of the user. Tell them in a line what they are looking at and what you want to know from them.');
     },
     async health() {
+      if (!health) {
+        return refused('Relay’s health check is not in the Relay app yet; it comes with its next step');
+      }
       const report = health.get();
       const line = (finding: (typeof report.now)[number]) => `- ${day(finding.at)} [${finding.severity}] ${finding.what} (${finding.count} time${finding.count === 1 ? '' : 's'})`;
       return said(report.now.length + report.earlier.length ? [...section('Wrong now', report.now.map(line)), ...section('Seen earlier in this window', report.earlier.slice(0, 20).map(line))].join('\n').trim() : 'Relay has noticed nothing wrong with itself.');

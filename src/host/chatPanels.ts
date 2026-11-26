@@ -21,8 +21,9 @@ import { log } from '../utils/Logger';
 import { knowledgeHost } from './knowledge';
 import { openToEdit, useViewer } from './openFile';
 import { planHost } from './plan';
+import { planRequests } from '../plan/planRequests';
 import { SLOW_MS, healthHost } from './health';
-import { agentTools } from './agentTools';
+import { agentTools } from '../plan/agentTools';
 import { PageServer } from './pageServer';
 import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from './projectSetup';
 import type { SetupItem } from '../shared/contracts/projectSetup';
@@ -96,7 +97,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   /** A file an agent asked to show the owner while Relay's window was not up: shown when it is. */
   let showFileNext: { path: string; sessionId: string } | undefined;
   // What the screens can do is what agents can ask for: the same actions, as tools
-  runtime.relayActions = agentTools(runtime, plan, knowledge, health, async (target, sessionId) => {
+  runtime.relayActions = agentTools(runtime, plan, () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, knowledge, health, async (target, sessionId) => {
     const cleaned = clean(target);
     const { file, looked } = await resolveFile(cleaned, { sessionId });
     if (!file) {
@@ -139,6 +140,14 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   /** What the owner typed and sent in this project, kept for the message box's Up and Down. */
   const SAID = 'relay.said';
   const host: HostHandlers = {
+    // (the plan and the product run: answered by the same code the app uses, src/plan/planRequests.ts)
+    ...(planRequests(plan, {
+      runtime,
+      root: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+      changed: () => tell('plan'),
+      writeSetting: async (key, value) => void (await vscode.workspace.getConfiguration('relay').update(key, value, vscode.ConfigurationTarget.Global)),
+      topicTitles: () => new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title])),
+    })),
     'host.openFile': async ({ path: target, cwd, line, sessionId }: { path: string; cwd?: string; line?: number; sessionId?: string }) => {
       await view(target, { cwd, line, sessionId });
       return {};
@@ -268,7 +277,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       openPage('cockpit', { popped: true }, 'Relay Cockpit');
       return {};
     },
-    'host.plan.get': async () => plan.get(),
     'host.health.get': async () => health.get(),
     'host.health.look': async () => health.look(),
     'host.health.copy': async () => (await health.copy(), {}),
@@ -324,19 +332,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       tell('setup');
       return {};
     },
-    'host.plan.build': async ({ specPath, agree }: { specPath: string; agree: boolean }) => plan.build(specPath, agree),
-    'host.plan.reviewMilestone': async ({ id }: { id: string }) => ({ problem: await plan.reviewMilestone(id) }),
-    'host.plan.refine': async ({ specPath }: { specPath: string }) => ({ problem: await plan.refine(specPath) }),
-    'host.plan.review': async ({ specPath }: { specPath: string }) => ({ problem: await plan.review(specPath) }),
-    'host.plan.buildReady': async ({ id }: { id: string }) => plan.buildReady(id),
-    'host.plan.land': async ({ specPath }: { specPath: string }) => ({ problem: await plan.land(specPath) }),
-    'host.plan.fixLanding': async ({ specPath }: { specPath: string }) => ({ problem: await plan.fixLanding(specPath) }),
-    'host.run.get': async () => plan.runGet(),
-    'host.run.start': async ({ target }: { target: string }) => ({ problem: await plan.runStart(target) }),
-    'host.run.stop': async () => ({ problem: await plan.runStop() }),
-    'host.run.open': async () => (await plan.runOpen(), {}),
-    'host.run.log': async () => (await plan.runLog(), {}),
-    'host.run.logText': async () => ({ log: await plan.runLogText() }),
     'host.viewer.inRelay': async ({ path: target, cwd, sessionId }: { path: string; cwd?: string; sessionId?: string }) => {
       const cleaned = clean(target);
       const { file, looked } = await resolveFile(cleaned, { cwd, sessionId });
@@ -361,15 +356,6 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       }
       return { file: shown, src: cockpit.webview.asWebviewUri(vscode.Uri.file(shown)).toString(), pdfWorker: cockpit.webview.asWebviewUri(vscode.Uri.joinPath(media, 'pdf.worker.min.mjs')).toString(), external: false };
     },
-    'host.run.setup': async () => ({ problem: await plan.runSetup() }),
-    'host.plan.history': async ({ specPath }: { specPath: string }) => plan.history(specPath),
-    'host.plan.knowledge': async ({ specPath }: { specPath: string }) => {
-      const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      const given = root ? await runtime.request('slice.knowledge', { project: root, specPath }) : undefined;
-      // (named as the Knowledge screen names it; one since removed keeps its own name and cannot be opened)
-      const titles = new Map(knowledge.get().topics.map((topic) => [topic.name, topic.title]));
-      return given?.ok ? given.value.map((row) => ({ ...row, title: titles.get(row.topic) ?? row.topic, known: titles.has(row.topic) })) : [];
-    },
     'host.window.get': async () => {
       const show = showNext ?? null;
       showNext = undefined;
@@ -377,40 +363,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
       showFileNext = undefined;
       return { show, showFile, planReview: settings.planReview(), outcomeReview: settings.outcomeReview() };
     },
-    'host.plan.setReview': async ({ review }: { review: 'required' | 'off' }) => {
-      await vscode.workspace.getConfiguration('relay').update('plan.review', review, vscode.ConfigurationTarget.Global);
-      tell('plan');
-      return {};
-    },
     'host.window.full': async ({ full }: { full: boolean }) => ({ problem: await setFull(full, true) }),
-    'host.plan.deleteSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.deleteSlice(specPath) }),
-    'host.plan.deleteMilestone': async ({ id }: { id: string }) => ({ problem: await plan.deleteMilestone(id) }),
-    'host.plan.retry': async ({ specPath }: { specPath: string }) => ({ problem: await plan.retry(specPath) }),
-    'host.plan.retryMilestone': async ({ id }: { id: string }) => ({ problem: await plan.retryMilestone(id) }),
-    'host.plan.approveSlice': async ({ specPath }: { specPath: string }) => ({ problem: await plan.approveSlice(specPath) }),
-    'host.plan.requestChanges': async ({ specPath, text }: { specPath: string; text: string }) => ({ problem: await plan.requestSliceChanges(specPath, text) }),
-    'host.plan.approveMilestone': async ({ id }: { id: string }) => ({ problem: await plan.approveMilestone(id) }),
-    'host.plan.milestoneChanges': async ({ id, title, text }: { id: string; title: string; text: string }) => ({ problem: await plan.milestoneChanges(id, title, text) }),
-    'host.plan.setOutcomeReview': async ({ review }: { review: 'never' | 'slice' | 'milestone' }) => {
-      await vscode.workspace.getConfiguration('relay').update('review.outcome', review, vscode.ConfigurationTarget.Global);
-      // (a slice or a milestone that waited, or would now wait, is looked at again at once)
-      runtime.sliceRecords.sync();
-      void runtime.milestones.sync();
-      tell('plan');
-      return {};
-    },
-    'host.plan.fixWithLead': async (target: { milestoneId?: string; specPath?: string }) => ({ problem: await plan.fixWithLead(target) }),
-    'host.plan.settleFailure': async (target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }) => ({ problem: await plan.settleFailure(target) }),
-    'host.plan.commitFirst': async () => ({ problem: await plan.commitFirst() }),
-    'host.plan.setCheck': async () => ({ problem: await plan.setCheck() }),
-    'host.plan.dismiss': async ({ specPath }: { specPath: string }) => (plan.dismiss(specPath), {}),
-    'host.plan.agree': async ({ specPath }: { specPath: string }) => ({ problem: plan.agree(specPath) }),
-    'host.plan.tick': async ({ specPath, checked }: { specPath: string; checked: boolean }) => ({ problem: plan.tick(specPath, checked) }),
-    'host.plan.milestone': async ({ id, title }: { id: string; title: string }) => ({ problem: await plan.planMilestone(id, title) }),
-    'host.plan.roadmap': async () => ({ problem: await plan.planRoadmap() }),
     'host.team.map': async ({ name }: { name?: string }) => (openPage('teammap', name ? { agentName: name } : {}, 'Team (map)'), {}),
-    'host.plan.open': async ({ path: target }: { path: string }) => (await plan.open(target), {}),
-    'host.plan.spec': async ({ path: target }: { path: string }) => ({ text: plan.spec(target) }),
     'host.knowledge.get': async () => knowledge.get(),
     'host.openTopic': async ({ name }: { name: string }) => {
       openPage('topic', { topicName: name }, `${name} (knowledge)`);
