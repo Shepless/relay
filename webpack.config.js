@@ -101,4 +101,15 @@ const mcpConfig = {
   },
 };
 
-module.exports = [extensionConfig, appConfig, mcpConfig];
+/**
+ * The Relay app (docs/plans/relay-app.md, A.9): its main process, the window's preload, and the engine process.
+ * The window itself loads today's app bundle (`dist/app/app.js`).
+ * @type {import('webpack').Configuration[]}
+ */
+const appProcessConfigs = [
+  { ...extensionConfig, target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, target: "electron-preload", entry: "./src/app/main/preload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-preload.js", libraryTarget: "commonjs2" } },
+  { ...extensionConfig, target: "node", entry: "./src/app/engine/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
+];
+
+module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs];

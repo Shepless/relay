@@ -322,7 +322,9 @@
     "test": "node scripts/runtime-test.mjs && vscode-test --label unit",
     "kit:gallery": "npm run -s compile-tests && npm run -s compile && node scripts/kit-gallery.mjs \"\" docs/kit/gallery.html",
     "release": "node scripts/release.mjs",
-    "inspect": "node scripts/inspect.mjs"
+    "inspect": "node scripts/inspect.mjs",
+    "app:dev": "npm run -s compile && env -u ELECTRON_RUN_AS_NODE RELAY_HOME=${RELAY_HOME:-$HOME/.relay-dev} electron dist/app-main.js",
+    "app:start": "env -u ELECTRON_RUN_AS_NODE electron dist/app-main.js"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.21.1",
@@ -342,6 +344,7 @@
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^3.7.1",
     "@xyflow/react": "^13.0.2",
+    "electron": "45.3.0",
     "eslint": "^9.0.0",
     "pdfjs-dist": "5.4.624",
     "react": "^19.3.1",
