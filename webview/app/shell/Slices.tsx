@@ -1119,7 +1119,8 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
             // (always there: a chat with Lead about this slice's plan, to talk it through or have it changed)
             slice.hasSpec && act.refine ? { label: 'Review plan', icon: 'comment-discussion', title: 'Opens a chat with Lead about this plan: talk it through, or say what you want changed', run: () => act.refine?.(slice.specPath) } : null,
             chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
-            phase === 'plan' && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
+            // (a failed slice whose plan was changed since, by Review plan or Fix it with Lead, is agreed here too: Try again builds it only once it is)
+            (phase === 'plan' || phase === 'failed') && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
             (phase === 'done' || phase === 'failed') && !!slice.record && { label: 'Its receipt', rare: true, run: () => act.openFile(receiptOf(slice.specPath)) },
             (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
           ]}

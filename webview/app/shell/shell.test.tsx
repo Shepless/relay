@@ -667,7 +667,10 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } }));
     assert.match(waiting, /<span class="k-chip k-chip-lg k-chip-accent k-chip-needs">Commit first<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
     assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /k-chip-bad">Not merged<\/span>.*k-box k-box-bad.*>Try again<\/button>/);
-    assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } })), /k-chip-done">Merged<\/span>.*Merged into <code>main<\/code> as <code>abc1234<\/code>/);
+    // (merged: every slice of it done. One given a new slice after it was merged is not "Merged" as it stands)
+    const allDone = slices.map((one) => ({ ...one, record: record('done') as never }));
+    assert.match(page(milestone({ slices: allDone, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } }), entriesOf(plan(milestone({ slices: allDone })))), /k-chip-done">Merged<\/span>.*Merged into <code>main<\/code> as <code>abc1234<\/code>/);
+    assert.doesNotMatch(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } })), /k-chip-done">Merged<\/span>/);
     const unplanned = page(milestone({ slices: [], canPlan: true, record: null }), []);
     assert.match(unplanned, />Delete<\/button>.*Review plan<\/button><button type="button" class="k-btn k-btn-primary">Plan its slices<\/button><\/footer>.*<h3>Not broken into slices yet<\/h3>/);
     assert.doesNotMatch(unplanned, /Slices done|Its slices/);

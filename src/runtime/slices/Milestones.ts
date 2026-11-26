@@ -114,6 +114,15 @@ export class Milestones {
     this.soon = this.timer = this.stopListening = undefined;
   }
 
+  /** Forgets a milestone the owner deleted: one made again later under the same name starts fresh, not "Merged". */
+  forget(project: string, key: string): void {
+    const record = this.get(project, key);
+    if (record) {
+      this.deps.core.run('DELETE FROM milestones WHERE id = ?', record.id);
+      this.deps.core.emit({ table: 'milestones', op: 'update', id: record.id });
+    }
+  }
+
   get(project: string, key: string): MilestoneRecord | undefined {
     return this.deps.core.get<MilestoneRecord>(`SELECT ${COLUMNS} FROM milestones WHERE project = ? AND key = ?`, project, key);
   }

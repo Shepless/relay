@@ -101,6 +101,25 @@ export class SliceRecords {
     return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ?`, project, norm(specPath));
   }
 
+  /**
+   * Forgets a slice the owner deleted: its record and its history go with its plan, so a new slice written later under
+   * the same name starts fresh (not failed with the old reason, nor done and never to be built).
+   */
+  forget(project: string, specPath: string): void {
+    const record = this.get(project, specPath);
+    if (!record) {
+      return;
+    }
+    const { core } = this.deps;
+    core.transaction(() => {
+      for (const table of ['slice_events', 'slice_checks', 'slice_tasks', 'slice_evidence', 'slice_revisions']) {
+        core.run(`DELETE FROM ${table} WHERE slice_id = ?`, record.id);
+      }
+      core.run('DELETE FROM slices WHERE id = ?', record.id);
+    });
+    core.emit({ table: 'slices', op: 'update', id: record.id });
+  }
+
   list(project: string): SliceRecord[] {
     return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? ORDER BY created_at, rowid`, project);
   }

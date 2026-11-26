@@ -339,6 +339,11 @@ export interface RoadmapOptions {
    * though its work is not in the project's own branch until its milestone is merged.
    */
   merged?: ReadonlySet<string>;
+  /**
+   * The slices Relay's own record has, and says are not done (being built, failed, waiting for review or merge):
+   * the record is the truth, so a tick in the roadmap or a verified receipt does not make such a slice shipped.
+   */
+  unfinished?: ReadonlySet<string>;
 }
 
 const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
@@ -452,7 +457,8 @@ export function deriveSliceStatus(entry: SliceEntry, specPath: string, spec: Sli
   if (opts.merged?.has(specPath)) { return { status: 'shipped', receipt }; }
   const committed = !!receipt?.headSha && receipt.headSha !== receipt.baseSha;
   const verified = receiptVerified(receipt, spec);
-  if (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!))) { return { status: 'shipped', receipt }; }
+  const recordSaysNot = !!opts.unfinished?.has(specPath);
+  if (!recordSaysNot && (entry.checked || (verified && committed && !!opts.isAncestorOfMain?.(receipt!.headSha!)))) { return { status: 'shipped', receipt }; }
   if (verified) { return { status: 'verified', receipt }; }
   if (spec?.agreedHash) { return { status: spec.agreedHash === spec.bodyHash ? 'agreed' : 'drifted', receipt }; }
   return { status: 'draft', receipt };
@@ -475,7 +481,8 @@ export function rollUpMilestone(root: string, roadmap: MilestoneRoadmap, opts: R
     s.unblocked = s.depends.every(d => {
       const dep = byName(d);
       if (!dep) { roadmap.errors.push(`line ${s.line}: depends on ${d}, which is not a slice of this milestone`); }
-      return !!dep && (dep.checked || DONE.has(dep.status));
+      // (done means merged: one that is only approved, or waits for review or a merge, is not yet in what this one builds on)
+      return !!dep && dep.status === 'shipped';
     });
   }
   const done = slices.filter(s => DONE.has(s.status)).length;

@@ -58,7 +58,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   const lead = () => env.leadAgent();
   const load = (root: string) => {
     const active = runtime.activeSpecs();
-    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged: new Set(runtime.sliceRecords.list(root).filter((record) => record.state === 'done').map((record) => record.specPath)) }) };
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged: new Set(runtime.sliceRecords.list(root).filter((record) => record.state === 'done').map((record) => record.specPath)), unfinished: new Set(runtime.sliceRecords.list(root).filter((record) => record.state !== 'done').map((record) => record.specPath)) }) };
   };
 
   // (set further down, once what settles a finished slice is defined)
@@ -330,10 +330,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
-          const isFinished = (slice: (typeof milestone.slices)[number]) => slice.checked || slice.status === 'verified' || slice.status === 'shipped';
+          // (a slice the engine has a record of is finished when its record says done, whatever its files say)
+          const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked || slice.status === 'verified' || slice.status === 'shipped');
           const building = milestone.slices.some((slice) => slice.status === 'building');
           const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
-          const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
+          // (one with a record has been started: failed, it is tried again with Retry, not built afresh in a slot of its own)
+          const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && !records.has(slice.specPath) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
           // One at a time where builds share the folder; up to the limit where each has its own copy
           const room = inGit ? active.length < limit : active.length === 0 && !building;
           // Slices are only built side by side when they say which files they change and those do not
@@ -708,7 +710,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return 'That slice is no longer in the roadmap.';
       }
       const state = runtime.sliceRecords.get(root, specPath)?.state;
-      if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging') {
+      // (its record, or a job of its still at work: one that failed while its chat still works, or one just starting)
+      if (state === 'building' || state === 'checking' || state === 'reviewing' || state === 'awaiting' || state === 'merging' || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
         return 'It is being worked on. Stop its chat first, then delete it.';
       }
       const sure = await env.confirm({ message: `${by ? `${by} asks to delete` : 'Delete'} the slice "${found.slice.title}"${by ? '. Delete it?' : '?'}`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
@@ -729,6 +732,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
+      // (its record goes with it: a slice written later under the same name starts fresh)
+      runtime.sliceRecords.forget(root, specPath);
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
@@ -740,7 +745,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       if (!root || !milestone) {
         return 'That milestone is no longer in the roadmap.';
       }
-      const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? ''));
+      const busy = milestone.slices.some((slice) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, slice.specPath)?.state ?? '') || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
       if (busy) {
         return 'One of its slices is being worked on. Stop its chat first, then delete the milestone.';
       }
@@ -764,6 +769,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       } catch {
         return 'It could not be deleted: its files could not be changed.';
       }
+      // (its record and its slices' records go with it: made again later under the same names, they start fresh)
+      for (const slice of milestone.slices) {
+        runtime.sliceRecords.forget(root, slice.specPath);
+      }
+      runtime.milestones.forget(root, id);
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
       return null;
@@ -836,7 +846,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       }
       // (built again from its plan: one that is not agreed as it stands is the owner's to agree first, and that is said)
       const built = await this.build(specPath, false);
-      return built.problem ?? (built.needsAgreement ? 'Its plan is not agreed as it stands now, so it was not built again. Agree its plan on the Roadmap, then build it.' : null);
+      return built.problem ?? (built.needsAgreement ? 'Its plan changed since it was agreed, so it was not built again. Press Agree the plan, at the top of its page, then Try again.' : null);
     },
     /** The owner approves the outcome of a slice that waits for their review: it is merged. */
     async approveSlice(specPath: string): Promise<string | null> {

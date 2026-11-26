@@ -74,7 +74,8 @@ export function milestoneProgress(milestone: Pick<PlanMilestone, 'slices' | 'rec
 export function milestoneStanding(milestone: Pick<PlanMilestone, 'slices' | 'record'>, unplanned = 'Not planned yet'): { word: string; tone: 'done' | 'needs' | 'bad' | 'work' | 'quiet' } {
   const { done, total, complete } = milestoneProgress(milestone);
   const state = milestone.record?.state;
-  if (state === 'done' || complete) {
+  // (merged, then given a new slice: it is not merged as it stands, whatever its record still says until that slice starts)
+  if (complete) {
     return { word: state === 'done' ? 'Merged' : 'Done', tone: 'done' };
   }
   if (state === 'merging') {

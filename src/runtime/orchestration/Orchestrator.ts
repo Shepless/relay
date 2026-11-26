@@ -201,6 +201,15 @@ export class Orchestrator {
       }
     }
     for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
+      // A worker that was being stopped when the window closed, or whose runner's exit could not be seen: after a
+      // restart its runner is surely gone. It is stopped, so it no longer holds the job open or a worker's place
+      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'stop_unknown')) {
+        store.setDispatchState(dispatch.id, 'stopped');
+        const task = store.getTask(dispatch.taskId);
+        if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
+          store.setTaskState(task.id, 'failed', { result: { reason: 'stopped', dispatchId: dispatch.id } });
+        }
+      }
       for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
         if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
           continue;
@@ -240,6 +249,17 @@ export class Orchestrator {
     }
     if (this.depthOf(session) >= this.limits.maxDepth) {
       return refuse('conflict', `workers may not start runs of their own at this depth (limit ${this.limits.maxDepth}); do the work yourself or report back`);
+    }
+    // (one job per slice: a slice already being built in another job is not started a second time, whatever form its path is given in)
+    if (input.specPath) {
+      const key = sliceKey(input.specPath);
+      // (another job of it that is really at work: its chat working, or a build of it running. A job of a failed
+      // build that was left open is no bar to starting it again)
+      const atWork = (run: { id: string; coordinatorSessionId: string }) => ['working', 'starting', 'needs_user'].includes(this.deps.journal.getSession(run.coordinatorSessionId)?.state ?? '') || this.deps.store.listLoops(run.id).some((loop) => loop.state === 'running');
+      const other = this.deps.store.listRuns().find((run) => run.state === 'active' && run.specPath && sliceKey(run.specPath) === key && run.coordinatorSessionId !== caller && atWork(run));
+      if (other) {
+        return refuse('conflict', `that slice is already being built in another job (${other.id}); it is not started a second time`);
+      }
     }
     const run = this.deps.store.createRun({ objective: input.objective, coordinatorSessionId: caller, specPath: input.specPath, worktreeId: session.worktreeId });
     this.deps.log.info('run.created', { runId: run.id, coordinator: caller });
@@ -718,8 +738,12 @@ export class Orchestrator {
         unknown = store.listProcesses({ sessionId: dispatch.sessionId }).some((process) => process.state === 'exit_unknown');
       }
     }
-    if (store.getDispatch(dispatch.id)?.state === 'stopping') {
+    const now = store.getDispatch(dispatch.id)?.state;
+    if (now === 'stopping') {
       store.setDispatchState(dispatch.id, unknown ? 'stop_unknown' : 'stopped');
+    } else if (now === 'stop_unknown' && !unknown) {
+      // (stopped again, and this time its runner is seen to be gone)
+      store.setDispatchState(dispatch.id, 'stopped');
     }
     const task = store.getTask(dispatch.taskId);
     if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
@@ -1005,4 +1029,11 @@ export class Orchestrator {
   private nameOf(address: string): string {
     return this.deps.journal.getSession(address)?.agentName ?? (address === 'user' ? 'the user' : 'Relay');
   }
+}
+
+/** A slice's plan path in one form, however it was given (absolute, relative, records folder or project): from its milestones/ part on. */
+function sliceKey(specPath: string): string {
+  const path = specPath.replace(/\\/g, '/');
+  const at = path.lastIndexOf('milestones/');
+  return at >= 0 ? path.slice(at) : path;
 }
