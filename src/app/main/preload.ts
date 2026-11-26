@@ -17,6 +17,15 @@ ipcRenderer.on('relay-port', (event) => {
   }
 });
 
+// The window's title, shown in the bar the page draws at its top
+ipcRenderer.on('relay-title', (_event, title: string) => {
+  const name = document.getElementById('relay-titlebar-name');
+  if (name) {
+    name.textContent = title;
+  }
+  document.title = title;
+});
+
 const STATE_KEY = 'relay.state';
 let state: unknown = (() => {
   try {

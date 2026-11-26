@@ -52,9 +52,6 @@
   overflow: hidden;
   flex: none;
 }
-.k-panel.k-panel-current {
-  border-color: var(--k-accent-line);
-}
 .k-ph {
   display: flex;
   flex-wrap: wrap;
