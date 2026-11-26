@@ -1,3 +1,4 @@
+import { Consents } from '../store/Consents';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -64,6 +65,27 @@ suite('Worktrees', function () {
     runtime = await world.start();
   });
   teardown(() => world.shutdown());
+
+  test('two copies started at once under the same branch name both get made, each on a branch of its own', async () => {
+    const [one, two] = await Promise.all([trees().create({ folder: repo, label: 'a', branch: 'slice/setup' }), trees().create({ folder: repo, label: 'b', branch: 'slice/setup' })]);
+    const branches = [value(one).branch, value(two).branch].sort();
+    assert.deepEqual(branches, ['slice/setup', 'slice/setup-2']);
+  });
+
+  test('a copy whose setup command fails is not left behind: its folder and its branch go', async () => {
+    write('.relay/worktrees.json', JSON.stringify({ setup: 'exit 3' }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'setup that fails');
+    for (const folder of [repo, fs.realpathSync(repo)]) {
+      runtime.consents.set(Consents.commandKey('setup', folder, 'exit 3'), 'setup', 'allow');
+    }
+    const made = await trees().create({ folder: repo, label: 'broken', branch: 'slice/broken' });
+    assert.equal(made.ok, false);
+    const row = trees().list().find((worktree) => worktree.branch === 'slice/broken');
+    assert.equal(row?.state, 'failed');
+    assert.equal(fs.existsSync(row?.path ?? ''), false, 'its folder is gone');
+    assert.equal(git(repo, 'branch', '--list', 'slice/broken').trim(), '', 'its branch is gone');
+  });
 
   test('two runs at once, editing the same path, give two independent diffs and leave the main checkout alone', async () => {
     const leadOne = await open('Lead');

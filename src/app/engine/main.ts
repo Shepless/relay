@@ -226,7 +226,16 @@ async function main(): Promise<void> {
   if (TAKEN_OVER) {
     const moved = moveRecordsOutOfProject(entry.root, recordsDir);
     projectLog.info('app.records', moved);
-    useRecordsRoot((project) => (path.resolve(project) === path.resolve(entry.root) ? recordsDir : path.join(project, '.relay')));
+    // (the same folder however its path is written: git gives the real path, /private/tmp where the project was opened as /tmp)
+    const real = (folder: string) => {
+      try {
+        return fs.realpathSync(folder);
+      } catch {
+        return path.resolve(folder);
+      }
+    };
+    const rootReal = real(entry.root);
+    useRecordsRoot((project) => (real(project) === rootReal ? recordsDir : path.join(project, '.relay')));
     records = new RecordsCommitter(recordsDir, projectLog);
     records.start();
   }

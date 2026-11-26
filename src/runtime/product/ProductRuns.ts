@@ -125,6 +125,14 @@ export class ProductRuns {
   }
 
   /** Stops what is running for the project. */
+  /** Stops the product wherever it runs from this folder (a copy about to be removed), with its own stop command. */
+  async stopIfFrom(folder: string): Promise<void> {
+    const rows = this.deps.core.all<{ project: string; folder: string; state: string }>('SELECT project, folder, state FROM product_runs');
+    for (const row of rows.filter((one) => path.resolve(one.folder) === path.resolve(folder) && (one.state === 'running' || one.state === 'starting'))) {
+      await this.stop(row.project);
+    }
+  }
+
   stop(project: string): Promise<ProductView> {
     return this.inTurn(project, async () => {
       const { recipe } = this.recipe(project);

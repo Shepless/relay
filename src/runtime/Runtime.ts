@@ -414,6 +414,10 @@ export class Runtime {
       },
     });
     this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords });
+    // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
+    if (this.worktrees) {
+      this.worktrees.leaving = (folder) => this.product.stopIfFrom(folder);
+    }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones });
     // A consent card's answer: remembered when it is to stand, and acted on
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
