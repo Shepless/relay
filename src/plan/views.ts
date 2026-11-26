@@ -27,6 +27,15 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     team: { build: host('host.team.get'), topics: ['team', 'subs'] },
     setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'] },
     health: { build: host('host.health.get'), topics: ['health'] },
+    // (Settings' tables: the standing answers, and the jobs' copies still kept)
+    settingsTables: {
+      build: async () => {
+        const [answers, worktrees] = await Promise.all([runtime.request('answers.list', {}), runtime.request('worktrees.list', {})]);
+        return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
+      },
+      tables: 'all',
+      everyMs: 1000,
+    },
     product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'] },
     // (git changes outside Relay too, a stash made in a terminal: looked at again every few seconds while shown)
     git: { build: host('host.git.get'), tables: ['git_actions', 'worktrees'], refreshMs: 5000 },

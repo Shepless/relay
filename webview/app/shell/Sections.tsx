@@ -9,6 +9,8 @@ import type { ProjectSetup } from '../../../src/shared/contracts/projectSetup';
 import type { Proposal } from '../../../src/shared/contracts/runtimeApi';
 import type { TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
+import { useView } from '../views';
+import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { GitGraph } from '../next/GitGraph';
@@ -230,14 +232,7 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
   const todo = setup?.root ? setup.items.filter((item) => item.state === 'todo') : [];
   const [tab, setTab] = useState<SettingsTab>('approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
-  const data = useQuery(
-    bridge,
-    async () => {
-      const [answers, worktrees] = await Promise.all([bridge.request('answers.list', {}), bridge.request('worktrees.list', {})]);
-      return { answers: answers.ok ? answers.value : [], worktrees: worktrees.ok ? worktrees.value.filter((worktree) => worktree.state !== 'removed') : [] };
-    },
-    { tables: 'all' },
-  ).value;
+  const data = useView<{ answers: RuntimeResult<'answers.list'>; worktrees: RuntimeResult<'worktrees.list'> }>(bridge, 'settingsTables');
   const noted = todo.length + (health?.now.length ?? 0);
   return (
     <>

@@ -1,8 +1,9 @@
+import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import { useState } from 'react';
 import type { WorkState } from '../../../src/shared/contracts/dashboard';
 import type { Team, TeamAgent } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
-import { useLive } from '../board/BoardView';
+import { useView } from '../views';
 import { Button } from '../Button';
 import { Graph } from '../graph/Graph';
 import { layoutGraph } from '../graph/layout';
@@ -131,10 +132,7 @@ export function TeamNode({ box }: { box: TeamBox }) {
 /** The team map page: who hands work to whom, kept up to date, with the picked agent's details below. */
 export function TeamMap({ bridge, agentName }: { bridge: Bridge; agentName?: string }) {
   const team = useTeam(bridge);
-  const dashboard = useLive(bridge, async () => {
-    const answer = await bridge.request('dashboard.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, 1000);
+  const dashboard = useView<Dashboard>(bridge, 'dashboard');
   const [fallbacks, setFallbacks] = useState(false);
   const [picked, setPicked] = useState<string | undefined>(agentName ? `agent:${agentName}` : undefined);
   if (!team) {
