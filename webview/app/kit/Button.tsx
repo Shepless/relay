@@ -34,6 +34,23 @@ export function buttonClass(variant: ButtonVariant = 'secondary', size?: ButtonS
   return `k-btn${KIND[variant]}${size ? ` k-btn-${size}` : ''}${extra ? ` ${extra}` : ''}`;
 }
 
+/** A press whose effect takes longer than this to be drawn is told to `pressTiming` (docs/plans/relay-app.md, A.6). */
+export const PRESS_MS = 100;
+/** Where slow presses are told: set by the app's start (webview/app/index.tsx) to note them in Relay's Health. */
+export const pressTiming: { report(ms: number): void } = { report: () => undefined };
+
+/** Times a press to the first paint after it: past PRESS_MS, it is told. */
+function timePress(pressedAt: number): void {
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      const took = performance.now() - pressedAt;
+      if (took > PRESS_MS) {
+        pressTiming.report(took);
+      }
+    }, 0),
+  );
+}
+
 /**
  * A press that answers at once (docs/plans/relay-app.md, A.6): when what a button does gives back a promise, the
  * button is marked as working (a spinner in place of its icon, and not pressable) until it settles.
@@ -45,6 +62,7 @@ export function useWorking(onClick: ((event: MouseEvent<HTMLButtonElement>) => u
   return {
     working,
     press(event) {
+      timePress(event.timeStamp);
       const result = onClick?.(event);
       if (result && typeof (result as Promise<unknown>).then === 'function') {
         setWorking(true);

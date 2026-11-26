@@ -16,6 +16,7 @@ import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
 import { planRequests } from './planRequests';
 import { windowRequests } from '../app/engine/windowRequests';
+import { slowPress, slowRequest } from './health';
 import { hostRequests } from '../shared/contracts/webviewProtocol';
 
 suite('The screens’ parts, wherever Relay runs', () => {
@@ -188,5 +189,13 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(compared, [['before\n', path.join(root, 'a.txt'), "a.txt (Coder's changes)"]]);
     // (a file outside the chat's folder has no changes of the chat's to show)
     assert.strictEqual(await h['host.openDiff']({ sessionId: chat.id, path: path.join(tmp, 'elsewhere.txt') }), undefined);
+  });
+  test('what is slow is decided in one place: a request that waits on the owner or starts an agent never is', () => {
+    assert.strictEqual(slowRequest('host.plan.get', 2000), true);
+    assert.strictEqual(slowRequest('host.plan.get', 900), false);
+    assert.strictEqual(slowRequest('host.plan.build', 9000), false);
+    assert.strictEqual(slowRequest('host.deleteChats', 9000), false);
+    assert.strictEqual(slowRequest('host.plan.tick', 2000), true);
+    assert.deepStrictEqual(slowPress('cockpit', 240.4), { kind: 'slow_screen', severity: 'warning', what: 'A press on the cockpit screen took 240 ms to show what it did.', count: 1, ids: ['press:cockpit'] });
   });
 });

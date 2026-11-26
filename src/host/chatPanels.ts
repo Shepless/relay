@@ -24,7 +24,7 @@ import { knowledgeHost } from '../plan/knowledge';
 import { useViewer } from './openFile';
 import { planHost } from './plan';
 import { planRequests } from '../plan/planRequests';
-import { SLOW_MS, healthHost } from '../plan/health';
+import { healthHost, slowPress, slowRequest } from '../plan/health';
 import { agentTools } from '../plan/agentTools';
 import { PageServer } from './pageServer';
 import { subscriptionsHost } from '../plan/subscriptions';
@@ -323,7 +323,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     } finally {
       const took = Date.now() - began;
       // (a request that waits on the user, such as a file dialog or a question, or on an agent being started, is not slow)
-      if (took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview)/.test(name)) {
+      if (slowRequest(name, took)) {
         health.note({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${name}.`, count: 1, ids: [name] });
       }
     }
@@ -381,6 +381,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         void webview.postMessage({ type: 'response', id: message.value.id, response });
       } else if (message.value.type === 'session') {
         onSession?.(message.value.sessionId);
+      } else if (message.value.type === 'slow') {
+        health.note(slowPress(message.value.route, message.value.ms));
       } else if (message.value.type === 'failed') {
         const failed = message.value;
         log(`[webview] ${failed.fatal ? 'screen_broke' : 'error'} ${JSON.stringify({ route: failed.route, kind: failed.kind, where: failed.where, fingerprint: failed.fingerprint })}`);

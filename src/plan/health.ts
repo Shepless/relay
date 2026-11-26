@@ -15,6 +15,19 @@ const FIRST_MS = 4 * 60_000;
 export const SLOW_MS = 1500;
 
 /**
+ * Whether a screen's request was slow, to be noted. A request that waits on the owner (a file dialog, a question) or
+ * on an agent being started is not slow however long it takes.
+ */
+export function slowRequest(name: string, took: number): boolean {
+  return took > SLOW_MS && !/^host\.(attach|setup\.fix|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone|refine|milestone|roadmap|reviewMilestone|requestChanges|approve)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview|deleteChats?)/.test(name);
+}
+
+/** What is noted about a slow press: where, and how long; never what the button said. */
+export function slowPress(route: string, ms: number): Omit<HealthFinding, 'at'> {
+  return { kind: 'slow_screen', severity: 'warning', what: `A press on the ${route} screen took ${Math.round(ms)} ms to show what it did.`, count: 1, ids: [`press:${route}`] };
+}
+
+/**
  * The host's side of Relay watching itself (see the runtime's `Health`): it looks every few minutes,
  * keeps what it found for the Dashboard, writes it to a file on this machine (ids, counts and times,
  * never content) and says it in Relay's log. Nothing is sent anywhere: a report is copied only when

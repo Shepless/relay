@@ -45,6 +45,8 @@ export interface Bridge {
   readonly remembered: string | undefined;
   /** Tells the host which session this view shows now, and remembers it for when the window reopens. */
   showing(sessionId: string): void;
+  /** Notes in Relay's Health that a press on this screen was slow to show what it did (the screen and how long only). */
+  slow(route: string, ms: number): void;
   /** Notes in Relay's log that something on this screen broke (no content: see failures.tsx). */
   failed(facts: { route: string; kind: string; where: string; fingerprint: string; fatal: boolean }): void;
 }
@@ -235,6 +237,9 @@ export function connect(): Bridge {
     },
     answer(id, value) {
       post({ type: 'answer', id, value });
+    },
+    slow(route, ms) {
+      post({ type: 'slow', route: route.slice(0, 40), ms: Math.round(ms) });
     },
     failed(facts) {
       post({ type: 'failed', ...facts });

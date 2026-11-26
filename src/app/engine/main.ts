@@ -12,7 +12,7 @@ import { windowRequests } from './windowRequests';
 import { Questions } from './questions';
 import { screenViews } from '../../plan/views';
 import type { ViewHub } from '../../runtime/views/ViewHub';
-import { healthHost } from '../../plan/health';
+import { healthHost, slowPress, slowRequest } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
 import { screenRequests } from '../../plan/screenRequests';
 import { subscriptionsHost } from '../../plan/subscriptions';
@@ -91,6 +91,8 @@ let log: ReturnType<typeof logTo> | undefined;
 /** What the engine has asked the owner and not yet had answered (the app's dialogs). */
 /** The views the screens are kept current with (A.6), and what each window watches. */
 let views: ViewHub | undefined;
+/** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
+let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
 const watching = new Map<MessagePortLike, Map<string, () => void>>();
 const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
 
@@ -101,6 +103,11 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     return;
   }
   const watch = data as { type?: string; view?: unknown };
+  const slow = data as { type?: string; route?: unknown; ms?: unknown };
+  if (slow?.type === 'slow' && typeof slow.route === 'string' && typeof slow.ms === 'number') {
+    noteHealth(slowPress(slow.route.slice(0, 40), slow.ms));
+    return;
+  }
   if ((watch?.type === 'watch' || watch?.type === 'unwatch') && typeof watch.view === 'string') {
     await started;
     const mine = watching.get(port) ?? new Map<string, () => void>();
@@ -116,7 +123,13 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     return;
   }
   const runtime = await started;
-  port.postMessage({ type: 'response', id: message.id, response: await respond(runtime, message.name, message.params) });
+  const began = Date.now();
+  const response = await respond(runtime, message.name, message.params);
+  port.postMessage({ type: 'response', id: message.id, response });
+  const took = Date.now() - began;
+  if (slowRequest(message.name, took)) {
+    noteHealth({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${message.name}.`, count: 1, ids: [message.name] });
+  }
 }
 
 /** Answered as the extension answers (src/host/chatPanels.ts): checked against the contract, never thrown. */
@@ -271,6 +284,7 @@ async function main(): Promise<void> {
   const team = teamHost(env, runtime, subs.catalogs, () => tell('team'));
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const health = healthHost(env, runtime, () => tell('health'));
+  noteHealth = (finding) => health.note(finding);
   // What each AI tool offers is read once the engine is up, then every 15 minutes (as in the extension)
   void subs.readModels();
   const reading = setInterval(() => void subs.readModels(), 15 * 60_000);

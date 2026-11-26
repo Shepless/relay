@@ -3,6 +3,7 @@ import { appBootSchema } from '../../src/shared/contracts/appBoot';
 import { validate } from '../../src/shared/validate';
 import { connect } from './bridge';
 import { DialogHost } from './dialogs';
+import { pressTiming } from './kit/Button';
 import { RunView } from './board/RunView';
 import { SettingsView } from './board/SettingsView';
 import { ChatView } from './chat/ChatView';
@@ -39,6 +40,14 @@ if (container) {
       }
       noted.add(key);
       bridge.failed({ route, fatal, ...facts });
+    };
+    // A press slow to show what it did is noted in Relay's Health, at most once a minute per screen
+    let lastSlow = 0;
+    pressTiming.report = (ms) => {
+      if (Date.now() - lastSlow > 60_000) {
+        lastSlow = Date.now();
+        bridge.slow(route, ms);
+      }
     };
     window.addEventListener('error', (event) => report(factsOf(event.error ?? event.message), false));
     window.addEventListener('unhandledrejection', (event) => report(factsOf(event.reason), false));
