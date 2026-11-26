@@ -1,6 +1,5 @@
 import * as path from 'node:path';
 import { settings } from './settings';
-import * as vscode from 'vscode';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import type { UpkeepHost, UpkeepResult, UpkeepTask } from '../runtime/knowledge/Upkeep';
@@ -12,9 +11,18 @@ import { checkLibrarian } from '../team/Librarian';
 import { log } from '../utils/Logger';
 
 /** Told when a piece of upkeep has ended, and when a job found a topic that needs researching properly. */
-export const upkeepFinished = new vscode.EventEmitter<{ task: UpkeepTask; result: UpkeepResult }>();
-export const upkeepStarted = new vscode.EventEmitter<{ task: UpkeepTask; sessionId?: string }>();
-export const deepWanted = new vscode.EventEmitter<{ topic: string; why: string }>();
+/** A small event, the same shape as VS Code's (`event(listener)` gives back something to dispose; `fire(value)`). */
+class Emitter<T> {
+  private readonly listeners = new Set<(value: T) => void>();
+  readonly event = (listener: (value: T) => void) => (this.listeners.add(listener), { dispose: () => void this.listeners.delete(listener) });
+  fire(value: T): void {
+    [...this.listeners].forEach((listener) => listener(value));
+  }
+}
+
+export const upkeepFinished = new Emitter<{ task: UpkeepTask; result: UpkeepResult }>();
+export const upkeepStarted = new Emitter<{ task: UpkeepTask; sessionId?: string }>();
+export const deepWanted = new Emitter<{ topic: string; why: string }>();
 
 export function upkeepSettings() {
   return settings.upkeep();

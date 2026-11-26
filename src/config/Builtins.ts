@@ -1,4 +1,3 @@
-import * as vscode from 'vscode';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -82,10 +81,14 @@ export function builtinHash(text: string): string {
  * the one Relay wrote, or a shipped version's) is replaced by the current version; an edited
  * one is left alone, and a deleted one is not written again.
  */
-export function installBuiltins(extensionUri: vscode.Uri, home = os.homedir()): void {
+/** Where Relay itself is installed: the extension's folder (a VS Code Uri) or the app's (a path). */
+export type InstallRoot = string | { fsPath: string };
+const rootPath = (root: InstallRoot) => (typeof root === 'string' ? root : root.fsPath);
+
+export function installBuiltins(installRoot: InstallRoot, home = os.homedir()): void {
   // (test runs use agents of their own, on fake runners: the built-ins would start real ones)
   if (process.env.RELAY_TEST_NO_BUILTINS) { return; }
-  syncBuiltins(vscode.Uri.joinPath(extensionUri, 'resources').fsPath, relayDir(home));
+  syncBuiltins(nodePath.join(rootPath(installRoot), 'resources'), relayDir(home));
 }
 
 /** `installBuiltins` from a resources folder into a Relay folder (the tests call it directly). */
@@ -234,7 +237,7 @@ function readManifest(manifestPath: string): Record<string, string> {
 function isSymlink(file: string): boolean {
   try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; }
 }
-const teamDefaultsDir = (extensionUri: vscode.Uri) => vscode.Uri.joinPath(extensionUri, 'resources', 'team-defaults').fsPath;
+const teamDefaultsDir = (installRoot: InstallRoot) => nodePath.join(rootPath(installRoot), 'resources', 'team-defaults');
 
 /** The shipped agent file names (`Lead.agent.md`); none when the folder cannot be read. */
 function shippedAgentFiles(defaults: string): string[] {
@@ -298,16 +301,16 @@ export function resetAgentIn(defaults: string, relay: string, name: string): Bui
 }
 
 /** A shipped built-in agent's status in the shared folder; undefined for any other name. */
-export function builtinAgentStatus(extensionUri: vscode.Uri, name: string, home = os.homedir()): BuiltinAgentStatus | undefined {
+export function builtinAgentStatus(extensionUri: InstallRoot, name: string, home = os.homedir()): BuiltinAgentStatus | undefined {
   return agentStatusIn(teamDefaultsDir(extensionUri), relayDir(home), name);
 }
 
 /** Every shipped built-in agent's status in the shared folder. */
-export function listBuiltinAgentStatuses(extensionUri: vscode.Uri, home = os.homedir()): BuiltinAgentStatus[] {
+export function listBuiltinAgentStatuses(extensionUri: InstallRoot, home = os.homedir()): BuiltinAgentStatus[] {
   return agentStatusesIn(teamDefaultsDir(extensionUri), relayDir(home));
 }
 
 /** Put a built-in agent in the shared folder back to its shipped default; an error string when it cannot. */
-export function resetBuiltinAgent(extensionUri: vscode.Uri, name: string, home = os.homedir()): BuiltinAgentStatus | string {
+export function resetBuiltinAgent(extensionUri: InstallRoot, name: string, home = os.homedir()): BuiltinAgentStatus | string {
   return resetAgentIn(teamDefaultsDir(extensionUri), relayDir(home), name);
 }

@@ -27,9 +27,16 @@ export class SettingsFiles {
   private global: Record<string, unknown> = {};
   private project: Record<string, unknown> = {};
   private readonly watchers: fs.FSWatcher[] = [];
+  private readonly listeners = new Set<() => void>();
   readonly read = readSettings((key) => this.value(key));
 
-  constructor(private readonly projectFile: string, private readonly onChange: () => void = () => undefined) {
+  /** Called whenever either file changes on disk, or a setting is saved here. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  constructor(private readonly projectFile: string, private readonly changed: () => void = () => undefined) {
     this.reload();
   }
 
@@ -52,7 +59,8 @@ export class SettingsFiles {
       clearTimeout(timer);
       timer = setTimeout(() => {
         this.reload();
-        this.onChange();
+        this.changed();
+        this.listeners.forEach((listener) => listener());
       }, 200);
     };
     for (const file of [globalSettingsPath(), this.projectFile]) {
@@ -72,6 +80,7 @@ export class SettingsFiles {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ ...now, [key]: value }, null, 2) + '\n');
     this.reload();
+    this.listeners.forEach((listener) => listener());
   }
 
   close(): void {

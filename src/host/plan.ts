@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { getAgentConfigs } from '../config/AgentConfig';
+import { leadAgentName } from '../config/AgentConfig';
 import { createPlan, type PlanEnv } from '../plan/PlanService';
 import type { Runtime } from '../runtime/Runtime';
 import { openToRead } from './openFile';
@@ -23,10 +23,7 @@ export function planHost(context: vscode.ExtensionContext, runtime: Runtime, cha
     },
     state: { get: (key) => context.workspaceState.get(key), set: (key, value) => void context.workspaceState.update(key, value) },
     settings,
-    leadAgent() {
-      const agents = Object.entries(getAgentConfigs()).filter(([, config]) => config.definition && !config.definition.variantOf);
-      return agents.find(([, config]) => config.definition?.isDefault)?.[0] ?? agents.find(([name]) => name === 'Lead')?.[0] ?? agents[0]?.[0];
-    },
+    leadAgent: leadAgentName,
     openChat,
     openToRead: (file) => openToRead(file),
     ask: ({ title, prompt, placeHolder, value }) => Promise.resolve(vscode.window.showInputBox({ title, prompt, placeHolder, value, ignoreFocusOut: true })),

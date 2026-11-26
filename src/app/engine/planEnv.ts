@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { leadAgentName } from '../../config/AgentConfig';
 import type { PlanEnv } from '../../plan/PlanService';
 import { recordsRoot } from '../../runtime/records';
 import type { Runtime } from '../../runtime/Runtime';
@@ -42,8 +43,7 @@ export function enginePlanEnv(root: string, runtime: Runtime, settings: Settings
     },
     state: { get: (key) => runtime.projectState.get(key), set: (key, value) => runtime.projectState.set(key, value) },
     settings: settings.read,
-    // (the app reads the team in stage 1 step 4; until then the agent in charge is Lead, as Relay names it)
-    leadAgent: () => 'Lead',
+    leadAgent: leadAgentName,
     openChat: (sessionId) => out.toWindows({ type: 'show', sessionId }),
     openToRead: async (file) => out.toWindows({ type: 'showFile', path: file }),
     ask: async (question) => {

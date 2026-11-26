@@ -8,9 +8,11 @@ import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from
 import { hostRequests, type HostRequestName } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
 import { enginePlanEnv } from './planEnv';
-import { relayDir } from '../../utils/RelayHome';
 import { addProject, listProjects, lockProject, prepareStore, projectHome, type ProjectEntry } from './projects';
+import { installBuiltins } from '../../config/Builtins';
+import { runtimeDeps } from '../../plan/runtimeDeps';
 import { useRecordsRoot } from '../../runtime/records';
+import { useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
 
@@ -154,23 +156,30 @@ async function main(): Promise<void> {
   if (store.copiedFrom) {
     projectLog.info('app.store_copied', { from: store.copiedFrom });
   }
-  const resources = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
-  const runtime = new Runtime({
-    storePath: store.path,
-    log: projectLog,
-    clientInfo: { name: 'relay', version: process.env.RELAY_APP_VERSION ?? '0.0.0' },
-    projects: () => [entry.root],
-    permissions: settings.read.permissions(),
-    chatsDoneAfterMs: settings.read.chatsDoneAfterMs(),
-    outcomeReview: () => settings.read.outcomeReview(),
-    // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither resumes
-    // cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
-    continueAfterRestart: TAKEN_OVER && settings.read.continueAfterRestart(),
-    autoMerge: () => TAKEN_OVER && settings.read.addWhenChecked(),
-    worktreesHome: path.join(relayDir(), 'worktrees'),
-    recordsHome: path.join(relayDir(), 'records'),
-    mcpServer: { script: path.join(resources, 'dist', 'mcp', 'server.js'), command: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } },
-  });
+  const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
+  // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
+  useWorkspace({ folders: () => [entry.root], setting: (key) => settings.value(key), onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
+  // The built-in agents, workflows and house rules, as the extension installs them
+  installBuiltins(installRoot);
+  const runtime: Runtime = new Runtime(
+    runtimeDeps(
+      {
+        storePath: store.path,
+        log: projectLog,
+        version: process.env.RELAY_APP_VERSION ?? '0.0.0',
+        installRoot,
+        settings: settings.read,
+        // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither
+        // resumes cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
+        continueAfterRestart: TAKEN_OVER && settings.read.continueAfterRestart(),
+        autoMerge: () => TAKEN_OVER && settings.read.addWhenChecked(),
+      },
+      () => runtime,
+    ),
+  );
+  // Usage is read at start and every five minutes, as the extension does
+  const usageTimer = setInterval(() => void runtime.request('usage.refresh', {}), 5 * 60_000);
+  setTimeout(() => void runtime.request('usage.refresh', {}), 10_000);
   // (the first time: what the extension remembered for this folder comes across too)
   if (store.copiedFrom) {
     const state = readExtensionState(store.copiedFrom);
@@ -221,6 +230,7 @@ async function main(): Promise<void> {
   });
 
   quit = async () => {
+    clearInterval(usageTimer);
     planEnv.dispose();
     settings.close();
     records?.stop();
