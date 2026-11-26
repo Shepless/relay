@@ -17,6 +17,16 @@ The kit's gallery, every piece in every state: [`kit/gallery.html`](kit/gallery.
   things are, not as a diary entry.
 - `CHANGELOG.md`, at the top of the repository, is the record of what each release changed.
 
+## Plans
+
+Proposals not yet agreed or built. When a part is agreed and built, what it decides moves into the three
+documents above and the plan moves to `history/`.
+
+- [Relay as an app](plans/relay-app.md): Relay as its own desktop app, every piece of work a slice on the roadmap,
+  full visibility of what agents did and why, and work proven by tests. Proposed 2026-11-26.
+  Its click-through mock-up, the source of truth for the app's look and behaviour:
+  [`design/relay-app.html`](design/relay-app.html).
+
 ## History
 
 [`history/`](history/) holds two older documents that are kept for reference and are not current: the record of
