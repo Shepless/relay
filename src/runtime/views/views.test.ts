@@ -103,4 +103,46 @@ suite('Screens that are always current: views made once in the engine', () => {
     assert.equal(got.length, seen, 'and not once nobody shows it');
     hub.dispose();
   });
+  test('left while it was being made, and changed meanwhile: it is made again when next watched, not sent as it was', async () => {
+    let n = 1;
+    let release: () => void = () => undefined;
+    const slow = () => new Promise<{ n: number }>((resolve) => (release = () => resolve({ n })));
+    const hub = new ViewHub({ team: { build: slow, topics: ['team'], everyMs: 1 } });
+    const stop = hub.watch('team', () => undefined);
+    stop();
+    n = 2;
+    hub.told('team');
+    release();
+    await settle(5);
+    const got: ViewMessage[] = [];
+    hub.watch('team', (message) => got.push(message));
+    release();
+    await settle(5);
+    assert.deepEqual(got.map((message) => (message as { value?: unknown }).value), [{ n: 2 }]);
+    hub.dispose();
+  });
+
+  test('a view that could not be made at first is tried again while it is shown', async function () {
+    this.timeout(6000);
+    let fails = 1;
+    const hub = new ViewHub(
+      {
+        health: {
+          build: () => {
+            if (fails-- > 0) {
+              throw new Error('mid-write');
+            }
+            return { ok: true };
+          },
+          topics: ['health'],
+        },
+      },
+      { warn: () => undefined },
+    );
+    const got: ViewMessage[] = [];
+    hub.watch('health', (message) => got.push(message));
+    await settle(3200);
+    assert.deepEqual(got.map((message) => (message as { value?: unknown }).value), [{ ok: true }]);
+    hub.dispose();
+  });
 });

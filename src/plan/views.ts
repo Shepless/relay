@@ -23,9 +23,12 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     proposals: { build: () => runtimeValue('proposals.list'), tables: ['proposals'] },
     sessions: { build: () => runtimeValue('sessions.list'), tables: ['sessions'], everyMs: 250 },
     subs: { build: host('host.subs.get'), tables: ['usage_limits', 'sessions'], topics: ['subs', 'team'], everyMs: 500 },
-    knowledge: { build: host('host.knowledge.get'), topics: ['knowledge', 'team'] },
+    // (its figures of use, how often each topic was given to agents, come from the store as agents are given topics)
+    knowledge: { build: host('host.knowledge.get'), tables: ['knowledge_deliveries'], topics: ['knowledge', 'team'], everyMs: 1000 },
     team: { build: host('host.team.get'), topics: ['team', 'subs'] },
-    setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'] },
+    // (what it checks is kept for 20 s; and some of it, the owner's uncommitted changes and branch, changes with no
+    // word to Relay: looked at again every 25 s while shown)
+    setup: { build: host('host.setup.get'), topics: ['setup', 'team', 'plan'], refreshMs: 25_000 },
     health: { build: host('host.health.get'), topics: ['health'] },
     // (Settings' tables: the standing answers, and the jobs' copies still kept)
     settingsTables: {

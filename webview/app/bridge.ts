@@ -1,7 +1,7 @@
 import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
 import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
 import type { Question } from '../../src/shared/contracts/dialogs';
-import { applyPatch } from '../../src/shared/patch';
+import { applyPatch, sameValue } from '../../src/shared/patch';
 import { validate } from '../../src/shared/validate';
 import type { z } from 'zod';
 
@@ -34,7 +34,7 @@ export interface Bridge {
    * once the host said yes: the layer goes when the view next arrives from the host (it then shows the real thing),
    * or after a few seconds. `settle(false)`: it did not happen, and the layer goes now.
    */
-  layer(view: string, apply: (value: any) => unknown): { settle(kept: boolean): void };
+  layer(view: string, apply: (value: any) => unknown, shown?: (value: any) => boolean): { settle(kept: boolean): void };
   /** Called when the app asks this view to open a slice's page (a notification about it was clicked). */
   onShowSlice(listener: (specPath: string) => void): () => void;
   /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
@@ -75,7 +75,7 @@ export function connect(): Bridge {
   const sliceListeners = new Set<(specPath: string) => void>();
   const settledListeners = new Set<(id: number) => void>();
   /** Each view watched: the copy here, its version, and who shows it. */
-  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; until?: number }[] }>();
+  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean }[] }>();
   /** What the screens are shown: the view, with what actions are expected to do laid over it. */
   const shownOf = (watched: { value: unknown; layers: { apply(value: unknown): unknown }[] }) => watched.layers.reduce((value, layer) => (value === undefined ? value : layer.apply(value)), watched.value);
   const tellView = (watched: { value: unknown; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown }[] }) => {
@@ -135,7 +135,10 @@ export function connect(): Bridge {
       }
       watched.version = version;
       // (a layer whose action the host has done goes once the view shows what it did)
-      watched.layers = watched.layers.filter((layer) => layer.until === undefined || layer.until > version);
+      // (a layer whose action the host has done goes once the view itself shows what it did: whichever version that
+      // is. One made before the action, arriving after the answer, does not take it away early)
+      const real = watched.value;
+      watched.layers = watched.layers.filter((layer) => !layer.done || !(layer.shown ? layer.shown(real) : sameValue(layer.apply(real), real)));
       tellView(watched);
     } else if (message.value.type === 'ask') {
       for (const listener of [...askListeners]) {
@@ -213,12 +216,12 @@ export function connect(): Bridge {
         }
       };
     },
-    layer(view, apply) {
+    layer(view, apply, shown) {
       const watched = watchedViews.get(view);
       if (!watched) {
         return { settle: () => undefined };
       }
-      const layer: { apply(value: unknown): unknown; until?: number } = { apply };
+      const layer: { apply(value: unknown): unknown; shown?(value: unknown): boolean; done?: boolean } = { apply, shown };
       watched.layers.push(layer);
       tellView(watched);
       const remove = () => {
@@ -232,8 +235,11 @@ export function connect(): Bridge {
           if (!kept) {
             return remove();
           }
-          // (until the next version of the view; and never for long, should none come)
-          layer.until = watched.version + 1;
+          // (until the view shows it; and never for long, should it not: what the engine says then is what is shown)
+          layer.done = true;
+          if (shown ? shown(watched.value) : sameValue(layer.apply(watched.value), watched.value)) {
+            return remove();
+          }
           setTimeout(remove, 4000);
         },
       };

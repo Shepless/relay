@@ -8,14 +8,19 @@ import type { Bridge } from './bridge';
  * `run` says whether it was done. The promise settles when the host has answered, so the button shows it is working
  * until then.
  */
-export async function layered<T>(bridge: Bridge, view: string, expect: (value: T) => T, run: () => Promise<boolean>): Promise<void> {
-  const layer = bridge.layer(view, (value: T) => expect(value));
+export async function layered<T>(bridge: Bridge, view: string, expect: (value: T) => T, run: () => Promise<boolean>, shown?: (value: T) => boolean): Promise<void> {
+  const layer = bridge.layer(view, (value: T) => expect(value), shown && ((value: T) => shown(value)));
   let done = false;
   try {
     done = await run();
   } finally {
     layer.settle(done);
   }
+}
+
+/** The engine's own record of a slice exists now: Build's effect is shown by the engine itself. */
+export function hasRecord(plan: Plan, specPath: string): boolean {
+  return plan.milestones.some((milestone) => milestone.slices.some((slice) => slice.specPath === specPath && !!slice.record && slice.record.state !== 'done' && slice.record.state !== 'failed'));
 }
 
 /** The plan with one slice changed. */

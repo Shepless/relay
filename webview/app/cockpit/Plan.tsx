@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useFeedback, type Said } from '../feedback';
 import type { Plan } from '../../../src/shared/contracts/plan';
 import { useView } from '../views';
-import { layered, starting, withSlice } from '../actions';
+import { hasRecord, layered, starting, withSlice } from '../actions';
 import type { Bridge } from '../bridge';
 
 export interface PlanActions {
@@ -49,7 +49,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { spe
         said(answer, 'It could not be started.');
         setAsking(answer.ok && answer.value.needsAgreement ? { specPath, why: answer.value.needsAgreement } : undefined);
         return answer.ok && !answer.value.problem && !answer.value.needsAgreement;
-      }),
+      }, (now) => hasRecord(now, specPath)),
     review: async (specPath) => {
       const answer = await bridge.host('host.plan.review', { specPath });
       said(answer, 'The review could not be started.');

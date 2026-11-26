@@ -34,6 +34,10 @@ interface Live {
   timer?: ReturnType<typeof setTimeout>;
   building?: Promise<void>;
   again: boolean;
+  /** Counts the times it went unwatched or changed while unwatched: a build that began before is not fresh after. */
+  gen: number;
+  /** A first build that failed, or had nothing yet, is tried again while watched. */
+  retry?: ReturnType<typeof setTimeout>;
   last: number;
 }
 
@@ -57,7 +61,7 @@ export class ViewHub {
       if (name.endsWith(':')) {
         this.kinds.set(name.slice(0, -1), def);
       } else {
-        this.live.set(name, { def, watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0 });
+        this.live.set(name, { def, watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 });
       }
     }
   }
@@ -69,7 +73,7 @@ export class ViewHub {
     if (!kind) {
       return undefined;
     }
-    const view: Live = { def: kind, of: name.slice(colon + 1), watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0 };
+    const view: Live = { def: kind, of: name.slice(colon + 1), watchers: new Set(), value: undefined, version: 0, fresh: false, again: false, last: 0, gen: 0 };
     this.live.set(name, view);
     return view;
   }
@@ -106,9 +110,12 @@ export class ViewHub {
         // (nobody shows it: not kept up to date, and made again when next watched; a view of one thing is let go)
         clearTimeout(view.timer);
         clearInterval(view.refresh);
+        clearTimeout(view.retry);
         view.timer = undefined;
         view.refresh = undefined;
+        view.retry = undefined;
         view.fresh = false;
+        view.gen += 1;
         if (view.of !== undefined) {
           this.live.delete(name);
         }
@@ -139,6 +146,7 @@ export class ViewHub {
     this.disposed = true;
     for (const view of this.live.values()) {
       clearTimeout(view.timer);
+      clearTimeout(view.retry);
       clearInterval(view.refresh);
       view.watchers.clear();
     }
@@ -147,6 +155,7 @@ export class ViewHub {
   private soon(name: string, view: Live): void {
     if (!view.watchers.size) {
       view.fresh = false;
+      view.gen += 1;
       return;
     }
     if (view.timer) {
@@ -158,6 +167,17 @@ export class ViewHub {
       view.timer = undefined;
       void this.build(name, view);
     }, wait);
+  }
+
+  /** A view that could not be made (or had nothing yet) and is still to be shown: tried again in a few seconds. */
+  private tryAgain(name: string, view: Live): void {
+    if (!view.watchers.size || view.retry || view.value !== undefined) {
+      return;
+    }
+    view.retry = setTimeout(() => {
+      view.retry = undefined;
+      this.soon(name, view);
+    }, 3000);
   }
 
   /** Makes the view again and sends what changed; `first` (a new watcher) is sent the whole. One build at a time. */
@@ -176,14 +196,20 @@ export class ViewHub {
     }
     view.building = (async () => {
       view.last = this.now();
+      const gen = view.gen;
       let next: unknown;
       try {
         next = await view.def.build(view.of);
       } catch (error) {
         this.log.warn('views.build_failed', { view: name, message: error instanceof Error ? error.message : String(error) });
+        this.tryAgain(name, view);
         return;
       }
-      if (this.disposed || next === undefined) {
+      if (this.disposed) {
+        return;
+      }
+      if (next === undefined) {
+        this.tryAgain(name, view);
         return;
       }
       // (through JSON, as it crosses: what is compared is what the window has)
@@ -191,7 +217,9 @@ export class ViewHub {
       const before = view.value;
       const was = view.fresh;
       view.value = next;
-      view.fresh = true;
+      // (fresh only if nobody stopped watching, and nothing changed unwatched, while it was being made: else what it
+      // was made from may be older than now, and it is made again when next watched)
+      view.fresh = view.watchers.size > 0 && view.gen === gen;
       if (before === undefined || !was) {
         view.version += 1;
         for (const send of view.watchers) {
