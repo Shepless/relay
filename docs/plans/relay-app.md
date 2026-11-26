@@ -371,6 +371,15 @@ all day (B.2), Relay's own commits would be mixed in with the work.
 - **Development:** `npm run app:dev` starts the app from source with `RELAY_HOME=~/.relay-dev` and the sandbox
   project, as `scripts/dev-window.sh` does for the extension today.
 - **Other computers:** not planned. If Relay is ever shared, signing and an update server are added then.
+- **As built (stage 1, step 9):**
+  - `npm run app:build` makes `release-build/mac-arm64/Relay.app` (electron-builder, no asar, `node_modules` left
+    out as everything is bundled; the VS Code bundle is left out), then signs it ad hoc with `codesign --sign -`.
+    The icon is `resources/app/icon.svg`, made into `icon.icns`.
+  - `npm run app:install` builds it and installs it with the wait (`scripts/install-app.mjs`); the control file is
+    `~/.relay/control/update`. The release script attaches the app as a zip and installs it the same way; it no
+    longer builds a `.vsix` (owner, 2026-11-26: Relay is built for the app only).
+  - An installed app reads the interactive login shell's environment (`$SHELL -i -l`), as nvm and the AI tools are
+    usually set up in `~/.zshrc`. One Relay runs at a time. With no project yet, it asks for a folder.
 
 #### A.10 Lifetime and updates
 

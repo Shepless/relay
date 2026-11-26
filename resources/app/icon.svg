@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Relay's app icon: its diamond, in its indigo, on the Original theme's dark ground (macOS's icon grid: an 824px square, 185px corners) -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2a30"/>
+      <stop offset="1" stop-color="#141416"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b3b3ff"/>
+      <stop offset="1" stop-color="#6f6ff0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+  <path d="M512 262 L762 512 L512 762 L262 512 Z" fill="url(#mark)"/>
+  <path d="M512 262 L762 512 L512 512 Z" fill="#ffffff" fill-opacity="0.12"/>
+</svg>

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 
@@ -104,6 +104,9 @@ function doForEngine(message: EngineMessage): void {
   } else if (message?.type === 'busy' && typeof message.id === 'number') {
     busyAnswers.get(message.id)?.(Number((message as { count?: unknown }).count) || 0);
     busyAnswers.delete(message.id);
+  } else if (message?.type === 'engine' && message.state === 'no_project') {
+    // (no project yet: the first time Relay is opened outside development. The owner picks its folder)
+    void chooseProject();
   } else if (message?.type === 'engine' && message.state !== 'ready') {
     console.error('Relay engine:', message);
   } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
@@ -144,7 +147,7 @@ function doForEngine(message: EngineMessage): void {
 function startEngine(): UtilityProcess {
   const child = utilityProcess.fork(path.join(__dirname, 'app-engine.js'), [], {
     serviceName: 'Relay engine',
-    env: { ...process.env, RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version },
+    env: { ...process.env, ...shellEnv, ...(chosenProject ? { RELAY_APP_PROJECT: chosenProject } : {}), RELAY_APP_RESOURCES: root, RELAY_APP_VERSION: version },
     stdio: 'inherit',
   });
   child.on('message', (message: EngineMessage) => doForEngine(message));
@@ -163,6 +166,76 @@ function startEngine(): UtilityProcess {
     }, 500);
   });
   return child;
+}
+
+// ---- What an installed app needs that a run from a terminal has (A.9) ----
+
+/** Relay's own folder: settings, projects and the control file the release script uses. */
+const relayHome = () => process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
+
+/**
+ * The owner's login-shell environment. An app opened from the Dock or at log-in gets a bare PATH, without Homebrew,
+ * npx or the AI tools' commands; the engine and everything it starts are given the shell's own, read once at start
+ * (5 seconds at most). A run from a terminal already has it.
+ */
+let shellEnv: Record<string, string> = {};
+function readShellEnv(): void {
+  if (!app.isPackaged) {
+    return;
+  }
+  try {
+    const shell = process.env.SHELL || '/bin/zsh';
+    // (interactive as well as login: nvm, and the AI tools' own installs, are usually set up in ~/.zshrc. Whatever the
+    // shell's setup prints comes before the marker, and is skipped)
+    const out = execFileSync(shell, ['-i', '-l', '-c', 'printf "\\n__RELAY_ENV__\\n"; env -0'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const marker = out.lastIndexOf('__RELAY_ENV__\n');
+    if (marker < 0) {
+      throw new Error('no environment');
+    }
+    for (const line of out.slice(marker + '__RELAY_ENV__\n'.length).split('\0')) {
+      const at = line.indexOf('=');
+      if (at > 0 && !/^(_|SHLVL|PWD|OLDPWD|ELECTRON_RUN_AS_NODE)$/.test(line.slice(0, at))) {
+        shellEnv[line.slice(0, at)] = line.slice(at + 1);
+      }
+    }
+  } catch {
+    // (without it: the bare PATH, plus Homebrew's usual places)
+    shellEnv = { PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}` };
+  }
+}
+
+/** The project picked the first time Relay is opened with none (several projects come with A.12). */
+let chosenProject: string | undefined;
+async function chooseProject(): Promise<void> {
+  const window = showWindow();
+  const picked = await dialog.showOpenDialog(window, { title: 'Choose a project for Relay', buttonLabel: 'Open in Relay', message: 'Relay works on one project folder at a time for now. Pick the one to open.', properties: ['openDirectory', 'createDirectory'] });
+  if (picked.canceled || !picked.filePaths[0]) {
+    return;
+  }
+  chosenProject = picked.filePaths[0];
+  const old = engine;
+  engine = startEngine();
+  old?.kill();
+  window.webContents.reload();
+}
+
+/**
+ * The release script asks a running Relay to make way for an update by writing `update` into Relay's control folder:
+ * Relay waits for agents to finish the step under way (A.10), then quits; the script then replaces the app and
+ * opens it again. Nothing is cut off by an update.
+ */
+function watchForUpdates(): void {
+  const dir = path.join(relayHome(), 'control');
+  const file = path.join(dir, 'update');
+  fs.mkdirSync(dir, { recursive: true });
+  const look = () => {
+    if (fs.existsSync(file)) {
+      fs.rmSync(file, { force: true });
+      quitWhenIdle();
+    }
+  };
+  look();
+  fs.watch(dir, () => look());
 }
 
 // ---- The menu bar, the Dock, notifications (A.10) ----
@@ -341,8 +414,15 @@ function openWindow(): BrowserWindow {
   return window;
 }
 
+// One Relay at a time: opened again, the one running comes forward
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+}
+app.on('second-instance', () => void showWindow());
+
 app.whenReady().then(() => {
   theme = startingTheme();
+  readShellEnv();
   // (only a file named by its whole path, never a folder; read as it is now)
   protocol.handle('relay-file', async (request) => {
     const file = decodeURIComponent(new URL(request.url).pathname);
@@ -362,6 +442,7 @@ app.whenReady().then(() => {
   openWindow();
   if (!process.env.RELAY_APP_SHOT) {
     makeTray();
+    watchForUpdates();
   }
 });
 
