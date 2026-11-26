@@ -5,6 +5,8 @@ import { attach as attachFiles } from './attachments';
 import { PAGE_GUARD, clean, inlineAssets, sealedPage } from './previewPage';
 import { kindOf } from './viewer';
 import { viewerFiles } from '../plan/viewerFiles';
+import { screenViews } from '../plan/views';
+import type { ViewHub } from '../runtime/views/ViewHub';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -43,6 +45,8 @@ type HostHandlers = { [K in HostRequestName]: (params: any) => Promise<unknown> 
 export function registerChatPanels(context: vscode.ExtensionContext, runtime: Runtime, ready: Promise<void> = Promise.resolve()): { needsYou(count: number): void; /** The roadmap as the screens are given it: the status bar counts what needs the owner from the same plan. */ plan(): Plan } {
   const panels = new Map<vscode.WebviewPanel, { sessionId: string | undefined; retitle(): void }>();
 
+  /** The views the screens are kept current with (A.6): made once, for every panel. */
+  const hub: { views?: ViewHub } = {};
   // Committed changes go to every open panel, gathered so a burst of chunks is one message
   let gathered: ChangeEvent[] = [];
   let timer: NodeJS.Timeout | undefined;
@@ -56,6 +60,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
           }
         }
       }
+      hub.views?.changed(event);
       gathered.push(event);
       timer ??= setTimeout(() => {
         const events = gathered;
@@ -82,6 +87,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
 
   /** Tells every screen that something it may show changed, by topic: each reads again only what it shows. */
   const tell = (topic: UpdateTopic) => {
+    hub.views?.told(topic);
     for (const view of views) {
       void view.postMessage({ type: 'topic', topic } satisfies HostToWebview);
     }
@@ -94,6 +100,8 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
   const plan = planHost(context, runtime, () => tell('plan'), (sessionId) => void showChat(sessionId));
   // Relay watching itself: looks every few minutes; kept on this machine
   const health = healthHost(env, runtime, () => tell('health'));
+  const viewHub = (hub.views = screenViews({ runtime, plan, subs, knowledge }, { warn: (event, facts) => log(`[views] ${event} ${JSON.stringify(facts ?? {})}`) }));
+  context.subscriptions.push({ dispose: () => viewHub.dispose() });
   // The screens' requests that are the same wherever Relay runs (src/plan/screenRequests.ts)
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   /** A file an agent asked to show the owner while Relay's window was not up: shown when it is. */
@@ -354,12 +362,21 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
     views.add(webview);
     webview.options = { enableScripts: true, localResourceRoots: [media, icons, ...roots] };
     webview.html = html(webview, media, icons, boot);
+    /** The views this panel watches, and what stops each. */
+    const watched = new Map<string, () => void>();
     const listening = webview.onDidReceiveMessage(async (raw: unknown) => {
       const message = validate(webviewToHostSchema, raw);
       if (!message.ok) {
         return;
       }
-      if (message.value.type === 'request') {
+      if (message.value.type === 'watch' || message.value.type === 'unwatch') {
+        const name = message.value.view;
+        watched.get(name)?.();
+        watched.delete(name);
+        if (message.value.type === 'watch' && hub.views) {
+          watched.set(name, hub.views.watch(name, (sent) => void webview.postMessage(sent)));
+        }
+      } else if (message.value.type === 'request') {
         const response = await answer(message.value.name, message.value.params);
         void webview.postMessage({ type: 'response', id: message.value.id, response });
       } else if (message.value.type === 'session') {
@@ -370,7 +387,7 @@ export function registerChatPanels(context: vscode.ExtensionContext, runtime: Ru
         health.note({ kind: 'screen_broke', severity: failed.fatal ? 'problem' : 'warning', what: failed.fatal ? `The ${failed.route} screen broke (${failed.kind} at ${failed.where}).` : `An error on the ${failed.route} screen (${failed.kind} at ${failed.where}).`, count: 1, ids: [failed.fingerprint] });
       }
     });
-    return { dispose: () => (views.delete(webview), listening.dispose()) };
+    return { dispose: () => (views.delete(webview), listening.dispose(), watched.forEach((stop) => stop()), watched.clear()) };
   }
 
   function attach(panel: vscode.WebviewPanel, sessionId: string | undefined): void {

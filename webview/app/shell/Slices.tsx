@@ -340,6 +340,7 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
   const active = inGroup(entries, 'active');
   const next = inGroup(entries, 'next');
   const done = inGroup(entries, 'done');
+  const doneTimes = done.map((entry) => entry.at).filter((at): at is number => !!at);
   const [own, setOwn] = useState<ReadonlySet<string>>(() => new Set(HOME_CLOSED));
   const shut = closed ?? own;
   const toggle = (id: string) => (onToggle ? onToggle(id) : setOwn((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id])));
@@ -399,7 +400,8 @@ export function SliceList({ entries, selected, onPick, closed, onToggle, top, ot
         chats.length ? chats.map((work) => <ChatItem key={work.sessionId} work={work} current={chat === work.sessionId} onPick={(id) => onChat?.(id)} now={now} />) : undefined,
       )}
       {next.length ? group('home:next', 'Up next', 'next', next, `${next.length} ready to build`, '') : null}
-      {done.length ? group('home:done', 'Done', 'done', done, `last one ${agoOf(Math.max(...done.map((entry) => entry.at ?? 0)), now)}`, '') : null}
+      {/* (a slice ticked off before Relay kept a record of each has no time: the line says how many instead) */}
+      {done.length ? group('home:done', 'Done', 'done', done, doneTimes.length ? `last one ${agoOf(Math.max(...doneTimes), now)}` : `${done.length} ${done.length === 1 ? 'slice' : 'slices'}`, '') : null}
     </>
   );
 }

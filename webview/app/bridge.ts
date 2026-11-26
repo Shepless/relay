@@ -1,12 +1,13 @@
 import type { ChangeEvent, RuntimeParams, RuntimeRequestName, RuntimeResponse } from '../../src/shared/contracts/runtimeApi';
 import { hostToWebviewSchema, type HostRequestName, type UpdateTopic, type WebviewToHost, type hostRequests } from '../../src/shared/contracts/webviewProtocol';
 import type { Question } from '../../src/shared/contracts/dialogs';
+import { applyPatch } from '../../src/shared/patch';
 import { validate } from '../../src/shared/validate';
 import type { z } from 'zod';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
 
-type HostResult<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['result']>;
+export type HostResult<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['result']>;
 type HostParams<K extends HostRequestName> = z.infer<(typeof hostRequests)[K]['params']>;
 type Failure = { ok: false; error: { code: string; issues: string[] } };
 
@@ -23,6 +24,11 @@ export interface Bridge {
   onShow(listener: (sessionId: string) => void): () => void;
   /** Called when the host asks this view to show a file (an agent has something for the owner to look at). */
   onShowFile(listener: (path: string, sessionId?: string) => void): () => void;
+  /**
+   * Watches a view the host keeps current (src/runtime/views/ViewHub.ts): `listener` is called with its value now
+   * (when it is already here) and each time it changes. One watch per view however many screens show it.
+   */
+  watchView(view: string, listener: (value: unknown) => void): () => void;
   /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
   onAsk(listener: (id: number, question: Question) => void): () => void;
   /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
@@ -57,6 +63,8 @@ export function connect(): Bridge {
   const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
   const askListeners = new Set<(id: number, question: Question) => void>();
   const settledListeners = new Set<(id: number) => void>();
+  /** Each view watched: the copy here, its version, and who shows it. */
+  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void> }>();
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -85,6 +93,26 @@ export function connect(): Bridge {
     } else if (message.value.type === 'showFile') {
       for (const listener of [...showFileListeners]) {
         listener(message.value.path, message.value.sessionId);
+      }
+    } else if (message.value.type === 'view') {
+      const { view, version, value, patch } = message.value;
+      const watched = watchedViews.get(view);
+      if (!watched) {
+        return;
+      }
+      if (patch) {
+        // (a change that does not follow from the copy here: a message was missed, so the whole view is asked for again)
+        if (watched.version !== version - 1 || watched.value === undefined) {
+          post({ type: 'watch', view });
+          return;
+        }
+        watched.value = applyPatch(watched.value, patch);
+      } else {
+        watched.value = value;
+      }
+      watched.version = version;
+      for (const listener of [...watched.listeners]) {
+        listener(watched.value);
       }
     } else if (message.value.type === 'ask') {
       for (const listener of [...askListeners]) {
@@ -138,6 +166,25 @@ export function connect(): Bridge {
     onShowFile(listener) {
       showFileListeners.add(listener);
       return () => showFileListeners.delete(listener);
+    },
+    watchView(view, listener) {
+      let watched = watchedViews.get(view);
+      if (!watched) {
+        watched = { value: undefined, version: 0, listeners: new Set() };
+        watchedViews.set(view, watched);
+        post({ type: 'watch', view });
+      } else if (watched.value !== undefined) {
+        listener(watched.value);
+      }
+      const mine = watched;
+      mine.listeners.add(listener);
+      return () => {
+        mine.listeners.delete(listener);
+        if (!mine.listeners.size) {
+          watchedViews.delete(view);
+          post({ type: 'unwatch', view });
+        }
+      };
     },
     onAsk(listener) {
       askListeners.add(listener);

@@ -10,6 +10,8 @@ import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
 import { Questions } from './questions';
+import { screenViews } from '../../plan/views';
+import type { ViewHub } from '../../runtime/views/ViewHub';
 import { healthHost } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
 import { screenRequests } from '../../plan/screenRequests';
@@ -37,6 +39,7 @@ interface ParentPort {
 }
 interface MessagePortLike {
   on(event: 'message', listener: (event: { data: unknown }) => void): void;
+  on(event: 'close', listener: () => void): void;
   postMessage(message: unknown): void;
   start(): void;
 }
@@ -86,12 +89,27 @@ let screenHandlers: Partial<Record<HostRequestName, (params: any) => Promise<unk
 let quit: () => Promise<void> = async () => undefined;
 let log: ReturnType<typeof logTo> | undefined;
 /** What the engine has asked the owner and not yet had answered (the app's dialogs). */
+/** The views the screens are kept current with (A.6), and what each window watches. */
+let views: ViewHub | undefined;
+const watching = new Map<MessagePortLike, Map<string, () => void>>();
 const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
 
 async function answer(port: MessagePortLike, data: unknown): Promise<void> {
   const message = data as { type?: string; id?: number; name?: string; params?: unknown; value?: unknown };
   if (message?.type === 'answer' && typeof message.id === 'number') {
     questions.answer(message.id, message.value);
+    return;
+  }
+  const watch = data as { type?: string; view?: unknown };
+  if ((watch?.type === 'watch' || watch?.type === 'unwatch') && typeof watch.view === 'string') {
+    await started;
+    const mine = watching.get(port) ?? new Map<string, () => void>();
+    watching.set(port, mine);
+    mine.get(watch.view)?.();
+    mine.delete(watch.view);
+    if (watch.type === 'watch' && views) {
+      mine.set(watch.view, views.watch(watch.view, (sent) => port.postMessage(sent)));
+    }
     return;
   }
   if (message?.type !== 'request' || typeof message.id !== 'number' || typeof message.name !== 'string') {
@@ -143,6 +161,12 @@ parent?.on('message', (event) => {
     const port = event.ports[0];
     ports.push(port);
     port.on('message', (incoming) => void answer(port, incoming.data));
+    // (a window closed or reloaded: what it watched stops, and it is sent nothing more)
+    port.on('close', () => {
+      watching.get(port)?.forEach((stop) => stop());
+      watching.delete(port);
+      ports.splice(ports.indexOf(port), 1);
+    });
     port.start();
     questions.joined(port);
   } else if (message?.type === 'mainAnswer') {
@@ -239,7 +263,7 @@ async function main(): Promise<void> {
 
   // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
   const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
-  const tell = (topic: UpdateTopic) => toWindows({ type: 'topic', topic });
+  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const plan = createPlan(env, runtime, () => tell('plan'));
@@ -273,9 +297,14 @@ async function main(): Promise<void> {
     }),
   };
 
+  // The screens' views, made once here for every window and kept current (A.6)
+  views = screenViews({ runtime, plan, subs, knowledge }, projectLog);
+  runtime.onChange((event) => views?.changed(event));
+
   quit = async () => {
     clearInterval(usageTimer);
     questions.cancelAll();
+    views?.dispose();
     env.dispose();
     settings.close();
     records?.stop();

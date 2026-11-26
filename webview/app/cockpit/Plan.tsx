@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useFeedback, type Said } from '../feedback';
 import type { Plan } from '../../../src/shared/contracts/plan';
-import { useQuery } from '../query';
+import { useView } from '../views';
 import type { Bridge } from '../bridge';
 
 export interface PlanActions {
@@ -34,10 +34,7 @@ export type Asking = 'draft' | 'drifted';
 /** The plan, kept up to date, with everything that can be done to it. */
 export function usePlan(bridge: Bridge): { plan: Plan | undefined; asking: { specPath: string; why: Asking } | undefined; said: Said; actions: PlanActions } {
   // (a job starting or ending changes where its slice stands)
-  const plan = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.plan.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['plan', 'team'], tables: 'all', everyMs: 1000 }).value;
+  const plan = useView<Plan>(bridge, 'plan');
   const [asking, setAsking] = useState<{ specPath: string; why: Asking } | undefined>();
   // (how the last action went: shown where it was done, on the Plan tab and in the Dashboard's Next)
   const feedback = useFeedback();

@@ -42,6 +42,7 @@ export const STORE_TABLES = [
   'product_runs',
   'project_state',
 ] as const;
+export type StoreTable = (typeof STORE_TABLES)[number];
 
 /** One committed change. It carries ids only, never content; a client re-queries what it needs. */
 export const changeEventSchema = z.object({

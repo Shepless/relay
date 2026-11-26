@@ -1,8 +1,9 @@
 import { sliceTarget } from '../../../src/shared/contracts/product';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { useLive } from '../board/BoardView';
-import type { Bridge } from '../bridge';
+import type { Bridge, HostResult } from '../bridge';
+import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
+import { useView } from '../views';
 import { Button, IconButton } from '../Button';
 import { RunView } from '../board/RunView';
 import { ChatView } from '../chat/ChatView';
@@ -21,7 +22,6 @@ import { chatNeeds, type InboxActions, type InboxRow } from '../next/Needs';
 import { RoadmapList, type RoadmapActions } from '../next/Roadmap';
 import { RunControl, useRunning } from '../next/RunControl';
 import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
-import { useQuery } from '../query';
 import { AgentEditor } from '../team/AgentEditor';
 import { TeamMap } from '../team/TeamMap';
 import { useTeam } from '../team/TeamTab';
@@ -206,27 +206,12 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
   const width = useWidth();
   const narrow = width < NARROW_PX;
   const feedback = useFeedback();
-  const dashboard = useLive(bridge, async () => {
-    const answer = await bridge.request('dashboard.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, 400);
-  const proposals =
-    useLive(bridge, async () => {
-      const answer = await bridge.request('proposals.list', {});
-      return answer.ok ? answer.value : undefined;
-    }, 1500) ?? [];
-  const sessions = useQuery(bridge, async () => {
-    const answer = await bridge.request('sessions.list', {});
-    return answer.ok ? answer.value : undefined;
-  }, { tables: ['sessions'], everyMs: 1000 }).value;
-  const subs = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.subs.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['subs', 'team'], tables: ['usage_limits', 'sessions'], everyMs: 1000 }).value;
-  const knowledge = useQuery(bridge, async () => {
-    const answer = await bridge.host('host.knowledge.get', {});
-    return answer.ok ? answer.value : undefined;
-  }, { topics: ['knowledge', 'team'] }).value;
+  // What Home shows, kept current by the host and sent only where it changed (A.6)
+  const dashboard = useView<RuntimeResult<'dashboard.get'>>(bridge, 'dashboard');
+  const proposals = useView<RuntimeResult<'proposals.list'>>(bridge, 'proposals') ?? [];
+  const sessions = useView<RuntimeResult<'sessions.list'>>(bridge, 'sessions');
+  const subs = useView<HostResult<'host.subs.get'>>(bridge, 'subs');
+  const knowledge = useView<HostResult<'host.knowledge.get'>>(bridge, 'knowledge');
   const plan = usePlan(bridge);
   const setup = useSetup(bridge);
   const health = useHealth(bridge);
