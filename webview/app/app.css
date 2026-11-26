@@ -5309,11 +5309,15 @@ body.vscode-high-contrast .gg-l1 {
 .rl-steps {
   list-style: none;
   margin: 2px 0 0;
-  padding: 0;
+  padding: 8px 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  align-self: flex-start;
 }
 /* (the approved design: a thin line of steps, each a small dot and its name, joined by short rules) */
 .rl-step {
@@ -5323,11 +5327,12 @@ body.vscode-high-contrast .gg-l1 {
   font-size: var(--k-t-sm);
   color: var(--muted);
 }
+/* (between two steps an arrow, pointing the way the slice goes) */
 .rl-step + .rl-step::before {
-  content: '';
-  width: 20px;
-  border-top: 1px solid var(--line);
-  margin-right: 2px;
+  content: '\2192';
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: var(--k-t-md);
 }
 .rl-step > .rl-dot {
   margin: 0;
