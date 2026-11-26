@@ -141,6 +141,11 @@ export const chatCopySchema = z.object({
   files: z.number(),
   working: z.boolean(),
   at: z.number(),
+  /**
+   * How adding it stands, when the owner has asked for it: waiting its turn, being added (combined and tested
+   * first), or why it was not added. Absent before anyone asked, and once it is in.
+   */
+  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']), text: z.string(), files: z.array(z.string()) }).nullable().optional(),
 });
 export type ChatCopy = z.infer<typeof chatCopySchema>;
 

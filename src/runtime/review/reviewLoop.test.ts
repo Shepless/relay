@@ -1275,6 +1275,33 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(commands.calls.map((call) => call.command), ['./run-checks', './run-checks']);
   });
 
+  test('work asked to be added says at once that it waits its turn; asked again, it is the same go, not a second one; then it is in', async () => {
+    // (tests that take a moment, so the second job is still waiting while the first is tested)
+    world.commands = { run: async () => (await new Promise((resolve) => setTimeout(resolve, 400)), { code: 0, timedOut: false, tail: '1 passed\n' }) } as never;
+    world.permissions = 'auto';
+    world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'built by $dispatch\n' } }, report({ files: ['b.txt'] })] };
+    runtime = await world.start();
+    const lead = await open();
+    const first = start(lead);
+    const second = start(lead, { title: 'Notes', builder: 'Second' });
+    await Promise.all([ended(first.loopId), ended(second.loopId)]);
+    // (changed since their tests passed, so adding them tests them again)
+    for (const job of [first, second]) {
+      const worktree = runtime.worktrees?.get(runtime.orchestration.getRun(job.runId)?.worktreeId as string);
+      fs.writeFileSync(path.join(worktree?.path as string, `more-${job.runId}.txt`), 'more\n');
+    }
+    const one = runtime.land(first.runId);
+    const two = runtime.land(second.runId);
+    const again = runtime.land(second.runId);
+    assert.equal(runtime.orchestration.landingOf(second.runId)?.state, 'waiting');
+    const copies = await runtime.chatCopies();
+    assert.deepEqual(copies.filter((copy) => copy.runId === second.runId).map((copy) => [copy.landing?.state, copy.working]), [['waiting', false]]);
+    const [a, b, c] = await Promise.all([one, two, again]);
+    assert.deepEqual([a.state, b.state, c === b], ['added', 'added', true]);
+    assert.equal(runtime.orchestration.landingOf(second.runId), null);
+    assert.equal(read('b.txt').startsWith('built by '), true);
+  });
+
   test('a slice held by a late check, with the changes then made on the same job: it is merged, and no longer says it is held', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 8 }, () => ({ code: 0 })));
     world.permissions = 'auto';
@@ -1805,6 +1832,24 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(loopOf(started.loopId)?.state, 'approved');
   });
 
+  test('a chat\'s job that clashes with work added before it: its builder settles the clash in its own copy, the tests run again, and it is added with nothing asked of the owner', async () => {
+    world.agents.Third = { onDispatch: [{ write: { path: 'a.txt', text: 'third wants this line\n' } }, report({ files: ['a.txt'] })] };
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    world.permissions = 'auto';
+    runtime = await world.start();
+    const lead = await open();
+    const one = start(lead);
+    const three = start(lead, { title: 'Change a again', builder: 'Third' });
+    await Promise.all([ended(one.loopId), ended(three.loopId)]);
+    await settle(lead);
+    assert.equal((await runtime.land(one.runId)).state, 'added');
+    const third = await runtime.land(three.runId);
+    assert.deepEqual([third.state, read('a.txt')], ['added', 'third wants this line\n']);
+    // (its builder was given the clash to settle, in the job's own copy)
+    assert.equal(runtime.orchestration.listTasks(three.runId).some((task) => /clash/i.test(task.title)), true);
+    assert.equal(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD')), false);
+  });
+
   test('builds that ran side by side are added to the project one at a time: each is combined with what came before and tested again; a clash stops with nothing lost', async () => {
     // Three builders, each in its own copy of the project: two change different files, the third changes the first one's file
     world.agents.Second = { onDispatch: [{ write: { path: 'b.txt', text: 'second\n' } }, report({ files: ['b.txt'] })] };
@@ -1819,6 +1864,8 @@ suite('Review loop, checks and receipts', function () {
     await Promise.all([ended(one.loopId), ended(two.loopId), ended(three.loopId)]);
     await settle(lead);
     assert.deepEqual([one, two, three].map((job) => loopOf(job.loopId)?.state), ['approved', 'approved', 'approved']);
+    // (with no builder on record to settle a clash, as for work built without one: a clash stops, and nothing is lost)
+    (runtime as unknown as { builderOf: () => undefined }).builderOf = () => undefined;
     // Nothing has reached the project yet: each job's work is on its own branch
     assert.deepEqual([read('a.txt'), fs.existsSync(path.join(repo, 'b.txt'))], ['original\n', false]);
     const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
@@ -1974,6 +2021,8 @@ suite('Review loop, checks and receipts', function () {
     const two = start(lead, { title: 'Add b', builder: 'Second' });
     await Promise.all([ended(one.loopId), ended(two.loopId)]);
     await settle(lead);
+    // (with no builder on record to fix failing tests, as for work built without one: the owner is told)
+    (runtime as unknown as { builderOf: () => undefined }).builderOf = () => undefined;
     const land = async (runId: string) => value(await runtime.request('run.land', { runId }) as Outcome<{ state: string; files: string[]; text: string }>);
     assert.equal((await land(one.runId)).state, 'added');
     const failed = await land(two.runId);

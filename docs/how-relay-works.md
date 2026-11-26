@@ -289,6 +289,10 @@ branch (`RunFolders.ts`). Slices never merge into the owner's own folder.
 
 There is no second code review after a clash is settled. Only the tests must pass again.
 
+A plain chat's job, when the owner adds it, goes the same way into the branch the project has checked out: its
+builder (the one its review loop names) settles a clash, or fixes tests that fail on the combined work, before
+the owner is told. A job with no builder on record stops with the files or the output named.
+
 ### A milestone into the owner's branch
 
 `Milestones.sync()` merges a milestone when every slice its roadmap lists is done (and the owner has approved
@@ -389,6 +393,7 @@ added to a screen.
 | Whether the product is running, starting or stopping, and which target | `useRunning` and `nowOf` in `webview/app/next/RunControl.tsx`, from the engine's one record per project | Every button that starts or stops it: Home's Run, and the review box of a slice and of a milestone (`runToReview`: every box that asks for approval offers a way to look first) |
 | How a usage limit stands | `limitStanding` in `src/shared/limits.ts` | Every bar, mark and count on Subscriptions |
 | Whether a test run counts as a verdict (passed, failed) or never started | `couldNotStart` in `src/runtime/checks/Checks.ts` | The check's record, the review's verdict, adding work, the job's graph |
+| How adding a job stands: waiting its turn, being added, or why it was not | The run's `landing`, set by `Runtime.land` (`waiting` at once; one go per job) | The job's card in Needs you (`chatNeeds`), `needsOf` |
 | A plain chat's job copy: at work, or holding work not in the project | `chatCopies` in `src/runtime/board/chatCopies.ts` (the dashboard's `copies`) | `workToAdd` (Needs you), the Git picture's branches |
 | What a copy still holds that is not in the project (never `.relay/`; with its branch already merged, only what was left after) | `unmerged` in `src/runtime/worktrees/Worktrees.ts` | `chatCopies`, removing a copy, closing a plain chat's job whose work is all in (`keepRelayFolder`) |
 | `.relay/`: where it lives, who writes and commits it | `keepRelay` and `relayOut` in `src/runtime/worktrees/Worktrees.ts` | Every write of a plan, knowledge, receipt or agent file; a job's commit and merge; making a copy |
@@ -397,7 +402,9 @@ added to a screen.
 What needs the owner is one list. `needsOf(plan, dashboard)` gives each slice that waits on them (it failed, its
 plan is theirs to agree, it waits for their review, or its own job asks them something), each milestone that
 waits on them, what agents ask that belongs to no slice, and work a plain chat's job finished in its own copy,
-for the owner to add or throw away (`workToAdd`). Each thing is in it once. Facts the rules lean on
+for the owner to add or throw away (`workToAdd`), except one they already asked to add that is waiting its
+turn or on its way in (`beingAdded`: the job's `landing` is `waiting` or `adding`, set by `Runtime.land` the
+moment it is asked). Home still shows that one, saying so, with nothing to press. Each thing is in it once. Facts the rules lean on
 are fields the engine sets (`mergeWaits` on a slice, `failure.owner` on a milestone), never the wording of a
 line of text.
 

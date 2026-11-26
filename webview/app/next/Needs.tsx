@@ -62,20 +62,49 @@ export function chatNeeds(input: { dashboard?: Dashboard }, act: InboxActions): 
     });
   }
   for (const copy of workToAdd(dashboard)) {
+    const landing = copy.landing ?? null;
+    const under = landing?.state === 'waiting' || landing?.state === 'adding';
+    const from = copy.job && copy.job !== copy.title ? `, from the chat ${copy.title}` : '';
     rows.push({
       key: `add:${copy.runId}`,
-      status: 'needs',
+      status: landing?.state === 'waiting' ? 'idle' : landing?.state === 'adding' ? 'work' : landing ? 'prob' : 'needs',
       title: copy.job || copy.title,
-      meta: `${copy.files} changed file${copy.files === 1 ? '' : 's'} not in your project yet${copy.job && copy.job !== copy.title ? `, from the chat ${copy.title}` : ''}`,
-      actions: [
-        { label: 'Add to project', run: () => act.addCopy(copy) },
-        { label: 'Throw away', run: () => act.discardCopy(copy) },
-      ],
+      meta: landing?.state === 'waiting'
+        ? 'Waiting its turn to be added: jobs go in one at a time, each tested with what went in before it.'
+        : landing?.state === 'adding'
+          ? 'Being added: combined with your project as it is now, with its tests running. This takes a minute or two.'
+          : landing
+            ? notAdded(landing)
+            : `${copy.files} changed file${copy.files === 1 ? '' : 's'} not in your project yet${from}`,
+      // (nothing to press while it is on its way in)
+      actions: under
+        ? []
+        : [
+            { label: landing ? 'Test and add again' : 'Add to project', run: () => act.addCopy(copy) },
+            { label: 'Throw away', run: () => act.discardCopy(copy) },
+          ],
       open: () => act.openChat(copy.chatId),
       job: copy.runId,
     });
   }
   return [...rows.filter((row) => row.status === 'prob'), ...rows.filter((row) => row.status !== 'prob')];
+}
+
+/** Why a job's work was not added, in a line, from the engine's record of it. */
+function notAdded(landing: NonNullable<ChatCopy['landing']>): string {
+  const files = `${landing.files.slice(0, 3).join(', ')}${landing.files.length > 3 ? ` and ${landing.files.length - 3} more` : ''}`;
+  switch (landing.state) {
+    case 'clash':
+      return `Not added: it clashes with newer work in your project${files ? `, in ${files}` : ''}.`;
+    case 'tests_failed':
+      return "Not added: your project's tests fail once it is combined with it. Open the chat to see their output.";
+    case 'refused':
+      return 'Not added: the tests were not allowed to run.';
+    case 'in_the_way':
+      return `Not added: your own uncommitted changes${files ? ` to ${files}` : ''} are in the way. Commit them first.`;
+    default:
+      return `Not added: ${landing.text || 'something went wrong.'}`;
+  }
 }
 
 /** One row: its mark, title, what it is about, and its buttons right there. */

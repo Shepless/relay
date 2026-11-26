@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Adding a chat's work shows how it stands.** Pressing "Add to project" on several jobs looked like nothing
+  happened: jobs are added one at a time, each tested with what went in before it (a minute or two each), and the
+  card stayed exactly as it was meanwhile, or vanished while its tests ran. Now the card says "Waiting its turn"
+  or "Being added", with no buttons to press meanwhile, and is not counted as needing you. If it was not added,
+  the card says why, with "Test and add again". Pressing Add twice no longer queues the same job twice.
+- **A chat's job that clashes, or whose tests fail once combined, is fixed by its builder first**, as a slice's
+  already was: the agent that built it settles the clash or fixes the failure in its own copy, the tests run
+  again, and it is added. You are asked only if that does not work.
+
 ## 0.15.1 (2026-11-26)
 
 - **"The tests fail" only when tests really failed.** Relay guessed a project's test command from its files
