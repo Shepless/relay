@@ -29,6 +29,12 @@ export interface Bridge {
    * (when it is already here) and each time it changes. One watch per view however many screens show it.
    */
   watchView(view: string, listener: (value: unknown) => void): () => void;
+  /**
+   * Lays what an action is expected to do over a view, at once, before the host has done it (A.6). `settle(true)`
+   * once the host said yes: the layer goes when the view next arrives from the host (it then shows the real thing),
+   * or after a few seconds. `settle(false)`: it did not happen, and the layer goes now.
+   */
+  layer(view: string, apply: (value: any) => unknown): { settle(kept: boolean): void };
   /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
   onAsk(listener: (id: number, question: Question) => void): () => void;
   /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
@@ -64,7 +70,15 @@ export function connect(): Bridge {
   const askListeners = new Set<(id: number, question: Question) => void>();
   const settledListeners = new Set<(id: number) => void>();
   /** Each view watched: the copy here, its version, and who shows it. */
-  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void> }>();
+  const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; until?: number }[] }>();
+  /** What the screens are shown: the view, with what actions are expected to do laid over it. */
+  const shownOf = (watched: { value: unknown; layers: { apply(value: unknown): unknown }[] }) => watched.layers.reduce((value, layer) => (value === undefined ? value : layer.apply(value)), watched.value);
+  const tellView = (watched: { value: unknown; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown }[] }) => {
+    const shown = shownOf(watched);
+    for (const listener of [...watched.listeners]) {
+      listener(shown);
+    }
+  };
   let next = 1;
   const post = (message: WebviewToHost) => vscode.postMessage(message);
 
@@ -111,9 +125,9 @@ export function connect(): Bridge {
         watched.value = value;
       }
       watched.version = version;
-      for (const listener of [...watched.listeners]) {
-        listener(watched.value);
-      }
+      // (a layer whose action the host has done goes once the view shows what it did)
+      watched.layers = watched.layers.filter((layer) => layer.until === undefined || layer.until > version);
+      tellView(watched);
     } else if (message.value.type === 'ask') {
       for (const listener of [...askListeners]) {
         listener(message.value.id, message.value.question);
@@ -170,11 +184,11 @@ export function connect(): Bridge {
     watchView(view, listener) {
       let watched = watchedViews.get(view);
       if (!watched) {
-        watched = { value: undefined, version: 0, listeners: new Set() };
+        watched = { value: undefined, version: 0, listeners: new Set(), layers: [] };
         watchedViews.set(view, watched);
         post({ type: 'watch', view });
       } else if (watched.value !== undefined) {
-        listener(watched.value);
+        listener(shownOf(watched));
       }
       const mine = watched;
       mine.listeners.add(listener);
@@ -184,6 +198,31 @@ export function connect(): Bridge {
           watchedViews.delete(view);
           post({ type: 'unwatch', view });
         }
+      };
+    },
+    layer(view, apply) {
+      const watched = watchedViews.get(view);
+      if (!watched) {
+        return { settle: () => undefined };
+      }
+      const layer: { apply(value: unknown): unknown; until?: number } = { apply };
+      watched.layers.push(layer);
+      tellView(watched);
+      const remove = () => {
+        if (watched.layers.includes(layer)) {
+          watched.layers = watched.layers.filter((other) => other !== layer);
+          tellView(watched);
+        }
+      };
+      return {
+        settle(kept) {
+          if (!kept) {
+            return remove();
+          }
+          // (until the next version of the view; and never for long, should none come)
+          layer.until = watched.version + 1;
+          setTimeout(remove, 4000);
+        },
       };
     },
     onAsk(listener) {

@@ -15,6 +15,7 @@ import { AgentList, AgentSide, ChatList, MilestonePage, TopicList, TopicSide } f
 import { movedFrom } from '../next/GitPanel';
 import { FileRow, splitActions } from '../kit';
 import { Markdown } from '../Markdown';
+import { starting, withSlice } from '../actions';
 import { LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
 import { listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
@@ -869,5 +870,17 @@ suite('Git: the branches as lines and nodes', () => {
     const of = (hash: string) => found.get(`${hash}0000000`);
     // The merge and the branch it merged belong to the slice; the milestone's own line to the milestone; main's own commits to nothing
     assert.deepEqual([of('m3'), of('b2'), of('b1'), of('m2'), of('a1'), of('M2'), of('r1'), of('M1'), of('m9'), of('s9')], ['slice:02', 'slice:02', 'slice:02', 'slice:01', 'slice:01', 'milestone:m4', undefined, undefined, 'milestone:m5', undefined]);
+  });
+});
+
+suite('Actions that answer at once', () => {
+  test('Build shows the slice starting at once, on Home and the Roadmap alike, and nothing else changes', () => {
+    const before = plan();
+    const after = withSlice(before, '.relay/milestones/v1/04-prompts.md', (one) => starting(one, NOW));
+    const shownNow = entriesOf(after).find((candidate) => candidate.n === '04') as SliceEntry;
+    assert.equal(shownNow.phase, 'build');
+    assert.equal(standingOf(shownNow).word, standingOf(entry('07')).word, 'the same word as a slice being built');
+    assert.equal(after.milestones[0].slices[0], before.milestones[0].slices[0], 'the other slices are the same objects');
+    assert.equal(before.milestones[0].slices[3].record, undefined, 'the plan itself is not changed');
   });
 });

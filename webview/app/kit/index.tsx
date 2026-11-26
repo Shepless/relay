@@ -226,7 +226,8 @@ export const ListHead = PaneBar;
 /** Something a page can do, for its bar. */
 export interface BarAction {
   label: string;
-  run(): void;
+  /** What it does. A promise given back shows the button as working until it settles. */
+  run(): unknown;
   /** The one main thing: filled, and last. */
   primary?: boolean;
   /** It cannot be undone. Never beside the main button: under More, unless it is all there is. */

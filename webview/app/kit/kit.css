@@ -1175,3 +1175,12 @@ button.k-file:hover {
   box-shadow: 0 6px 18px color-mix(in srgb, var(--vscode-widget-shadow, black) 35%, transparent);
   cursor: pointer;
 }
+
+/* A button at work: its spinner in the button's own colour. */
+.k-btn .k-spin {
+  border-color: currentColor;
+  border-right-color: transparent;
+}
+.k-btn[aria-busy='true'] {
+  cursor: progress;
+}
