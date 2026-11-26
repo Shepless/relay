@@ -189,6 +189,9 @@ export function shown(place: Place): View | undefined {
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
+/** Running in the Relay app, not inside VS Code (src/app/main/preload.ts gives the window `relayApp`). */
+const IN_APP = typeof window !== 'undefined' && 'relayApp' in window;
+
 export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolean; /** Relay's own version, shown small at the foot of the rail. */ version?: string }) {
   const [place, setPlace] = useState<Place>(START);
   // Home's panels: which are closed, remembered while moving around and for the next time Relay is opened
@@ -626,7 +629,8 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
       {sideBody}
     </>
   ) : null;
-  const beside = !!sideColumn && width >= SIDE_PX;
+  // (the Relay app has no right column (owner, 2026-11-26): what it held is under the page, as on a narrow window)
+  const beside = !!sideColumn && width >= SIDE_PX && !IN_APP;
   // (these fill the middle themselves: a chat with its message box at the foot, a file, a map)
   const fills = view?.kind === 'chat' || view?.kind === 'file' || view?.kind === 'teamMap';
   const asking = plan.asking ? (

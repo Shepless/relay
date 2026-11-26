@@ -165,6 +165,11 @@ names a `--vscode-*` colour.
   indigo; the default), Graphite (warm greys, with rose), Midnight (deep blue, with teal) and Carbon (near black,
   with lilac). Each theme sets every token and Relay's accent; its values are the approved mock-up's
   (`docs/design/relay-app.html`). The window opens in the chosen theme and follows a change at once.
+- **In the app the window is layered, not flat** (owner's decision 8): the menu and the list share one darker
+  base; the open page is a slightly lighter panel floating on it, with rounded corners and a soft shadow; the
+  selected row and menu item lift a little; cards and buttons have a faint top highlight. A narrow window stays
+  flat. The rules are at the end of `theme.css`.
+- **The app has no right column** (decision 7): what it held is under the page.
 
 ### How something stands
 
