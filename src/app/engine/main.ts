@@ -8,6 +8,7 @@ import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from
 import { hostRequests, type HostRequestName, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { validate } from '../../shared/validate';
 import { engineHostEnv } from './hostEnv';
+import { windowRequests } from './windowRequests';
 import { healthHost } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
 import { screenRequests } from '../../plan/screenRequests';
@@ -235,6 +236,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
+    ...windowRequests(env, runtime, toWindows),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,

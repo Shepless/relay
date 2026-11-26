@@ -14,6 +14,9 @@ import { createPlan } from './PlanService';
 import { screenRequests } from './screenRequests';
 import { subscriptionsHost } from './subscriptions';
 import { teamHost } from './team';
+import { planRequests } from './planRequests';
+import { windowRequests } from '../app/engine/windowRequests';
+import { hostRequests } from '../shared/contracts/webviewProtocol';
 
 suite('The screens’ parts, wherever Relay runs', () => {
   let tmp: string;
@@ -79,7 +82,7 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const team = teamHost(env, runtime, subs.catalogs, () => undefined);
     const knowledge = knowledgeHost(env, runtime, () => undefined);
     const health = healthHost(env, runtime, () => undefined);
-    return { root, records, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
+    return { root, records, env, plan, screens: screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell: (topic) => told.push(topic) }) };
   }
 
   test('every part answers in the app: knowledge, team, AI tools, health, git, setup, folders', async () => {
@@ -117,5 +120,15 @@ suite('The screens’ parts, wherever Relay runs', () => {
     const { screens } = inTheApp();
     screens.openSetup();
     assert.deepStrictEqual(told, ['setup']);
+  });
+
+  test('the app answers every request the screens make, but for the viewer and change viewer of step 5', () => {
+    const { env, plan, screens } = inTheApp();
+    const answered = new Set([
+      ...Object.keys(screens.handlers),
+      ...Object.keys(planRequests(plan, { runtime, root: () => env.root(), changed: () => undefined, writeSetting: async () => undefined, topicTitles: () => new Map() })),
+      ...Object.keys(windowRequests(env, runtime, () => undefined)),
+    ]);
+    assert.deepStrictEqual(Object.keys(hostRequests).filter((name) => !answered.has(name)).sort(), ['host.openDiff', 'host.viewer.act', 'host.viewer.inRelay']);
   });
 });
