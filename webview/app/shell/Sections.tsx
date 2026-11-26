@@ -237,6 +237,12 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
     void bridge.host('host.theme.get', {}).then((answer) => answer.ok && setTheme(answer.value.theme));
   }, [bridge]);
   const chooseTheme = (value: Theme) => (setTheme(value), bridge.host('host.theme.set', { theme: value }));
+  // (the app's own: start at log-in, and notifications for what needs the owner)
+  const [appPrefs, setAppPrefs] = useState<{ startAtLogin: boolean; notify: boolean } | null>(null);
+  useEffect(() => {
+    void bridge.host('host.app.get', {}).then((answer) => answer.ok && setAppPrefs(answer.value));
+  }, [bridge]);
+  const choosePref = (key: 'startAtLogin' | 'notify', on: boolean) => (setAppPrefs((now) => (now ? { ...now, [key]: on } : now)), bridge.host('host.app.set', { [key]: on }));
   const [chosenTab, setTab] = useState<SettingsTab | undefined>();
   const tab: SettingsTab = chosenTab ?? (theme ? 'general' : 'approvals');
   // What the tables are made from: read when its tab is opened, and again as things change
@@ -321,6 +327,28 @@ export function SettingsSection({ bridge, setup, health, onSetupFix, onSetupHide
               { value: 'carbon', title: 'Carbon', means: 'Near black, with lilac.' },
             ]}
           />
+          {appPrefs ? (
+            <>
+              <Choices<'on' | 'off'>
+                label="Start Relay when you log in"
+                value={appPrefs.startAtLogin ? 'on' : 'off'}
+                onChange={(value) => void choosePref('startAtLogin', value === 'on')}
+                options={[
+                  { value: 'on', title: 'Start at log-in', means: 'Relay is in the menu bar from the moment you log in, so agents can carry on with work cut off when the Mac last stopped.' },
+                  { value: 'off', title: 'Only when opened', means: 'Relay starts when you open it.' },
+                ]}
+              />
+              <Choices<'on' | 'off'>
+                label="Notifications"
+                value={appPrefs.notify ? 'on' : 'off'}
+                onChange={(value) => void choosePref('notify', value === 'on')}
+                options={[
+                  { value: 'on', title: 'Notify me', means: 'Only for what needs you: a question, a decision, a plan to agree, something agents couldn’t settle. Clicking one opens it.' },
+                  { value: 'off', title: 'No notifications', means: 'The count on the menu-bar and Dock icons still says what needs you.' },
+                ]}
+              />
+            </>
+          ) : null}
         </div>
       ) : tab === 'approvals' ? (
         <div className="k-stack rl-narrowcol">

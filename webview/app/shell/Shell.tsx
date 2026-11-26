@@ -271,7 +271,9 @@ export function RelayRoot({ bridge, version }: { bridge: Bridge; popped?: boolea
     });
     const offChat = bridge.onShow(showChat);
     const offFile = bridge.onShowFile(showFile);
-    return () => (offChat(), offFile());
+    // (a notification about a slice was clicked: its page, on Home)
+    const offSlice = bridge.onShowSlice((specPath) => setPlace((current) => go.jump(current, 'slices', { kind: 'slice', specPath, tab: 'overview' })));
+    return () => (offChat(), offFile(), offSlice());
   }, [bridge]);
   // "Set up this project" was asked for: its steps are under Settings
   useEffect(() => {

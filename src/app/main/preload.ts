@@ -31,6 +31,9 @@ ipcRenderer.on('relay-theme', (_event, theme: string) => {
   document.documentElement.dataset.relayTheme = theme;
 });
 
+// What the main process asks the page to show (a notification was clicked): handed to the page as if the engine had sent it
+ipcRenderer.on('relay-inject', (_event, message: unknown) => handlers.forEach((handler) => handler(message)));
+
 const STATE_KEY = 'relay.state';
 let state: unknown = (() => {
   try {

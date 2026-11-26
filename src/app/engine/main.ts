@@ -10,6 +10,7 @@ import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
 import { windowRequests } from './windowRequests';
 import { Questions } from './questions';
+import { watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
 import type { ViewHub } from '../../runtime/views/ViewHub';
 import { healthHost, slowPress, slowRequest } from '../../plan/health';
@@ -24,6 +25,7 @@ import { useRecordsRoot } from '../../runtime/records';
 import { useWorkspace } from '../../utils/Workspace';
 import { moveRecordsOutOfProject, RecordsCommitter } from './records';
 import { importVsCodeSettings, readExtensionState, SettingsFiles } from './settings';
+import { readSettings } from '../../shared/settings';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -91,6 +93,8 @@ let log: ReturnType<typeof logTo> | undefined;
 /** What the engine has asked the owner and not yet had answered (the app's dialogs). */
 /** The views the screens are kept current with (A.6), and what each window watches. */
 let views: ViewHub | undefined;
+/** How many agents are mid-step (a turn under way); none until the engine has started. */
+let busyNow = () => 0;
 /** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
 let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
 const watching = new Map<MessagePortLike, Map<string, () => void>>();
@@ -182,6 +186,9 @@ parent?.on('message', (event) => {
     });
     port.start();
     questions.joined(port);
+  } else if (message?.type === 'busy?') {
+    // (the main process asks before quitting: how many agents are mid-step)
+    parent?.postMessage({ type: 'busy', id: (event.data as { id?: unknown }).id, count: busyNow() });
   } else if (message?.type === 'mainAnswer') {
     const answer = event.data as { id?: number; value?: unknown };
     mainWaiting.get(answer.id as number)?.(answer.value);
@@ -225,10 +232,14 @@ async function main(): Promise<void> {
     projectLog.info('app.store_copied', { from: store.copiedFrom });
   }
   /** The app's theme, from the global settings: Original when it is not set, or not one of the four. */
+  const prefsNow = () => ({ theme: themeNow(), startAtLogin: settings.value('startAtLogin') !== false, notify: settings.value('notify') !== false });
   const themeNow = (): Theme => ((THEMES as readonly unknown[]).includes(settings.value('theme')) ? (settings.value('theme') as Theme) : 'original');
   const installRoot = process.env.RELAY_APP_RESOURCES ?? path.resolve(__dirname, '..');
   // The folder and settings the shared code reads (agents, knowledge, workflows): this project, and Relay's own files
-  useWorkspace({ folders: () => [entry.root], setting: (key) => settings.value(key), onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
+  // (until the app has taken the project over (A.11), it starts no agent work by itself: knowledge upkeep reads as off,
+  // as resuming chats and adding work do below. The VS Code extension still does all three for the project)
+  const appSetting = (key: string) => (!TAKEN_OVER && key === 'knowledge.upkeep' ? 'off' : settings.value(key));
+  useWorkspace({ folders: () => [entry.root], setting: appSetting, onSettingsChange: (listener) => settings.onChange(listener), onFoldersChange: () => () => undefined });
   // The built-in agents, workflows and house rules, as the extension installs them
   installBuiltins(installRoot);
   const runtime: Runtime = new Runtime(
@@ -238,7 +249,7 @@ async function main(): Promise<void> {
         log: projectLog,
         version: process.env.RELAY_APP_VERSION ?? '0.0.0',
         installRoot,
-        settings: settings.read,
+        settings: readSettings((key) => appSetting(key)),
         // (until the VS Code extension steps aside for a project the app has taken over (A.11), the app neither
         // resumes cut-off chats nor adds work by itself: both would otherwise act on the same project at once)
         continueAfterRestart: TAKEN_OVER && settings.read.continueAfterRestart(),
@@ -302,7 +313,7 @@ async function main(): Promise<void> {
   });
   const screens = screenRequests({ env, runtime, plan, knowledge, team, subs, health, tell });
   screenHandlers = {
-    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }),
+    ...windowRequests(env, runtime, out, home, { get: themeNow, set: (chosen) => settings.write('theme', chosen) }, { get: () => ({ startAtLogin: prefsNow().startAtLogin, notify: prefsNow().notify }), set: (key, on) => settings.write(key, on) }),
     ...screens.handlers,
     ...planRequests(plan, {
       runtime,
@@ -313,23 +324,34 @@ async function main(): Promise<void> {
     }),
   };
 
-  // The window's theme follows the setting (Settings › General), changed there or in the file itself
-  let shownTheme = themeNow();
-  parent?.postMessage({ type: 'theme', theme: shownTheme });
+  // The app's own settings (Settings › General) go to the main process, which does what they say: the theme, start at
+  // log-in, notifications. Told at start, and again whenever one changes (there, or in the file itself)
+  const prefs = () => JSON.stringify(prefsNow());
+  let told = prefs();
+  parent?.postMessage({ type: 'prefs', ...prefsNow() });
   settings.onChange(() => {
-    if (themeNow() !== shownTheme) {
-      shownTheme = themeNow();
-      parent?.postMessage({ type: 'theme', theme: shownTheme });
+    if (prefs() !== told) {
+      told = prefs();
+      parent?.postMessage({ type: 'prefs', ...prefsNow() });
     }
   });
 
   // The screens' views, made once here for every window and kept current (A.6)
   views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
   runtime.onChange((event) => views?.changed(event));
+  // What needs the owner: its count for the menu bar, and a notification for each new question, decision, plan to
+  // agree or thing agents couldn't settle (A.10), unless they are turned off
+  const stopNeeds = watchNeeds(views, path.basename(entry.root), {
+    count: (count) => parent?.postMessage({ type: 'needs', count }),
+    notify: (notice) => prefsNow().notify && parent?.postMessage({ type: 'notify', ...notice }),
+  });
+  // (how many agents are mid-step: quitting waits for them when asked to)
+  busyNow = () => runtime.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').length;
 
   quit = async () => {
     clearInterval(usageTimer);
     questions.cancelAll();
+    stopNeeds();
     views?.dispose();
     env.dispose();
     settings.close();

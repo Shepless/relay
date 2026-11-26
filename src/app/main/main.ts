@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, MessageChannelMain, net, protocol, shell, utilityProcess, type UtilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, Menu, MessageChannelMain, nativeImage, net, Notification, protocol, shell, Tray, utilityProcess, type UtilityProcess } from 'electron';
 
 /**
  * Relay's main process (docs/plans/relay-app.md, A.1): windows and what only the operating system can do. It
@@ -85,11 +85,25 @@ function doForEngine(message: EngineMessage): void {
       window.setTitle(title);
       window.webContents.send('relay-title', title);
     }
-  } else if (message?.type === 'theme' && THEMES.includes(String((message as { theme?: unknown }).theme))) {
-    theme = String((message as { theme: string }).theme);
-    for (const window of BrowserWindow.getAllWindows()) {
-      window.webContents.send('relay-theme', theme);
+  } else if (message?.type === 'prefs') {
+    // The app's own settings: its theme, whether it starts at log-in (the installed app only: a dev run would add Electron itself)
+    const prefs = message as { theme?: unknown; startAtLogin?: unknown };
+    if (THEMES.includes(String(prefs.theme)) && prefs.theme !== theme) {
+      theme = String(prefs.theme);
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('relay-theme', theme);
+      }
     }
+    if (app.isPackaged && typeof prefs.startAtLogin === 'boolean' && app.getLoginItemSettings().openAtLogin !== prefs.startAtLogin) {
+      app.setLoginItemSettings({ openAtLogin: prefs.startAtLogin });
+    }
+  } else if (message?.type === 'needs' && typeof (message as { count?: unknown }).count === 'number') {
+    showNeeds((message as { count: number }).count);
+  } else if (message?.type === 'notify') {
+    notify(message as unknown as { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } });
+  } else if (message?.type === 'busy' && typeof message.id === 'number') {
+    busyAnswers.get(message.id)?.(Number((message as { count?: unknown }).count) || 0);
+    busyAnswers.delete(message.id);
   } else if (message?.type === 'engine' && message.state !== 'ready') {
     console.error('Relay engine:', message);
   } else if (message?.type === 'openExternal' && typeof message.url === 'string' && /^https?:\/\//.test(message.url)) {
@@ -134,7 +148,153 @@ function startEngine(): UtilityProcess {
     stdio: 'inherit',
   });
   child.on('message', (message: EngineMessage) => doForEngine(message));
+  // If the engine dies (not on quitting), it is started again: its store recovers as on any start, and each window
+  // loads again on a new line to it (A.10). Agents carry on as they do after a restart.
+  child.on('exit', (code) => {
+    if (child !== engine || quitting) {
+      return;
+    }
+    console.error(`Relay engine stopped (${code}); starting it again`);
+    setTimeout(() => {
+      engine = startEngine();
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.reload();
+      }
+    }, 500);
+  });
   return child;
+}
+
+// ---- The menu bar, the Dock, notifications (A.10) ----
+
+let tray: Tray | undefined;
+let needsCount = 0;
+
+/** The one window, shown and brought forward (made again when it was closed for good). */
+function showWindow(): BrowserWindow {
+  const window = BrowserWindow.getAllWindows()[0] ?? openWindow();
+  if (window.isMinimized()) {
+    window.restore();
+  }
+  window.show();
+  window.focus();
+  return window;
+}
+
+/** How many things need the owner: on the menu-bar icon and the Dock icon, the same number Home shows. */
+function showNeeds(count: number): void {
+  needsCount = count;
+  tray?.setTitle(count ? ` ${count}` : '');
+  tray?.setToolTip(count ? `Relay: ${count} need${count === 1 ? 's' : ''} you` : 'Relay');
+  app.dock?.setBadge(count ? String(count) : '');
+}
+
+/** The menu-bar icon: Relay's diamond, with how many things need the owner; clicking it opens Relay. */
+function makeTray(): void {
+  // (a small diamond drawn here, as a template image: macOS colours it for a light or dark menu bar)
+  const size = 18;
+  const pixels = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const inside = Math.abs(x - 8.5) + Math.abs(y - 8.5) <= 6.5;
+      pixels.writeUInt32BE(inside ? 0x000000ff : 0, (y * size + x) * 4);
+    }
+  }
+  const image = nativeImage.createFromBitmap(pixels, { width: size, height: size });
+  image.setTemplateImage(true);
+  tray = new Tray(image);
+  tray.setToolTip('Relay');
+  tray.on('click', () => void showWindow());
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Relay', click: () => void showWindow() },
+      { type: 'separator' },
+      { label: 'Quit Relay', click: () => app.quit() },
+    ]),
+  );
+  // (a click opens Relay; the menu is on a right click)
+  tray.on('right-click', () => tray?.popUpContextMenu());
+  showNeeds(needsCount);
+}
+
+/** A notification for one thing that needs the owner; clicking it opens Relay on that thing. */
+function notify(notice: { title: string; body: string; open: { kind: string; sessionId?: string; specPath?: string } }): void {
+  if (!Notification.isSupported() || typeof notice.title !== 'string' || typeof notice.body !== 'string') {
+    return;
+  }
+  const shown = new Notification({ title: notice.title, body: notice.body });
+  shown.on('click', () => {
+    const window = showWindow();
+    const open = notice.open;
+    const message = open.kind === 'chat' && open.sessionId ? { type: 'show', sessionId: open.sessionId } : open.kind === 'slice' && open.specPath ? { type: 'showSlice', specPath: open.specPath } : undefined;
+    if (message) {
+      window.webContents.send('relay-inject', message);
+    }
+  });
+  shown.show();
+}
+
+// ---- Quitting: never cutting an agent off mid-step unless asked to (A.10) ----
+
+let quitting = false;
+let nextBusy = 1;
+const busyAnswers = new Map<number, (count: number) => void>();
+
+/** How many agents are mid-step, asked of the engine (none if it does not answer in a second). */
+function busyCount(): Promise<number> {
+  return new Promise((resolve) => {
+    if (!engine) {
+      return resolve(0);
+    }
+    const id = nextBusy++;
+    busyAnswers.set(id, resolve);
+    engine.postMessage({ type: 'busy?', id });
+    setTimeout(() => (busyAnswers.delete(id), resolve(0)), 1000);
+  });
+}
+
+/** Quits for good: the engine stops its work as it stands (agents frozen, carried on at the next start), then the app. */
+function quitNow(): void {
+  quitting = true;
+  const child = engine;
+  if (!child) {
+    return app.exit(0);
+  }
+  const done = () => app.exit(0);
+  child.once('exit', done);
+  child.postMessage({ type: 'quit' });
+  // (an engine that does not stop in ten seconds is not waited for)
+  setTimeout(done, 10_000);
+}
+
+/** Quit when no agent is mid-step: looked at every second. */
+function quitWhenIdle(): void {
+  tray?.setTitle(' waiting to quit');
+  const look = async () => ((await busyCount()) ? setTimeout(() => void look(), 1000) : quitNow());
+  void look();
+}
+
+/** Quitting asks first when agents are mid-step: wait for them, quit now (they carry on next start), or don't quit. */
+async function askToQuit(): Promise<void> {
+  const busy = await busyCount();
+  if (!busy) {
+    return quitNow();
+  }
+  const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((one) => one.isVisible());
+  const options: Electron.MessageBoxOptions = {
+    type: 'question',
+    message: busy === 1 ? 'An agent is finishing a step' : `${busy} agents are finishing a step`,
+    detail: "Quit when they're done waits for the step under way, then quits. Quit now stops them where they are; they carry on when Relay next starts.",
+    buttons: ["Quit when they're done", 'Quit now', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+  };
+  const { response } = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+  if (response === 0) {
+    quitWhenIdle();
+  } else if (response === 1) {
+    quitNow();
+  }
 }
 
 function openWindow(): BrowserWindow {
@@ -149,12 +309,19 @@ function openWindow(): BrowserWindow {
     trafficLightPosition: { x: 12, y: 11 },
     webPreferences: { preload: path.join(__dirname, 'app-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  // A direct line between this window and the engine
-  const { port1, port2 } = new MessageChannelMain();
-  engine?.postMessage({ type: 'port' }, [port1]);
-  window.webContents.once('did-finish-load', () => {
+  // A direct line between this window and the engine, made each time the page loads (it loads again after the engine restarts)
+  window.webContents.on('did-finish-load', () => {
+    const { port1, port2 } = new MessageChannelMain();
+    engine?.postMessage({ type: 'port' }, [port1]);
     window.webContents.postMessage('relay-port', null, [port2]);
     window.webContents.send('relay-title', title);
+  });
+  // Closing the window hides it: Relay keeps running in the menu bar, and agents keep working (A.10)
+  window.on('close', (event) => {
+    if (!quitting && !process.env.RELAY_APP_SHOT) {
+      event.preventDefault();
+      window.hide();
+    }
   });
   void window.loadFile(writePage());
   // (a screenshot for checking the window without a person looking: RELAY_APP_SHOT=<file.png>)
@@ -193,7 +360,23 @@ app.whenReady().then(() => {
   });
   engine = startEngine();
   openWindow();
+  if (!process.env.RELAY_APP_SHOT) {
+    makeTray();
+  }
 });
 
-app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => engine?.postMessage({ type: 'quit' }));
+// (the Dock icon clicked, or Relay opened again while running: the window comes back)
+app.on('activate', () => void showWindow());
+// (with its window hidden Relay keeps running; only Quit ends it)
+app.on('window-all-closed', () => undefined);
+app.on('before-quit', (event) => {
+  if (quitting) {
+    return;
+  }
+  event.preventDefault();
+  // (a screenshot run quits at once)
+  if (process.env.RELAY_APP_SHOT) {
+    return quitNow();
+  }
+  void askToQuit();
+});

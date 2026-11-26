@@ -35,6 +35,8 @@ export interface Bridge {
    * or after a few seconds. `settle(false)`: it did not happen, and the layer goes now.
    */
   layer(view: string, apply: (value: any) => unknown): { settle(kept: boolean): void };
+  /** Called when the app asks this view to open a slice's page (a notification about it was clicked). */
+  onShowSlice(listener: (specPath: string) => void): () => void;
   /** Called when the app asks the owner something in its own dialog (only the app does: VS Code uses its own). */
   onAsk(listener: (id: number, question: Question) => void): () => void;
   /** Called when a question is no longer asked (it was answered in another window): its dialog closes. */
@@ -70,6 +72,7 @@ export function connect(): Bridge {
   const showListeners = new Set<(sessionId: string) => void>();
   const showFileListeners = new Set<(path: string, sessionId?: string) => void>();
   const askListeners = new Set<(id: number, question: Question) => void>();
+  const sliceListeners = new Set<(specPath: string) => void>();
   const settledListeners = new Set<(id: number) => void>();
   /** Each view watched: the copy here, its version, and who shows it. */
   const watchedViews = new Map<string, { value: unknown; version: number; listeners: Set<(value: unknown) => void>; layers: { apply(value: unknown): unknown; until?: number }[] }>();
@@ -109,6 +112,10 @@ export function connect(): Bridge {
     } else if (message.value.type === 'showFile') {
       for (const listener of [...showFileListeners]) {
         listener(message.value.path, message.value.sessionId);
+      }
+    } else if (message.value.type === 'showSlice') {
+      for (const listener of [...sliceListeners]) {
+        listener(message.value.specPath);
       }
     } else if (message.value.type === 'view') {
       const { view, version, value, patch } = message.value;
@@ -182,6 +189,10 @@ export function connect(): Bridge {
     onShowFile(listener) {
       showFileListeners.add(listener);
       return () => showFileListeners.delete(listener);
+    },
+    onShowSlice(listener) {
+      sliceListeners.add(listener);
+      return () => sliceListeners.delete(listener);
     },
     watchView(view, listener) {
       let watched = watchedViews.get(view);

@@ -14,13 +14,18 @@ import { chatTitle } from '../../shared/title';
 import { relayDir } from '../../utils/RelayHome';
 
 type Handler = (params: any) => Promise<unknown>;
+/** The app's own settings (Settings › General): start at log-in, and notifications. Both on unless turned off. */
+export interface AppPrefs {
+  startAtLogin: boolean;
+  notify: boolean;
+}
 
 /**
  * The screens' requests about the window itself, answered by the app (docs/plans/relay-app.md, A.3): in the app
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set(key: keyof AppPrefs, on: boolean): void } = { get: () => ({ startAtLogin: true, notify: true }), set: () => undefined }) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -75,6 +80,15 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
     'host.window.full': async () => ({ problem: null }),
     'host.theme.get': async () => ({ theme: theme.get() }),
     'host.theme.set': async ({ theme: chosen }: { theme: Theme }) => (theme.set(chosen), {}),
+    'host.app.get': async () => prefs.get(),
+    'host.app.set': async (chosen: Partial<AppPrefs>) => {
+      for (const key of ['startAtLogin', 'notify'] as const) {
+        if (typeof chosen[key] === 'boolean') {
+          prefs.set(key, chosen[key]);
+        }
+      }
+      return {};
+    },
     'host.openChat': async ({ sessionId }: { sessionId: string }) => (toWindows({ type: 'show', sessionId }), {}),
     'host.openFile': async ({ path: target, cwd }: { path: string; cwd?: string }) => (toWindows({ type: 'showFile', path: path.resolve(cwd ?? env.root() ?? '', target) }), {}),
     'host.preview': async ({ sessionId, path: target }: { sessionId: string; path: string }) => (toWindows({ type: 'showFile', path: path.resolve(env.root() ?? '', target), sessionId }), {}),

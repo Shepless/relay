@@ -150,6 +150,9 @@ export const hostRequests = {
   /** The Relay app's theme (one of THEMES); null where Relay runs inside an editor, whose own theme decides. */
   'host.theme.get': { params: z.object({}), result: z.object({ theme: z.enum(THEMES).nullable() }) },
   'host.theme.set': { params: z.object({ theme: z.enum(THEMES) }), result: z.object({}) },
+  /** The Relay app's own settings (Settings › General): start at log-in, and notifications for what needs the owner. Null inside VS Code. */
+  'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean() }).nullable() },
+  'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional() }), result: z.object({}) },
   /** Deletes a slice (its plan and its line in its milestone), or a milestone with its slices, after asking once. */
   'host.plan.deleteSlice': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'host.plan.deleteMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
@@ -290,6 +293,8 @@ export const hostToWebviewSchema = z.discriminatedUnion('type', [
     value: z.unknown().optional(),
     patch: z.array(z.object({ path: z.array(z.union([z.string(), z.number()])), value: z.unknown().optional(), remove: z.literal(true).optional() })).optional(),
   }),
+  /** Open a slice's page (a notification about it was clicked). */
+  z.object({ type: z.literal('showSlice'), specPath: z.string().min(1) }),
   /** A question was answered (in another window) or is no longer asked: its dialog closes. */
   z.object({ type: z.literal('settled'), id: z.number().int() }),
 ]);

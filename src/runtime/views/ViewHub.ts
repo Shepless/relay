@@ -74,6 +74,12 @@ export class ViewHub {
     return view;
   }
 
+  /** A view's value as last made (undefined until made, or when nobody watches it). */
+  current(name: string): unknown {
+    const view = this.live.get(name);
+    return view?.fresh ? view.value : undefined;
+  }
+
   /** The views there are. */
   names(): string[] {
     return [...this.live.keys()];
