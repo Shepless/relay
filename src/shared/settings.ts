@@ -5,7 +5,6 @@
  */
 export const DEFAULTS = {
   'permissions': 'auto',
-  'continueAfterRestart': true,
   'fallbacks.switchAtPercent': 95,
   'chats.doneAfterDays': 3,
   'plan.buildAtOnce': 3,
@@ -45,7 +44,6 @@ export function readSettings(get: (key: SettingKey) => unknown) {
   return {
     setting,
     permissions: (): 'auto' | 'ask' => (setting('permissions') === 'ask' ? 'ask' : 'auto'),
-    continueAfterRestart: () => setting('continueAfterRestart'),
     switchAtPercent: () => clamp(Number(setting('fallbacks.switchAtPercent')), 1, 100, DEFAULTS['fallbacks.switchAtPercent']),
     chatsDoneAfterMs: () => clamp(Number(setting('chats.doneAfterDays')), 0, 3650, DEFAULTS['chats.doneAfterDays']) * DAY,
     /** How many slices may be built at once: 1 to 8. */

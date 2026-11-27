@@ -2016,6 +2016,8 @@ export class Runtime {
    */
   private async continueAfterRestart(cutLoops: string[]): Promise<void> {
     const { interrupted, closed } = this.journal.lastRecovery;
+    // (the agents that could not be picked up again: the slices they were building have failed, cut off)
+    const lost: string[] = [];
     this.sessions.markRetired(closed);
     const cutLoopRuns = new Set(cutLoops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
     await Promise.all(
@@ -2050,6 +2052,7 @@ export class Runtime {
         const resumed = await this.sessions.resume(sessionId);
         if (!resumed.ok) {
           this.core.log.warn('runtime.continue_failed', { sessionId });
+          lost.push(sessionId);
           return;
         }
         this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
@@ -2085,8 +2088,38 @@ export class Runtime {
         .map(async (sessionId) => {
           const resumed = await this.sessions.resume(sessionId);
           this.core.log[resumed.ok ? 'info' : 'warn'](resumed.ok ? 'runtime.woken_for_helpers' : 'runtime.wake_failed', { sessionId });
+          if (!resumed.ok) {
+            lost.push(sessionId);
+          }
         }),
     );
+    await this.cutOffSlices(lost);
+  }
+
+  /**
+   * A slice whose build had an agent that could not be picked up again after a restart has failed, cut off: its job is
+   * stopped where it stands (its work stays in its copy) and its record says so, so it is never left stuck as "being
+   * built". Its next build carries on in that copy; the first is started by Relay itself (PlanService).
+   */
+  private async cutOffSlices(lost: string[]): Promise<void> {
+    const runs = new Set<string>();
+    for (const sessionId of lost) {
+      const dispatch = this.orchestrator.currentDispatch(sessionId);
+      const runId = (dispatch && this.orchestration.getTask(dispatch.taskId)?.runId) ?? this.orchestration.listRuns().find((run) => run.coordinatorSessionId === sessionId && run.state === 'active')?.id;
+      if (runId) {
+        runs.add(runId);
+      }
+    }
+    for (const runId of runs) {
+      const run = this.orchestration.getRun(runId);
+      const record = run?.specPath ? this.sliceRecords.forRun(runId) : undefined;
+      if (!run || run.state !== 'active' || !record) {
+        continue;
+      }
+      this.sliceRecords.cutOff(record.project, record.specPath, runId);
+      await this.orchestrator.stopRun(runId);
+      this.core.log.warn('slice.cut_off', { runId, specPath: record.specPath });
+    }
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */

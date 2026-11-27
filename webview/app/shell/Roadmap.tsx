@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
@@ -13,32 +13,15 @@ const PAD = 20;
 const HEAD = 46;
 const BAND = 44;
 
-type MilestoneData = { milestone: PlanMilestone; current: boolean; onPick(): void };
-type SliceData = { entry: SliceEntry; current: boolean; onPick(): void };
-
-/** A press that ended a drag of the canvas is not a click on what it ended over. */
-function useClick(run: () => void): { onPointerDown(event: React.PointerEvent): void; onClick(event: React.MouseEvent): void } {
-  const at = useRef<{ x: number; y: number } | null>(null);
-  return {
-    onPointerDown: (event) => {
-      at.current = { x: event.clientX, y: event.clientY };
-    },
-    onClick: (event) => {
-      const from = at.current;
-      if (!from || Math.hypot(event.clientX - from.x, event.clientY - from.y) < 5) {
-        run();
-      }
-    },
-  };
-}
+type MilestoneData = { milestone: PlanMilestone; current: boolean };
+type SliceData = { entry: SliceEntry; current: boolean };
 
 function MilestoneBox({ data, width, height }: NodeProps<Node<MilestoneData>>) {
-  const { milestone, current, onPick } = data;
+  const { milestone, current } = data;
   const { done, total } = milestoneProgress(milestone);
-  const click = useClick(onPick);
   return (
     <div className={`k-map-ms${current ? ' k-map-current' : ''}`} style={{ width, height }}>
-      <button type="button" className="k-map-msh" title={`Open ${milestone.title}`} {...click}>
+      <button type="button" className="k-map-msh" title={`Open ${milestone.title}`}>
         <span className="k-map-id">{milestone.id}</span>
         <b>{milestone.title}</b>
         <span className="k-map-prog">
@@ -53,12 +36,11 @@ function MilestoneBox({ data, width, height }: NodeProps<Node<MilestoneData>>) {
 }
 
 function SliceBox({ data }: NodeProps<Node<SliceData>>) {
-  const { entry, current, onPick } = data;
+  const { entry, current } = data;
   const stands = standingOf(entry);
   const action = actionOf(entry);
-  const click = useClick(onPick);
   return (
-    <button type="button" className={`k-map-node k-map-${stands.tone}${action ? ` k-act k-act-${action}` : ''}${current ? ' k-map-current' : ''}`} style={{ width: W, height: H }} title={`${entry.slice.title}: ${stands.word}`} {...click}>
+    <button type="button" className={`k-map-node k-map-${stands.tone}${action ? ` k-act k-act-${action}` : ''}${current ? ' k-map-current' : ''}`} style={{ width: W, height: H }} title={`${entry.slice.title}: ${stands.word}`}>
       <span className="k-map-top">
         <span className={`k-map-dot k-map-dot-${stands.tone}`} aria-hidden="true" />
         <span className="k-map-num">{entry.n}</span>
@@ -154,12 +136,12 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
     const out: Node[] = [];
     for (const band of layout.bands) {
       const milestone = milestones.find((candidate) => candidate.id === band.id) as PlanMilestone;
-      out.push({ id: `ms:${band.id}`, type: 'milestone', position: { x: band.x, y: band.y }, width: band.w, height: band.h, data: { milestone, current: selected?.kind === 'milestone' && selected.id === band.id, onPick: () => onMilestone(band.id) }, selectable: false, draggable: false, zIndex: 0 });
+      out.push({ id: `ms:${band.id}`, type: 'milestone', position: { x: band.x, y: band.y }, width: band.w, height: band.h, data: { milestone, current: selected?.kind === 'milestone' && selected.id === band.id }, selectable: false, draggable: false, zIndex: 0 });
       for (const slice of milestone.slices) {
         const entry = byPath.get(slice.specPath);
         const at = layout.at.get(slice.specPath);
         if (entry && at) {
-          out.push({ id: slice.specPath, type: 'slice', parentId: `ms:${band.id}`, position: at, width: W, height: H, data: { entry, current: picked === slice.specPath, onPick: () => onSlice(slice.specPath) }, selectable: false, draggable: false, zIndex: 4 });
+          out.push({ id: slice.specPath, type: 'slice', parentId: `ms:${band.id}`, position: at, width: W, height: H, data: { entry, current: picked === slice.specPath }, selectable: false, draggable: false, zIndex: 4 });
         }
       }
     }
@@ -263,6 +245,15 @@ function Canvas({ milestones, entries, selected, onSlice, onMilestone, covered, 
           multiSelectionKeyCode={null}
           proOptions={{ hideAttribution: true }}
           onMove={(_event, viewport) => setZoom(viewport.zoom)}
+          // (a click on a slice opens it; on a milestone, only its name does: the rest of its box is canvas to drag.
+          // Given here, not on each box: the library lets a box be clicked only when the canvas listens for it)
+          onNodeClick={(event, node) => {
+            if (node.type === 'slice') {
+              onSlice(node.id);
+            } else if ((event.target as HTMLElement).closest('.k-map-msh')) {
+              onMilestone(node.id.slice('ms:'.length));
+            }
+          }}
           aria-label="Roadmap"
         />
       </div>

@@ -778,7 +778,7 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
             <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: (name) => open({ kind: 'agentEdit', name }), openFile: (path) => open({ kind: 'file', path }) }}>
               {middle}
               {/* (a slice's agents and timeline: under its Overview, as the panel has no column beside it) */}
-              {sideColumn ? <div className="rl-right-under">{sideColumn}</div> : null}
+              {sideColumn ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
             </InsideRelay.Provider>
           )}
         </SlideOver>

@@ -338,10 +338,14 @@ contracts):
 
 ## Restarts and health
 
-- Work in flight when the window closes is marked as such when the store is next opened. With
-  `relay.continueAfterRestart` on (the default), chats that were working are continued, and a review loop is
-  picked up from the step it saved, with the same builder and reviewers. A reviewer that already gave its
-  verdict is not asked twice.
+- Work in flight when Relay quits, is updated or crashes is marked as such when the store is next opened, and is
+  always carried on (the setting that turned this off was removed on 2026-11-27): chats that were working are
+  continued, and a review loop is picked up from the step it saved, with the same builder and reviewers. A
+  reviewer that already gave its verdict is not asked twice.
+- A slice whose agent cannot be picked up again (its conversation will not resume) has failed, cut off: its job is
+  stopped where it stands, its work stays in its copy, and Relay carries it on once by itself in that copy. Cut off
+  a second time, it stays failed for the owner, whose Try again also carries on in the copy. Only the owner's own
+  Stop makes a slice "stopped" (`SliceRecords.cutOff`, `stopBuild`).
 - `health/Health.ts` reads the store for signs of trouble: work stuck in a running state, an agent silent
   mid-reply, jobs never closed, worktrees or processes left behind, warnings that keep coming back. What it
   finds is ids, counts and times only. `relay.health.watch` turns it off.

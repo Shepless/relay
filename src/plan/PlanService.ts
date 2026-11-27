@@ -1261,7 +1261,17 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
     /** Starts what can be started from the queue, in order; drops what is built, being built, or gone. */
     async drain(): Promise<void> {
       const root = rootOf();
-      if (!root || !queue.length) {
+      if (!root) {
+        return;
+      }
+      // A slice cut off by a restart is carried on once by Relay itself, in the copy that holds its work, before the
+      // owner is asked anything; cut off again, it stays failed for them (its reason says it was already tried)
+      for (const record of runtime.sliceRecords.list(root)) {
+        if (record.state === 'failed' && runtime.sliceRecords.wasCutOff(root, record.specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
+          await this.retry(record.specPath);
+        }
+      }
+      if (!queue.length) {
         return;
       }
       const roadmap = load(root).roadmap;

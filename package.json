@@ -188,11 +188,6 @@
           ],
           "description": "Whether agents may act without asking you first."
         },
-        "relay.continueAfterRestart": {
-          "type": "boolean",
-          "default": true,
-          "description": "When the window is reloaded or closed while agents are working, carry on by itself when the window is back: continue the chats that were cut off, with their memory, and tell each agent to pick up where it left off."
-        },
         "relay.fallbacks.switchAtPercent": {
           "type": "number",
           "default": 95,

@@ -272,8 +272,7 @@ async function main(): Promise<void> {
         version: process.env.RELAY_APP_VERSION ?? '0.0.0',
         installRoot,
         settings: readSettings((key) => appSetting(key)),
-        // (work cut off by a quit or a crash is carried on when Relay starts again; approved work is added by itself)
-        continueAfterRestart: settings.read.continueAfterRestart(),
+        // (work cut off by a quit or a crash is always carried on when Relay starts again; approved work is added by itself)
         autoMerge: () => settings.read.addWhenChecked(),
       },
       () => runtime,

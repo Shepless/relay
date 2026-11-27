@@ -229,7 +229,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         return required;
       },
       // A window reload or close mid-job does not end the job: Relay carries on when the window is back
-      continueAfterRestart: options.continueAfterRestart ?? settings.continueAfterRestart(),
+      // (always: the setting that turned it off was removed, 2026-11-27; tests may still turn it off)
+      continueAfterRestart: options.continueAfterRestart ?? true,
       // Agents get on with the work: nothing asks "allow?" unless the user turns that on (relay.permissions)
       permissions: settings.permissions(),
       // Approved work of a slice is merged by the engine itself (the setting can turn this off)

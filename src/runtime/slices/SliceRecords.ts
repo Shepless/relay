@@ -13,8 +13,11 @@ const STARTING_MS = 3 * 60_000;
 const norm = (specPath: string) => specPath.replace(/\\/g, '/');
 /** A slice marked by hand: as what, why, by whom, and for which of its jobs. */
 interface Marked {
-  /** stopped: the owner stopped its build (not by hand as done or not done, but the same kind of fact: true for this job only). */
-  as: 'done' | 'failed' | 'stopped';
+  /**
+   * stopped: the owner stopped its build. cutoff: Relay restarted part-way through it and could not pick it up
+   * again (a failure, not the owner's doing). Like done and not done, each holds for this job only.
+   */
+  as: 'done' | 'failed' | 'stopped' | 'cutoff';
   reason: string;
   by: string;
   at: number;
@@ -470,6 +473,36 @@ export class SliceRecords {
   }
 
   /**
+   * Relay restarted part-way through a slice's build and could not pick it up again (an agent's conversation would
+   * not resume): it failed, with its work kept in its copy, and trying it again carries on there. Cut off a second
+   * time (it was already carried on once by itself), it says so. The job is the caller's to stop.
+   */
+  cutOff(project: string, specPath: string, runId: string): void {
+    const record = this.get(project, specPath);
+    if (!record || record.runId !== runId) {
+      return;
+    }
+    const again = !!this.deps.core.get<{ n: number }>(`SELECT COUNT(*) AS n FROM slice_events WHERE slice_id = ? AND state = 'failed' AND text LIKE 'Relay restarted part-way%'`, record.id)?.n;
+    const reason = again
+      ? 'Relay restarted part-way through its build, and could not pick it up again, even after carrying it on once by itself. Its work so far is kept'
+      : 'Relay restarted part-way through its build, and could not pick it up again. Its work so far is kept';
+    const marked: Marked = { as: 'cutoff', reason, by: 'Relay', at: this.deps.core.clock.now(), runId };
+    this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
+    this.set(record, 'failed', reason);
+  }
+
+  /** The record of the slice a job is building, if it builds one. */
+  forRun(runId: string): SliceRecord | undefined {
+    return this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId);
+  }
+
+  /** Whether the slice's job was cut off by a restart (and not picked up again). */
+  wasCutOff(project: string, specPath: string): boolean {
+    const record = this.get(project, specPath);
+    return !!record && this.markOf(record)?.as === 'cutoff';
+  }
+
+  /**
    * Retry of a failed slice. One whose work is approved and still in its worktree is merged again
    * ('merge'); anything else has to be built again, which is the caller's to start ('build').
    */
@@ -586,7 +619,7 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
       output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
@@ -626,7 +659,7 @@ export class SliceRecords {
     // Marked by hand: what was said of it stands, whatever its job's facts say, until it is built again
     const marked = this.markOf(record);
     if (marked) {
-      return marked.as === 'done' ? { state: 'done', reason: null } : marked.as === 'stopped' ? { state: 'stopped', reason: null } : failed(markedLine(marked));
+      return marked.as === 'done' ? { state: 'done', reason: null } : marked.as === 'stopped' ? { state: 'stopped', reason: null } : marked.as === 'cutoff' ? failed(marked.reason) : failed(markedLine(marked));
     }
     if (!run) {
       return failed('its job was deleted before it was merged');

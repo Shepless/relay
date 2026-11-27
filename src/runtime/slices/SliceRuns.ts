@@ -78,7 +78,7 @@ export class SliceRuns {
       `Read the spec first. A run for it already exists (run: ${runId}); do not create another. Give the build to a builder and its review to the reviewers with review_loop_start (runId ${runId}); the run works in a git worktree of its own, so nothing here is disturbed.`,
       // (what happens after the reviewers approve is Relay's: nothing asked for afterwards can hold a merge back)
       'Name EVERY agent whose judgement the slice needs as a reviewer in that one review_loop_start: the reviewer, and for anything a user sees on screen the UI designer too. The moment those reviewers approve, Relay merges the slice by itself. So do not start an audit, a browser check or any other check of your own after it: it would only hold the merge up, and if it says changes are needed Relay does not merge the slice until they are made on this same run. If something must be checked, it is a reviewer of the loop.',
-      ...(kept ? ['', `The owner stopped the last build of this slice (${previous?.run.id}). Its work so far is kept, and this run works in the same copy: carry on from what is there, do not start again.`] : previous ? ['', ...previous.lines] : []),
+      ...(kept ? ['', `The last build of this slice (${previous?.run.id}) was stopped part-way, by the owner or by Relay restarting. Its work so far is kept, and this run works in the same copy: carry on from what is there, do not start again.`] : previous ? ['', ...previous.lines] : []),
     ].join('\n');
     this.deps.sessions.send(opened.value.id, { source: 'system', text: kickoff, from: 'Relay' });
     this.deps.log.info('slice.started', { runId, restart: !!previous });
