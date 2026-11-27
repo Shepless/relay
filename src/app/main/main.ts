@@ -549,6 +549,9 @@ function openWindow(): BrowserWindow {
 // Quit) because it runs from dist/ and not from Relay's package (the owner, 2026-11-27). Set first: the one-at-a-time
 // lock and the app's own folder go by it.
 app.setName('Relay');
+// Its version, from Relay's package when it was built: in development Electron would give its own (45.3.0)
+declare const RELAY_VERSION: string;
+app.setAboutPanelOptions({ applicationName: 'Relay', applicationVersion: RELAY_VERSION, version: RELAY_VERSION });
 
 // One Relay at a time: opened again, the one running comes forward
 if (!app.requestSingleInstanceLock()) {
