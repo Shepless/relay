@@ -614,13 +614,11 @@ function Overview({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceE
 }
 
 /**
- * A slice's plan as lists: its tasks, what it needs first and what it unlocks, then the whole plan file, opened in
- * Relay's viewer. Its checks are on Evidence, not here (the owner, 2026-11-26).
+ * A slice's plan as lists: its tasks, then the whole plan file, opened in Relay's viewer. Its checks are on
+ * Evidence, and what it needs first and unlocks is not shown here (the owner, 2026-11-26 and 27).
  */
 function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
-  const { slice, milestone } = entry;
-  const titleOf = (specPath: string) => milestone.slices.find((other) => other.specPath === specPath)?.title ?? specPath.split('/').pop();
-  const needs = slice.needs.map((specPath) => ({ title: titleOf(specPath), done: !slice.blockedOn.includes(titleOf(specPath) ?? '') }));
+  const { slice } = entry;
   const tasks = slice.tasks ?? [];
   return (
     <>
@@ -637,27 +635,6 @@ function PlanLists({ entry, act }: { entry: SliceEntry; act: SliceActions }) {
                 </span>
               </div>
             ))}
-          </div>
-        </>
-      ) : null}
-      {needs.length || slice.unlocks.length ? (
-        <>
-          <Label>Where it fits</Label>
-          <div className="rl-plist">
-            {needs.map((need) => (
-              <div key={need.title} className="rl-pitem">
-                <StatusDot tone={need.done ? 'done' : 'open'} />
-                <span>
-                  Needs {need.title} first<span className="rl-sub">{need.done ? 'It is in.' : 'Not in yet: this waits for it.'}</span>
-                </span>
-              </div>
-            ))}
-            {slice.unlocks.length ? (
-              <div className="rl-pitem">
-                <StatusDot tone="open" />
-                <span>Unlocks {slice.unlocks.map(titleOf).join(', ')}</span>
-              </div>
-            ) : null}
           </div>
         </>
       ) : null}
