@@ -474,6 +474,11 @@ function makeTrayMenu(): void {
  * why, where the log is, and what each choice does.
  */
 async function engineCouldNotStart(why: string): Promise<void> {
+  // (a screenshot run never asks: it says why where it was started, and ends, so it never sits on the owner's screen)
+  if (process.env.RELAY_APP_SHOT) {
+    console.error(`Relay engine could not start: ${why}`);
+    return quitNow();
+  }
   if (stuckAsked) {
     return;
   }

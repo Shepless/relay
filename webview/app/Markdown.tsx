@@ -1,16 +1,43 @@
 import { createContext, useContext, useState } from 'react';
 import { marked, type Token, type Tokens } from 'marked';
 import type { ReactNode } from 'react';
+import { fileLink } from './links';
 
 /**
  * Markdown drawn as React elements from marked's tokens. No HTML string is ever injected: raw HTML
  * in an agent's answer is shown as the text it is. Links are handed to `onLink`; nothing navigates.
  */
-export function Markdown({ text, onLink, imagesFrom }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string }) {
+export function Markdown({ text, onLink, imagesFrom, fileLinks = false }: { text: string; onLink?: (href: string) => void; /** The address of the file's own folder: its pictures beside it are shown (the Viewer). Never remote ones. */ imagesFrom?: string; /** A link to a file in the project is shown as its name and lines ("siray.service.ts:347–350"), not its whole path (a chat). */ fileLinks?: boolean }) {
   return (
     <ImagesFrom.Provider value={imagesFrom}>
-      <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+      <FileLinks.Provider value={fileLinks}>
+        <div className="md">{blocks(marked.lexer(text), onLink)}</div>
+      </FileLinks.Provider>
     </ImagesFrom.Provider>
+  );
+}
+
+const FileLinks = createContext(false);
+
+/** A link: opened by Relay, never by the page. A file's link, where asked for, is its name and lines. */
+function MdLink({ href, onLink, children }: { href: string; onLink: LinkHandler; children: ReactNode }) {
+  const short = useContext(FileLinks);
+  const file = short ? fileLink(href) : undefined;
+  const lines = /#L(\d+)(?:-L?(\d+))?$/.exec(href);
+  // (only where the link's own words are a path or a file name: words chosen for it are kept)
+  const named = file && /^[\w./~-]+$/.test(typeof children === 'string' ? children : '') || (file && Array.isArray(children) && children.length === 1 && typeof children[0] === 'string' && /^[\w./~-]+$/.test(children[0]));
+  return (
+    <a
+      href="#"
+      title={href}
+      className={file ? 'k-fl' : undefined}
+      onClick={(event) => {
+        event.preventDefault();
+        onLink?.(href);
+      }}
+    >
+      {file && named ? `${file.path.split('/').pop()}${lines ? `:${lines[1]}${lines[2] ? `–${lines[2]}` : ''}` : ''}` : children}
+    </a>
   );
 }
 
@@ -157,17 +184,9 @@ function inline(tokens: Token[] | undefined, onLink: LinkHandler): ReactNode[] {
       case 'link': {
         const link = token as Tokens.Link;
         return (
-          <a
-            key={key}
-            href="#"
-            title={link.href}
-            onClick={(event) => {
-              event.preventDefault();
-              onLink?.(link.href);
-            }}
-          >
+          <MdLink key={key} href={link.href} onLink={onLink}>
             {inline(link.tokens, onLink)}
-          </a>
+          </MdLink>
         );
       }
       case 'image':

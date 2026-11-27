@@ -1,0 +1,415 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import type { LoopStory, WorkNode } from '../../../src/shared/contracts/dashboard';
+import type { Item } from '../../../src/shared/contracts/journal';
+import { Markdown } from '../Markdown';
+import { STATE, useNow } from '../ui';
+import { shortIds, type ItemActions } from './Items';
+import { took, withoutSummary, workCounts, type Exchange, type Step, type StepKind } from './model';
+
+/**
+ * One exchange of a chat, drawn as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html): what was sent
+ * in, then one reply. The reply is who answered (and on which tool, when not its usual one), its work as one folded
+ * line, the helpers it sent, its answer, what it asks, and one line for anything that happened to it. Its questions'
+ * answers are the only buttons; everything else that can be opened is a link.
+ */
+export interface ExchangeActions extends ItemActions {
+  /** A slice opened by its plan's path, or by the job building it. */
+  openSlice?(specPath: string): void;
+  openSliceOfRun?(runId: string): void;
+}
+
+const ICONS: Record<StepKind, ReactNode> = {
+  run: <path d="M3 4l3.5 4L3 12M8 12h5" fill="none" stroke="currentColor" strokeWidth="1.3" />,
+  read: <path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.2" />,
+  edit: <path d="M3 13h3l7-7-3-3-7 7zM9 4l3 3" fill="none" stroke="currentColor" strokeWidth="1.2" />,
+  know: <path d="M3 3h4.5v10H3zM8.5 3H13v10H8.5z" fill="none" stroke="currentColor" strokeWidth="1.2" />,
+  relay: <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2.4 1.6" />,
+  // (reasoning: a thought bubble, so it is told apart from the steps at a glance)
+  think: (
+    <>
+      <path d="M4.2 9.6a2.6 2.6 0 0 1 .4-5.1 3 3 0 0 1 5.6-.4 2.4 2.4 0 0 1 2.4 3.1 2.2 2.2 0 0 1-1.6 3.8H5.4a1.9 1.9 0 0 1-1.2-1.4z" fill="none" stroke="currentColor" strokeWidth="1.15" />
+      <circle cx="4.6" cy="12.4" r="1" fill="currentColor" />
+      <circle cx="2.8" cy="14.3" r=".65" fill="currentColor" />
+    </>
+  ),
+};
+const StepIcon = ({ kind }: { kind: StepKind }) => (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    {ICONS[kind]}
+  </svg>
+);
+const Chevron = () => (
+  <svg className="k-chev" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+  </svg>
+);
+
+const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+const text = (item: Item) => (typeof item.payload.text === 'string' ? item.payload.text : '');
+
+export function ExchangeView({ exchange, actions, agent, loopTitles = [] }: { exchange: Exchange; actions: ExchangeActions; agent: string; /** The slices built in this chat, named once in their block: what comes after says only what is new. */ loopTitles?: string[] }) {
+  const { opening, turn } = exchange;
+  const running = turn?.state === 'running';
+  const queued = turn?.state === 'queued';
+  const replied = running || exchange.steps.length > 0 || exchange.answer.length > 0 || exchange.helpers.length > 0 || exchange.loops.length > 0 || exchange.questions.length > 0 || !!exchange.failure || exchange.results.length > 0 || exchange.notes.length > 0 || exchange.edits.length > 0 || turn?.state === 'stopped';
+  const quiet = opening?.kind === 'report' || opening?.kind === 'kickoff' || opening?.kind === 'task';
+  return (
+    <section className="k-ex" data-turn={turn?.id}>
+      {opening ? <OpeningView opening={opening} queued={queued} actions={actions} agent={agent} loopTitles={loopTitles} /> : null}
+      {replied && !queued ? (
+        <div className="k-reply">
+          <div className="k-rhead">
+            <span className="k-av" aria-hidden="true">
+              {agent.charAt(0).toUpperCase()}
+            </span>
+            <b>{agent}</b>
+            {exchange.route ? <span className="k-rroute">{routeSaid(exchange.route)}</span> : null}
+          </div>
+          <Work exchange={exchange} />
+          {running ? null : (
+            <>
+              <Helpers exchange={exchange} actions={actions} />
+              {exchange.answer.length ? (
+                <div className="k-answer">
+                  <Markdown text={shortIds(withoutSummary(exchange.answer.map(text).join('\n\n')))} onLink={actions.openLink} fileLinks />
+                </div>
+              ) : null}
+              {exchange.notes.map((item) => (
+                <NoteLine key={item.itemId} item={item} actions={actions} />
+              ))}
+              {exchange.failure ? (
+                <details className="k-ev k-ev-bad">
+                  <summary>
+                    <i aria-hidden="true" />
+                    <span>
+                      This reply failed: {exchange.failure.cause}.{exchange.failure.next ? ` ${agent}'s next option is ${exchange.failure.next}, which can't pick up this chat's memory.` : ''}
+                    </span>
+                  </summary>
+                  {exchange.failure.raw ? <pre>{exchange.failure.raw}</pre> : null}
+                </details>
+              ) : turn?.state === 'stopped' ? (
+                <div className="k-ev k-ev-quiet">
+                  <i aria-hidden="true" />
+                  <span>Stopped</span>
+                </div>
+              ) : null}
+              {exchange.results.map((item) => (
+                <a key={item.itemId} className={`k-ev k-ev-${item.payload.state === 'failed' ? 'bad' : 'done'}`} href="#" title="Open the slice" onClick={(event) => (event.preventDefault(), typeof item.payload.specPath === 'string' && actions.openSlice?.(item.payload.specPath))}>
+                  <i aria-hidden="true" />
+                  <span>{text(item)}</span>
+                </a>
+              ))}
+              {exchange.questions.map((item) => (
+                <Ask key={item.itemId} item={item} actions={actions} agent={agent} />
+              ))}
+              <Files exchange={exchange} actions={actions} quiet={quiet} />
+            </>
+          )}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** "on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit", from Relay's notice of the move. */
+export function routeSaid(route: string): string {
+  const moved = /^(.+?) is at (\d+)% of its usage \((.+?)\), so \w+ runs on (.+?) here\.?$/.exec(route);
+  return moved ? `on ${moved[4]}: ${moved[1].split(' · ')[0]} is at its ${moved[3].replace(/ limit$/i, '').replace(/^\w/, (first) => first.toLowerCase())} limit` : route;
+}
+
+function OpeningView({ opening, queued, actions, agent, loopTitles }: { opening: NonNullable<Exchange['opening']>; queued: boolean; actions: ExchangeActions; agent: string; loopTitles: string[] }) {
+  const [shown, setShown] = useState<number | null>(null);
+  // (a report or Relay's request is one line; the whole of it opens under it)
+  const [whole, setWhole] = useState(false);
+  if (opening.kind !== 'you') {
+    const slice = opening.kind === 'kickoff' && opening.specPath ? opening.specPath.split('/').pop()?.replace(/\.md$/, '') : undefined;
+    const said = opening.kind === 'report' ? shortIds(unsaid(opening.text, loopTitles)) : slice ? `Relay asked ${agent} to build ${slice}` : opening.kind === 'task' ? `Its task: ${shortIds(opening.text)}` : shortIds(opening.text);
+    const link = opening.kind === 'report' ? 'Read its report' : opening.kind === 'task' ? 'Read the task' : 'Read the request';
+    return (
+      <>
+        <div className={`k-in${opening.kind === 'report' ? '' : ' k-in-relay'}`}>
+          <i aria-hidden="true" />
+          <span>{said}</span>
+          {' · '}
+          <a href="#" aria-expanded={whole} onClick={(event) => (event.preventDefault(), setWhole(!whole))}>
+            {whole ? 'Hide it' : link}
+          </a>
+        </div>
+        {whole ? (
+          <div className="k-in-whole">
+            <Markdown text={shortIds(text(opening.item).replace(/^\[\w+\][^\n]*\n(?:\w+: \S+\n)*\n*/, ''))} onLink={actions.openLink} fileLinks />
+          </div>
+        ) : null}
+      </>
+    );
+  }
+  const images = Array.isArray(opening.item.payload.images) ? (opening.item.payload.images as { mimeType: string; data: string }[]) : [];
+  const files = Array.isArray(opening.item.payload.files) ? (opening.item.payload.files as { path: string; name: string }[]) : [];
+  return (
+    <div className="k-you">
+      {opening.answering ? (
+        <span className="k-you-re" title={opening.answering}>
+          ↩ Answering {agent}: {opening.answering}
+        </span>
+      ) : null}
+      {opening.text}
+      {images.length || files.length ? (
+        <div className="k-you-att">
+          {images.map((_, index) => (
+            <button key={index} type="button" aria-pressed={shown === index} onClick={() => setShown(shown === index ? null : index)}>
+              Screenshot {index + 1}
+            </button>
+          ))}
+          {files.map((file) => (
+            <button key={file.path} type="button" title={file.path} onClick={() => actions.openFile(file.path)}>
+              {file.name}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {shown !== null && images[shown] ? <img className="k-you-img" alt={`Screenshot ${shown + 1}`} src={`data:${images[shown].mimeType};base64,${images[shown].data}`} /> : null}
+      <span className="k-you-t">{queued ? 'Waiting to send' : clock(opening.item.createdAt)}</span>
+    </div>
+  );
+}
+
+/**
+ * The reply's work as one line: "Worked 2m 44s · 12 commands · 4 files read · 3 knowledge", opened to its steps and
+ * reasoning in the order they came. While it works: "Working · 0:12", open, the step under way lit.
+ */
+function Work({ exchange }: { exchange: Exchange }) {
+  const { turn, steps } = exchange;
+  const running = turn?.state === 'running';
+  const now = useNow(running);
+  const [open, setOpen] = useState(running);
+  useEffect(() => setOpen((was) => was || running), [running]);
+  const actual = steps.filter((step) => step.kind !== 'think');
+  if (!actual.length && !running) {
+    return null;
+  }
+  const started = turn?.startedAt ?? null;
+  const spent = started === null ? '' : took((running ? now : (turn?.endedAt ?? now)) - started);
+  const last = steps.length - 1;
+  return (
+    <details className="k-work" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        {running ? <span className="k-wspin" aria-hidden="true" /> : <Chevron />}
+        <span className={running ? 'k-wlive' : undefined}>{running ? `Working${spent ? ` · ${clockOf(spent)}` : ''}` : [`Worked${spent ? ` ${spent}` : ''}`, workCounts(steps)].filter(Boolean).join(' · ')}</span>
+      </summary>
+      {steps.length ? (
+        <ol className="k-steps">
+          {steps.map((step, index) => (
+            <StepRow key={step.id} step={step} now={running && index === last} />
+          ))}
+        </ol>
+      ) : null}
+    </details>
+  );
+}
+
+/** "2m 44s" as a running clock: "2:44". */
+const clockOf = (spent: string) => {
+  const match = /^(?:(\d+)m )?(\d+)s$/.exec(spent);
+  return match ? `${match[1] ?? 0}:${match[2].padStart(2, '0')}` : spent;
+};
+
+function StepRow({ step, now }: { step: Step; now: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (step.kind === 'think') {
+    return (
+      <li className={`k-step k-step-think${open ? ' k-step-open' : ''}`} onClick={() => setOpen(!open)}>
+        <StepIcon kind="think" />
+        <span>{step.text}</span>
+      </li>
+    );
+  }
+  return (
+    <li className={`k-step${now ? ' k-step-now' : ''}`}>
+      <StepIcon kind={step.kind} />
+      <span>
+        {step.text}
+        {step.path ? (
+          <>
+            {' '}
+            <code>{step.path}</code>
+          </>
+        ) : null}
+      </span>
+    </li>
+  );
+}
+
+/** A slice being built names it once, in its heading: its helpers' rows and what comes after say only what is new. */
+export const unsaid = (said: string, titles: string[]): string => {
+  let left = said;
+  for (const title of titles) {
+    left = left.replace(title, '');
+  }
+  return left.replace(/:\s*$/, '').replace(/:\s*\(/, ', (').replace(/\(round (\d+)\)/, 'round $1').replace(/,\s*$/, '').trim();
+};
+
+/** Helpers a reply sent, a row each that opens its chat; under the slice they build, when they build one. */
+function Helpers({ exchange, actions }: { exchange: Exchange; actions: ExchangeActions }) {
+  const loop = exchange.loops[0];
+  const story: LoopStory | undefined = loop ? actions.loops?.get(String(loop.payload.loopId)) : undefined;
+  if (!exchange.helpers.length && !loop) {
+    return null;
+  }
+  const titles = exchange.loops.map((item) => String(item.payload.title ?? '')).filter(Boolean);
+  const head = loop ? (
+    <a className="k-hh k-hh-loop" href="#" title="Open the slice" onClick={(event) => (event.preventDefault(), story ? actions.openSliceOfRun?.(story.runId) : undefined)}>
+      <i aria-hidden="true" />
+      Building {String(loop.payload.title ?? story?.title ?? '')}
+    </a>
+  ) : (
+    <div className="k-hh">Sent to {exchange.helpers.length === 1 ? String(exchange.helpers[0].payload.agent ?? 'a helper') : `${exchange.helpers.length} helpers`}</div>
+  );
+  return (
+    <div className="k-helpers">
+      {head}
+      {exchange.helpers.map((item) => {
+        const node: WorkNode | undefined = actions.nodes?.get(String(item.payload.dispatchId));
+        const word = node ? (node.word ?? STATE[node.state].word) : '';
+        const tone = node ? (node.tone ?? STATE[node.state].tone) : 'idle';
+        const sessionId = node?.sessionId ?? (typeof item.payload.workerSessionId === 'string' ? item.payload.workerSessionId : undefined);
+        return (
+          <a key={item.itemId} href="#" className={`k-helper k-helper-${tone}`} title={`Open ${String(item.payload.agent ?? 'its')} chat`} onClick={(event) => (event.preventDefault(), sessionId ? actions.openChat?.(sessionId) : undefined)}>
+            <i aria-hidden="true" />
+            <b>{String(item.payload.agent ?? node?.agent ?? '')}</b>
+            <span>{unsaid(String(item.payload.title ?? node?.headline ?? ''), titles) || 'Build'}</span>
+            <em>{word}</em>
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * What the agent asks: at the end of its reply, in the question colour, each answer a full-width row (1 to 9 on the
+ * keyboard answers too). The only buttons in a chat.
+ */
+function Ask({ item, actions, agent }: { item: Item; actions: ExchangeActions; agent: string }) {
+  const options = Array.isArray(item.payload.options) ? (item.payload.options as { id: string; label: string }[]) : [];
+  const questionId = String(item.payload.questionId);
+  const own = item.payload.origin === 'runtime' && !item.payload.consent && !item.payload.changeReview && !item.payload.upkeep && typeof item.payload.gateId !== 'string';
+  useEffect(() => {
+    if (!options.length) {
+      return;
+    }
+    const key = (event: KeyboardEvent) => {
+      const typing = event.target instanceof HTMLElement && (event.target.closest('textarea, input, select, [contenteditable="true"]') !== null);
+      const index = Number(event.key) - 1;
+      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, options.length)) {
+        event.preventDefault();
+        actions.answer(questionId, { optionId: options[index].id });
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [questionId, options.length]);
+  return (
+    <div className="k-ask" role="group" aria-label={`${agent} asks`}>
+      <div className="k-ask-head">{item.payload.questionKind === 'permission' ? 'Permission needed' : `${agent} asks`}</div>
+      <div className="k-ask-q">{String(item.payload.title ?? '')}</div>
+      {options.length ? (
+        <div className="k-ask-opts">
+          {options.map((option, index) => (
+            <button key={option.id} type="button" className="k-ask-opt" onClick={() => actions.answer(questionId, { optionId: option.id })}>
+              {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
+              <span>{option.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {own || !options.length ? <div className="k-ask-hint">{options.length ? 'Or write your own answer below.' : 'Answer below.'}</div> : null}
+    </div>
+  );
+}
+
+/** Anything else that happened in a reply that the owner may need, as one quiet line (signing in has its buttons). */
+function NoteLine({ item, actions }: { item: Item; actions: ExchangeActions }) {
+  if (item.kind === 'user_message') {
+    return <div className="k-you">{text(item)}</div>;
+  }
+  if (item.payload.noticeKind === 'sign_in_needed') {
+    const methods = Array.isArray(item.payload.methods) ? (item.payload.methods as { id: string; name: string; description?: string }[]) : [];
+    return (
+      <div className="k-ask" role="group" aria-label="Sign in needed">
+        <div className="k-ask-head">Sign in needed</div>
+        <div className="k-ask-q">This agent's AI tool needs you to sign in before it can work.</div>
+        <div className="k-ask-opts">
+          {methods.map((method, index) => (
+            <button key={method.id} type="button" className="k-ask-opt" title={method.description} onClick={() => actions.signIn?.(method.id)}>
+              <kbd>{index + 1}</kbd>
+              <span>{method.name}</span>
+            </button>
+          ))}
+        </div>
+        {!methods.length ? <div className="k-ask-hint">It offers no way to sign in from here. Sign in with its own command line tool, then say continue.</div> : null}
+      </div>
+    );
+  }
+  return (
+    <div className="k-ev k-ev-quiet">
+      <i aria-hidden="true" />
+      <span>{noticeSaid(item)}</span>
+    </div>
+  );
+}
+
+const NOTICES: Record<string, string> = {
+  turn_limited: 'This reply ended early',
+  runner_exited: "The agent's AI tool stopped",
+  runner_start_failed: "The agent's AI tool could not be started",
+  resume_busy: 'This chat could not be continued yet',
+  context_not_restored: 'The AI tool started afresh: it does not remember the conversation above',
+};
+const REASONS: Record<string, string> = {
+  max_tokens: 'it reached the output limit',
+  max_turn_requests: 'it reached the limit of steps for one reply',
+  refusal: 'the model refused',
+  runner_exited: 'its AI tool closed',
+};
+/** A notice in words: Relay's own, with its reason; one Relay has no words for, as it was written. */
+export function noticeSaid(item: Item): string {
+  const kind = String(item.payload.noticeKind ?? '');
+  const reason = typeof item.payload.reason === 'string' ? REASONS[item.payload.reason] : undefined;
+  const detail = text(item);
+  if (kind === 'setting_unavailable' || kind === 'setting_refused') {
+    return `Its AI tool does not offer ${String(item.payload.setting)} "${String(item.payload.wanted)}" here, so it runs on the tool's own choice`;
+  }
+  const known = NOTICES[kind];
+  return known ? `${known}${reason ? `: ${reason}` : detail ? `: ${detail}` : ''}` : detail || kind;
+}
+
+/** What the reply changed, one line opened to its files; "Nothing changed" when it changed nothing. */
+function Files({ exchange, actions, quiet }: { exchange: Exchange; actions: ExchangeActions; quiet: boolean }) {
+  const { edits } = exchange;
+  if (!edits.length) {
+    // (a report or Relay's own request ends without one: it is not the owner's own question)
+    return quiet || exchange.failure || exchange.turn?.state === 'stopped' ? null : <div className="k-foot">Nothing changed</div>;
+  }
+  const added = edits.reduce((sum, file) => sum + (file.added ?? 0), 0);
+  return (
+    <details className="k-files">
+      <summary>
+        <Chevron />
+        <span>
+          Changed {edits.length} file{edits.length === 1 ? '' : 's'}
+          {added ? ` · +${added}` : ''}
+        </span>
+      </summary>
+      <ul>
+        {edits.map((file) => (
+          <li key={file.path}>
+            <a href="#" title="Open the change" onClick={(event) => (event.preventDefault(), file.status === 'deleted' ? actions.openDiff(file.path) : actions.openFile(file.path))}>
+              {file.path}
+            </a>
+            <span>{file.added === null || file.removed === null ? 'binary' : `+${file.added}${file.removed ? ` −${file.removed}` : ''}`}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

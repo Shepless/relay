@@ -1,5 +1,5 @@
 import type { Running } from '../next/RunControl';
-import { CHAT_WORD, milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
+import { milestoneProgress, milestoneStanding, milestoneWaits } from '../../../src/shared/needs';
 import { useEffect, useState } from 'react';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
 import type { HealthReport } from '../../../src/shared/contracts/health';
@@ -21,77 +21,50 @@ import { useQuery } from '../query';
 import { Viewer } from '../viewer/Viewer';
 import { liveStates } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, ReviewCard, runToReview } from './Slices';
-import { Panel, useHolding } from '../kit/Panel';
+import { Panel } from '../kit/Panel';
 import { About, BarActions, Code, Delta, FileRow, Label, Line, PaneBar, Select, Setting, Settings, Switch } from '../kit';
 import type { Theme } from '../../../src/shared/contracts/webviewProtocol';
 import { ActionBar, PageTitle } from '../inside';
 import { agoOf, type ChatRow, type SliceEntry } from './model';
 
-/** How many chats are "Recent" in the Chats list. */
-export const RECENT_CHATS = 10;
 
 
 /** Chats: every conversation, slice chats and free ones, newest first. */
 export function ChatList({ rows, selected, onPick, onNew, now, old, onDeleteOld }: { rows: ChatRow[]; selected: string | undefined; onPick(id: string): void; onNew(): void; now: number; old: number; onDeleteOld(): void }) {
-  // The ten that moved last are "Recent"; the rest are "Older", closed until asked for
-  const recent = rows.slice(0, RECENT_CHATS);
-  const older = rows.slice(RECENT_CHATS);
-  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set(['older']));
-  const toggle = (id: string) => setShut((current) => new Set(current.has(id) ? [...current].filter((other) => other !== id) : [...current, id]));
-  // (Older is opened for the chat that is open beside the list; it can still be closed)
-  const holding = useHolding(selected);
-  const said = (list: ChatRow[]) => {
-    const needs = list.filter((row) => row.state === 'needs').length;
-    const work = list.filter((row) => row.state === 'work').length;
-    return [needs ? `${needs} need${needs === 1 ? 's' : ''} you` : '', work ? `${work} working` : ''].filter(Boolean).join(' · ') || `${list.length} chat${list.length === 1 ? '' : 's'}`;
-  };
-  const item = (row: ChatRow) => (
-    <button type="button" key={row.id} className="rl-item" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
-      <Num round>{row.agent.charAt(0)}</Num>
-      <b>{row.title}</b>
-      <span className="rl-ago">{agoOf(row.at, now)}</span>
-      {/* (how it stands is a chip, the same word and colour as everywhere else) */}
-      <span className="rl-sub rl-sub-line">
-        {row.state !== 'open' ? (
-          <span className={`k-chip k-chip-${row.state === 'needs' ? 'needs' : row.state === 'work' ? 'work' : 'done'}`}>
-            {row.state === 'work' ? <span className="k-spin" aria-hidden="true" /> : null}
-            {CHAT_WORD[row.state]}
-          </span>
-        ) : null}
-        {[row.slice ? `Slice ${row.slice.n}` : 'Chat', row.agent].join(' · ')}
-      </span>
-    </button>
-  );
+  // (the owner, 2026-11-27, docs/design/mockups/chat.html: one list, newest first; each row its name and when, and a
+  // second line only while its agent works or asks something)
   return (
     <>
-      <PaneBar
-        title="Chats"
-        action={
-          <Button variant="primary" onClick={onNew}>
-            New chat
-          </Button>
-        }
-      />
-      {/* (the last ten, then the rest folded away; the same panels as Home) */}
-      {rows.length ? (
-        <Panel title="Recent" mark={<span className={`k-mark k-mark-${recent.some((row) => row.state === 'needs') ? 'needs' : recent.some((row) => row.state === 'work') ? 'work' : 'next'}`} aria-hidden="true" />} open={!shut.has('recent')} onToggle={() => toggle('recent')} hint={said(recent)}>
-          {recent.map(item)}
-        </Panel>
-      ) : null}
-      {older.length ? (
-        <Panel title="Older" mark={<span className="k-mark k-mark-next" aria-hidden="true" />} open={holding.isOpen('older', shut.has('older'), older.some((row) => row.id === selected))} onToggle={() => holding.toggle('older', shut.has('older'), older.some((row) => row.id === selected), () => toggle('older'))} hint={`${older.length} more`}>
-          {older.map(item)}
-        </Panel>
-      ) : null}
-      {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
-      <span className="k-grow" />
+      <div className="k-clhead">
+        <b>Chats</b>
+        <Button size="sm" icon="add" onClick={onNew}>
+          New chat
+        </Button>
+      </div>
+      <div className="k-cl">
+        {rows.map((row) => (
+          <button type="button" key={row.id} className="k-ci" aria-current={selected === row.id ? 'true' : undefined} onClick={() => onPick(row.id)}>
+            <span className={`k-ci-dot${row.state === 'work' ? ' k-ci-work' : row.state === 'needs' ? ' k-ci-needs' : ''}`} aria-hidden="true" />
+            <b>{row.title}</b>
+            <span className="k-ci-at">{dayOf(row.at, now)}</span>
+            {row.state === 'work' ? <span className="k-ci-sub">{row.agent} is working</span> : row.state === 'needs' ? <span className="k-ci-sub k-ci-sub-needs">{row.agent} asks you</span> : null}
+          </button>
+        ))}
+        {!rows.length ? <p className="k-empty">No chats yet. New chat starts one with Lead.</p> : null}
+      </div>
       {old ? (
-        <button type="button" className="k-btn" onClick={onDeleteOld}>
+        <button type="button" className="k-ghost k-cl-old" onClick={onDeleteOld}>
           Delete chats older than a week · {old}
         </button>
       ) : null}
     </>
   );
+}
+
+/** When, as a chat list says it: the time today, else the day ("24 Nov"). */
+export function dayOf(at: number, now: number): string {
+  const when = new Date(at);
+  return new Date(now).toDateString() === when.toDateString() ? when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
 /** Agents, by what they are doing now. */

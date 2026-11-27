@@ -48,6 +48,8 @@ export function Composer(props: {
   onResume(): void;
   /** The chat's agent, and the helpers it is waiting for: a closed chat with helpers at work wakes by itself. */
   agent?: string;
+  /** The AI tool it answers on ("Claude Code"), for the chip beside the message box. */
+  tool?: string;
   waitingOn?: string[];
   onOption(optionId: string, value: string): void;
 }) {
@@ -179,7 +181,8 @@ export function Composer(props: {
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      send();
+      // (Enter sends, or queues while the agent works; ⌘ or Ctrl and Enter gives it the message now)
+      send(status.busy && (event.metaKey || event.ctrlKey));
     } else if (event.key === 'Escape' && status.busy) {
       props.onStop();
     }
@@ -189,7 +192,7 @@ export function Composer(props: {
 
   if (status.needsResume || (status.closed && props.waitingOn?.length)) {
     return (
-      <div className="composer composer-resume">
+      <div className="k-cbox k-cbox-held">
         {props.waitingOn?.length ? (
           <>
             <span>
@@ -211,15 +214,19 @@ export function Composer(props: {
     );
   }
 
+  const agent = props.agent ?? 'the agent';
+  const model = props.options.find((option) => option.category === 'model');
+  const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
+  const empty = (!value.trim() && !images.length && !files.length) || attached.busy;
   return (
-    <div className={`composer${dragging ? ' dragging' : ''}`} {...dragHandlers}>
-      {dragging ? <div className="composer-drop">Drop to attach</div> : null}
+    <div className={`k-cbox${dragging ? ' k-cbox-drop' : ''}`} {...dragHandlers}>
+      {dragging ? <div className="k-cbox-dropnote">Drop to attach</div> : null}
       {status.held ? (
-        <div className="composer-held">
+        <div className="k-cbox-note">
           <span>
             {status.queued} queued message{status.queued === 1 ? ' is' : 's are'} waiting.
           </span>
-          <Button size="lg" onClick={props.onContinue}>
+          <Button size="sm" onClick={props.onContinue}>
             Continue
           </Button>
         </div>
@@ -248,21 +255,30 @@ export function Composer(props: {
         ref={input}
         rows={1}
         value={value}
-        placeholder={status.busy ? 'Type your next message: sent when this reply ends, or interrupt to send it now…' : props.commands?.length ? 'Message the agent (@ for agents, # for files, / for workflows)' : 'Message the agent (@ for agents, # for files)'}
+        placeholder={status.busy ? `Message ${agent}: sent when it finishes` : `Message ${agent}`}
         aria-label="Message"
         onChange={(event) => change(event.target.value, event.target.selectionStart ?? event.target.value.length)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
       />
-      <div className="composer-bar">
-        <IconButton icon="attach" label="Attach files" className="composer-attach" title={ATTACH_HINT} onClick={attached.pick} />
-        {props.options.length ? (
-          <details className="who-pick">
-            {/* Who answers, on which model, how hard it thinks and how careful it is: one chip, its switches one click away */}
-            <summary title="Who answers, on which model, how hard it thinks, and how careful">
-              <span className="codicon codicon-account" aria-hidden="true" />
-              {[props.agent, ...[...props.options].sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful')).filter((option) => MAIN_OPTIONS[option.category] || option.id === 'relay:careful').map((option) => option.values.find((choice) => choice.id === option.current)?.label ?? option.current)].filter(Boolean).join(' · ')}
-            </summary>
+      <div className="k-cbox-row">
+        <button type="button" className="k-ghost" aria-label="Attach files" title={ATTACH_HINT} onClick={attached.pick}>
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+        </button>
+        <details className="who-pick">
+          {/* Who answers, on which tool and model: one chip, its switches one click away */}
+          <summary className="k-ghost" title="Who answers, on which model, how hard it thinks, and how careful">
+            <span className="k-av k-av-sm" aria-hidden="true">
+              {agent.charAt(0).toUpperCase()}
+            </span>
+            {[props.agent, props.tool, modelSaid].filter(Boolean).join(' · ')}
+            <svg className="k-cbox-down" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </summary>
+          {props.options.length ? (
             <div className="k-pop who-pop">
               {[...props.options]
                 .sort((x, y) => Number(!MAIN_OPTIONS[x.category] && x.id !== 'relay:careful') - Number(!MAIN_OPTIONS[y.category] && y.id !== 'relay:careful'))
@@ -279,20 +295,17 @@ export function Composer(props: {
                   </label>
                 ))}
             </div>
-          </details>
-        ) : <span />}
+          ) : null}
+        </details>
+        <span className="k-grow" />
+        {status.busy && props.onInterrupt ? <span className="k-cbox-hint">⌘↵ sends it now</span> : null}
         {status.busy ? (
-          <Button size="lg" onClick={props.onStop} title="Stop the running turn (Esc)">
-            Stop
-          </Button>
+          <button type="button" className="k-stop" aria-label={`Stop ${agent}`} title={`Stop ${agent} (Esc)`} onClick={props.onStop}>
+            <i aria-hidden="true" />
+          </button>
         ) : null}
-        {status.busy && props.onInterrupt ? (
-          <Button size="lg" disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title="Stops the reply where it is and gives the agent this message now. It keeps its work and carries on from there." onClick={() => send(true)}>
-            Interrupt
-          </Button>
-        ) : null}
-        <Button variant="primary" size="lg" onClick={() => send()} disabled={(!value.trim() && !images.length && !files.length) || attached.busy} title={status.busy ? 'Sent when the reply under way ends' : undefined}>
-          {status.busy ? 'Send next' : 'Send'}
+        <Button variant="primary" onClick={() => send()} disabled={empty} title={status.busy ? `Sent when ${agent} finishes` : undefined}>
+          {status.busy ? 'Queue' : 'Send'}
         </Button>
       </div>
     </div>

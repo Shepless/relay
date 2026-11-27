@@ -118,3 +118,238 @@ export function withOpenQuestionsLast(blocks: TurnBlock[]): TurnBlock[] {
   }
   return [...blocks.slice(0, -1).map((block) => ({ ...block, entries: block.entries.filter((item) => !open(item)) })), { ...last, entries: [...last.entries, ...moved] }];
 }
+
+/**
+ * A chat as the owner reads it (signed off 2026-11-27, docs/design/mockups/chat.html): exchanges, each what was
+ * sent in, then one reply: its work folded into one line (steps and reasoning in order), the helpers it sent, its
+ * answer, what it asks, and one line for anything that happened to it (failed, a slice's result). Nothing is said
+ * twice: a failed reply's error is its line, not also its message; an answered question is the answer's.
+ */
+export type StepKind = 'run' | 'read' | 'edit' | 'know' | 'relay' | 'think';
+export interface Step {
+  id: string;
+  kind: StepKind;
+  /** In plain words: the agent's own one line for a command, or what Relay's tool did. */
+  text: string;
+  /** A file it read or changed, shown as code after the words. */
+  path?: string;
+  live: boolean;
+}
+
+export type Opening =
+  | { kind: 'you'; item: Item; text: string; /** The question this answers, when it answers one. */ answering?: string }
+  | { kind: 'report'; item: Item; text: string }
+  | { kind: 'task'; item: Item; text: string }
+  | { kind: 'kickoff'; item: Item; specPath: string | undefined; text: string };
+
+export interface Exchange {
+  key: string;
+  turn: Turn | undefined;
+  opening: Opening | undefined;
+  steps: Step[];
+  /** Helpers it started (their notices), and the slice build they belong to. */
+  helpers: Item[];
+  loops: Item[];
+  answer: Item[];
+  /** Questions still waiting; an answered one belongs to its answer. */
+  questions: Item[];
+  failure?: { cause: string; next?: string; raw: string };
+  results: Item[];
+  /** Anything else worth a line (a notice Relay has wording for, signing in). */
+  notes: Item[];
+  edits: FileChange[];
+  /** On which AI tool it answered, when not its usual one. */
+  route?: string;
+}
+
+/** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
+// (Relay's tools as the AI tools name them: "mcp__relay__inbox", "Run mcp_relay_knowledge_get"; never a path in .relay/)
+const RELAY_TOOL = /\bmcp_{1,2}relay_{1,2}(\w+)/;
+/** Steps that are only an agent finding or ticking its own tools: not shown. */
+const SILENT_TOOLS = /^(ToolSearch|TodoWrite|update_steps|Run update_steps)$/;
+
+export function stepOf(item: Item, cwd: string | null, title: (item: Item) => string): Step | undefined {
+  const live = item.payload.state === 'running' || item.payload.state === 'pending';
+  if (item.kind === 'reasoning') {
+    const text = typeof item.payload.text === 'string' ? item.payload.text.trim() : '';
+    return text ? { id: item.itemId, kind: 'think', text, live: false } : undefined;
+  }
+  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
+  const said = typeof raw.toolSummary === 'string' && raw.toolSummary.trim() ? raw.toolSummary.trim() : typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined;
+  const name = String(item.payload.title ?? item.payload.runnerTool ?? '').split('\n')[0];
+  if (SILENT_TOOLS.test(name) || SILENT_TOOLS.test(String(item.payload.runnerTool ?? ''))) {
+    return undefined;
+  }
+  const relay = RELAY_TOOL.exec(name)?.[1];
+  const toolKind = String(item.payload.toolKind ?? '');
+  const kind: StepKind = relay ? (relay.startsWith('knowledge') ? 'know' : 'relay') : toolKind === 'read' || toolKind === 'search' || toolKind === 'fetch' ? 'read' : toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move' ? 'edit' : 'run';
+  const located = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown }[]).find((location) => typeof location.path === 'string')?.path : undefined;
+  const file = typeof located === 'string' ? located : name.startsWith('File ') ? name.slice(5) : undefined;
+  const shown = file && cwd && file.startsWith(`${cwd.replace(/\/+$/, '')}/`) ? file.slice(cwd.replace(/\/+$/, '').length + 1) : file;
+  if (said) {
+    return { id: item.itemId, kind, text: said, live };
+  }
+  if (relay === 'knowledge_get' && typeof raw.pack === 'string') {
+    return { id: item.itemId, kind, text: `Read ${raw.pack} knowledge`, live };
+  }
+  if (!relay && (kind === 'read' || kind === 'edit') && shown) {
+    return { id: item.itemId, kind, text: kind === 'read' ? 'Read' : 'Edited', path: shown, live };
+  }
+  return { id: item.itemId, kind, text: title(item), live };
+}
+
+/** "12 commands · 4 files read · 3 knowledge": what a reply's work was, by kind. */
+export function workCounts(steps: Step[]): string {
+  const n = (kind: StepKind) => steps.filter((step) => step.kind === kind).length;
+  const said = (count: number, one: string, many: string) => (count ? `${count} ${count === 1 ? one : many}` : '');
+  return [said(n('run'), 'command', 'commands'), said(n('read'), 'file read', 'files read'), said(n('edit'), 'file edited', 'files edited'), n('know') ? `${n('know')} knowledge` : '', n('relay') ? `${n('relay')} in Relay` : ''].filter(Boolean).join(' · ');
+}
+
+/** "2m 44s", "50s". */
+export function took(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+}
+
+/** Notices that are not the owner's to act on: Relay already put things right (they are in Health), or they are drawn elsewhere. */
+const NOT_IN_CHAT = new Set(['outside_copy', 'read_only_put_back', 'read_only_broken', 'knowledge_outside', 'continued_after_restart', 'plan', 'worker', 'loop', 'slice_result', 'turn_failed', 'usage_limit', 'route']);
+
+/** Relay's own request to a chat it started ("Build the roadmap slice specified in …"), read for the slice it names. */
+const KICKOFF = /^Build the roadmap slice specified in (\S+?\.md)/;
+/** An answer given on a question's card, as the agent receives it. */
+const ANSWERED = /^The user answered "([\s\S]+?)":\s*\n+([\s\S]*)$/;
+
+export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (item: Item) => string): Exchange[] {
+  const out: Exchange[] = [];
+  let route: string | undefined;
+  /** A question answered in the chat: the next thing the owner says answers it. */
+  let asked: string | undefined;
+  const take = (target: Exchange, item: Item) => {
+    if (item.kind === 'tool_call' || item.kind === 'reasoning') {
+      const step = stepOf(item, cwd, title);
+      if (step) {
+        target.steps.push(step);
+      }
+    } else if (item.kind === 'assistant_message') {
+      target.answer.push(item);
+    } else if (item.kind === 'question') {
+      if (item.payload.state === 'open') {
+        target.questions.push(item);
+      } else if (item.payload.inChat === true || (item.payload.state === 'answered' && !item.payload.automatic)) {
+        asked = String(item.payload.title ?? '');
+      }
+    } else if (item.kind === 'notice') {
+      const kind = String(item.payload.noticeKind ?? '');
+      if (kind === 'worker') {
+        target.helpers.push(item);
+      } else if (kind === 'loop') {
+        target.loops.push(item);
+      } else if (kind === 'slice_result') {
+        target.results.push(item);
+      } else if (kind === 'turn_failed' || kind === 'usage_limit') {
+        const text = typeof item.payload.text === 'string' ? item.payload.text : '';
+        const failure = target.failure ?? { cause: '', raw: '' };
+        if (kind === 'turn_failed') {
+          // (the AI tool's own words for why, without "Internal error:" and its advice about its own settings page)
+          failure.cause = text.replace(/^Internal error:\s*/i, '').split(/\.\s/)[0].replace(/\.$/, '');
+        } else {
+          failure.next = /next option is (.+?), on another AI tool/.exec(text)?.[1];
+        }
+        failure.raw = [failure.raw, text].filter(Boolean).join('\n\n');
+        target.failure = failure;
+      } else if (kind === 'route') {
+        target.route = typeof item.payload.text === 'string' ? item.payload.text : target.route;
+      } else if (!NOT_IN_CHAT.has(kind)) {
+        target.notes.push(item);
+      }
+    } else if (item.kind === 'user_message') {
+      // (a message that arrived while the reply was under way: said where it arrived)
+      target.notes.push(item);
+    }
+  };
+  for (const block of blocks) {
+    // Notices that belong to no reply: the tool it moved to goes with the next reply; the rest with the last one
+    if (!block.turn && !block.opening) {
+      for (const item of block.entries) {
+        if (item.kind === 'notice' && item.payload.noticeKind === 'route') {
+          route = typeof item.payload.text === 'string' ? item.payload.text : route;
+        } else if (out.length) {
+          take(out[out.length - 1], item);
+        }
+      }
+      continue;
+    }
+    const exchange: Exchange = { key: block.turn?.id ?? block.opening?.itemId ?? `x${out.length}`, turn: block.turn, opening: undefined, steps: [], helpers: [], loops: [], answer: [], questions: [], results: [], notes: [], edits: block.edits, route };
+    route = undefined;
+    if (block.opening) {
+      exchange.opening = openingOf(block.opening, block.turn, asked);
+      if (exchange.opening.kind === 'you') {
+        asked = undefined;
+      }
+    }
+    for (const item of block.entries) {
+      take(exchange, item);
+    }
+    out.push(exchange);
+  }
+  for (const exchange of out) {
+    // A failed reply's text is its error again: said once, in its line
+    if (exchange.failure) {
+      const raw = exchange.failure.raw;
+      exchange.answer = exchange.answer.filter((item) => typeof item.payload.text !== 'string' || !raw.includes(item.payload.text.trim().slice(0, 60)));
+      if (!exchange.failure.cause) {
+        exchange.failure.cause = 'the AI tool stopped with an error';
+      }
+    } else if (exchange.turn?.state === 'failed') {
+      exchange.failure = { cause: 'the AI tool stopped with an error', raw: '' };
+    }
+  }
+  // A question still waiting is the last thing in the chat, whatever arrived after it
+  const waiting = out.slice(0, -1).flatMap((exchange) => exchange.questions);
+  if (waiting.length && out.length) {
+    for (const exchange of out.slice(0, -1)) {
+      exchange.questions = [];
+    }
+    out[out.length - 1].questions = [...waiting, ...out[out.length - 1].questions];
+  }
+  return out;
+}
+
+function openingOf(item: Item, turn: Turn | undefined, asked: string | undefined): Opening {
+  const text = typeof item.payload.text === 'string' ? item.payload.text : '';
+  const source = typeof item.payload.source === 'string' ? item.payload.source : turn?.source === 'mail' || turn?.source === 'dispatch' || turn?.source === 'system' ? turn.source : 'user';
+  if (source === 'mail') {
+    // ("[worker_done] Researcher finished: …" and its ids: the first line, without its kind)
+    return { kind: 'report', item, text: text.split('\n')[0].replace(/^\[\w+\]\s*/, '') };
+  }
+  if (source === 'dispatch') {
+    return { kind: 'task', item, text: text.split('\n')[0].replace(/^\[\w+\]\s*/, '') };
+  }
+  if (source === 'system') {
+    return { kind: 'kickoff', item, specPath: KICKOFF.exec(text)?.[1], text: text.split('\n')[0] };
+  }
+  const answer = ANSWERED.exec(text);
+  return answer ? { kind: 'you', item, text: answer[2].trim(), answering: answer[1] } : { kind: 'you', item, text, answering: asked };
+}
+
+/**
+ * An answer without its "Requested → Done" block, wherever the agent put it (some write it mid-answer, where Relay
+ * does not lift it out): the chat does not say what was done twice (the owner, 2026-11-27).
+ */
+export function withoutSummary(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    if (/^\s*(#{1,6}\s*)?\**\s*Requested\s*(→|->)\s*Done\s*\**\s*:?\s*$/i.test(lines[index])) {
+      // (its points: list items, what is indented under them, and blank lines between them)
+      let next = index + 1;
+      while (next < lines.length && (/^\s*([-*]|\d+\.)\s/.test(lines[next]) || /^\s+\S/.test(lines[next]) || (!lines[next].trim() && next + 1 < lines.length && /^\s*([-*]|\d+\.)\s|^\s+\S/.test(lines[next + 1])) || (!lines[next].trim() && next === index + 1))) {
+        next++;
+      }
+      index = next - 1;
+      continue;
+    }
+    out.push(lines[index]);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}

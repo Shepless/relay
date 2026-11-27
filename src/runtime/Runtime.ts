@@ -13,7 +13,7 @@ import type { Proposal } from '../shared/contracts/runtimeApi';
 import { Upkeep, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
 import type { TaskKnowledge } from './orchestration/knowledge';
 import { chatTree, deleteChat } from './store/deleteChat';
-import { titleFrom } from '../shared/title';
+import { titleFrom, titleFromSummary } from '../shared/title';
 import { runtimeRequests, type AgentInfo, type ChangeEvent, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
@@ -246,6 +246,7 @@ export class Runtime {
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
       projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
       journal: this.journal,
+      guarded: (sessionId) => this.guarded(sessionId),
       registry: this.processes,
       clock,
       log,
@@ -514,7 +515,7 @@ export class Runtime {
       return { command: found.command, undo };
     };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
-    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep });
+    this.upkeep = new Upkeep({ journal: this.journal, store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId) });
     // "Update the knowledge this job made out of date?": yes starts the tasks; no leaves the topics as they are
     this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
       if (question.payload.upkeep && 'optionId' in answer && answer.optionId === 'update') {
@@ -1958,6 +1959,11 @@ export class Runtime {
       .map((session) => ({ name: session.agentName, options: session.runner?.options as unknown[] }));
   }
 
+  /** An agent changed files it may not, and Relay put them back or moved them: a Health warning, not a line in the chat. */
+  private guarded(sessionId: string): void {
+    this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'An agent changed files it may not change (read only, outside its copy, or not knowledge). Relay put them back or moved them into its copy.', count: 1, ids: [sessionId] }, this.now());
+  }
+
   async start(): Promise<ReconcileReport> {
     await this.toolServer.start();
     // Chats from before chats had titles are named after what was first asked in them, once
@@ -1968,8 +1974,24 @@ export class Runtime {
         const asked = messages.find((item) => !item.payload.source) ?? messages[0];
         const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
         if (title) {
-          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } });
+          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } }, true);
         }
+      }
+      // (and who began each chat from before that was kept: the owner, when its first message was theirs)
+      const marked = this.journal.getSession(session.id) ?? session;
+      if (typeof marked.runner?.byOwner !== 'boolean') {
+        const first = this.journal.listItems(session.id).find((item) => item.kind === 'user_message');
+        if (first) {
+          this.journal.setRunnerInfo(session.id, { runner: { ...(marked.runner ?? {}), byOwner: !first.payload.source } }, true);
+        }
+      }
+      // (and chats from before they were named by their first summary are named by it, once)
+      const fresh = this.journal.getSession(session.id) ?? session;
+      // (looked at once: a chat with no summary yet is named when its first one is written, by the session manager)
+      if (!fresh.parentSessionId && typeof fresh.runner?.namedBySummary !== 'boolean') {
+        const summary = this.journal.listItems(session.id).find((item) => item.kind === 'summary');
+        const named = typeof summary?.payload.text === 'string' ? titleFromSummary(summary.payload.text) : undefined;
+        this.journal.setRunnerInfo(session.id, { runner: { ...(fresh.runner ?? {}), ...(named ? { autoTitle: named } : {}), namedBySummary: !!named } }, true);
       }
     }
     const report = await this.processes.reconcile();

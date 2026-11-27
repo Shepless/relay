@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { dialectFor } from '../acp/dialects';
 import { decide, modeFor, type Access } from './access';
-import { titleFrom } from '../../shared/title';
+import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload } from '../../shared/contracts/items';
 import type { Item, Session, Turn, TurnSource } from '../../shared/contracts/journal';
 import { splitSummary } from '../../shared/summary';
@@ -15,6 +15,11 @@ import { ok, refuse, type Clock, type Outcome, type RuntimeLog } from '../store/
 
 export interface SessionManagerDeps {
   journal: JournalStore;
+  /**
+   * An agent changed files it may not (read only, or outside its copy) and Relay put them back or moved them: noted in
+   * Health, not said in the chat, where there is nothing for the owner to do about it (the owner, 2026-11-27).
+   */
+  guarded?(sessionId: string): void;
   registry: ProcessRegistry;
   clock: Clock;
   log: RuntimeLog;
@@ -429,6 +434,11 @@ export class SessionManager {
         ...(input.files?.length ? { files: input.files.map((file) => ({ path: file.path, name: file.name })) } : {}),
       },
     });
+    // (who began the chat: the owner, or Relay itself (a slice's build, knowledge upkeep). The Chats list is the owner's)
+    const begun = journal.getSession(sessionId);
+    if (begun && typeof begun.runner?.byOwner !== 'boolean') {
+      journal.setRunnerInfo(sessionId, { runner: { ...(begun.runner ?? {}), byOwner: input.source === 'user' } }, true);
+    }
     if (input.source === 'user') {
       // What the user first asked names the chat, until they name it themselves
       const session = journal.getSession(sessionId);
@@ -739,6 +749,7 @@ export class SessionManager {
             }
             journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
             journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: files.map((file) => file.path) } });
+            this.deps.guarded?.(sessionId);
             log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length, putBack: true });
           } else if (files.length) {
             // In the user's own folder Relay cannot tell the agent's change from one the user made in
@@ -746,6 +757,7 @@ export class SessionManager {
             journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files, ...(live.readOnly ? { readOnlyBroken: true } : {}) } });
             if (live.readOnly) {
               journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
+              this.deps.guarded?.(sessionId);
               log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length });
             } else if (live.access === 'ask' && !journal.getSession(sessionId)?.worktreeId && !journal.listTurnItems(next.id).some((item) => item.kind === 'question' && item.payload.questionKind === 'permission' && item.payload.state === 'answered' && !item.payload.automatic)) {
               // An agent that asks first, on a tool that changed files without asking (measured: Claude Code
@@ -856,6 +868,7 @@ export class SessionManager {
     }
     live.wroteOutside = { project, files: moved };
     journal.upsertItem({ sessionId, itemId: `${turnId}:outside-copy`, turnId, kind: 'notice', payload: { noticeKind: 'outside_copy', files: moved } });
+    this.deps.guarded?.(sessionId);
     log.warn('session.wrote_outside_copy', { sessionId, turnId, files: moved.length });
   }
 
@@ -955,6 +968,12 @@ export class SessionManager {
     }
     journal.upsertItem({ sessionId, itemId: last.itemId, kind: 'assistant_message', mode: 'merge', payload: { text: split.before }, hidden: split.before === '' });
     journal.upsertItem({ sessionId, itemId: `${turnId}:summary`, turnId, kind: 'summary', payload: { text: split.summary } });
+    // The chat is named by its first summary: the agent's own line for what was asked (once; a name the owner gave wins)
+    const session = journal.getSession(sessionId);
+    const named = titleFromSummary(split.summary);
+    if (session && !session.parentSessionId && session.runner?.namedBySummary !== true && named) {
+      journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: named, namedBySummary: true } }, true);
+    }
   }
 
   /** The runner's process ended. Unless the session was being closed, that is a failure. */

@@ -120,13 +120,14 @@ export class JournalStore {
   }
 
   /** Records the runner's own id for the session (which a later resume needs) and what the runner reported about itself. */
-  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }): Outcome<Session> {
+  /** `quiet`: facts kept about a chat (its name, who began it) that are not news: when it last changed stays as it was. */
+  setRunnerInfo(id: string, info: { runnerSessionId?: string; runner?: Record<string, unknown> }, quiet = false): Outcome<Session> {
     return this.core.transaction(() => {
       const changed = this.core.run(
-        'UPDATE sessions SET runner_session_id = COALESCE(?, runner_session_id), runner_json = COALESCE(?, runner_json), updated_at = ? WHERE id = ?',
+        'UPDATE sessions SET runner_session_id = COALESCE(?, runner_session_id), runner_json = COALESCE(?, runner_json), updated_at = COALESCE(?, updated_at) WHERE id = ?',
         info.runnerSessionId ?? null,
         info.runner ? JSON.stringify(info.runner) : null,
-        this.core.clock.now(),
+        quiet ? null : this.core.clock.now(),
         id,
       );
       if (changed.changes === 0) {

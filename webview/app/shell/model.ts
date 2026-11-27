@@ -344,14 +344,15 @@ export interface ChatRow {
   state: 'needs' | 'work' | 'done' | 'open';
 }
 
-/** Every conversation the owner started, newest first: slice chats and free ones. */
+/** Every conversation the owner started, newest first. */
 export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined, /** What needs the owner (src/shared/needs.ts): a chat "needs you" when, and only when, something in that list is asked in it. */ needs: Need[]): ChatRow[] {
   // (a chat stands one way, here and at the top of its own page: src/shared/needs.ts. A slice's own question is
   // asked in its chat, so the list of what needs the owner is read too)
   const asks = chatsAsking(needs);
   const works = new Map([...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])].map((work) => [work.sessionId, work]));
   return sessions
-    .filter((session) => !session.parentSessionId)
+    // (the owner's own chats: one Relay began (a slice's build, knowledge upkeep) opens from its slice or topic)
+    .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 300)
     .map((session) => ({

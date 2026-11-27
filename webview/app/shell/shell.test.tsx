@@ -700,17 +700,14 @@ suite('The full layout: chats, agents and knowledge', () => {
     const rows = chatRows([session('chat-2', { updatedAt: NOW - 2 * MIN }), session('free', { updatedAt: NOW - MIN }), session('helper', { parentSessionId: 'free' }), session('asks', { updatedAt: NOW - 9 * 24 * 60 * MIN }), session('old', { doneAt: 1, updatedAt: NOW - 8 * 24 * 60 * MIN }), session('busy', { state: 'working', updatedAt: NOW - 10 * 24 * 60 * MIN })], entries, asking, needsOf(undefined, asking));
     assert.deepEqual(rows.map((row) => [row.id, row.slice?.n ?? null, row.state]), [['free', null, 'open'], ['chat-2', '02', 'open'], ['old', null, 'done'], ['asks', null, 'needs'], ['busy', null, 'work']]);
     assert.deepEqual(oldChats(rows, NOW), ['old'], 'older than a week, with no agent at work and nothing asked');
+    // (signed off 2026-11-27: one list, newest first; a row its name and when; a line only while it works or asks)
     const html = renderToStaticMarkup(<ChatList rows={rows} selected="chat-2" onPick={noop} onNew={noop} now={NOW} old={1} onDeleteOld={noop} />);
-    assert.match(html, /<h2>Chats<\/h2><button[^>]*>New chat<\/button>/);
-    assert.match(html, /aria-current="true"><span class="rl-ico rl-round">L<\/span><b>Chat chat-2<\/b><span class="rl-ago">2m ago<\/span><span class="rl-sub rl-sub-line">Slice 02 · Lead<\/span>/);
-    assert.match(html, /<span class="rl-sub rl-sub-line"><span class="k-chip k-chip-needs">Needs you<\/span>Chat · Lead<\/span>/);
+    assert.match(html, /<div class="k-clhead"><b>Chats<\/b><button[^>]*>.*New chat<\/button><\/div>/);
+    assert.match(html, /aria-current="true"><span class="k-ci-dot" aria-hidden="true"><\/span><b>Chat chat-2<\/b><span class="k-ci-at">[^<]+<\/span><\/button>/);
+    assert.match(html, /<b>Chat asks<\/b><span class="k-ci-at">11 Nov<\/span><span class="k-ci-sub k-ci-sub-needs">Lead asks you<\/span>/);
     assert.match(html, />Delete chats older than a week · 1<\/button>$/);
-    // The ten that moved last are "Recent"; the rest are "Older", closed until asked for, or until one of them is what is open
-    const many = Array.from({ length: 13 }, (_, index) => ({ ...rows[0], id: `c${index}`, title: `Chat ${index}`, state: 'done' as const, slice: undefined }));
-    const grouped = renderToStaticMarkup(<ChatList rows={many} selected={undefined} onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />);
-    assert.match(grouped, /aria-label="Recent" data-open="true">.*<b>Chat 9<\/b>.*aria-label="Older" data-open="false">.*<span class="k-ph-hint">3 more<\/span>/);
-    assert.doesNotMatch(grouped, /<b>Chat 10<\/b>/);
-    assert.match(renderToStaticMarkup(<ChatList rows={many} selected="c11" onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />), /aria-label="Older" data-open="true">.*<b>Chat 11<\/b>/);
+    // A chat Relay began (a slice's build, knowledge upkeep) is not the owner's: it opens from its slice or topic
+    assert.deepEqual(chatRows([session('mine'), session('relays', { runner: { title: 'Chat relays', byOwner: false } })], entries, asking, needsOf(undefined, asking)).map((row) => row.id), ['mine']);
     assert.match(renderToStaticMarkup(<ChatList rows={[]} selected={undefined} onPick={noop} onNew={noop} now={NOW} old={0} onDeleteOld={noop} />), /No chats yet\. New chat starts one with Lead\./);
     assert.deepEqual(deletedSaid({ deleted: 3, kept: [], problem: null }), { text: 'Deleted 3 chats.', bad: false });
     assert.deepEqual(deletedSaid({ deleted: 1, kept: ['PDF: Writer is still working in this chat. Stop it first.'], problem: null }), { text: 'Deleted 1 chat. Not deleted: PDF: Writer is still working in this chat. Stop it first.', bad: true });

@@ -3096,15 +3096,6 @@ button.composer-file {
   position: relative;
 }
 .who-pick > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: var(--k-r-pill);
-  border: 1px solid var(--line);
-  cursor: pointer;
-  list-style: none;
-  font-size: var(--k-t-sm);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

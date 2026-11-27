@@ -477,6 +477,12 @@ export function RelayRoot({ bridge, version, open: opensAt, projectId, everyProj
     openChat: showChat,
     openJob: (runId: string) => open({ kind: 'job', runId }),
     openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => open({ kind: 'file', path, ...from }),
+    // (a slice's line or block in a chat opens the slice; a job that builds none opens as the job)
+    openSlice: (specPath: string) => open({ kind: 'slice', specPath, tab: 'overview' }),
+    openSliceOfRun: (runId: string) => {
+      const built = entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
+      open(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
+    },
   };
 
   const hasList = LISTED.includes(place.section);
