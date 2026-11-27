@@ -597,9 +597,12 @@ suite('The full layout: getting around', () => {
     assert.deepEqual([onRoadmap.section, shown(onRoadmap), onRoadmap.opened], ['roadmap', sliceView('a.md'), true]);
     const home = go.pick(go.section(onRoadmap, 'slices'), sliceView('b.md'));
     assert.deepEqual([home.section, shown(home)], ['slices', sliceView('b.md')]);
-    // Back on the Roadmap, its own pick is still there; narrow, the list is shown first
+    // Back on the Roadmap, its panel stays closed until a slice is picked again (the owner, 2026-11-27); a section
+    // with a list keeps its pick
     const again = go.section(home, 'roadmap');
-    assert.deepEqual([shown(again), again.opened, again.over], [sliceView('a.md'), false, []]);
+    assert.deepEqual([shown(again), again.opened, again.over], [undefined, false, []]);
+    const chat = go.section(go.pick(go.section(START, 'chats'), { kind: 'chat', id: 's1' }), 'roadmap');
+    assert.deepEqual(shown(go.section(chat, 'chats')), { kind: 'chat', id: 's1' });
   });
 
   test('middle: a link in it opens in place, in the same section, and Back returns to what was shown before', () => {

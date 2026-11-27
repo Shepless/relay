@@ -222,10 +222,17 @@ export function placeOf(open: string | undefined): Place {
   return (SECTIONS.some(([id]) => id === section) || section === 'settings') ? { ...START, section: section as Section } : START;
 }
 
+/** What was picked, without what was open in the panel over Home, the Roadmap or the Board. */
+const withoutPanels = (picked: Place['picked']): Place['picked'] => Object.fromEntries(Object.entries(picked).filter(([section]) => !CANVASED.includes(section as Section)));
+
 /** Where each thing the owner can ask for leads. */
 export const go = {
-  /** The rail: another section, with what was picked there before, and nothing open over it. */
-  section: (place: Place, section: Section): Place => ({ ...place, section, over: [], opened: false }),
+  /**
+   * The rail: another section, with what was picked there before, and nothing open over it. What was open in the
+   * panel over Home, the Roadmap or the Board is put away: it opens again only when it is picked again (the owner,
+   * 2026-11-27).
+   */
+  section: (place: Place, section: Section): Place => ({ ...place, section, picked: withoutPanels(place.picked), over: [], opened: false }),
   /** A click in the list: that thing is in the middle. */
   pick: (place: Place, view: View): Place => ({ ...place, picked: { ...place.picked, [place.section]: view }, over: [], opened: true }),
   /** A link in the middle to another thing: it opens in place, in the same section, with a way back. */
@@ -237,7 +244,7 @@ export const go = {
   /** The thing picked in this section is put away: on the Roadmap and the Board, its panel closes. */
   unpick: (place: Place): Place => ({ ...place, picked: { ...place.picked, [place.section]: undefined }, over: [] }),
   /** The command bar: straight to a thing in a section. */
-  jump: (place: Place, section: Section, view?: View): Place => ({ ...place, section, picked: view ? { ...place.picked, [section]: view } : place.picked, over: [], opened: !!view }),
+  jump: (place: Place, section: Section, view?: View): Place => ({ ...place, section, picked: view ? { ...withoutPanels(place.picked), [section]: view } : withoutPanels(place.picked), over: [], opened: !!view }),
 };
 
 /** What is in the middle: the last thing opened in place, else what was picked from the list. */
