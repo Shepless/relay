@@ -494,9 +494,8 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
 }
 
 function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; onTab(tab: SliceTab): void }) {
-  const { slice, phase, milestone } = entry;
+  const { slice, phase } = entry;
   const chat = slice.chatId ?? slice.sessionId;
-  const into = slice.record?.mergedInto ?? milestone.record?.branch ?? "its milestone's branch";
   const chatButton = chat ? <Button onClick={() => act.openChat(chat)}>Open its chat</Button> : null;
   const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
   // (asked something by its own job: that comes before anything its record says, even "failed")
@@ -587,16 +586,8 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
       </>
     );
   }
-  const detail = slice.record?.detail ?? '';
-  return (
-    <section className="k-box">
-      <div className="k-line">
-        <span className="k-spin" aria-hidden="true" />
-        <b>{phase === 'merging' ? <>Merging into <code>{into}</code>{detail ? `: ${detail}` : ''}</> : phase === 'test' ? sentence(detail || 'tests running') : phase === 'review' ? sentence(detail || 'the reviewers are reading the code') : sentence(detail && detail !== 'starting' ? `Being built, ${detail}` : 'Being built')}</b>
-      </div>
-      <span className="rl-muted">Nothing is waiting on you. {phase === 'build' ? 'Next, by itself: the tests, then the code review.' : phase === 'test' ? 'Next, by itself: the reviewers read the code.' : phase === 'review' ? 'Next, by itself: merged the moment it is approved.' : 'Brought up to date and tested first.'}</span>
-    </section>
-  );
+  // (being built, tested, reviewed or merged: nothing is said here, the steps above the tabs say it (the owner, 2026-11-27))
+  return null;
 }
 
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */

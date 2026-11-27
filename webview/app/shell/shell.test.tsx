@@ -362,7 +362,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
-    assert.match(html, /Merging into <code>milestone\/v1<\/code>: settling a clash in index\.ts, then the tests again/);
+    // (no box saying how it stands while it merges: the steps above the tabs say it)
+    assert.doesNotMatch(html, /Merging into <code>/);
     assert.doesNotMatch(html, /Waiting on you/);
     // (its plan is on its Overview, as lists, with the whole file one click away: there is no separate tab to go and read it)
     // (its checks are on Evidence, not on its Overview)
@@ -404,7 +405,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.doesNotMatch(ready, /Waiting on you/);
     assert.match(page('06'), /Waits for Prompts\..*Nothing is waiting on you\./);
     const back = page('07');
-    assert.match(back, /Being built, try 2 of 3, fixing what the review asked for\..*Next, by itself: the tests, then the code review\./);
+    // (no box saying how it stands while it is worked on: the steps above the tabs say it)
+    assert.doesNotMatch(back, /Next, by itself/);
     // Sent back by its review: the step that sent it back says so, which try this is stands beside the steps, and
     // who asked for what is listed under it, each reviewer's own words under its name
     assert.match(back, /<li class="rl-step rl-step-back" title="[^"]*It sent the slice back to be fixed[^"]*">.*Code Review<span class="rl-step-note">sent it back<\/span><\/li>.*<li class="rl-step rl-step-try" title="It was sent back once\. It gets 3 tries before Relay stops and asks\.">Try 2 of 3<\/li>/);
