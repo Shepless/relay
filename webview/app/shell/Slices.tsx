@@ -560,15 +560,16 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
         </section>
       );
     }
-    return (
+    // (one that waits for another slice or its turn: nothing is said here (the owner, 2026-11-27))
+    return !slice.hasSpec ? (
       <section className="k-box">
         <div className="k-line">
           <Dot of="no" />
-          <b>{!slice.hasSpec ? 'Its plan is not written yet.' : slice.blockedOn.length ? `Waits for ${slice.blockedOn.join(', ')}.` : 'Waits its turn.'}</b>
+          <b>Its plan is not written yet.</b>
         </div>
         <span className="rl-muted">Nothing is waiting on you.</span>
       </section>
-    );
+    ) : null;
   }
   if (phase === 'done') {
     // (nothing to say on a done slice's Overview: its steps say it is merged, and its receipt is in the bar)

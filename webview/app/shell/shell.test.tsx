@@ -403,7 +403,8 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(ready, /<h3>Ready to build<\/h3>.*Start it with Build, on its row in the Roadmap\./);
     assert.doesNotMatch(ready, /Build it/);
     assert.doesNotMatch(ready, /Waiting on you/);
-    assert.match(page('06'), /Waits for Prompts\..*Nothing is waiting on you\./);
+    // (one waiting for another slice says nothing on its Overview)
+    assert.doesNotMatch(page('06'), /Waits for Prompts\./);
     const back = page('07');
     // (no box saying how it stands while it is worked on: the steps above the tabs say it)
     assert.doesNotMatch(back, /Next, by itself/);
