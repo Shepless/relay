@@ -176,6 +176,7 @@ code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); bo
 .ask .opt:hover { border-color: var(--needs); background: var(--hover); }
 .ask .opt kbd { font-family: var(--mono); font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; text-align: center; line-height: 18px; }
 .ask .hint2 { color: var(--faint); font-size: 12px; }
+.you .re { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 6px; padding: 2px 0 2px 8px; border-left: 2px solid var(--needs); color: var(--needs); font-size: 12px; }
 .asked { border-left: 3px solid color-mix(in srgb, var(--needs) 55%, transparent); padding: 4px 0 4px 12px; display: flex; flex-direction: column; gap: 2px; }
 .asked .aq { color: var(--muted); font-size: 12.5px; }
 .asked .an { font-size: 12.5px; }
@@ -307,8 +308,8 @@ function questionBlock(q, answeredBy) {
   if (state.q === 'open') {
     return `<div class="ask" role="group" aria-label="Lead asks"><div class="ah">Lead asks</div><div class="aq">${esc(q.title)}</div><div class="opts">${q.options.map((o, i) => `<button class="opt"><kbd>${i + 1}</kbd><span>${esc(o.label)}</span></button>`).join('')}</div><div class="hint2">Or write your own answer below.</div></div>`;
   }
-  // (answered: your answer is your own message, next in the chat; the card keeps only what was asked)
-  return `<div class="asked"><div class="aq">Lead asked: ${esc(q.title)}</div></div>`;
+  // (answered: the card goes; your answer, next in the chat, says which question it answers)
+  return '';
 }
 
 function filesBlock(t) {
@@ -321,9 +322,10 @@ function turnBlock(chat, t, i) {
   const last = i === chat.turns.length - 1;
   const live = state.live && state.at === 'stuck' && last;
   const next = chat.turns[i + 1];
+  const prev = chat.turns[i - 1];
   const opener = t.source === 'mail'
     ? `<div class="mail"><i></i>${esc(t.mail)} · <a href="#">Read its report</a></div>`
-    : `<div class="you">${esc(t.you)}${t.images ? `<div class="att">${Array.from({ length: t.images }, (_, n) => `<span>Screenshot ${n + 1}</span>`).join('')}</div>` : ''}<span class="t">${t.at}</span></div>`;
+    : `<div class="you">${prev?.questions[0] && state.q === 'done' ? `<span class="re" title="${esc(prev.questions[0].title)}">↩ Answering Lead: ${esc(prev.questions[0].title)}</span>` : ''}${esc(t.you)}${t.images ? `<div class="att">${Array.from({ length: t.images }, (_, n) => `<span>Screenshot ${n + 1}</span>`).join('')}</div>` : ''}<span class="t">${t.at}</span></div>`;
   const route = i === 0 && chat.route ? `<span class="route">on Antigravity · gemini-4-neon: Claude Code is at its weekly Fable limit</span>` : '';
   const question = t.questions[0] ? questionBlock(t.questions[0], next?.you ?? '') : '';
   return `${opener}<div class="reply"><div class="rhead"><span class="av">L</span><b>Lead</b>${route}</div>${workBlock(t, live)}${live ? '' : `${helpersBlock(t)}<div class="answer">${md(t.answer.join('\n\n'))}</div>${question}${t.source === 'mail' && !t.edits.length ? '' : filesBlock(t)}`}</div>`;
@@ -347,6 +349,7 @@ function render() {
     button.setAttribute('aria-pressed', String(String(state[key] === true ? 1 : state[key] === false ? 0 : state[key]) === value));
   }
   const scroll = document.querySelector('.scroll');
+  if (state.find) { setTimeout(() => document.querySelector(state.find)?.scrollIntoView({ block: 'center' }), 50); return; }
   scroll.scrollTop = !state.top && (busy || (state.at === 'pose' && state.q === 'open')) ? scroll.scrollHeight : 0;
 }
 
