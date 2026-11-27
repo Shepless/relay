@@ -323,8 +323,8 @@
     "kit:gallery": "npm run -s compile-tests && npm run -s compile && node scripts/kit-gallery.mjs \"\" docs/kit/gallery.html",
     "release": "node scripts/release.mjs",
     "inspect": "node scripts/inspect.mjs",
-    "app:dev": "npm run -s compile && env -u ELECTRON_RUN_AS_NODE RELAY_HOME=${RELAY_HOME:-$HOME/.relay-dev} electron dist/app-main.js",
-    "app:start": "env -u ELECTRON_RUN_AS_NODE electron dist/app-main.js",
+    "app:dev": "npm run -s compile && env -u ELECTRON_RUN_AS_NODE RELAY_HOME=${RELAY_HOME:-$HOME/.relay-dev} \"$(node scripts/dev-app.mjs)\" dist/app-main.js",
+    "app:start": "env -u ELECTRON_RUN_AS_NODE \"$(node scripts/dev-app.mjs)\" dist/app-main.js",
     "app:build": "npm run -s package && electron-builder --mac --arm64 --dir && codesign --force --deep --sign - release-build/mac-arm64/Relay.app",
     "app:install": "node scripts/install-app.mjs"
   },

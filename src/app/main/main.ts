@@ -290,25 +290,17 @@ function showNeeds(count: number): void {
   app.dock?.setBadge(count ? String(count) : '');
 }
 
-/** The menu-bar icon: Relay's diamond, with how many things need the owner; clicking it opens Relay. */
+/**
+ * The menu-bar icon: Relay's circle mark, with how many things need the owner. A click opens its menu and nothing
+ * else: Relay comes to the front only from "Open Relay" (the owner, 2026-11-26).
+ */
 function makeTray(): void {
-  // (a small diamond drawn here, as a template image: macOS colours it for a light or dark menu bar)
-  const size = 18;
-  const pixels = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const inside = Math.abs(x - 8.5) + Math.abs(y - 8.5) <= 6.5;
-      pixels.writeUInt32BE(inside ? 0x000000ff : 0, (y * size + x) * 4);
-    }
-  }
-  const image = nativeImage.createFromBitmap(pixels, { width: size, height: size });
+  // (a template image, black on clear: macOS colours it for a light or dark menu bar; the @2x beside it is used on Retina)
+  const image = nativeImage.createFromPath(path.join(root, 'resources', 'app', 'trayTemplate.png'));
   image.setTemplateImage(true);
   tray = new Tray(image);
   tray.setToolTip('Relay');
-  tray.on('click', () => void showWindow());
   makeTrayMenu();
-  // (a click opens Relay; the menu is on a right click)
-  tray.on('right-click', () => tray?.popUpContextMenu());
   showNeeds(needsCount);
 }
 
