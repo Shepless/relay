@@ -545,6 +545,11 @@ function openWindow(): BrowserWindow {
   return window;
 }
 
+// Its name everywhere, also in development, where Electron would call it "Electron" in the app menu (About, Hide,
+// Quit) because it runs from dist/ and not from Relay's package (the owner, 2026-11-27). Set first: the one-at-a-time
+// lock and the app's own folder go by it.
+app.setName('Relay');
+
 // One Relay at a time: opened again, the one running comes forward
 if (!app.requestSingleInstanceLock()) {
   app.exit(0);
