@@ -13,7 +13,8 @@ const STARTING_MS = 3 * 60_000;
 const norm = (specPath: string) => specPath.replace(/\\/g, '/');
 /** A slice marked by hand: as what, why, by whom, and for which of its jobs. */
 interface Marked {
-  as: 'done' | 'failed';
+  /** stopped: the owner stopped its build (not by hand as done or not done, but the same kind of fact: true for this job only). */
+  as: 'done' | 'failed' | 'stopped';
   reason: string;
   by: string;
   at: number;
@@ -453,6 +454,22 @@ export class SliceRecords {
   }
 
   /**
+   * The owner stops a slice's build: the job it is building with now, for the caller to stop. Its work stays in its
+   * copy, and it is recorded as stopped, not failed: building it again carries on from that work. Only a build under
+   * way can be stopped; one being merged, or waiting for the owner, cannot. Returns why it was refused, or the job.
+   */
+  stopBuild(project: string, specPath: string): { runId: string } | { problem: string } {
+    const record = this.get(project, specPath);
+    if (!record?.runId || !['building', 'checking', 'reviewing'].includes(record.state)) {
+      return { problem: record?.state === 'merging' ? 'It is being merged now, so it cannot be stopped.' : record?.state === 'awaiting' ? 'It waits for your approval: approve it, or ask for changes.' : 'It is not being built, so there is nothing to stop.' };
+    }
+    const marked: Marked = { as: 'stopped', reason: 'stopped by you; its work is kept', by: 'you', at: this.deps.core.clock.now(), runId: record.runId };
+    this.deps.core.run('UPDATE slices SET marked_json = ? WHERE id = ?', JSON.stringify(marked), record.id);
+    this.set(record, 'stopped', null);
+    return { runId: record.runId };
+  }
+
+  /**
    * Retry of a failed slice. One whose work is approved and still in its worktree is merged again
    * ('merge'); anything else has to be built again, which is the caller's to start ('build').
    */
@@ -609,7 +626,7 @@ export class SliceRecords {
     // Marked by hand: what was said of it stands, whatever its job's facts say, until it is built again
     const marked = this.markOf(record);
     if (marked) {
-      return marked.as === 'done' ? { state: 'done', reason: null } : failed(markedLine(marked));
+      return marked.as === 'done' ? { state: 'done', reason: null } : marked.as === 'stopped' ? { state: 'stopped', reason: null } : failed(markedLine(marked));
     }
     if (!run) {
       return failed('its job was deleted before it was merged');

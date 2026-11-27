@@ -381,6 +381,9 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
     refine: (specPath) => void bridge.host('host.plan.refine', { specPath }).then((answer) => feedback.tell(answer)),
     notes: (specPath, text) =>
       bridge.host('host.slice.notes', { specPath, text }).then((answer) => feedback.tell(answer, answer.ok && answer.value.sentTo ? `Your notes went to ${answer.value.sentTo}.` : 'Your notes were sent.')),
+    buildWhenReady: (specPath) => void bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.')),
+    unqueue: (specPath) => void bridge.host('host.plan.unqueue', { specPath }).then((answer) => feedback.tell(answer, 'Taken out of the queue.')),
+    stop: (specPath) => void bridge.host('host.plan.stop', { specPath, ask: true }).then((answer) => feedback.tell(answer)),
     setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
   };
   const gitAct = gitActions(bridge, feedback.tell, () => setPlace((current) => go.section(current, 'git')));
@@ -705,7 +708,9 @@ export function RelayRoot({ bridge, version, open: opensAt }: { bridge: Bridge; 
       selected={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
       act={{
         agree: (specPath) => void plan.actions.agree(specPath),
-        build: (specPath) => void plan.actions.build(specPath, false),
+        build: (specPath) => void bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.')),
+        stop: (specPath) => void bridge.host('host.plan.stop', { specPath }).then((answer) => feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.')),
+        retry: roadmap.retry,
         approve: sliceAct.approve,
         requestChanges: sliceAct.requestChanges,
         refuse: (why) => feedback.fail(why),

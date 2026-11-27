@@ -11,13 +11,15 @@ import { chatTitle } from '../../../src/shared/title';
  * is the agents' reading of the code. "Your Review" is the owner's own look at the outcome, between Code Review
  * and Merging: a slice goes through it only when the owner asked to review each slice (`pathFor`).
  */
-export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed';
-export const PHASES: Exclude<Phase, 'failed'>[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
+export type Phase = 'plan' | 'build' | 'test' | 'review' | 'yours' | 'merging' | 'done' | 'failed' | 'stopped';
+/** The steps of a slice's way, in order: failing and being stopped are not steps of it. */
+export type Step = Exclude<Phase, 'failed' | 'stopped'>;
+export const PHASES: Step[] = ['plan', 'build', 'test', 'review', 'merging', 'done'];
 /** The phases a slice goes through: with the owner's own review in its place when they review each slice. */
-export const pathFor = (reviewed: boolean): Exclude<Phase, 'failed'>[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
+export const pathFor = (reviewed: boolean): Step[] => (reviewed ? ['plan', 'build', 'test', 'review', 'yours', 'merging', 'done'] : PHASES);
 /** (the words themselves are the engine's, said once: PHASE_WORD in src/shared/contracts/slices.ts) */
-export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, build: PHASE_WORD.building, test: PHASE_WORD.checking, review: PHASE_WORD.reviewing, yours: PHASE_WORD.awaiting, merging: PHASE_WORD.merging, done: PHASE_WORD.done, failed: PHASE_WORD.failed };
-export const PHASE_MEANS: Record<Exclude<Phase, 'failed'>, string> = {
+export const PHASE_NAME: Record<Phase, string> = { plan: PHASE_WORD.planned, build: PHASE_WORD.building, test: PHASE_WORD.checking, review: PHASE_WORD.reviewing, yours: PHASE_WORD.awaiting, merging: PHASE_WORD.merging, done: PHASE_WORD.done, failed: PHASE_WORD.failed, stopped: PHASE_WORD.stopped };
+export const PHASE_MEANS: Record<Step, string> = {
   plan: 'What it is for and what done means, written before any code',
   build: 'Built on its own branch, in its own worktree',
   test: "Relay runs the project's tests on exactly what was built",
@@ -80,6 +82,10 @@ export function groupOf(slice: PlanSlice, milestone: Pick<PlanMilestone, 'ready'
   // (whether it waits on the owner is decided in one place, for every screen: src/shared/needs.ts)
   if (sliceWaits(slice, review)) {
     return 'needs';
+  }
+  // (stopped by the owner: not at work, and ready to be built again from its kept work)
+  if (phase === 'stopped') {
+    return 'next';
   }
   if (phase !== 'plan') {
     return 'active';
@@ -414,6 +420,8 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       return { word: 'Done', tone: 'done' };
     case 'failed':
       return { word: 'Failed', tone: 'bad' };
+    case 'stopped':
+      return { word: 'Stopped · its work is kept', tone: 'quiet' };
     case 'build':
       return { word: 'Building', tone: 'work' };
     case 'test':
@@ -428,6 +436,10 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       if (!slice.hasSpec) {
         return { word: 'No plan yet', tone: 'quiet' };
       }
+      // (Build when ready: asked for, and started by itself as soon as it can be)
+      if (slice.queued) {
+        return { word: slice.blockedOn.length ? `Queued · starts when ${slice.blockedOn.join(', ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : 'Queued · starts when a build slot frees', tone: 'work' };
+      }
       // (a plan that is not agreed needs the owner only when they agree plans: the one rule, read from where it is listed)
       if (slice.status === 'drifted' || slice.status === 'draft') {
         return entry.group === 'needs' ? { word: slice.status === 'drifted' ? 'Planned · changed since agreed' : 'Planned · not agreed', tone: 'needs' } : { word: 'Planned', tone: 'quiet' };
@@ -436,20 +448,20 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
   }
 }
 
-/** The Board's columns (the owner, 2026-11-27): where a slice is, from plan to merged. */
-export type BoardColumn = 'plan' | 'todo' | 'progress' | 'review' | 'done';
+/** The Board's columns (the owner, 2026-11-27): where a slice is, from agreed to merged. Plans to agree are at the top of To do. */
+export type BoardColumn = 'todo' | 'progress' | 'failed' | 'review' | 'done';
 export const BOARD_COLUMNS: { id: BoardColumn; name: string; says: string; empty: string }[] = [
-  { id: 'plan', name: 'Needs plan', says: 'not agreed yet', empty: 'Every plan is agreed.' },
-  { id: 'todo', name: 'To do', says: 'agreed', empty: 'Nothing waiting to be built.' },
+  { id: 'todo', name: 'To do', says: 'plans to agree first', empty: 'Nothing waiting to be built, and every plan is agreed.' },
   { id: 'progress', name: 'In progress', says: 'Relay moves these', empty: 'Nothing is being worked on.' },
+  { id: 'failed', name: 'Failed', says: 'Relay could not finish', empty: 'Nothing failed.' },
   { id: 'review', name: 'In review', says: 'waits for you', empty: 'Nothing waits for your approval.' },
   { id: 'done', name: 'Done', says: 'merged', empty: 'Nothing merged yet.' },
 ];
 
 /**
- * Which column of the Board a slice is in: read from where it stands (its phase) and from the one rule of what waits
- * for the owner, never decided here again. No plan, or a plan the owner must agree first: Needs plan. Built, tested,
- * reviewed, merged or failed on the way: In progress (a failure keeps its red mark there). Its outcome waits for them: In review.
+ * Which column of the Board a slice is in, read from where it stands (its phase). Planned, agreed or not, and stopped
+ * by the owner: To do. Being built, tested, reviewed or merged: In progress. Its outcome waits for the owner: In
+ * review. It could not be finished: Failed.
  */
 export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): BoardColumn {
   switch (entry.phase) {
@@ -457,20 +469,39 @@ export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group
       return 'done';
     case 'yours':
       return 'review';
+    case 'failed':
+      return 'failed';
     case 'plan':
-      return !entry.slice.hasSpec || entry.group === 'needs' ? 'plan' : 'todo';
+    case 'stopped':
+      return 'todo';
     default:
       return 'progress';
   }
 }
 
+/** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
+export type ActionKind = 'question' | 'plan' | 'review' | 'failed';
+export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', plan: 'Plan to agree', review: 'Ready to approve', failed: 'Failed' };
+
+/** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group). */
+export function actionOf(entry: Pick<SliceEntry, 'phase' | 'group' | 'question'>): ActionKind | null {
+  if (entry.question && entry.phase !== 'done') {
+    return 'question';
+  }
+  if (entry.group !== 'needs') {
+    return null;
+  }
+  return entry.phase === 'plan' ? 'plan' : entry.phase === 'failed' ? 'failed' : 'review';
+}
+
 /** What dropping a slice's card on a column does: one of the owner's own actions, or nothing, with why. */
-export type BoardMove = { do: 'agree' | 'build' | 'approve' | 'changes' } | { no: string | null };
+export type BoardMove = { do: 'build' | 'stop' | 'retry' | 'approve' | 'changes' } | { no: string | null };
 
 /**
- * A drag on the Board is a real action or it is refused, said once here (the owner, 2026-11-27): Needs plan → To do
- * agrees the plan; To do → In progress builds it; In review → Done approves it; In review → In progress asks for
- * changes. Relay alone moves a slice into In review and Done, and Done is never left.
+ * A drag on the Board is a real action or it is refused, said once here (the owner, 2026-11-27): To do → In progress
+ * builds it (now, or by itself as soon as it can: Build when ready); In progress → To do stops it, keeping its work;
+ * Failed → In progress tries it again; In review → Done approves it; In review → In progress asks for changes.
+ * Relay alone moves a slice into Failed, In review and Done, and Done is never left. A plan is agreed on its card.
  */
 export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, to: BoardColumn): BoardMove {
   const from = boardColumnOf(entry);
@@ -486,23 +517,29 @@ export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, 
   if (to === 'review') {
     return { no: 'Relay puts a slice there when its outcome waits for your approval.' };
   }
-  if (to === 'plan') {
-    return { no: 'To change a plan, open the slice and use Review plan.' };
+  if (to === 'failed') {
+    return { no: 'Relay puts a slice there when it could not finish it.' };
   }
-  if (from === 'plan') {
-    if (to !== 'todo') {
-      return { no: 'Agree its plan first: drag it to To do.' };
-    }
-    return entry.slice.hasSpec ? { do: 'agree' } : { no: 'Its plan is not written yet. Lead writes it; then it can be agreed.' };
+  if (from === 'failed') {
+    return to === 'progress' ? { do: 'retry' } : { no: 'Drag it to In progress to try again, or open it to fix it with Lead.' };
   }
   if (from === 'todo' && to === 'progress') {
-    return entry.slice.blockedOn.length ? { no: `It waits for ${entry.slice.blockedOn.join(' and ')}.` } : { do: 'build' };
+    if (!entry.slice.hasSpec) {
+      return { no: 'Its plan is not written yet. Lead writes it; then it can be agreed and built.' };
+    }
+    if (entry.phase === 'plan' && entry.group === 'needs') {
+      return { no: 'Agree its plan first: press Agree the plan on its card.' };
+    }
+    if (entry.slice.queued) {
+      return { no: entry.slice.blockedOn.length ? `Already queued: it starts by itself when ${entry.slice.blockedOn.join(' and ')} ${entry.slice.blockedOn.length > 1 ? 'are' : 'is'} in.` : 'Already queued: it starts by itself when a build slot frees.' };
+    }
+    return { do: 'build' };
+  }
+  if (from === 'progress' && to === 'todo') {
+    return entry.phase === 'build' || entry.phase === 'test' || entry.phase === 'review' ? { do: 'stop' } : { no: 'It is being merged now, so it cannot be stopped.' };
   }
   if (from === 'review' && to === 'progress') {
     return { do: 'changes' };
-  }
-  if (from === 'progress' && to === 'todo') {
-    return { no: 'A build cannot be stopped from the Board yet.' };
   }
   return { no: 'That is not something Relay can do.' };
 }

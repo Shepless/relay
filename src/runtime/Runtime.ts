@@ -589,7 +589,15 @@ export class Runtime {
         }
       },
     });
-    this.slices = new SliceRuns({ store: this.orchestration, sessions: this.sessions, orchestrator: this.orchestrator, agents: () => deps.agents?.() ?? [], log });
+    this.slices = new SliceRuns({
+      store: this.orchestration,
+      sessions: this.sessions,
+      orchestrator: this.orchestrator,
+      agents: () => deps.agents?.() ?? [],
+      log,
+      keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
+      handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
+    });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
     const maxDepth = deps.limits?.maxDepth ?? 2;
@@ -1181,6 +1189,16 @@ export class Runtime {
           void this.product.stopIf(params.project, sliceTarget(params.specPath));
         }
         return { revision };
+      },
+      // (the owner stops a build: its agents are stopped, and it is recorded as stopped with its work kept, not failed)
+      'slice.stop': async (params) => {
+        const stopping = this.sliceRecords.stopBuild(params.project, params.specPath);
+        if ('problem' in stopping) {
+          return { problem: stopping.problem };
+        }
+        const stopped = await this.orchestrator.stopRun(stopping.runId);
+        this.sliceRecords.sync();
+        return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
       },
       'slice.requestChanges': (params) => ({ problem: this.requestChanges(params.project, params.specPath, params.text.trim()) }),
       'project.commitFirst': async (params) => ({ problem: await this.milestones.commitFirst(params.project, params.message) }),

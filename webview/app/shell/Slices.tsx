@@ -16,7 +16,7 @@ import { Chevron, Panel, useHolding } from '../kit/Panel';
 import type { InboxRow } from '../next/Needs';
 import { useQuery } from '../query';
 import { Icon } from '../ui';
-import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry } from './model';
+import { PHASE_MEANS, PHASE_NAME, pathFor, detailOf, agentsOf, agoOf, checksOf, inGroup, lineOf, reachedAt, revisionStories, standingOf, tasksFor, timelineOf, type Phase, type SliceEntry, type Step } from './model';
 
 /** A slice's page has these views: what waits on the owner with its plan, what shows its checks are met, what happened to it, where its work is in git, and the knowledge its agents were given. */
 export type SliceTab = 'overview' | 'evidence' | 'changes' | 'history' | 'git' | 'knowledge';
@@ -47,6 +47,12 @@ export interface SliceActions {
   refine?(specPath: string): void;
   /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
   setAside?(specPath: string): void;
+  /** Builds it now if it can be, else queues it to start by itself as soon as it can (Build when ready). */
+  buildWhenReady?(specPath: string): void;
+  /** Takes it out of the queue. */
+  unqueue?(specPath: string): void;
+  /** Stops its build, after asking: its work is kept, and building it again carries on from there. */
+  stop?(specPath: string): void;
   /** The owner's notes on lines of its change, sent together; resolves once sent (true) or refused. */
   notes?(specPath: string, text: string): Promise<boolean>;
 }
@@ -541,6 +547,14 @@ function Waiting({ bridge, entry, act, onTab }: { bridge: Bridge; entry: SliceEn
       </>
     );
   }
+  if (phase === 'stopped') {
+    return (
+      <section className="k-box">
+        <h3>Stopped by you</h3>
+        <p className="rl-muted">Its work so far is kept in its own copy. Building it again carries on from there.</p>
+      </section>
+    );
+  }
   if (phase === 'plan') {
     if (entry.group === 'needs') {
       // (its one button, Agree the plan, is in the page's bar: one main button a page)
@@ -710,7 +724,7 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
   // (the owner's own review is a step of its path when they review each slice, or when this slice went through it)
   const reviewed = entry.reviewed || phase === 'yours' || history.some((event) => event.state === 'awaiting');
   const path = pathFor(reviewed);
-  const at = path.indexOf(phase === 'failed' ? (stoppedAt as Exclude<Phase, 'failed'>) : phase);
+  const at = path.indexOf(phase === 'failed' || phase === 'stopped' ? (stoppedAt as Step) : phase);
   const reached = reachedAt(history);
   // (sent back and not yet through again: the step that sent it back says so, and which try this is stands beside the steps)
   const back = slice.record?.sentBack?.at(-1);
@@ -721,10 +735,10 @@ export function Steps({ entry, history, now }: { entry: SliceEntry; history: Sli
     <ol className="rl-steps" aria-label="Where it is">
       {path.map((name, index) => {
         const sentBack = name === sender && index > at && phase !== 'failed';
-        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
+        const state = phase === 'done' || index < at ? 'past' : index !== at ? (sentBack ? 'back' : 'ahead') : phase === 'failed' ? 'bad' : phase === 'stopped' ? 'stopped' : name === 'yours' || (name === 'plan' && entry.group === 'needs') ? 'you' : 'now';
         const when = name === 'plan' ? undefined : reached[name];
         return (
-          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
+          <li key={name} className={`rl-step rl-step-${state}`} aria-current={index === at && phase !== 'done' ? 'step' : undefined} title={`${PHASE_MEANS[name]}.${when && index <= at ? ` Reached ${agoOf(when, now)}.` : ''}${state === 'bad' ? ' It stopped here.' : state === 'stopped' ? ' You stopped it here; its work is kept.' : ''}${sentBack ? ` It sent the slice back to be fixed${when ? ` ${agoOf(when, now)}` : ''}, and comes round again after the fix.` : ''}`}>
             {state === 'now' && name !== 'plan' ? <StatusDot tone="work" /> : sentBack ? <Icon name="debug-step-back" /> : <StatusDot tone={state === 'past' ? 'done' : state === 'you' ? 'needs' : state === 'bad' ? 'bad' : state === 'now' ? 'accent' : 'quiet'} />}
             {PHASE_NAME[name]}
             {sentBack ? <span className="rl-step-note">sent it back</span> : null}
@@ -1094,6 +1108,10 @@ export function SlicePage({ bridge, entry, tab, onTab, act, history, now }: { br
             chat ? { label: 'Open its chat', run: () => act.openChat(chat) } : null,
             // (a failed slice whose plan was changed since, by Review plan or Fix it with Lead, is agreed here too: Try again builds it only once it is)
             (phase === 'plan' || phase === 'failed') && slice.hasSpec && (slice.status === 'draft' || slice.status === 'drifted') && { label: 'Agree the plan', primary: true, title: 'Agrees its outcome and its checks. It does not start a build', run: () => act.agree(slice.specPath) },
+            // (an agreed plan, or a stopped build: built now if it can be, else as soon as it can; one already asked for can be taken back)
+            (phase === 'plan' || phase === 'stopped') && slice.hasSpec && entry.group !== 'needs' && act.buildWhenReady && !slice.queued && { label: slice.blockedOn.length ? 'Build when ready' : 'Build', primary: true, title: slice.blockedOn.length ? `Starts by itself when ${slice.blockedOn.join(' and ')} ${slice.blockedOn.length > 1 ? 'are' : 'is'} in` : phase === 'stopped' ? 'Carries on from its kept work' : 'Starts it now, or as soon as a build slot frees', run: () => act.buildWhenReady?.(slice.specPath) },
+            slice.queued && act.unqueue && { label: 'Take it out of the queue', title: 'It then waits for you to build it', run: () => act.unqueue?.(slice.specPath) },
+            (phase === 'build' || phase === 'test' || phase === 'review') && act.stop && { label: 'Stop the build', danger: true, rare: true, title: 'Its agents stop after the step under way; its work is kept, and building it again carries on from there', run: () => act.stop?.(slice.specPath) },
             (phase === 'done' || phase === 'failed') && !!slice.record && { label: 'Its receipt', rare: true, run: () => act.openFile(receiptOf(slice.specPath)) },
             (phase === 'plan' || phase === 'failed' || phase === 'done') && { label: 'Delete', danger: true, title: 'Removes its plan and its line in its milestone, after asking once', run: () => act.remove(slice.specPath) },
           ]}

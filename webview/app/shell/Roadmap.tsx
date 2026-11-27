@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneProgress } from '../../../src/shared/needs';
-import { boardColumnOf, standingOf, type SliceEntry } from './model';
+import { ACTION_WORD, actionOf, boardColumnOf, standingOf, type SliceEntry } from './model';
 
 /** A slice's box, and the room between boxes and around a milestone's slices. */
 const W = 210;
@@ -55,13 +55,15 @@ function MilestoneBox({ data, width, height }: NodeProps<Node<MilestoneData>>) {
 function SliceBox({ data }: NodeProps<Node<SliceData>>) {
   const { entry, current, onPick } = data;
   const stands = standingOf(entry);
+  const action = actionOf(entry);
   const click = useClick(onPick);
   return (
-    <button type="button" className={`k-map-node k-map-${stands.tone}${current ? ' k-map-current' : ''}`} style={{ width: W, height: H }} title={`${entry.slice.title}: ${stands.word}`} {...click}>
+    <button type="button" className={`k-map-node k-map-${stands.tone}${action ? ` k-act k-act-${action}` : ''}${current ? ' k-map-current' : ''}`} style={{ width: W, height: H }} title={`${entry.slice.title}: ${stands.word}`} {...click}>
       <span className="k-map-top">
         <span className={`k-map-dot k-map-dot-${stands.tone}`} aria-hidden="true" />
         <span className="k-map-num">{entry.n}</span>
         <span>{stands.word}</span>
+        {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
       </span>
       <span className="k-map-title">{entry.slice.title}</span>
       {/* (where its arrows meet it: in from the left, out to the right; not shown, nothing is joined by hand) */}

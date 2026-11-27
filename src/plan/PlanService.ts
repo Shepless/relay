@@ -66,10 +66,20 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   let gitLater: () => Promise<void> = async () => undefined;
   // The roadmap, its specs and the job reports are files: when one changes, the tab reads again
   let timer: NodeJS.Timeout | undefined;
-  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater()), 400));
+  const touched = () => (timer ??= setTimeout(() => ((timer = undefined), changed(), settleLater(), void gitLater(), drainLater()), 400));
   env.onDispose(env.watchRecords(touched));
   // (a job starting or ending changes which slices are being built)
   env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops') && touched()));
+
+  // Build when ready (the owner, 2026-11-27): the slices the owner asked to build, in the order asked, each started by
+  // itself as soon as it can be (what it needs is in, there is a free build slot, nothing under way shares its files)
+  const QUEUE = 'relay.plan.queue';
+  let queue = env.state.get<string[]>(QUEUE) ?? [];
+  const setQueue = (next: string[]) => {
+    queue = next;
+    env.state.set(QUEUE, next);
+  };
+  let drainLater: () => void = () => undefined;
 
   // Which chat is planning what ('' is the roadmap itself). Kept until that chat stops working.
   const PLANNING = 'relay.plan.planning';
@@ -421,6 +431,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
                   return landingOf(entry) ?? { state: 'waiting', files: [], text: '' };
                 })(),
                 runId: running?.runId ?? null,
+                queued: queue.includes(slice.specPath),
                 copyRunId: running?.runId ?? ((): string | null => {
                   const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
                   return entry && !landedOf(entry) && holdsWork(entry.runId) ? entry.runId : null;
@@ -440,7 +451,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
   };
 
   let starting: Promise<unknown> = Promise.resolve();
-  return {
+  const service = {
     get(): Plan {
       const root = rootOf();
       if (!root) {
@@ -495,7 +506,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
      * Builds a slice. A spec that is not agreed, or was changed since it was agreed, is not built
      * straight away: the answer says so, and the tab offers to agree it, have it reviewed, or stop.
      */
-    build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+    build(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null; waits?: boolean }> {
       // One at a time: two clicks close together must not both pass the checks below before either build exists
       const next = starting.then(() => this.buildOne(specPath, agree));
       starting = next.then(
@@ -504,7 +515,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       );
       return next;
     },
-    async buildOne(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null }> {
+    async buildOne(specPath: string, agree: boolean): Promise<{ problem: string | null; needsAgreement: 'draft' | 'drifted' | null; waits?: boolean }> {
       await lookForGit();
       const root = rootOf();
       if (!root) {
@@ -518,7 +529,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return { problem: 'Its spec has not been written yet, so there is nothing to build from.', needsAgreement: null };
       }
       if (!slice.unblocked && slice.depends.length) {
-        return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null };
+        return { problem: 'This slice is locked until the slices it needs are done.', needsAgreement: null, waits: true };
       }
       if (slice.status === 'building') {
         return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.', needsAgreement: null };
@@ -531,14 +542,14 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
       const under = runtime.activeSpecs().length;
       const limit = settings.buildAtOnce();
       if (!inGit && under > 0) {
-        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null };
+        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', needsAgreement: null, waits: true };
       }
       if (inGit && under >= limit) {
-        return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null };
+        return { problem: `${under} builds are already under way, which is the most allowed at once (the setting "relay.plan.buildAtOnce").`, needsAgreement: null, waits: true };
       }
       const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
       if (clashing) {
-        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null };
+        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, needsAgreement: null, waits: true };
       }
       if (slice.status === 'draft' || slice.status === 'drifted') {
         // (with plan review off, a plan is taken as written: agreed as it is built)
@@ -1222,5 +1233,67 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void) 
         return null;
       }
     },
+    /**
+     * Build when ready: built now if it can be, else queued to start by itself as soon as it can. A plan the owner
+     * must agree first is not queued: agreeing is theirs, and starting a build never agrees it.
+     */
+    async buildWhenReady(specPath: string): Promise<{ problem: string | null; queued: boolean }> {
+      const answer = await this.build(specPath, false);
+      if (answer.needsAgreement) {
+        return { problem: 'Agree its plan first: building never agrees a plan.', queued: false };
+      }
+      if (!answer.waits) {
+        setQueue(queue.filter((queued) => queued !== specPath));
+        changed();
+        return { problem: answer.problem, queued: false };
+      }
+      if (!queue.includes(specPath)) {
+        setQueue([...queue, specPath]);
+      }
+      changed();
+      return { problem: null, queued: true };
+    },
+    /** Takes a slice out of the queue: it waits for the owner's Build again. */
+    unqueue(specPath: string): void {
+      setQueue(queue.filter((queued) => queued !== specPath));
+      changed();
+    },
+    /** Starts what can be started from the queue, in order; drops what is built, being built, or gone. */
+    async drain(): Promise<void> {
+      const root = rootOf();
+      if (!root || !queue.length) {
+        return;
+      }
+      const roadmap = load(root).roadmap;
+      for (const specPath of [...queue]) {
+        const record = runtime.sliceRecords.get(root, specPath);
+        const gone = !findSlice(roadmap, specPath);
+        const settled = record && record.state !== 'stopped' && record.state !== 'failed';
+        if (gone || settled || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
+          setQueue(queue.filter((queued) => queued !== specPath));
+          continue;
+        }
+        const answer = await this.build(specPath, false);
+        if (!answer.waits && !answer.needsAgreement) {
+          // (started, or refused for good, as a slice already built whose work waits to be added: it leaves the queue)
+          setQueue(queue.filter((queued) => queued !== specPath));
+        }
+      }
+      changed();
+    },
+    /** The owner stops a slice's build: its work is kept, and building it again carries on from there. */
+    async stopSlice(specPath: string, ask = false): Promise<string | null> {
+      const root = rootOf();
+      const title = root ? findSlice(load(root).roadmap, specPath)?.slice.title || specPath : specPath;
+      if (ask && !(await env.confirm({ message: `Stop "${title}"?`, detail: 'Its agents stop after the step under way. Its work so far is kept in its own copy; building it again carries on from there.', action: 'Stop' }))) {
+        return null;
+      }
+      const answer = root ? await runtime.request('slice.stop', { project: root, specPath }) : undefined;
+      setQueue(queue.filter((queued) => queued !== specPath));
+      changed();
+      return !answer ? 'Open a project folder first.' : answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'Its build could not be stopped.');
+    },
   };
+  drainLater = () => void service.drain();
+  return service;
 }

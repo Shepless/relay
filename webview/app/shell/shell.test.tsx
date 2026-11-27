@@ -20,7 +20,7 @@ import { starting, withSlice } from '../actions';
 import { ProductList, ProductPage, type ProductPick } from './Product';
 import { CANVASED, LISTED, SECTIONS, START, commandsOf, go, milestoneRow, shown, toastMs, type Place, type View } from './Shell';
 import { Inline, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, SliceSide, checkStanding, knowledgeByAgent, receiptOf } from './Slices';
-import { boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
+import { actionOf, boardColumnOf, boardMove, listedKeys, markOf, agentsOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, pathFor, phaseOf, reachedAt, standingOf, tasksFor, tasksOf, timelineOf, withQuestions, worksOn, type SliceEntry } from './model';
 
 const noop = () => undefined;
 const MIN = 60_000;
@@ -960,25 +960,37 @@ suite('Product (the approved design)', () => {
 });
 
 suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
-  test('each slice is in one column, read from where it stands', () => {
+  test('each slice is in one column, read from where it stands; plans to agree and stopped builds are in To do', () => {
     assert.deepEqual(
       entries.map((one) => [one.n, boardColumnOf(one)]),
-      [['01', 'done'], ['02', 'progress'], ['03', 'progress'], ['04', 'todo'], ['05', 'plan'], ['06', 'todo'], ['07', 'progress'], ['08', 'plan']],
+      [['01', 'done'], ['02', 'progress'], ['03', 'failed'], ['04', 'todo'], ['05', 'todo'], ['06', 'todo'], ['07', 'progress'], ['08', 'todo']],
     );
     assert.equal(boardColumnOf({ ...entry('07'), phase: 'yours' }), 'review');
-    // (a slice listed before its plan is written needs a plan)
-    assert.equal(boardColumnOf({ ...entry('04'), slice: { ...entry('04').slice, hasSpec: false } }), 'plan');
+    assert.equal(boardColumnOf({ ...entry('07'), phase: 'stopped' }), 'todo');
+  });
+
+  test('what the owner has to do, by kind, each in its own colour: a question, a plan to agree, an outcome to approve, a failure', () => {
+    assert.deepEqual(
+      entries.map((one) => [one.n, actionOf(one)]),
+      [['01', null], ['02', null], ['03', 'failed'], ['04', null], ['05', 'plan'], ['06', null], ['07', null], ['08', 'plan']],
+    );
+    assert.equal(actionOf({ ...entry('07'), phase: 'yours', group: 'needs' }), 'review');
+    assert.equal(actionOf({ ...entry('07'), question: { key: 'q', title: 'Which?', actions: [] } }), 'question');
   });
 
   test('a drag is one of the owner\'s own actions, or it is refused and says why', () => {
     const review = { ...entry('07'), phase: 'yours' as const };
-    assert.deepEqual(boardMove(entry('05'), 'todo'), { do: 'agree' });
     assert.deepEqual(boardMove(entry('04'), 'progress'), { do: 'build' });
+    // (one that waits for another is built when ready: queued, and started by itself; asked twice, it says so)
+    assert.deepEqual(boardMove(entry('06'), 'progress'), { do: 'build' });
+    assert.deepEqual(boardMove({ ...entry('06'), slice: { ...entry('06').slice, queued: true } }, 'progress'), { no: 'Already queued: it starts by itself when Prompts is in.' });
+    assert.deepEqual(boardMove(entry('07'), 'todo'), { do: 'stop' });
+    assert.deepEqual(boardMove(entry('03'), 'progress'), { do: 'retry' });
     assert.deepEqual(boardMove(review, 'done'), { do: 'approve' });
     assert.deepEqual(boardMove(review, 'progress'), { do: 'changes' });
-    assert.deepEqual(boardMove(entry('06'), 'progress'), { no: 'It waits for Prompts.' });
+    assert.deepEqual(boardMove(entry('05'), 'progress'), { no: 'Agree its plan first: press Agree the plan on its card.' });
     assert.deepEqual(boardMove(entry('04'), 'todo'), { no: null }, 'put back where it was: nothing to say');
-    for (const [n, to] of [['07', 'done'], ['04', 'review'], ['04', 'plan'], ['01', 'todo'], ['07', 'todo'], ['05', 'progress']] as const) {
+    for (const [n, to] of [['07', 'done'], ['04', 'review'], ['04', 'failed'], ['01', 'todo'], ['02', 'todo'], ['03', 'todo']] as const) {
       const move = boardMove(entry(n), to);
       assert.ok('no' in move && move.no, `${n} → ${to} is refused, with why`);
     }

@@ -36,6 +36,10 @@
   --r-passed: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #89d185));
   --r-bad: var(--vscode-errorForeground);
   --r-handing: var(--vscode-charts-purple, #b180d7);
+  /* What the owner has to do, by kind (the owner, 2026-11-27): a plan to agree, an outcome to approve. A question is
+     --r-needs and a failure --r-bad */
+  --r-plan: var(--vscode-charts-purple, #b48cf2);
+  --r-approve: #2ec4b6;
   /* Code */
   --r-code-bg: var(--vscode-textCodeBlock-background);
   --r-code-string: var(--vscode-debugTokenExpression-string);
@@ -52,6 +56,8 @@
   color-scheme: dark;
   --r-shadow: black;
   --r-handing: #b180d7;
+  --r-plan: #b48cf2;
+  --r-approve: #2ec4b6;
   --r-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --r-mono-size: 12px;
 }

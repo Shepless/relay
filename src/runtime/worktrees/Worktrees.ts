@@ -903,6 +903,12 @@ export class Worktrees {
     return { worktreeId: worktree.id, branch: worktree.branch, path: worktree.path, startedFrom: { sha: started[0] ?? base.slice(0, 7), subject: started[1] ?? '' }, yourBranch, behind, commits, uncommitted, files, links, preview: (await this.preview(id))?.yours ?? [] };
   }
 
+  /** A copy is handed to another job: a stopped slice's next build carries on in the copy that holds its work. */
+  handOver(id: string, runId: string): void {
+    this.deps.core.run('UPDATE worktrees SET run_id = ? WHERE id = ?', runId, id);
+    this.deps.core.emit({ table: 'worktrees', op: 'update', id, runId });
+  }
+
   /** A copy's changes, line by line, from where it started to its files as they are now (docs/plans/relay-app.md, A.7). */
   async changes(id: string): Promise<SliceChanges | undefined> {
     const worktree = this.get(id);

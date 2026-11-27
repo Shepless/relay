@@ -1682,6 +1682,36 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.orchestration.getRun(second.runId)?.specPath, spec);
   });
 
+  test('the owner stops a build: it is stopped, not failed, and its next build carries on in the same copy, from its work', async () => {
+    world.agents.Coder.onDispatch = [{ write: { path: 'half.txt', text: 'half done\n' } }, { wait: 60_000 }];
+    runtime = await world.start();
+    const spec = '.relay/milestones/v1/parser.md';
+    const first = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
+    start(first.session, { runId: first.runId, maxRounds: 1 });
+    const copyOf = (runId: string) => runtime.orchestration.getRun(runId)?.worktreeId ?? undefined;
+    await waitFor('the half-done work in its copy', () => {
+      const id = copyOf(first.runId);
+      const copy = id ? runtime.worktrees?.get(id) : undefined;
+      return !!copy && fs.existsSync(path.join(copy.path, 'half.txt'));
+    });
+    runtime.sliceRecords.sync();
+    const stop = async () => {
+      const answer = await runtime.request('slice.stop', { project: repo, specPath: spec });
+      return answer.ok ? answer.value.problem : `refused: ${answer.error.issues.join(' ')}`;
+    };
+    assert.equal(await stop(), null);
+    assert.deepEqual([runtime.sliceRecords.get(repo, spec)?.state, runtime.orchestration.getRun(first.runId)?.state], ['stopped', 'stopped']);
+    // (stopped again: there is nothing under way to stop)
+    assert.match(String(await stop()), /not being built/);
+    const kept = copyOf(first.runId) as string;
+    const second = value(await runtime.slices.start({ specPath: spec, cwd: repo, agentName: 'Lead' }));
+    assert.equal(copyOf(second.runId), kept, 'the new build works in the copy that holds the stopped work');
+    assert.equal(runtime.worktrees?.get(kept)?.runId, second.runId);
+    const told = String(runtime.journal.listItems(second.session.id).find((item) => item.kind === 'user_message')?.payload.text);
+    assert.ok(told.includes('carry on from what is there'), told);
+    await runtime.orchestrator.stopRun(second.runId);
+  });
+
   test('a spec sign-off collects each reviewer\'s verdict on the spec as it was read', async () => {
     world.agents.Security = { onDispatch: [report({ verdict: 'changes_needed', summary: 'No acceptance item covers failed logins.' })] };
     runtime = await world.start();

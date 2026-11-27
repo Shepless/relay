@@ -45,6 +45,9 @@
   --k-quiet-soft: color-mix(in srgb, var(--r-fg) 9%, transparent);
   --k-on-accent: var(--r-on-accent, #ffffff);
   --k-mono: var(--r-mono, ui-monospace, Menlo, monospace);
+  /* What the owner has to do, by kind: each its own colour, the same on Home, the Board and the Roadmap */
+  --k-plan: var(--r-plan);
+  --k-approve: var(--r-approve);
 }
 
 /* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
@@ -1912,4 +1915,46 @@ button.k-file:hover {
   display: flex;
   flex-direction: column;
   gap: var(--k-s-3);
+}
+
+/* Action: what the owner has to do about something, by kind, in that kind's colour wherever it is shown (the owner,
+   2026-11-27): a question yellow, a plan to agree violet, an outcome to approve teal, a failure red. */
+.k-act-question {
+  --k-ac: var(--k-needs);
+}
+.k-act-plan {
+  --k-ac: var(--k-plan);
+}
+.k-act-review {
+  --k-ac: var(--k-approve);
+}
+.k-act-failed {
+  --k-ac: var(--k-bad);
+}
+.k-actpill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--k-s-2);
+  border-radius: var(--k-r-pill);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--k-ac);
+  background: color-mix(in srgb, var(--k-ac) 16%, transparent);
+}
+.k-bcard.k-act,
+.k-map-node.k-act {
+  border-color: color-mix(in srgb, var(--k-ac) 60%, transparent);
+}
+.k-bcard-meta > .k-actpill:first-of-type {
+  margin-left: auto;
+}
+.k-bcard-agree {
+  align-self: flex-start;
+  color: var(--k-on-accent);
+  background: var(--k-plan);
+  border-color: var(--k-plan);
+}
+.k-map-top > .k-actpill {
+  margin-left: auto;
 }

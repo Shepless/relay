@@ -247,6 +247,7 @@ export const runtimeRequests = {
   /** The owner approves the outcome of the revision of a slice that waits for them: it is merged. Null when none waits. */
   'slice.approve': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ revision: z.number().nullable() }) },
   /** The owner asks for changes to the revision that waits for them, in their words: it is built again on the same job. */
+  'slice.stop': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   'slice.requestChanges': { params: z.object({ project: z.string().min(1), specPath: z.string().min(1), text: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** The owner approves a finished milestone that waits for them: it is merged. */
   'milestone.approve': { params: z.object({ project: z.string().min(1), key: z.string().min(1) }), result: z.object({ approved: z.boolean() }) },

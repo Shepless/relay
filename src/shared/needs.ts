@@ -23,7 +23,7 @@ export interface Need {
   copy?: ChatCopy;
 }
 
-export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed' } as const;
+export const SLICE_STATE = { building: 'build', checking: 'test', reviewing: 'review', awaiting: 'yours', merging: 'merging', done: 'done', failed: 'failed', stopped: 'stopped' } as const;
 export type SlicePhase = 'plan' | (typeof SLICE_STATE)[keyof typeof SLICE_STATE];
 
 /** Where a slice is, from its record: the one reading of it. */
